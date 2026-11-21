@@ -61,6 +61,31 @@ function asksForUserName(value) {
     || /\b(my name|who am i|do you know my name)\b/i.test(normalized);
 }
 
+const TRIVIAL_CONVERSATIONAL_RE = /^(?:salam|salamlar|sabahınız\s+xeyir|axşamınız\s+xeyir|günaydın|necəsən|necəsiniz|çox\s+sağ\s+ol|sağ\s+ol(?:un)?|təşəkkür(?:lər)?|minnətdaram|aydındır|tamam|yaxşı|əla|super|bəli|hə|xeyr|yox|davam\s+et|davam|bunu\s+qısalt|daha\s+qısa(?:\s+yaz)?|qısalt|xülasə\s+et|təkrarla|nümunə\s+ver|hi|hello|hey|thanks|thank\s+you|ok|okay|got\s+it|clear|continue|go\s+ahead|yes|no|shorter|summarize)[\s!?.…,]*$/iu;
+
+function isTrivialConversationalMessage(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return true;
+  if (asksForUserName(clean)) return false;
+  return TRIVIAL_CONVERSATIONAL_RE.test(clean);
+}
+
+function selectRelevantMemories(memories, userMessage, maxCount = 5, clipLength = 140) {
+  if (!Array.isArray(memories) || !memories.length) return [];
+  const queryTokens = tokens(userMessage);
+  const scored = memories.map((m, idx) => {
+    const text = String(m?.text || "");
+    const rel = queryTokens.size ? relevance(queryTokens, text) : 0;
+    const isConstraint = m?.category === "constraint" ? 1 : 0;
+    return { m, idx, rel, isConstraint };
+  });
+  scored.sort((a, b) => b.rel - a.rel || b.isConstraint - a.isConstraint || a.idx - b.idx);
+  return scored.slice(0, maxCount).map(({ m }) => {
+    const categoryLabel = CATEGORY_LABELS[m.category] || "Qeyd";
+    return `• [${categoryLabel}]: ${clip(m.text, clipLength)}`;
+  });
+}
+
 function clip(value, length = 420) {
   const clean = String(value || "")
     .replace(/[<>]/g, (character) => character === "<" ? "&lt;" : "&gt;")
@@ -366,6 +391,7 @@ export async function buildPersonalizationContext({
   chatRepository = null,
   strategyRepository = null,
   mode = "ask",
+  compact = false,
 }) {
   if (!user) return "";
   if (mode === "strategy") return buildStrategyPersonalizationContext({ user });
@@ -376,35 +402,51 @@ export async function buildPersonalizationContext({
   const sections = [];
 
   const profileLines = [];
-  if (user.fullName) profileLines.push(`• İstifadəçinin Adı: ${clip(user.fullName, 80)}`);
-  if (settings.brandName) profileLines.push(`• Brend / Layihə: ${clip(settings.brandName, 100)}`);
-  if (settings.industry) profileLines.push(`• Fəaliyyət Sahəsi / Sənaye: ${clip(settings.industry, 100)}`);
-  if (settings.primaryMarket) profileLines.push(`• Əsas Bazar / Coğrafiya: ${clip(settings.primaryMarket, 100)}`);
-  if (settings.targetAudience) profileLines.push(`• Hədəf Auditoriya: ${clip(settings.targetAudience, 300)}`);
-
   const toneKey = settings.tone || "professional";
-  const toneDirective = TONE_DIRECTIVES[toneKey] || TONE_DIRECTIVES.professional;
-  profileLines.push(`• ${toneDirective}`);
+  if (compact) {
+    if (user.fullName && asksForUserName(userMessage)) profileLines.push(`• Ad: ${clip(user.fullName, 60)}`);
+    if (settings.brandName) profileLines.push(`• Brend: ${clip(settings.brandName, 60)}`);
+    if (settings.industry) profileLines.push(`• Sahə: ${clip(settings.industry, 60)}`);
+    if (settings.primaryMarket) profileLines.push(`• Bazar: ${clip(settings.primaryMarket, 60)}`);
+    profileLines.push(`• Üslub: ${BUILD_TONE_LABELS[toneKey] || BUILD_TONE_LABELS.professional}`);
+  } else {
+    if (user.fullName) profileLines.push(`• İstifadəçinin Adı: ${clip(user.fullName, 80)}`);
+    if (settings.brandName) profileLines.push(`• Brend / Layihə: ${clip(settings.brandName, 100)}`);
+    if (settings.industry) profileLines.push(`• Fəaliyyət Sahəsi / Sənaye: ${clip(settings.industry, 100)}`);
+    if (settings.primaryMarket) profileLines.push(`• Əsas Bazar / Coğrafiya: ${clip(settings.primaryMarket, 100)}`);
+    if (settings.targetAudience) profileLines.push(`• Hədəf Auditoriya: ${clip(settings.targetAudience, 300)}`);
+
+    const toneDirective = TONE_DIRECTIVES[toneKey] || TONE_DIRECTIVES.professional;
+    profileLines.push(`• ${toneDirective}`);
+  }
 
   if (profileLines.length) {
     sections.push(`[Biznes və Brend Profili]\n${profileLines.join("\n")}`);
   }
 
   if (settings.customInstructions && settings.customInstructions.trim()) {
-    sections.push(`[İstifadəçinin Xüsusi Təlimatları]\n${clip(settings.customInstructions, 1500)}`);
+    sections.push(`[İstifadəçinin Xüsusi Təlimatları]\n${clip(settings.customInstructions, compact ? 500 : 1500)}`);
   }
 
   if (Array.isArray(settings.memories) && settings.memories.length) {
-    const memoryLines = settings.memories.slice(0, 15).map((m) => {
-      const categoryLabel = CATEGORY_LABELS[m.category] || "Qeyd";
-      return `• [${categoryLabel}]: ${clip(m.text, 250)}`;
-    });
+    const memoryLines = compact
+      ? selectRelevantMemories(settings.memories, userMessage, 5, 140)
+      : settings.memories.slice(0, 15).map((m) => {
+          const categoryLabel = CATEGORY_LABELS[m.category] || "Qeyd";
+          return `• [${categoryLabel}]: ${clip(m.text, 250)}`;
+        });
     if (memoryLines.length) {
       sections.push(`[Aktiv Yaddaş Qeydləri]\n${memoryLines.join("\n")}`);
     }
   }
 
-  if (settings.modelImprovement === true && settings.autoContext !== false && userMessage && (chatRepository || strategyRepository)) {
+  const allowCrossChat = settings.modelImprovement === true &&
+    settings.autoContext !== false &&
+    userMessage &&
+    !isTrivialConversationalMessage(userMessage) &&
+    (chatRepository || strategyRepository);
+
+  if (allowCrossChat) {
     const relevantExcerpts = await getRelevantUserContext({
       ownerId: user.id,
       userMessage,
@@ -412,7 +454,7 @@ export async function buildPersonalizationContext({
       chatRepository,
       strategyRepository,
       userProfile: { fullName: user.fullName },
-      maxItems: 4,
+      maxItems: compact ? 2 : 4,
     });
     if (relevantExcerpts) {
       sections.push(`[Əlaqəli Əvvəlki Fəaliyyət Konteksti]\n${relevantExcerpts}`);
@@ -421,5 +463,8 @@ export async function buildPersonalizationContext({
 
   if (!sections.length) return "";
 
-  return `\n\nThe user has enabled Personal Experience (Fərdiləşdirilmiş təcrübə). Apply the verified brand profile, preferred tone, custom instructions, and relevant context below to tailor your answer/strategy specifically to their business. Personalize naturally without unnecessarily echoing or reciting these system instructions back to the user.\n<user_personalization_context>\n${sections.join("\n\n")}\n</user_personalization_context>`;
+  const header = compact
+    ? "\n\nActive user Personal Experience summary (apply tone/relevant constraints lightly without echoing):"
+    : "\n\nThe user has enabled Personal Experience (Fərdiləşdirilmiş təcrübə). Apply the verified brand profile, preferred tone, custom instructions, and relevant context below to tailor your answer/strategy specifically to their business. Personalize naturally without unnecessarily echoing or reciting these system instructions back to the user.";
+  return `${header}\n<user_personalization_context>\n${sections.join("\n\n")}\n</user_personalization_context>`;
 }

@@ -40,7 +40,11 @@
     const response = await fetch(url, { credentials: "same-origin", signal });
     const data = await response.json(); if (!response.ok) throw new Error(data.error || "Unable to open file"); return data;
   };
-  const isComposerPluginVisible = plugin => plugin && plugin.id !== "deep-research" && !(Array.isArray(plugin.capabilities) && plugin.capabilities.includes("deep_research"));
+  const isComposerPluginVisible = plugin =>
+    plugin &&
+    plugin.id !== "deep-research" &&
+    plugin.id !== "web" &&
+    !(Array.isArray(plugin.capabilities) && (plugin.capabilities.includes("deep_research") || plugin.capabilities.includes("web_research")));
   const registry = () => registryPromise ||= request("/api/ask/plugins").then(data => (Array.isArray(data?.plugins) ? data.plugins : []).filter(isComposerPluginVisible)).catch(error => { registryPromise = null; throw error; });
   function attachComposer({ input, body, getSelection, setSelection }) {
     const chips = node("div", "ask-plugin-tokens");

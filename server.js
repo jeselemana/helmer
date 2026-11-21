@@ -200,6 +200,12 @@ app.get("/manifest.json", (req, res) => {
   return res.sendFile(path.join(__dirname, "public", "manifest.json"));
 });
 
+app.get("/.well-known/microsoft-identity-association.json", (_req, res) => {
+  return res.sendFile("microsoft-identity-association.json", {
+    root: path.join(__dirname, "public", ".well-known"),
+  });
+});
+
 // 🩺 Health & Storage Diagnostics
 app.get("/api/health", (req, res) => {
   const redisRequired = Boolean(process.env.REDIS_URL || process.env.REQUIRE_REDIS === "true");
@@ -1092,7 +1098,6 @@ app.post("/api/ask", foregroundAskRateLimit, createAskHandler({
   chatRepository, strategyRepository, plannerRepository, researchService, learningLoop, telemetryService,
   sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
   generateAsk,
-  decisionRouter: sharedDecisionRouter,
   cleanupQueue,
   askRunManager,
 }));

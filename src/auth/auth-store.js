@@ -215,6 +215,12 @@ export class FileAuthStore {
     });
   }
 
+  async getResetToken(id) {
+    const { resetTokens } = await this.read(true);
+    const token = resetTokens[id];
+    return token?.expiresAt > Date.now() ? token : null;
+  }
+
   async consumeResetToken(id) {
     return this.mutate((store) => {
       const token = store.resetTokens[id] || null;
@@ -316,6 +322,10 @@ export class RedisAuthStore {
 
   async createResetToken(id, userId, ttlSeconds, metadata = {}) {
     await this.client.set(`auth:reset:${id}`, JSON.stringify({ userId, ...metadata }), { EX: ttlSeconds });
+  }
+
+  async getResetToken(id) {
+    return parseRecord(await this.client.get(`auth:reset:${id}`));
   }
 
   async consumeResetToken(id) {

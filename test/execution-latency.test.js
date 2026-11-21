@@ -624,7 +624,7 @@ test('AiPolicy atomic shared-Ask admission collapses pause, idempotency, rate li
   assert.ok(Number(rlRes.headers['retry-after']) >= 1);
 });
 
-test('Ask handler runs registerRun and DecisionRouter.routeAsk in parallel and aborts routeAsk on alreadyCancelled', async t => {
+test('Ask handler aborts cleanly on alreadyCancelled without invoking generateAsk or decisionRouter.routeAsk', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-parallel-route-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const ownerId = randomUUID();
@@ -632,7 +632,6 @@ test('Ask handler runs registerRun and DecisionRouter.routeAsk in parallel and a
   const regGate = deferred();
   t.after(() => regGate.resolve());
   const events = [];
-  let routeSignalAborted = false;
 
   const app = express();
   app.use(express.json());
@@ -669,17 +668,18 @@ test('Ask handler runs registerRun and DecisionRouter.routeAsk in parallel and a
       },
     },
     decisionRouter: {
-      async routeAsk({ signal }) {
+      async routeAsk() {
         events.push('routeAsk:start');
-        signal?.addEventListener('abort', () => { routeSignalAborted = true; }, { once: true });
-        await new Promise((resolve) => setTimeout(resolve, 40));
-        return { enableSearch: false, requireGrounding: false, routerSource: 'decisions_api', latencyMs: 40 };
+        throw new Error('DecisionRouter.routeAsk must not be called in Ask mode');
       },
     },
     learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService: { trackAskQuery: async () => {} },
     sanitizeGroundingMetadata: (x) => x,
-    generateAsk: async () => ({ text: 'Should not run', provider: 'google', model: 'm' }),
+    generateAsk: async () => {
+      events.push('generateAsk:start');
+      return { text: 'Should not run', provider: 'google', model: 'm' };
+    },
   }));
 
   const base = await listen(t, app);
@@ -692,12 +692,13 @@ test('Ask handler runs registerRun and DecisionRouter.routeAsk in parallel and a
 
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.ok(events.includes('registerRun:start'));
-  assert.ok(events.includes('routeAsk:start'), 'routeAsk must start immediately in parallel before registerRun resolves');
+  assert.ok(!events.includes('routeAsk:start'), 'routeAsk must never be invoked by Ask handler');
   regGate.resolve();
 
   const res = await reqPromise;
   await res.text();
-  assert.equal(routeSignalAborted, true, 'alreadyCancelled must abort in-flight routeAsk signal');
+  assert.ok(!events.includes('generateAsk:start'), 'alreadyCancelled must prevent generateAsk from starting');
+  assert.ok(!events.includes('routeAsk:start'), 'routeAsk must never be invoked');
   assert.ok(res.status >= 400);
 });
 

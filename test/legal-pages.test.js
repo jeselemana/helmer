@@ -24,6 +24,10 @@ test("legal-documents.js contains complete AZ and EN Terms (12 articles) and Pri
     assert.ok(privacy.preamble.paragraphs.length === 2);
     assert.match(privacy.footer.copyright, /2026 Innova Group Azerbaijan \/ Helmer Strategy OS/);
     assert.equal(privacy.footer.companionHref, "/terms");
+    const legalText = document => document.articles.flatMap(article => article.blocks.map(block => block.text || "")).join("\n");
+    assert.match(legalText(terms), /1\.5\. Microsoft.*(warranties and liability|zəmanətlər və məsuliyyət)/);
+    assert.match(legalText(privacy), /2\.2\.1\. Microsoft.*OneDrive/);
+    assert.match(legalText(privacy), /7\.4\. Microsoft.*(session record|sessiya qeydi)/);
   }
 });
 

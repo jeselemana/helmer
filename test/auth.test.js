@@ -580,6 +580,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     sub: "google_sub_987654321",
     email: "oauth.user@example.com",
     email_verified: true,
+    hd: "example.com",
     name: "OAuth Leader",
     picture: "https://lh3.googleusercontent.com/a/default-user",
     nonce: redirectNonce,
@@ -658,6 +659,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     sub: "google_sub_987654321",
     email: "oauth.user@example.com",
     email_verified: true,
+    hd: "example.com",
     name: "OAuth Leader",
     // nonce intentionally omitted
   };
@@ -685,6 +687,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     sub: "google_gis_sub_555666",
     email: "gis.leader@example.com",
     email_verified: true,
+    hd: "example.com",
     name: "GIS Leader",
     picture: "https://lh3.googleusercontent.com/a/gis-leader",
     nonce: gisNonce1,
@@ -751,6 +754,27 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   });
   assert.equal(gisReloginRes.status, 200);
   assert.equal((await gisReloginRes.json()).user.id, gisSignupBody.user.id, "Re-login with Google must resolve the existing user account");
+
+  const externalNonce = await fetch(`${base}/api/auth/google/nonce`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
+    body: "{}",
+  });
+  const { nonce } = await externalNonce.json();
+  mockIdTokenPayload = {
+    iss: "https://accounts.google.com",
+    sub: "new-third-party-mailbox",
+    email: "external@example.net",
+    email_verified: true,
+    nonce,
+  };
+  const externalLogin = await fetch(`${base}/api/auth/google`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
+    body: JSON.stringify({ credential: "mock.valid.id_token", nonce }),
+  });
+  assert.equal(externalLogin.status, 403);
+  assert.equal((await externalLogin.json()).code, "GOOGLE_CONTACT_VERIFICATION_REQUIRED");
 });
 
 test("Cloud Run multi-replica FileUserRepository force revalidation prevents stale authVersion session deletion", async (t) => {
@@ -863,9 +887,11 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   const revisionsMap = new Map([["chat_account_a_123", "rev_a"]]);
   let abortedBuild = false;
   let abortedAsk = false;
+  let abortedDesktopHistory = false;
 
   const sandbox = {
     crypto: { randomUUID: () => "uuid_fresh_after_clear" },
+    desktopHomeViewport: { matches: false },
     currentAbortController: { abort: () => { abortedBuild = true; } },
     currentAskAbortController: { abort: () => { abortedAsk = true; } },
     progressTimer: null,
@@ -945,6 +971,9 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
       askChatId: "chat_account_a_123",
       currentChatId: "chat_account_a_123",
       savedChats: [{ id: "chat_account_a_123", title: "Account A Secret Chat" }],
+      desktopHomeCommands: [{ chatId: "chat_account_a_123", prompt: "Account A secret command" }],
+      desktopHomeHistoryAt: 12345,
+      desktopHomeHistoryRequest: { controller: { abort: () => { abortedDesktopHistory = true; } } },
       askMessages: [{ role: "user", content: "Account A secret prompt" }],
       askDraft: "Account A unsent draft",
       askPluginIds: ["plugin_a"],
@@ -1039,6 +1068,10 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   assert.equal(sandbox.state.askChatId, null);
   assert.equal(sandbox.state.currentChatId, null);
   assert.equal(sandbox.state.savedChats.length, 0);
+  assert.equal(sandbox.state.desktopHomeCommands.length, 0);
+  assert.equal(sandbox.state.desktopHomeHistoryAt, 0);
+  assert.equal(sandbox.state.desktopHomeHistoryRequest, null);
+  assert.equal(abortedDesktopHistory, true);
   assert.equal(sandbox.state.askMessages.length, 0);
   assert.equal(sandbox.state.askDraft, "");
   assert.equal(sandbox.state.askPendingFile, null);
@@ -1334,6 +1367,7 @@ test("Regression 3 & 4: Google OAuth sub-first identification on email change an
       aud: "test-google-client-id.apps.googleusercontent.com",
       exp: Math.floor(Date.now() / 1000) + 3600,
       email_verified: true,
+      hd: "example.com",
       ...payload,
       nonce,
     };
@@ -1399,6 +1433,7 @@ test("Regression 3 & 4: Google OAuth sub-first identification on email change an
     aud: "test-google-client-id.apps.googleusercontent.com",
     exp: Math.floor(Date.now() / 1000) + 3600,
     email_verified: true,
+    hd: "example.com",
     sub: "google_immutable_sub_001",
     email: "founder.new@example.com",
     name: "Founder Profile",

@@ -46,6 +46,10 @@ export const LEGAL_DOCUMENTS = {
               type: "paragraph",
               text: "1.4. Köməkçi təyinat: Helmer Strategy OS strateji və analitik araşdırmalar üçün nəzərdə tutulmuş, müstəsna olaraq köməkçi və məlumatlandırıcı xarakterli rəqəmsal proqram mühitidir.",
             },
+            {
+              type: "paragraph",
+              text: "1.5. Microsoft ilə giriş: Microsoft girişi Helmer hesabına daxil olmaq üçün seçimdir. Helmer üzrə bu Şərtlər istifadəçi ilə Innova Group Azerbaijan arasındadır. Microsoft hesabının və giriş xidmətinin istifadəsinə Microsoft-un şərtləri, iş və ya təhsil hesablarına isə təşkilatın qaydaları da tətbiq oluna bilər. Tətbiq olunan qanunun icazə verdiyi həddə Microsoft adından Platforma ilə bağlı bütün zəmanətlər və məsuliyyət istisna edilir.",
+            },
           ],
         },
         {
@@ -283,6 +287,10 @@ export const LEGAL_DOCUMENTS = {
             {
               type: "paragraph",
               text: "1.4. Auxiliary Nature: Helmer Strategy OS is a digital software environment of a strictly auxiliary and informational nature designed for strategic and analytical research.",
+            },
+            {
+              type: "paragraph",
+              text: "1.5. Microsoft sign-in: Microsoft sign-in is an option for accessing a Helmer account. These Terms for Helmer are between you and Innova Group Azerbaijan. Microsoft account and sign-in services are subject to Microsoft’s terms. Your organization’s policies may also apply to work or school accounts. To the extent permitted by applicable law, all warranties and liability relating to the Platform are disclaimed on behalf of Microsoft.",
             },
           ],
         },
@@ -552,6 +560,10 @@ export const LEGAL_DOCUMENTS = {
             },
             {
               type: "paragraph",
+              text: "2.2.1. Microsoft ilə giriş: Platforma şəxsi Microsoft hesabları və iş və ya təhsil hesabları üçün OpenID Connect vasitəsilə identifikasiya, baza profil və e-poçt məlumatını istəyir. Helmer hesabı Microsoft tenant identifikatoru və bu tətbiqə məxsus sabit hesab identifikatoru ilə tanınır. Microsoft təqdim edərsə, profil adı, istifadəçi adı və e-poçt ünvanı Helmer profilinin yaradılması və göstərilməsi üçün istifadə edilir. Microsoft-un bildirdiyi e-poçt profil göstəricisidir. Hesab bərpası üçün ayrıca əlaqə ünvanı təsdiqlənməlidir. Microsoft poçt qutusu, kontaktlar, təqvim və OneDrive faylları üçün icazə istənilmir.",
+            },
+            {
+              type: "paragraph",
               text: "2.3. Analitik və Kontent Konteksti: İstifadəçi tərəfindən sistemə təqdim edilən strateji briflər, bazar təhlili parametrləri, sorğular (Input Data) və sistem tərəfindən hazırlanan analitik planlar, generasiya olunmuş hesabatlar (Output Data), qarşılıqlı əlaqə tarixçəsi və layihə qeydləri.",
             },
             {
@@ -641,7 +653,7 @@ export const LEGAL_DOCUMENTS = {
         },
         {
           id: "madde-6",
-          title: "Maddə 6. Google API və Google Search Grounding Məlumat Siyasətinə Uyğunluq",
+          title: "Maddə 6. Google Məlumat Siyasəti və Giriş İcazələrinin İdarə Edilməsi",
           blocks: [
             {
               type: "paragraph",
@@ -658,6 +670,10 @@ export const LEGAL_DOCUMENTS = {
             {
               type: "paragraph",
               text: "6.4. İcazələrin Ləğvi: İstifadəçilər Platformaya verilmiş Google icazələrini istənilən vaxt birbaşa öz Google Hesablarının təhlükəsizlik tənzimləmələri bölməsindən ləğv edə bilərlər.",
+            },
+            {
+              type: "paragraph",
+              text: "6.5. Microsoft icazələrinin idarə edilməsi: Şəxsi hesablar üçün verilən icazələri Microsoft hesabının tətbiq icazələri bölməsindən idarə etmək olar. Təşkilat adından verilmiş icazələri idarə etmək üçün həmin təşkilatın administratoruna müraciət edin. Helmer sessiyalarını bağlamaq və ya hesab məlumatlarının silinməsini istəmək üçün Helmer hesab parametrlərindən və ya aşağıdakı dəstək ünvanından istifadə edin.",
             },
           ],
         },
@@ -676,6 +692,10 @@ export const LEGAL_DOCUMENTS = {
             {
               type: "paragraph",
               text: "7.3. Saxlanma müddəti: Fərdi məlumatlar istifadəçinin aktiv hesabı mövcud olduğu müddətdə saxlanılır. Hesaba xitam verildikdə, fərdi məlumatlar aktiv sistemlərdən silinir. Texniki loqlar kibertəhlükəsizlik rotasiyası qaydalarına uyğun olaraq müəyyən edilmiş müddətdən sonra avtomatik yenilənir və ya təmizlənir.",
+            },
+            {
+              type: "paragraph",
+              text: "7.4. Microsoft girişindən gələn hesab identifikatorları və profil göstəriciləri Helmer-in istifadəçi anbarında saxlanılır. Giriş cavabındakı tokenlər sessiya yaradılarkən yoxlanılır və istifadəçi profilində saxlanılmır. Helmer sessiyası üçün brauzerdə sessiya kukisi, serverdə isə sessiya açarının heşi və sessiya qeydi istifadə olunur. Sorğu metadatası və məhdud autentifikasiya hadisələri təhlükəsizlik və əməliyyat məqsədləri üçün jurnallara daxil ola bilər.",
             },
           ],
         },
@@ -817,6 +837,10 @@ export const LEGAL_DOCUMENTS = {
             },
             {
               type: "paragraph",
+              text: "2.2.1. Microsoft sign-in: The Platform requests OpenID Connect identity, basic profile, and email information for personal Microsoft accounts and work or school accounts. Helmer recognizes the account using the Microsoft tenant identifier and an immutable identifier specific to this application. If Microsoft provides a display name, username, or email address, Helmer uses it to create or display the Helmer profile. A Microsoft-reported email is profile information. Account recovery requires a separately verified contact address. Helmer requests no permissions for Microsoft mailboxes, contacts, calendars, or OneDrive files.",
+            },
+            {
+              type: "paragraph",
               text: "2.3. Analytical and Content Context: Strategic briefs, market analysis parameters, queries (Input Data) submitted to the system by the user, and analytical plans, generated reports (Output Data), interaction history, and project notes produced by the system.",
             },
             {
@@ -906,7 +930,7 @@ export const LEGAL_DOCUMENTS = {
         },
         {
           id: "article-6",
-          title: "Article 6. Google API and Google Search Grounding Data Policy Compliance",
+          title: "Article 6. Google Data Policy and Sign-In Permissions",
           blocks: [
             {
               type: "paragraph",
@@ -923,6 +947,10 @@ export const LEGAL_DOCUMENTS = {
             {
               type: "paragraph",
               text: "6.4. Revocation of Permissions: Users may revoke Google permissions granted to the Platform at any time directly from the security settings section of their Google Account.",
+            },
+            {
+              type: "paragraph",
+              text: "6.5. Managing Microsoft permissions: You can manage grants for personal accounts through your Microsoft account’s app permissions. Contact your organization’s administrator about permissions granted on its behalf. Use Helmer account settings or the support address below to end Helmer sessions or request deletion of Helmer account data.",
             },
           ],
         },
@@ -941,6 +969,10 @@ export const LEGAL_DOCUMENTS = {
             {
               type: "paragraph",
               text: "7.3. Retention Period: Personal data is retained while the user's active account exists. Upon account termination, personal data is removed from active systems. Technical logs are automatically renewed or cleared after a specified period in accordance with cybersecurity rotation rules.",
+            },
+            {
+              type: "paragraph",
+              text: "7.4. Microsoft sign-in account identifiers and profile information are stored in Helmer’s user store. Sign-in response tokens are checked when establishing a session and are discarded after use. Helmer uses a browser session cookie and stores a hash of the session key and a session record on the server. Request metadata and limited authentication events may be logged for security and operational purposes.",
             },
           ],
         },

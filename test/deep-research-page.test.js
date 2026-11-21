@@ -24,7 +24,7 @@ async function requestRouter(app, method, urlPath) {
   }
 }
 
-test("GET /api/ask/plugins excludes deep-research while keeping document and web plugins", async () => {
+test("GET /api/ask/plugins excludes deep-research and web while keeping document plugins", async () => {
   const registry = createPluginRegistry();
   const app = express();
   app.use((req, _res, next) => {
@@ -39,14 +39,14 @@ test("GET /api/ask/plugins excludes deep-research while keeping document and web
   assert.equal(status, 200);
   const ids = body.plugins.map((plugin) => plugin.id);
   assert.ok(!ids.includes("deep-research"), "deep-research must not appear in @ mention plugins endpoint");
-  assert.ok(ids.includes("web"));
+  assert.ok(!ids.includes("web"), "web must not appear in @ mention plugins endpoint");
   assert.ok(ids.includes("word"));
   assert.ok(ids.includes("excel"));
   assert.ok(ids.includes("powerpoint"));
   assert.ok(ids.includes("pdf"));
 });
 
-test("public/artifacts.js attachComposer filters deep-research out of @ autocomplete popup", async () => {
+test("public/artifacts.js attachComposer filters deep-research and web out of @ autocomplete popup", async () => {
   const source = await fs.readFile(path.join(rootDir, "public/artifacts.js"), "utf8");
   const windowObj = {};
   const makeNode = (tag) => ({
@@ -92,7 +92,8 @@ test("public/artifacts.js attachComposer filters deep-research out of @ autocomp
       headers: new Map([["content-type", "application/json"]]),
       json: async () => ({
         plugins: [
-          { id: "web", name: "Web Search", icon: "web", description: "Search", capabilities: ["web"] },
+          { id: "word", name: "Word", icon: "document", description: "Create a document", capabilities: ["artifact_generation"] },
+          { id: "web", name: "Web", icon: "globe", description: "Search", capabilities: ["web_research"] },
           { id: "deep-research", name: "Deep Research", icon: "research", description: "Research", capabilities: ["deep_research"] },
         ],
       }),
@@ -122,8 +123,9 @@ test("public/artifacts.js attachComposer filters deep-research out of @ autocomp
   assert.ok(popup, "Plugin popup should render for @ input");
   const extractText = (node) => typeof node === "string" ? node : [node.textContent || "", ...(node.children || []).map(extractText)].join(" ");
   fetchedPlugins = popup.children.map(extractText);
-  assert.equal(popup.children.length, 1, "Only non-deep-research plugins should appear in @ menu");
-  assert.ok(fetchedPlugins.join(" ").includes("Web Search"), "Web Search should still appear");
+  assert.equal(popup.children.length, 1, "Only document plugins should appear in @ menu");
+  assert.ok(fetchedPlugins.join(" ").includes("Word"), "Word should still appear");
+  assert.ok(!fetchedPlugins.join(" ").includes("@Web"), "Web must be filtered from @ autocomplete");
   assert.ok(!fetchedPlugins.join(" ").includes("Deep Research"), "Deep Research must be filtered from @ autocomplete");
 });
 

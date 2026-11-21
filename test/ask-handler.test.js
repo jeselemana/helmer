@@ -637,7 +637,7 @@ test('Ask HTTP: routes to gemini-4-hydrogen with low, medium, high thinking and 
   assert.equal(f.calls.length, callsBeforeXhigh);
 });
 
-test('Ask HTTP: authenticated SSE flushes headers before decisionRouter.routeAsk and runs strategy provenance reads in parallel', async t => {
+test('Ask HTTP: authenticated SSE flushes headers before generateAsk resolves, runs strategy provenance reads in parallel, and bypasses decisionRouter', async t => {
   const f = await fixture(t);
   const linkedChat = await f.chatRepository.saveChat({
     ownerId: f.ownerA,
@@ -645,10 +645,11 @@ test('Ask HTTP: authenticated SSE flushes headers before decisionRouter.routeAsk
     messages: [{ role: 'user', content: 'Initial question' }],
   });
 
-  const routeDeferred = deferred();
+  const generateDeferred = deferred();
   const readAllDeferred = deferred();
   const provenanceDeferred = deferred();
   const started = [];
+  let capturedGenerateArgs = null;
 
   const app = express();
   app.use(express.json());
@@ -684,13 +685,7 @@ test('Ask HTTP: authenticated SSE flushes headers before decisionRouter.routeAsk
   const decisionRouter = {
     routeAsk: async () => {
       started.push('routeAsk');
-      await routeDeferred.promise;
-      return {
-        enableSearch: false,
-        requireGrounding: false,
-        intent: 'standard',
-        routerSource: 'decisions_api',
-      };
+      throw new Error('decisionRouter.routeAsk must not be called in Ask mode');
     },
   };
 
@@ -712,7 +707,12 @@ test('Ask HTTP: authenticated SSE flushes headers before decisionRouter.routeAsk
     learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService: { trackAskQuery: async () => {} },
     sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
-    generateAsk: async () => ({ text: 'Parallel reply.', model: 'gemini-4-hydrogen', provider: 'google', usage: { inputTokens: 5, outputTokens: 5 } }),
+    generateAsk: async (args) => {
+      started.push('generateAsk');
+      capturedGenerateArgs = args;
+      await generateDeferred.promise;
+      return { text: 'Parallel reply.', model: 'gemini-4-hydrogen', provider: 'google', usage: { inputTokens: 5, outputTokens: 5 } };
+    },
   }));
 
   const server = app.listen(0, '127.0.0.1');
@@ -738,13 +738,15 @@ test('Ask HTTP: authenticated SSE flushes headers before decisionRouter.routeAsk
   readAllDeferred.resolve();
   provenanceDeferred.resolve();
 
-  // SSE headers must flush BEFORE decisionRouter.routeAsk resolves
+  // SSE headers must flush BEFORE generateAsk resolves, and decisionRouter.routeAsk is never called
   const response = await responsePromise;
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') || '', /text\/event-stream/);
-  assert.ok(started.includes('routeAsk'));
+  assert.ok(!started.includes('routeAsk'), 'decisionRouter.routeAsk must never be invoked');
+  assert.equal(capturedGenerateArgs.enableSearch, true);
+  assert.equal(capturedGenerateArgs.requireGrounding, false);
 
-  routeDeferred.resolve();
+  generateDeferred.resolve();
 
   const events = sse(await response.text());
   assert.equal(events.at(-1).done, true);

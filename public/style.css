@@ -8949,6 +8949,131 @@ html.dark .ask-inline-link {
   color: #818cf8;
 }
 
+/* Interactive live-search verification button ("Bəli") */
+.ask-search-verify-wrap {
+  display: flex;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.ask-search-verify-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6.5px 15px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hover, rgba(20, 27, 42, 0.16));
+  background: var(--bg-elevated, #ffffff);
+  color: var(--text-primary, rgba(16, 20, 30, 0.94));
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
+}
+
+.ask-search-verify-btn:hover:not(:disabled) {
+  background: #111827;
+  border-color: #111827;
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+}
+
+.ask-search-verify-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.ask-search-verify-btn:focus-visible {
+  outline: 2px solid var(--accent, #4f6ee8);
+  outline-offset: 2px;
+}
+
+.ask-search-verify-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+  transform: none;
+}
+
+.ask-search-verify-btn.is-loading {
+  background: var(--bg-soft, #f0f2f5);
+  border-color: var(--border-subtle, rgba(20, 27, 42, 0.09));
+  color: var(--text-secondary, rgba(29, 36, 50, 0.66));
+  opacity: 1;
+}
+
+.ask-search-verify-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.ask-search-verify-btn:hover:not(:disabled) .ask-search-verify-icon {
+  opacity: 1;
+}
+
+.ask-search-verify-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 1.8px solid currentColor;
+  border-top-color: transparent;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: askSearchVerifySpin 0.7s linear infinite;
+}
+
+@keyframes askSearchVerifySpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-theme="dark"] .ask-search-verify-btn,
+[data-theme="dark"] .ask-search-verify-btn,
+html.dark .ask-search-verify-btn,
+.dark .ask-search-verify-btn {
+  background: var(--bg-elevated, #0f172a);
+  border-color: var(--border-hover, #334155);
+  color: var(--text-primary, #f1f5f9);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+:root[data-theme="dark"] .ask-search-verify-btn:hover:not(:disabled),
+[data-theme="dark"] .ask-search-verify-btn:hover:not(:disabled),
+html.dark .ask-search-verify-btn:hover:not(:disabled),
+.dark .ask-search-verify-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #f8fafc;
+  color: #09090b;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-theme="dark"] .ask-search-verify-btn.is-loading,
+[data-theme="dark"] .ask-search-verify-btn.is-loading,
+html.dark .ask-search-verify-btn.is-loading,
+.dark .ask-search-verify-btn.is-loading {
+  background: var(--bg-soft, #1e293b);
+  border-color: var(--border-subtle, #1e293b);
+  color: var(--text-secondary, #94a3b8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-search-verify-btn {
+    transition: none;
+  }
+
+  .ask-search-verify-spinner {
+    animation: none;
+  }
+}
+
 /* Sources Slide-in Drawer (Desktop: Right, Mobile: Bottom-up) */
 .ask-sources-drawer-overlay {
   position: fixed;
@@ -13450,6 +13575,41 @@ html.dark .auth-field input:focus {
   justify-content: center;
   width: 100%;
 }
+
+.microsoft-auth-button:not([hidden]) {
+  display: grid;
+  grid-template-columns: 18px 1fr 18px;
+  align-items: center;
+  gap: 10px;
+  align-self: center;
+  width: min(100%, 380px);
+  min-height: 40px;
+  padding: 0 11px;
+  border: 1px solid var(--theme-border, #dadce0);
+  border-radius: 4px;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: center;
+  text-decoration: none;
+}
+
+.microsoft-auth-button:hover,
+.microsoft-auth-button:focus-visible {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.microsoft-auth-logo {
+  display: grid;
+  grid-template-columns: repeat(2, 8px);
+  grid-template-rows: repeat(2, 8px);
+  gap: 2px;
+}
+
+.microsoft-auth-logo span:nth-child(1) { background: #f25022; }
+.microsoft-auth-logo span:nth-child(2) { background: #7fba00; }
+.microsoft-auth-logo span:nth-child(3) { background: #00a4ef; }
+.microsoft-auth-logo span:nth-child(4) { background: #ffb900; }
 
 .auth-switch {
   margin: 4px 0 0;

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { hashOpaqueToken } from "../auth/password.js";
+import { hasVerifiedWorkspaceIdentity } from "../auth/workspace-identity.js";
 import { GUEST_COOKIE, clearGuestCookie, parseCookies, verifyGuestCookie } from "./session.js";
 
 export { GUEST_COOKIE, clearGuestCookie, parseCookies };
@@ -92,7 +93,7 @@ export function createIdentityMiddleware({ authStore, userRepository }) {
 }
 
 export function requireAuth(req, res, next) {
-  if (req.auth?.user?.emailVerifiedAt && (!req.auth.user.status || req.auth.user.status === 'active')) return next();
+  if (hasVerifiedWorkspaceIdentity(req.auth?.user) && (!req.auth.user.status || req.auth.user.status === 'active')) return next();
   return res.status(401).json({ error: "Davam etmək üçün hesabına daxil ol.", code: "AUTH_REQUIRED" });
 }
 

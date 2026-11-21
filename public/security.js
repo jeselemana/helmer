@@ -5,7 +5,7 @@
   const DEFAULT_GOOGLE_CLIENT_ID =
     "471975374819-mgn2g8auc7q9eko71air922aoo7h963p.apps.googleusercontent.com";
 
-  async function reauthenticate() {
+  async function reauthenticate({ microsoft = false } = {}) {
     return new Promise((resolve, reject) => {
       const modal = document.createElement("div");
       modal.className = "modal-backdrop active";
@@ -16,6 +16,8 @@
           <p style="font-size:14px;color:var(--text-secondary,#666);">Davam etmək üçün cari şifrənizi daxil edin və ya Google ilə təsdiqləyin:</p>
           <input type="password" id="helmer-reauth-pw" class="form-input" style="width:100%;margin:12px 0 12px;padding:8px 12px;box-sizing:border-box;" placeholder="Cari şifrə" autofocus />
           <div id="helmer-reauth-google" style="margin:0 0 16px;display:flex;justify-content:center;"></div>
+          <button type="button" id="helmer-reauth-microsoft" class="secondary-button" hidden>Microsoft ilə təsdiqlə</button>
+          <p id="helmer-reauth-status" role="status"></p>
           <div style="display:flex;justify-content:flex-end;gap:8px;">
             <button type="button" id="helmer-reauth-cancel" class="secondary-button">İmtina</button>
             <button type="button" id="helmer-reauth-submit" class="primary-button">Təsdiq et</button>
@@ -27,10 +29,70 @@
       const googleSlot = modal.querySelector("#helmer-reauth-google");
       const submitBtn = modal.querySelector("#helmer-reauth-submit");
       const cancelBtn = modal.querySelector("#helmer-reauth-cancel");
+      const microsoftBtn = modal.querySelector("#helmer-reauth-microsoft");
+      const status = modal.querySelector("#helmer-reauth-status");
+      let popup;
+      let poll;
+      let stopped = false;
 
       function cleanup() {
+        stopped = true;
+        window.clearTimeout(poll);
+        popup?.close();
+        window.removeEventListener("helmer:logout", cancel);
+        window.removeEventListener("helmer:user-changed", cancel);
+        window.removeEventListener("helmer:auth-required", cancel);
         modal.remove();
       }
+
+      function cancel() {
+        cleanup();
+        reject(new Error("Reauthentication cancelled by user"));
+      }
+
+      window.addEventListener("helmer:logout", cancel);
+      window.addEventListener("helmer:user-changed", cancel);
+      window.addEventListener("helmer:auth-required", cancel);
+      microsoftBtn.hidden = !microsoft;
+      microsoftBtn.onclick = () => {
+        const challenge = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+          .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+        popup = window.open(`/api/auth/microsoft/authorize?${new URLSearchParams({ reauth: challenge })}`, "_blank", "popup,width=520,height=680");
+        if (!popup) {
+          status.textContent = "Microsoft təsdiqi üçün açılan pəncərələrə icazə verin.";
+          return;
+        }
+        microsoftBtn.disabled = true;
+        status.textContent = "Microsoft pəncərəsində hesabınızı təsdiqləyin.";
+        const deadline = Date.now() + 240000;
+        async function checkProof() {
+          try {
+            const response = await fetch("/api/auth/microsoft/reauth/complete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ challenge }),
+            });
+            if (stopped) return;
+            if (response.status === 200) {
+              const { reauthToken } = await response.json();
+              if (stopped) return;
+              if (reauthToken) {
+                cleanup();
+                resolve({ reauthToken });
+                return;
+              }
+            }
+            if (response.status === 401 || response.status === 429) return cancel();
+          } catch {}
+          if (stopped) return;
+          if (Date.now() < deadline) poll = window.setTimeout(checkProof, 3000);
+          else {
+            status.textContent = "Təsdiq vaxtı bitdi. Yenidən cəhd edin.";
+            microsoftBtn.disabled = false;
+          }
+        }
+        poll = window.setTimeout(checkProof, 3000);
+      };
 
       if (window.google?.accounts?.id && googleSlot) {
         (async () => {
@@ -86,10 +148,7 @@
         if (e.key === "Enter") submitBtn.click();
         if (e.key === "Escape") cancelBtn.click();
       };
-      cancelBtn.onclick = () => {
-        cleanup();
-        reject(new Error("Reauthentication cancelled by user"));
-      };
+      cancelBtn.onclick = cancel;
     });
   }
 

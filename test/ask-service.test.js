@@ -44,13 +44,13 @@ test('JSON and SSE share bounded history, Gemini model, thinking and search conf
   }
 });
 
-test('Gemini 4 Hydrogen maps low, medium, high to thinkingConfig.thinkingLevel, off to thinkingBudget: 0, and rejects xhigh', async () => {
+test('Gemini 4 Hydrogen maps low, medium, high, and off to thinkingConfig.thinkingLevel and rejects xhigh', async () => {
   const f = fixture([{ text: 'OK' }]);
   for (const [input, expected] of [
     ['low', { thinkingLevel: 'LOW' }],
     ['medium', { thinkingLevel: 'MEDIUM' }],
     ['high', { thinkingLevel: 'HIGH' }],
-    ['off', { thinkingBudget: 0 }],
+    ['off', { thinkingLevel: 'LOW' }],
   ]) {
     const result = await f.generate({ messages, thinkingLevel: input });
     assert.equal(result.model, 'gemini-4-hydrogen');
@@ -349,4 +349,30 @@ test('Ask service resets search timeout on thinking parts, blocks RECITATION, an
   assert.equal(truncatedResult.text, 'Qismən cavab');
   assert.equal(truncatedResult.truncated, true);
   assert.equal(truncatedResult.finishReason, 'MAX_TOKENS');
+});
+
+test('Ask service retains fast low-thinking guidance on non-file follow-ups and compacts older history turns', async () => {
+  assert.equal(limits.maxHistoryMessages, 16);
+  assert.equal(limits.maxHistoryChars, 36000);
+
+  const f = fixture([{ text: 'Qısa cavab.' }]);
+  const longOldAssistant = 'A'.repeat(4000);
+  const longRecentAssistant = 'B'.repeat(4000);
+  const thread = [
+    { role: 'user', content: 'Faylı təhlil et', file: { fileId: 'f1', name: 'old.txt', textContent: 'DOC_BODY' } },
+    { role: 'assistant', content: longOldAssistant },
+    { role: 'user', content: 'İkinci sual' },
+    { role: 'assistant', content: 'Qısa cavab 2' },
+    { role: 'user', content: 'Üçüncü sual' },
+    { role: 'assistant', content: longRecentAssistant },
+    { role: 'user', content: 'Sadə davam sualı?' },
+  ];
+  await f.generate({ messages: thread, thinkingLevel: 'low' });
+  const call = f.calls.at(-1);
+  assert.match(call.config.systemInstruction, /LOW THINKING \/ FAST STREAMING/);
+
+  const oldTurnText = call.contents[1].parts.map(p => p.text).join('');
+  assert.ok(oldTurnText.length <= 1805);
+  const recentTurnText = call.contents[5].parts.map(p => p.text).join('');
+  assert.equal(recentTurnText.length, 4000);
 });

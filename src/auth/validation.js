@@ -76,6 +76,37 @@ export const GoogleOAuthCallbackSchema = z.object({
   codeVerifier: z.string().trim().min(43).max(128).regex(/^[A-Za-z0-9._~-]+$/, "PKCE code_verifier formatı yanlışdır.").optional(),
 }).strict();
 
+export const MicrosoftTenantIdSchema = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+export const MicrosoftIdentitySchema = z.object({
+  tenantId: MicrosoftTenantIdSchema,
+  subject: z.string().min(1).max(255).regex(/^[\x21-\x7e]+$/),
+}).strict();
+
+export const MicrosoftReauthChallengeSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+export const MicrosoftOAuthAuthorizeSchema = z.object({
+  returnTo: z.string().max(512).optional(),
+  reauth: MicrosoftReauthChallengeSchema.optional(),
+}).strict();
+
+const MicrosoftOAuthStateSchema = MicrosoftReauthChallengeSchema;
+export const MicrosoftOAuthCallbackSchema = z.union([
+  z.object({
+    state: MicrosoftOAuthStateSchema,
+    code: z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/),
+    session_state: z.string().max(512).optional(),
+  }).strict(),
+  z.object({
+    state: MicrosoftOAuthStateSchema,
+    error: z.string().min(1).max(100),
+    error_description: z.string().max(4096).optional(),
+    error_uri: z.string().max(512).optional(),
+    suberror: z.string().max(100).optional(),
+    error_codes: z.string().max(512).optional(),
+    trace_id: z.string().max(100).optional(),
+    correlation_id: z.string().max(100).optional(),
+  }).strict(),
+]);
+
 export const ChangePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Cari şifrəni daxil et.").max(128),
   newPassword: PasswordSchema,

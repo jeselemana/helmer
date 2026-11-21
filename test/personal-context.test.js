@@ -454,3 +454,62 @@ test("automatic chat retrieval requires both personalization and model improveme
   assert.match(await context(), /Quarterly budget forecast/);
   assert.equal(reads, 1);
 });
+
+test("buildPersonalizationContext compact mode caps follow-up payload and skips cross-chat lookups on trivial greetings/acknowledgments", async () => {
+  let reads = 0;
+  const chatRepository = {
+    readAll: async () => {
+      reads++;
+      return [
+        { id: "c1", ownerId: "usr-c", title: "Pricing", messages: [{ role: "user", content: "SaaS pricing strategy" }] },
+        { id: "c2", ownerId: "usr-c", title: "Ads", messages: [{ role: "user", content: "SaaS ads budget strategy" }] },
+        { id: "c3", ownerId: "usr-c", title: "Funnel", messages: [{ role: "user", content: "SaaS funnel conversion strategy" }] },
+      ];
+    },
+  };
+  const memories = Array.from({ length: 12 }, (_, idx) => ({
+    id: `m-${idx}`,
+    text: idx === 11 ? "PRIORITY_CONSTRAINT_RULE" : `Unrelated memory item ${idx}`,
+    category: idx === 11 ? "constraint" : "general",
+    createdAt: "2026-08-15T00:00:00Z",
+  }));
+  const user = {
+    id: "usr-c",
+    fullName: "Jesur",
+    settings: {
+      personalIntelligence: true,
+      brandName: "Helmer",
+      tone: "concise",
+      customInstructions: "X".repeat(900),
+      memories,
+      modelImprovement: true,
+      autoContext: true,
+    },
+  };
+
+  const trivial = await buildPersonalizationContext({
+    user,
+    userMessage: "Çox sağ ol",
+    currentChatId: "active-chat",
+    chatRepository,
+    compact: true,
+  });
+  assert.equal(reads, 0);
+  assert.match(trivial, /<user_personalization_context>/);
+  assert.match(trivial, /PRIORITY_CONSTRAINT_RULE/);
+  assert.doesNotMatch(trivial, /Pricing/);
+
+  const compactFollowup = await buildPersonalizationContext({
+    user,
+    userMessage: "SaaS strategy",
+    currentChatId: "active-chat",
+    chatRepository,
+    compact: true,
+  });
+  assert.equal(reads, 1);
+  assert.match(compactFollowup, /<user_personalization_context>/);
+  const bulletCount = (compactFollowup.match(/^- Əlaqəli|Əvvəlki istifadəçi qeydi/gm) || []).length;
+  assert.ok(bulletCount <= 2);
+  const memoryBulletCount = (compactFollowup.match(/• \[/g) || []).length;
+  assert.ok(memoryBulletCount <= 5);
+});

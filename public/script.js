@@ -6406,7 +6406,7 @@ function retryAskRequest(surface = getActiveConversationSurface()) {
   const targetConv = getConversationState(targetSurface);
   targetConv.messages = targetConv.messages.slice(0, retry.messageIndex);
   if (!targetConv.isDeepResearch) {
-    state.askPluginIds = retry.pluginIds || [];
+    state.askPluginIds = (retry.pluginIds || []).filter((id) => id !== "deep-research" && id !== "research" && id !== "web");
     state.askArtifactId = retry.artifactId || null;
   }
   submitAskMessage(retry.message, retry.file, {
@@ -6987,6 +6987,9 @@ function renderAsk({ surface = "ask" } = {}) {
         }
         if (!isStreamingMsg) appendArtifactCards(content, message);
         if (!isStreamingMsg && message.content) {
+          if (shouldShowAskSearchVerifyButton(message, messageIndex, conv.messages)) {
+            content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, conv.surface));
+          }
           content.appendChild(createAskMessageActions(message, messageIndex, isEn));
           if (isFreshResponse) {
             freshAskResponses.delete(message);
@@ -8083,6 +8086,73 @@ function extractGroundingSearchSuggestions(groundingMetadata) {
   }
 
   return suggestions;
+}
+
+const ASK_SEARCH_VERIFICATION_OFFER_AZ_RE = /(?:\*{1,2}|_{1,2})?İstəsəniz,\s*bunu\s+aktual\s+məlumatlarla\s+dəqiqləşdirə\s+bilərəm[.!?]?(?:\*{1,2}|_{1,2})?\s*$/iu;
+const ASK_SEARCH_VERIFICATION_OFFER_EN_RE = /(?:\*{1,2}|_{1,2})?If\s+you(?:'d|\s+would)\s+like,\s*I\s+can\s+verify\s+this\s+with\s+(?:current|latest|live)(?:\s+live)?\s+information[.!?]?(?:\*{1,2}|_{1,2})?\s*$/iu;
+
+function hasAskSearchVerificationOffer(text) {
+  if (typeof text !== "string" || !text.trim()) return false;
+  const trimmed = text.trim();
+  return ASK_SEARCH_VERIFICATION_OFFER_AZ_RE.test(trimmed) || ASK_SEARCH_VERIFICATION_OFFER_EN_RE.test(trimmed);
+}
+
+function shouldShowAskSearchVerifyButton(message, messageIndex, messages) {
+  if (!message || message.role !== "assistant" || message.isStreaming || message.type === "research") return false;
+  if (message.searchVerificationResolved || message.searchGrounded || message.groundingMetadata?.groundingChunks?.length) return false;
+  if (!Array.isArray(messages) || messageIndex !== messages.length - 1) return false;
+  return Boolean(message.searchVerificationLoading || message.searchVerificationOffer || hasAskSearchVerificationOffer(message.content));
+}
+
+function createAskSearchVerifyGlobeIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.9");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  circle.setAttribute("cx", "12");
+  circle.setAttribute("cy", "12");
+  circle.setAttribute("r", "10");
+  const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  line.setAttribute("x1", "2");
+  line.setAttribute("y1", "12");
+  line.setAttribute("x2", "22");
+  line.setAttribute("y2", "12");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z");
+  svg.append(circle, line, path);
+  return svg;
+}
+
+function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask") {
+  const wrap = element("div", "ask-search-verify-wrap");
+  const text = typeof message?.content === "string" ? message.content.trim() : "";
+  const matchedEnOnly = isEn && ASK_SEARCH_VERIFICATION_OFFER_EN_RE.test(text) && !ASK_SEARCH_VERIFICATION_OFFER_AZ_RE.test(text);
+  const btn = element("button", `ask-search-verify-btn${message.searchVerificationLoading ? " is-loading" : ""}`);
+  btn.type = "button";
+  if (message.searchVerificationLoading) {
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    const spinner = element("span", "ask-search-verify-spinner");
+    spinner.setAttribute("aria-hidden", "true");
+    const label = element("span", "ask-search-verify-label", matchedEnOnly ? "Verifying…" : "Yoxlanılır…");
+    btn.append(spinner, label);
+  } else {
+    btn.disabled = Boolean(state.askLoading);
+    const iconWrap = element("span", "ask-search-verify-icon");
+    iconWrap.appendChild(createAskSearchVerifyGlobeIcon());
+    const label = element("span", "ask-search-verify-label", matchedEnOnly ? "Yes" : "Bəli");
+    btn.append(iconWrap, label);
+    btn.addEventListener("click", () => confirmAskWebSearch(messageIndex, surface));
+  }
+  wrap.appendChild(btn);
+  return wrap;
 }
 
 function renderAskSourceChips(groundingMetadata) {
@@ -9232,8 +9302,17 @@ function finalizeStreamingAskMessageDom(message, messageIndex) {
     const content = row.querySelector(".ask-message-content");
     if (!content) return;
     content.querySelector(".ask-thinking")?.remove();
+    content.querySelector(".ask-search-verify-wrap")?.remove();
+    if (!content.querySelector(".ask-grounding-container") && message.type !== "research" && message.groundingMetadata) {
+      const chips = renderAskSourceChips(message.groundingMetadata);
+      if (chips) content.appendChild(chips);
+    }
     if (!content.querySelector(".ask-artifact-card") && Array.isArray(message.artifacts) && message.artifacts.length > 0) {
       appendArtifactCards(content, message);
+    }
+    if (shouldShowAskSearchVerifyButton(message, messageIndex, state.askMessages)) {
+      const verifySurface = row.classList.contains("strategy-ask-message") ? "strategy" : "ask";
+      content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, verifySurface));
     }
     if (row.classList.contains("strategy-ask-message")) {
       if (!content.querySelector(".strategy-ask-message-actions")) {
@@ -9279,7 +9358,7 @@ function finalizeStreamingAskMessageDom(message, messageIndex) {
     stratSend.replaceChildren(createStrategyAskSendIcon());
   }
 
-  document.querySelectorAll(".ask-plugin-token-remove, .strategy-ask-deeper").forEach((btn) => {
+  document.querySelectorAll(".ask-plugin-token-remove, .strategy-ask-deeper, .ask-search-verify-btn:not(.is-loading)").forEach((btn) => {
     btn.disabled = false;
   });
 
@@ -9551,6 +9630,10 @@ async function thinkDeeperWithHigh(messageIndex) {
           accumulatedFullText = finalReply;
           if (data.groundingMetadata) {
             assistantMsg.groundingMetadata = data.groundingMetadata;
+            assistantMsg.searchGrounded = true;
+          }
+          if (data.searchVerificationOffer !== undefined) {
+            assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
           }
           freshAskResponses.delete(assistantMsg);
           typewriter.finish(finalReply);
@@ -9580,6 +9663,13 @@ async function thinkDeeperWithHigh(messageIndex) {
       assistantMsg.content = data.reply;
       assistantMsg.model = data.model || "gemini-3.8-flash";
       assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
+      if (data.groundingMetadata) {
+        assistantMsg.groundingMetadata = data.groundingMetadata;
+        assistantMsg.searchGrounded = true;
+      }
+      if (data.searchVerificationOffer !== undefined) {
+        assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
+      }
       assistantMsg.isStreaming = false;
       rememberSavedAskChat(data.chat);
       if (typeof data.remainingGuestMessages === "number") {
@@ -9620,6 +9710,322 @@ async function thinkDeeperWithHigh(messageIndex) {
       state.askLoading = false;
       const msgIdx = state.askMessages.indexOf(assistantMsg);
       if (!finalizeStreamingAskMessageDom(assistantMsg, msgIdx >= 0 ? msgIdx : messageIndex)) {
+        render();
+      }
+    }
+  }
+}
+
+async function confirmAskWebSearch(messageIndex, surface = getActiveConversationSurface()) {
+  if (state.askLoading) return;
+  const assistantMsg = state.askMessages[messageIndex];
+  if (!assistantMsg || assistantMsg.role !== "assistant") return;
+
+  const historyMessages = state.askMessages.slice(0, messageIndex);
+  if (!historyMessages.length || historyMessages.at(-1)?.role !== "user") return;
+
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  const isEn = getLanguage() === "en";
+
+  const previousContent = assistantMsg.content;
+  const previousModel = assistantMsg.model;
+  const previousGrounding = assistantMsg.groundingMetadata;
+  const previousOffer = assistantMsg.searchVerificationOffer;
+  const previousGrounded = assistantMsg.searchGrounded;
+  const verifyText = typeof previousContent === "string" ? previousContent.trim() : "";
+  const matchedEnOnly = isEn && ASK_SEARCH_VERIFICATION_OFFER_EN_RE.test(verifyText) && !ASK_SEARCH_VERIFICATION_OFFER_AZ_RE.test(verifyText);
+
+  assistantMsg.searchVerificationLoading = true;
+  state.askLoading = true;
+  state.askError = "";
+
+  document.querySelectorAll(".ask-search-verify-btn").forEach((btn) => {
+    btn.disabled = true;
+    btn.classList.add("is-loading");
+    btn.setAttribute("aria-busy", "true");
+    const spinner = element("span", "ask-search-verify-spinner");
+    spinner.setAttribute("aria-hidden", "true");
+    const label = element("span", "ask-search-verify-label", matchedEnOnly ? "Verifying…" : "Yoxlanılır…");
+    btn.replaceChildren(spinner, label);
+  });
+  document.querySelectorAll("#askInput, #strategyAskInput, .ask-composer .ask-submit, .strategy-ask-composer .strategy-ask-send, .ask-plugin-token-remove, .strategy-ask-deeper").forEach((el) => {
+    el.disabled = true;
+  });
+
+  let typewriter = null;
+  let accumulatedFullText = "";
+  let hasReceivedChunk = false;
+  let finalEventReceived = false;
+
+  currentAskAbortController?.abort();
+  stopAskRunPolling();
+  const controller = new AbortController();
+  currentAskAbortController = controller;
+  activeAskReader = null;
+  activeAskTypewriter = null;
+  let verifyIdemKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID();
+  activeAskRunMeta = {
+    runId: null,
+    chatId: state.askChatId || null,
+    idempotencyKey: verifyIdemKey,
+    surface: surface === "strategy" ? "strategy" : "ask",
+  };
+
+  const buildVerifyBody = (rev) => JSON.stringify({
+    messages: historyMessages.map(sanitizeAskMessageForApi),
+    model: "gemini-4-hydrogen",
+    thinkingLevel: (state.askThinkingEnabled && ["low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
+    forceWebSearch: true,
+    replaceAssistantIndex: state.askChatId && messageIndex === state.askMessages.length - 1 ? messageIndex : undefined,
+    strategyId: state.askStrategyId || undefined,
+    briefId: state.askBriefId || undefined,
+    taskId: state.askTaskId || undefined,
+    chatId: state.askChatId || undefined,
+    chatRevision: rev !== undefined ? rev : (state.askChatId ? (window.helmerSecurity?.getRevision(state.askChatId) || 1) : undefined),
+    stream: true,
+  });
+
+  const sendVerifyFetch = (idemKey, rev) => fetch("/api/ask", {
+    method: "POST",
+    signal: controller.signal,
+    headers: {
+      "Content-Type": "application/json",
+      "Accept": "text/event-stream",
+      "Idempotency-Key": idemKey,
+      "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
+    },
+    body: buildVerifyBody(rev),
+  });
+
+  const activateStreamingRows = () => {
+    document.querySelectorAll(".ask-thread, .strategy-ask-body").forEach((container) => {
+      const rows = container.querySelectorAll(".ask-message-assistant");
+      const lastRow = rows[rows.length - 1];
+      if (!lastRow) return;
+      lastRow.classList.add("is-streaming");
+      const content = lastRow.querySelector(".ask-message-content");
+      if (!content) return;
+      content.querySelector(".ask-search-verify-wrap")?.remove();
+      content.querySelector(".ask-grounding-container")?.remove();
+      content.querySelector(".ask-message-actions")?.remove();
+      content.querySelector(".strategy-ask-message-actions")?.remove();
+      content.querySelector(".ask-rich-text")?.remove();
+      content.querySelector(".ask-stream-wrap")?.remove();
+    });
+  };
+
+  try {
+    let response = await sendVerifyFetch(verifyIdemKey);
+    if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+
+    if (!response.ok && (response.status === 409 || response.status === 429)) {
+      const errData = await response.clone().json().catch(() => ({}));
+      if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      if (response.status === 429 && errData.code === "EXECUTION_BUSY" && !controller.signal.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        if (!controller.signal.aborted && !isIdentityStale(epoch, expectedUserId)) {
+          response = await sendVerifyFetch(verifyIdemKey);
+          if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+        }
+      }
+      if (!response.ok && response.status === 409) {
+        const conflictData = await response.clone().json().catch(() => ({}));
+        if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+        if (conflictData.code === "REVISION_CONFLICT" && state.askChatId && conflictData.revision) {
+          window.helmerSecurity?.revisions.set(state.askChatId, conflictData.revision);
+          verifyIdemKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID();
+          if (activeAskRunMeta) activeAskRunMeta.idempotencyKey = verifyIdemKey;
+          response = await sendVerifyFetch(verifyIdemKey, conflictData.revision);
+          if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+        }
+      }
+    }
+
+    if (response.ok) {
+      const headerRunId = response.headers?.get?.("X-Helmer-Ask-Run-Id");
+      const headerChatId = response.headers?.get?.("X-Helmer-Ask-Chat-Id");
+      if (activeAskRunMeta) {
+        if (headerRunId) activeAskRunMeta.runId = headerRunId;
+        if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId)) activeAskRunMeta.chatId = headerChatId;
+      }
+      if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId) && !state.askChatId) {
+        state.askChatId = headerChatId;
+        rememberActiveAskChat(headerChatId);
+      }
+    }
+
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      if (response.status === 401 && errData?.reply && !state.currentUser) {
+        state.askError = "";
+        assistantMsg.searchVerificationLoading = false;
+        openGuestRestrictionModal(errData.reply);
+        render();
+        return;
+      }
+      if (response.status === 409 && errData.code === "REVISION_CONFLICT" && state.askChatId && errData.revision) {
+        window.helmerSecurity?.revisions.set(state.askChatId, errData.revision);
+      }
+      if (errData.code === "GUEST_DAILY_LIMIT" || (response.status === 429 && errData.error?.includes("Qonaq"))) {
+        state.guestQuotaVersion += 1;
+        state.remainingGuestMessages = 0;
+        state.askError = "";
+        assistantMsg.searchVerificationLoading = false;
+        render();
+        return;
+      }
+      throw new Error(errData.error || (isEn ? "Failed to verify with live search." : "Aktual məlumatlarla dəqiqləşdirmək mümkün olmadı."));
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("text/event-stream")) {
+      const reader = response.body.getReader();
+      activeAskReader = reader;
+
+      typewriter = new LiveTypewriter(
+        (text, isComplete) => {
+          if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+          assistantMsg.content = text;
+          updateActiveAskMessageContent(assistantMsg, !isComplete);
+        },
+        () => {
+          assistantMsg.isStreaming = false;
+        }
+      );
+      activeAskTypewriter = typewriter;
+
+      await consumeAskEventStream(reader, async data => {
+        if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+
+        if (data.status === "searching" && !hasReceivedChunk) {
+          document.querySelectorAll(".ask-search-verify-btn .ask-search-verify-label").forEach((labelEl) => {
+            labelEl.textContent = matchedEnOnly ? "Searching…" : "Vebdə axtarılır…";
+          });
+        }
+
+        if (data.model) assistantMsg.model = data.model;
+        if (data.groundingMetadata) assistantMsg.groundingMetadata = data.groundingMetadata;
+
+        if (data.chunk) {
+          if (!hasReceivedChunk) {
+            hasReceivedChunk = true;
+            assistantMsg.isStreaming = true;
+            assistantMsg.searchVerificationLoading = false;
+            assistantMsg.searchVerificationOffer = false;
+            assistantMsg.searchVerificationResolved = true;
+            assistantMsg.content = "";
+            freshAskResponses.add(assistantMsg);
+            activateStreamingRows();
+          }
+          assistantMsg.status = "";
+          assistantMsg.statusText = "";
+          accumulatedFullText += data.chunk;
+          typewriter.append(data.chunk);
+        }
+
+        if (data.done) {
+          finalEventReceived = true;
+          clearAskWaitStages(assistantMsg);
+          const finalReply = data.reply || accumulatedFullText;
+          accumulatedFullText = finalReply;
+          if (!hasReceivedChunk && finalReply) {
+            assistantMsg.content = finalReply;
+          }
+          if (data.groundingMetadata) {
+            assistantMsg.groundingMetadata = data.groundingMetadata;
+          }
+          assistantMsg.searchGrounded = true;
+          assistantMsg.searchVerificationOffer = false;
+          assistantMsg.searchVerificationLoading = false;
+          assistantMsg.searchVerificationResolved = true;
+          freshAskResponses.delete(assistantMsg);
+          typewriter.finish(finalReply);
+          assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
+          rememberSavedAskChat(data.chat);
+          if (typeof data.remainingGuestMessages === "number") {
+            state.guestQuotaVersion += 1;
+            state.remainingGuestMessages = data.remainingGuestMessages;
+            state.guestQuotaCheckedAt = Date.now();
+          }
+        }
+      });
+
+      if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      if (!finalEventReceived) {
+        throw new Error(isEn ? "The connection ended before verification completed. Please retry." : "Dəqiqləşdirmə tamamlanmadan bağlantı kəsildi. Yenidən cəhd edin.");
+      }
+
+      if (typewriter) {
+        typewriter.finish(accumulatedFullText);
+        await typewriter.waitForCompletion();
+      }
+      if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      if (accumulatedFullText) {
+        assistantMsg.content = accumulatedFullText;
+      }
+    } else {
+      const data = await response.json();
+      if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      assistantMsg.content = data.reply;
+      assistantMsg.model = data.model || "gemini-4-hydrogen";
+      assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
+      if (data.groundingMetadata) {
+        assistantMsg.groundingMetadata = data.groundingMetadata;
+      }
+      assistantMsg.searchGrounded = true;
+      assistantMsg.searchVerificationOffer = false;
+      assistantMsg.searchVerificationLoading = false;
+      assistantMsg.searchVerificationResolved = true;
+      assistantMsg.isStreaming = false;
+      rememberSavedAskChat(data.chat);
+      if (typeof data.remainingGuestMessages === "number") {
+        state.guestQuotaVersion += 1;
+        state.remainingGuestMessages = data.remainingGuestMessages;
+        state.guestQuotaCheckedAt = Date.now();
+      }
+      if (data.restrictedFeature) {
+        openGuestRestrictionModal(data.reply);
+      }
+    }
+  } catch (error) {
+    const isAborted = error?.name === "AbortError" || currentAskAbortController?.signal?.aborted || controller.signal.aborted || isIdentityStale(epoch, expectedUserId);
+    if (!isIdentityStale(epoch, expectedUserId)) {
+      if (!isAborted) {
+        state.askError = error.message;
+      }
+      if (!hasReceivedChunk || !finalEventReceived) {
+        assistantMsg.content = previousContent;
+        assistantMsg.model = previousModel;
+        assistantMsg.groundingMetadata = previousGrounding;
+        assistantMsg.searchVerificationOffer = previousOffer;
+        assistantMsg.searchGrounded = previousGrounded;
+        assistantMsg.searchVerificationLoading = false;
+        assistantMsg.searchVerificationResolved = false;
+      }
+    }
+  } finally {
+    clearAskWaitStages(assistantMsg);
+    typewriter?.flush();
+    if (activeAskTypewriter === typewriter) activeAskTypewriter = null;
+    if (currentAskAbortController === controller) {
+      currentAskAbortController = null;
+      activeAskReader = null;
+    }
+    if (activeAskRunMeta?.idempotencyKey === verifyIdemKey) {
+      activeAskRunMeta = null;
+    }
+    if (!isIdentityStale(epoch, expectedUserId)) {
+      if (hasReceivedChunk && accumulatedFullText && (!assistantMsg.content || assistantMsg.content.length < accumulatedFullText.length)) {
+        assistantMsg.content = accumulatedFullText;
+      }
+      assistantMsg.isStreaming = false;
+      assistantMsg.searchVerificationLoading = false;
+      state.askLoading = false;
+      const msgIdx = state.askMessages.indexOf(assistantMsg);
+      const resolvedIndex = msgIdx >= 0 ? msgIdx : messageIndex;
+      if (!(hasReceivedChunk && finalizeStreamingAskMessageDom(assistantMsg, resolvedIndex))) {
         render();
       }
     }
@@ -9763,7 +10169,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     }
   }
 
-  const pluginIds = isDeepResearch ? ["deep-research"] : [...(state.askPluginIds || [])].filter((id) => id !== "deep-research" && id !== "research");
+  const pluginIds = isDeepResearch ? ["deep-research"] : [...(state.askPluginIds || [])].filter((id) => id !== "deep-research" && id !== "research" && id !== "web");
   const artifactId = isDeepResearch ? undefined : (state.askArtifactId || undefined);
   const messageIndex = conv.messages.length;
   if (!isDeepResearch) {
@@ -10143,6 +10549,10 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
           accumulatedFullText = finalReply;
           if (data.groundingMetadata) {
             assistantMsg.groundingMetadata = data.groundingMetadata;
+            assistantMsg.searchGrounded = true;
+          }
+          if (data.searchVerificationOffer !== undefined) {
+            assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
           }
           freshAskResponses.delete(assistantMsg);
           typewriter.finish(finalReply);
@@ -10182,6 +10592,10 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
       if (data.groundingMetadata) {
         assistantMsg.groundingMetadata = data.groundingMetadata;
+        assistantMsg.searchGrounded = true;
+      }
+      if (data.searchVerificationOffer !== undefined) {
+        assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
       }
       assistantMsg.isStreaming = false;
       rememberSavedAskChat(data.chat);
@@ -13520,6 +13934,9 @@ function buildStrategyAskMessage(message, messageIndex) {
     appendArtifactCards(content, message);
   }
   if (!isStreaming && message.content) {
+    if (shouldShowAskSearchVerifyButton(message, messageIndex, state.askMessages)) {
+      content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, "strategy"));
+    }
     const actions = element("div", "strategy-ask-message-actions");
     const copy = button("", "strategy-ask-action", async () => {
       const copied = await copyAskResponse(message.content);
@@ -15309,11 +15726,30 @@ function renderSettings() {
 
     if (state.currentUser) {
       const form = element("form", "settings-form account-settings-form");
+      const microsoftEmailOnly = state.currentUser.email === null && Object.hasOwn(state.currentUser, "microsoftProfileEmail");
+      const emailField = microsoftEmailOnly
+        ? settingsField(
+            isEn ? "Microsoft email (unverified in Helmer)" : "Microsoft e-poçtu (Helmer-də təsdiqlənməyib)",
+            "email", state.currentUser.microsoftProfileEmail, "email", "off",
+            isEn ? "Microsoft provided no address" : "Microsoft ünvan bildirmədi",
+          )
+        : settingsField(t("settings.account.email"), "email", state.currentUser.email, "email", "email");
+      if (microsoftEmailOnly) {
+        const input = emailField.querySelector("input");
+        input.readOnly = true;
+        input.removeAttribute("name");
+      }
       form.append(
         settingsField(t("settings.account.fullName"), "fullName", state.currentUser.fullName, "text", "name"),
         settingsField(t("settings.account.username"), "username", state.currentUser.username, "text", "username"),
-        settingsField(t("settings.account.email"), "email", state.currentUser.email, "email", "email"),
+        emailField,
       );
+      if (microsoftEmailOnly) {
+        form.append(settingsField(
+          isEn ? "Contact email (optional)" : "Əlaqə e-poçtu (istəyə bağlı)",
+          "email", "", "email", "email",
+        ));
+      }
       const save = button(t("settings.account.saveBtn"), "primary-button");
       save.type = "submit";
       form.appendChild(save);
@@ -15325,9 +15761,10 @@ function renderSettings() {
         const expectedUserId = state.currentUser?.id || null;
         try {
           const payload = Object.fromEntries(new FormData(form));
+          if (microsoftEmailOnly && !String(payload.email || "").trim()) delete payload.email;
           const emailChanged = String(payload.email || "").trim().toLowerCase() !== String(state.currentUser?.email || "").trim().toLowerCase();
           if (emailChanged && window.helmerSecurity?.reauthenticate) {
-            const proof = await window.helmerSecurity.reauthenticate();
+            const proof = await window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(state.currentUser || {}, "microsoftProfileEmail") });
             if (isIdentityStale(epoch, expectedUserId)) return;
             Object.assign(payload, proof);
           }
@@ -19841,9 +20278,13 @@ function openDeleteAccountModal() {
   const confirmBtn = button(isEn ? "Yes, submit deletion request" : "Bəli, silinmə sorğusu göndər", "danger-button delete-confirm-btn", async () => {
     confirmBtn.disabled = true;
     confirmBtn.textContent = isEn ? "Requesting deletion…" : "Silinmə tələb edilir…";
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
     try {
-      const deletionProof = await window.helmerSecurity.reauthenticate();
+      const deletionProof = await window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(state.currentUser || {}, "microsoftProfileEmail") });
+      if (isIdentityStale(epoch, expectedUserId)) return;
       await authRequest("/api/auth/account/delete-request", { method: "POST", body: JSON.stringify(deletionProof) });
+      if (isIdentityStale(epoch, expectedUserId)) return;
       closeLegalModal();
       showToast(isEn ? "Your account has entered the 14-day deletion grace period." : "Hesabınız 14 günlük silinmə rejiminə keçirildi. 14 gün ərzində daxil olmasanız, hesabınız birdəfəlik silinəcək.", "info");
       window.dispatchEvent(new CustomEvent("helmer:auth-required"));

@@ -31,8 +31,7 @@ export function resolveGeminiClientOptions(env = process.env, existsSync = fs.ex
   const location = (
     env.GOOGLE_CLOUD_LOCATION?.trim() ||
     env.GOOGLE_CLOUD_REGION?.trim() ||
-    env.BUILD_VERTEX_LOCATION?.trim() ||
-    "us-central1"
+    "global"
   ).toLowerCase();
   const hasServiceAccount = Boolean(hasValidCredFile || project);
   const isVertex = env.GEMINI_USE_VERTEX === "true" ||

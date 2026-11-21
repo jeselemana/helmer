@@ -43,6 +43,10 @@ const HARD_EXTERNAL_REALTIME_FACT_PATTERN = /(?:202[4-9]|203[0-9]|\b(?:az[əe]rb
 
 const STRICT_REGULATORY_GROUNDING_PATTERN = /(?:r[əe]smi\s+inflyasiya\s+faizi|m[əe]rk[əe]zi\s+bank[ıi]n\s+faiz\s+d[əe]r[əe]c[əe]si)/i;
 
+export function isStrictRegulatoryGroundingQuery(query = "") {
+  return STRICT_REGULATORY_GROUNDING_PATTERN.test(String(query || "").trim());
+}
+
 const SHORT_VERIFICATION_FOLLOWUP_PATTERN = /^(?:d[əe]qiq\??|[əe]mins[əe]n\??|do[gğ]rudan\??|h[əe]qiq[əe]t[əe]n\??|d[uü]zd[uü]r\??|yenid[əe]n\s+c[əe]hd\s+et|t[əe]krar\s+(?:c[əe]hd\s+et|yoxla|axtar|ara[sş]d[ıi]r)|bir\s+d[əe]\s+(?:yoxla|bax|ara[sş]d[ıi]r)|olmayacaq\??|yoxla|exact(?:ly)?\??|really\??|are\s+you\s+sure\??|sure\??|verify\??|retry|try\s+again|check\s+again|m[əe]nb[əe]\??|sources?\??|link\??)[!?.…\s]*$/i;
 
 export function hasGroundedAssistantHistory(messages = []) {

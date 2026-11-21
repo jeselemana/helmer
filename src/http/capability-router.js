@@ -61,6 +61,8 @@ const researchSourceHistory = z.object({
   isHighSignal: z.boolean().optional(), score: z.number().finite().optional(),
 }).strict();
 
+export const ASK_BODY_VALIDATED_SYMBOL = Symbol("helmer.askBodyValidated");
+
 // Existing Ask UI fields are accepted explicitly. Persisted artifact and source provenance always comes from the server.
 export const askRequestSchema = z.object({
   messages: z.array(z.object({
@@ -74,10 +76,13 @@ export const askRequestSchema = z.object({
     type: z.string().max(100).optional(), jobId: uuid.optional(), steps: z.array(researchStepHistory).max(64).optional(),
     sources: z.array(researchSourceHistory).max(64).optional(), query: z.string().max(10000).optional(), error: z.string().max(2000).optional(),
     searchGrounded: z.boolean().optional(), groundingActive: z.boolean().optional(), verifiedResearchSources: z.boolean().optional(),
+    searchVerificationOffer: z.boolean().optional(), searchVerificationResolved: z.boolean().optional(),
     updatedAt: z.string().max(100).optional(), id: uuid.optional(),
   }).strict()).min(1).max(200),
   model: z.string().max(100).optional(), mode: z.enum(["ask", "research"]).optional(), thinkingLevel: z.enum(["low", "medium", "high", "off", "auto"]).optional(),
   googleSearchEnabled: z.boolean().optional(),
+  forceWebSearch: z.boolean().optional(),
+  replaceAssistantIndex: z.number().int().min(0).max(200).optional(),
   strategyId: uuid.optional(), briefId: uuid.optional(), taskId: uuid.optional(), chatId: uuid.optional(),
   pluginIds: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)).max(6).optional(),
   chatRevision: z.number().int().positive().optional(),
@@ -88,6 +93,9 @@ export const askRequestSchema = z.object({
     return !last || last.role !== "user" || last.content.length <= 10000;
   },
   { message: "Sonuncu istifadəçi mesajı 10000 simvoldan uzun ola bilməz.", path: ["messages"] }
+).refine(
+  (data) => data.replaceAssistantIndex === undefined || (data.forceWebSearch === true && Boolean(data.chatId)),
+  { message: "replaceAssistantIndex requires forceWebSearch and chatId.", path: ["replaceAssistantIndex"] }
 );
 
 function storedMessage(message) {
@@ -143,7 +151,7 @@ function sanitizeArtifactSpecForPrompt(spec) {
 
 export function createCapabilityRouter({ allowGuestChat = false, registry, workflow, artifacts, chats, strategies, planner, rateLimit, hydrateFile, deleteFiles = null, cleanupQueue = null, onComplete, limits = createAskConfig() }) {
   const router = express.Router();
-  router.get("/plugins", requireAuth, (_req, res) => res.json({ plugins: registry.list().filter(plugin => plugin.id !== "deep-research") }));
+  router.get("/plugins", requireAuth, (_req, res) => res.json({ plugins: registry.list().filter(plugin => plugin.id !== "deep-research" && plugin.id !== "web") }));
   router.post("/", (req, res, next) => allowGuestChat && !req.user && req.ownerId?.startsWith("guest_") ? next() : requireAuth(req, res, next), async (req, res, next) => {
     let transport, completedResult, committed = false, allocatedChatId, initialChat;
     const newlyPersistedFileIds = new Set();
@@ -163,6 +171,8 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
       const parsed = askRequestSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "Sorğu parametrləri düzgün deyil.", code: "VALIDATION_ERROR" });
       const payload = parsed.data;
+      req.body = payload;
+      req[ASK_BODY_VALIDATED_SYMBOL] = payload;
       if (payload.strategyId && payload.briefId) {
         return res.status(400).json({ error: "Eyni anda həm strategiya, həm də brif seçilə bilməz.", code: "VALIDATION_ERROR" });
       }
@@ -190,6 +200,10 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
         ? Number(payload.chatRevision)
         : expectedRevision;
       if (chat && clientRevision !== expectedRevision) return res.status(409).json({ code: 'REVISION_CONFLICT', revision: expectedRevision });
+      if (payload.forceWebSearch === true) {
+        if (chat) req.preloadedAskChat = chat;
+        return next();
+      }
       const references = chat?.messages.flatMap(message => message.artifacts || []) || [];
       const selectedArtifacts = (payload.pluginIds || []).map(id => registry.get(id)).filter(plugin => plugin?.capabilities.includes("artifact_generation"));
       const inferredReference = selectedArtifacts.length === 1 ? selectedArtifacts[0] : registry.reference(prompt);
@@ -200,13 +214,14 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
         if (chat) req.preloadedAskChat = chat;
         return next();
       }
-      const previous = target ? await artifacts.get(target.id, req.ownerId) : null;
+      const [previous, chatStrategy] = await Promise.all([
+        target ? artifacts.get(target.id, req.ownerId) : Promise.resolve(null),
+        target && chat?.strategyId && strategies && typeof strategies.getById === "function"
+          ? strategies.getById(chat.strategyId, req.ownerId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       const latestPublished = target ? references.filter(artifact => artifact.id === target.id).at(-1) : null;
       if (previous && previous.versions.at(-1).version !== latestPublished?.version) throw new Error("Artifact update is still being committed");
-      const chatStrategy =
-        previous && chat?.strategyId && strategies && typeof strategies.getById === "function"
-          ? await strategies.getById(chat.strategyId, req.ownerId).catch(() => null)
-          : null;
       const chatStrategyMissingOrGrounded = Boolean(
         previous && chat?.strategyId && strategies && (!chatStrategy || isGroundedStrategyRecord(chatStrategy))
       );

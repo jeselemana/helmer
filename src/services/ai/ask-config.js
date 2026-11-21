@@ -10,8 +10,8 @@ export function createAskConfig(env = process.env) {
     firstEventTimeoutMs: bounded('ASK_FIRST_EVENT_TIMEOUT_MS', 60000, 1000, 180000),
     idleTimeoutMs: bounded('ASK_STREAM_IDLE_TIMEOUT_MS', 30000, 1000, 180000),
     searchTimeoutMs: bounded('ASK_SEARCH_TIMEOUT_MS', 18000, 1000, 180000),
-    maxHistoryMessages: 30,
-    maxHistoryChars: 120000,
+    maxHistoryMessages: 16,
+    maxHistoryChars: 36000,
     maxBufferedBytes: 1024 * 1024,
   });
 }

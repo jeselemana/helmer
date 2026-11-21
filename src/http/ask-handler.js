@@ -6,11 +6,11 @@ import { aiConfig, hasGeminiConfiguration } from '../services/ai/config.js';
 import { createAskConfig } from '../services/ai/ask-config.js';
 import { createAskRunManager } from '../services/ai/ask-run-manager.js';
 import { createAskTransport } from './ask-transport.js';
-import { askRequestSchema } from './capability-router.js';
+import { ASK_BODY_VALIDATED_SYMBOL, askRequestSchema } from './capability-router.js';
 import { CreateResearchJobSchema } from '../services/ai/research-service.js';
 import { resolveAskThinkingLevel } from '../services/ai/ask-routing.js';
-import { createHelmerDecisionRouter } from '../services/ai/decision-router.js';
-import { hasGroundedAssistantHistory } from '../services/ai/search-router.js';
+import { hasSearchVerificationOffer } from '../services/ai/ask-service.js';
+import { hasGroundedAssistantHistory, isStrictRegulatoryGroundingQuery } from '../services/ai/search-router.js';
 import { buildAskPrompt, detectGuestFunctionalRestriction } from '../services/ai/prompts.js';
 import { assertCachedFileReference, prepareUploadedContext } from '../services/artifacts/upload-context.js';
 import { geminiFileCache } from '../services/ai/gemini-file-cache.js';
@@ -62,9 +62,8 @@ export function createAskCancelHandler({ askRunManager } = {}) {
 
 export function createAskHandler({ chatRepository, strategyRepository, plannerRepository, researchService,
   learningLoop, telemetryService, generateAsk, sanitizeGroundingMetadata,
-  configured = hasGeminiConfiguration, limits = createAskConfig(), decisionRouter = null, cleanupQueue = null, askRunManager = null }) {
+  configured = hasGeminiConfiguration, limits = createAskConfig(), decisionRouter: _ignoredDecisionRouter = null, cleanupQueue = null, askRunManager = null }) {
   const ASK_GEMINI_MODEL = aiConfig.askGeminiModel;
-  const activeDecisionRouter = decisionRouter || createHelmerDecisionRouter();
   const activeAskRunManager = askRunManager || createAskRunManager();
   return async function handleAsk(req, res) {
     const learningStartedAt = Date.now();
@@ -77,8 +76,6 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
     const pendingFilePersists = [];
     let chatCommitted = false;
     let activeOwnerId = null;
-    let prefetchController = null;
-    let prefetchedDecisionUsed = false;
     let activeRunHandle = null;
     let releaseDetachedGuard = null;
     let releaseDetachedPolicy = null;
@@ -100,9 +97,11 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
     res.setHeader('Cache-Control', 'private, no-store');
     const transport = createAskTransport(req, res, limits);
     try {
-      const parsed = askRequestSchema.safeParse(req.body);
-      if (!parsed.success) return res.status(400).json({ error: "Sorğu parametrləri düzgün deyil.", code: "VALIDATION_ERROR" });
-      req.body = parsed.data;
+      if (req[ASK_BODY_VALIDATED_SYMBOL] !== req.body) {
+        const parsed = askRequestSchema.safeParse(req.body);
+        if (!parsed.success) return res.status(400).json({ error: "Sorğu parametrləri düzgün deyil.", code: "VALIDATION_ERROR" });
+        req.body = parsed.data;
+      }
       if (!req.ownerId || req.securityContext?.ownerId !== req.ownerId || (req.user && req.user.id !== req.ownerId)) {
         return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Sorğu təsdiqlənmədi.' });
       }
@@ -146,9 +145,14 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       const briefId = typeof req.body.briefId === "string" ? req.body.briefId.trim() : "";
       const taskId = typeof req.body.taskId === "string" ? req.body.taskId.trim() : "";
       const chatId = typeof req.body.chatId === "string" ? req.body.chatId.trim() : "";
+      const forceWebSearch = req.body.forceWebSearch === true;
+      const replaceAssistantIndex = req.body.replaceAssistantIndex;
 
       if (strategyId && briefId) {
         return res.status(400).json({ code: "VALIDATION_ERROR", error: "Eyni anda həm strategiya, həm də brif seçilə bilməz." });
+      }
+      if (replaceAssistantIndex !== undefined && (!forceWebSearch || !chatId)) {
+        return res.status(400).json({ code: "VALIDATION_ERROR", error: "Sorğu parametrləri düzgün deyil." });
       }
       if (chatId && !/^[0-9a-f-]{36}$/i.test(chatId)) {
         return res.status(400).json({ error: "Söhbət ID-si düzgün deyil.", code: "VALIDATION_ERROR" });
@@ -240,7 +244,15 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           error: "Süni intellekt xidməti hazırda əlçatmazdır.",
         });
       }
-      const lastUserMessageText = messages.at(-1)?.content || "";
+      const newBinaryUploadMessages = messages.filter((message) => Boolean(message.file?.data));
+      if (newBinaryUploadMessages.length > 1) {
+        return res.status(400).json({ code: "VALIDATION_ERROR", error: "Bir sorğuda yalnız bir fayl yüklənə bilər." });
+      }
+      const preppedUploadTarget = req.user && replaceAssistantIndex === undefined && newBinaryUploadMessages.length === 1
+        ? newBinaryUploadMessages[0]
+        : null;
+      const originalLastUserMessageText = messages.at(-1)?.content || "";
+      let lastUserMessageText = originalLastUserMessageText;
       learningPrompt = lastUserMessageText;
       learningContext = {
         strategyId: strategyId || undefined,
@@ -248,6 +260,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         taskId: taskId || undefined,
         chatId: chatId || undefined,
         searchGrounded: Boolean(
+          forceWebSearch ||
           req.body.pluginIds?.includes("web") ||
           messages.some((m) => isGroundedAssistantMessage(m) || Boolean(m?.pluginIds?.includes("web")))
         ),
@@ -265,33 +278,16 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       const earlyBriefId = briefId || (!earlyStrategyId ? preloadedChat?.briefId : "") || "";
       const earlyTaskId = taskId || preloadedChat?.taskId || "";
       const hasEarlyStrategyOrTask = Boolean(earlyStrategyId || earlyTaskId);
-      const hasEarlyContext = Boolean(earlyStrategyId || earlyBriefId || earlyTaskId);
-      const preloadedRevisionOk = !preloadedChat ||
-        req.body.chatRevision === undefined ||
-        req.body.chatRevision === null ||
-        Number(req.body.chatRevision) === (preloadedChat.revision || 1);
-      let prefetchedSearchDecisionPromise = null;
-      if (req.user?.emailVerifiedAt && (!req.user.status || req.user.status === "active") && !hasEarlyContext && (!chatId || preloadedChat) && preloadedRevisionOk) {
-        const prefetchMessages = preloadedChat ? [...preloadedChat.messages, messages.at(-1)] : messages;
-        const prefetchExplicitWeb = req.body.pluginIds?.includes("web") === true;
-        const prefetchGroundedHistory = hasGroundedAssistantHistory(prefetchMessages) || prefetchMessages.some(
-          (m) => isGroundedAssistantMessage(m) || Boolean(m?.pluginIds?.includes("web"))
-        );
-        const prefetchHasMedia = prefetchMessages.some((m) => Boolean(m?.file));
-        const prefetchPrompt = typeof messages.at(-1)?.content === "string" ? messages.at(-1).content : "";
-        prefetchController = new AbortController();
-        prefetchedSearchDecisionPromise = activeDecisionRouter.routeAsk({
-          prompt: prefetchPrompt,
-          messages: prefetchMessages,
-          explicitWeb: prefetchExplicitWeb,
-          hasStrategyContext: false,
-          hasGroundedHistory: prefetchGroundedHistory,
-          hasMedia: prefetchHasMedia,
-          signal: AbortSignal.any([transport.signal, prefetchController.signal]),
-        });
-        prefetchedSearchDecisionPromise.catch(() => {});
-      }
-      const [existingChat, rawSelectedStrategy, rawSelectedBrief, rawSelectedTask, personalizationContext, initialOwnerStrategies] = await Promise.all([
+      const [
+        existingChat,
+        rawSelectedStrategy,
+        rawSelectedBrief,
+        rawSelectedTask,
+        initialPersonalizationContext,
+        initialOwnerStrategies,
+        _ownerProvenance,
+        preparedUploadOutcome,
+      ] = await Promise.all([
         chatId
           ? (preloadedChat ? Promise.resolve(preloadedChat) : chatRepository.getById(chatId, req.ownerId))
           : Promise.resolve(null),
@@ -308,6 +304,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
               chatRepository,
               strategyRepository,
               mode: "ask",
+              compact: Boolean(chatId),
             })
           : Promise.resolve(""),
         hasEarlyStrategyOrTask && strategyRepository && typeof strategyRepository.readAll === "function"
@@ -316,6 +313,12 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         hasEarlyStrategyOrTask && strategyRepository && typeof strategyRepository.loadOwnerProvenance === "function"
           ? strategyRepository.loadOwnerProvenance(req.ownerId)
           : Promise.resolve([]),
+        preppedUploadTarget
+          ? prepareUploadedContext(preppedUploadTarget.file).then(
+              (file) => ({ ok: true, file }),
+              (error) => ({ ok: false, error }),
+            )
+          : Promise.resolve(null),
       ]);
       if (req.askTimings) req.askTimings.contextMs = Date.now() - contextStartedAt;
       transport.signal.throwIfAborted();
@@ -329,25 +332,63 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           ? Number(req.body.chatRevision)
           : expectedRevision;
         if (clientRevision !== expectedRevision) return res.status(409).json({ code: 'REVISION_CONFLICT', revision: expectedRevision });
-        const incoming = messages.at(-1);
-        messages.splice(0, messages.length, ...existingChat.messages, incoming);
-        messages.forEach((message, index) => {
-          const stored = existingChat.messages[index];
-          if (stored?.role === message.role && stored.content === message.content) {
-            if (stored.artifacts) message.artifacts = stored.artifacts;
-            if (stored.execution) message.execution = stored.execution;
-            if (stored.pluginIds) message.pluginIds = stored.pluginIds;
-            if (stored.groundingMetadata) message.groundingMetadata = stored.groundingMetadata;
-            if (stored.type) message.type = stored.type;
-            if (stored.status) message.status = stored.status;
-            if (stored.jobId) message.jobId = stored.jobId;
-            if (stored.steps) message.steps = stored.steps;
-            if (stored.sources) message.sources = stored.sources;
-            if (stored.query) message.query = stored.query;
-            if (stored.id) message.id = stored.id;
-            if (stored.searchGrounded !== undefined) message.searchGrounded = stored.searchGrounded;
-            if (stored.groundingActive !== undefined) message.groundingActive = stored.groundingActive;
+        if (replaceAssistantIndex !== undefined) {
+          const storedMessages = Array.isArray(existingChat.messages) ? existingChat.messages : [];
+          const targetAssistant = storedMessages[replaceAssistantIndex];
+          const precedingUser = replaceAssistantIndex > 0 ? storedMessages[replaceAssistantIndex - 1] : null;
+          if (
+            !forceWebSearch ||
+            replaceAssistantIndex !== storedMessages.length - 1 ||
+            targetAssistant?.role !== "assistant" ||
+            precedingUser?.role !== "user"
+          ) {
+            return res.status(400).json({ code: "VALIDATION_ERROR", error: "Sorğu parametrləri düzgün deyil." });
           }
+          messages.splice(
+            0,
+            messages.length,
+            ...storedMessages.slice(0, replaceAssistantIndex).map((m) => ({
+              ...m,
+              ...(m?.file ? { file: { ...m.file } } : {}),
+            }))
+          );
+          lastUserMessageText = messages.at(-1)?.content || "";
+          learningPrompt = lastUserMessageText;
+        } else {
+          const incoming = messages.at(-1);
+          messages.splice(0, messages.length, ...existingChat.messages, incoming);
+          messages.forEach((message, index) => {
+            const stored = existingChat.messages[index];
+            if (stored?.role === message.role && stored.content === message.content) {
+              if (stored.artifacts) message.artifacts = stored.artifacts;
+              if (stored.execution) message.execution = stored.execution;
+              if (stored.pluginIds) message.pluginIds = stored.pluginIds;
+              if (stored.groundingMetadata) message.groundingMetadata = stored.groundingMetadata;
+              if (stored.type) message.type = stored.type;
+              if (stored.status) message.status = stored.status;
+              if (stored.jobId) message.jobId = stored.jobId;
+              if (stored.steps) message.steps = stored.steps;
+              if (stored.sources) message.sources = stored.sources;
+              if (stored.query) message.query = stored.query;
+              if (stored.id) message.id = stored.id;
+              if (stored.searchGrounded !== undefined) message.searchGrounded = stored.searchGrounded;
+              if (stored.groundingActive !== undefined) message.groundingActive = stored.groundingActive;
+              if (stored.searchVerificationOffer !== undefined) message.searchVerificationOffer = stored.searchVerificationOffer;
+            }
+          });
+        }
+      }
+
+      let personalizationContext = initialPersonalizationContext;
+      if (replaceAssistantIndex !== undefined && lastUserMessageText !== originalLastUserMessageText && req.user?.settings?.personalIntelligence === true) {
+        personalizationContext = await buildPersonalizationContext({
+          user: req.user,
+          userMessage: lastUserMessageText,
+          currentChatId: chatId,
+          chatRepository,
+          strategyRepository,
+          mode: "ask",
+          compact: Boolean(chatId),
         });
       }
 
@@ -398,14 +439,15 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         (m) => isGroundedAssistantMessage(m) || Boolean(m?.pluginIds?.includes("web"))
       );
       learningContext.searchGrounded = Boolean(
+        forceWebSearch ||
         req.body.pluginIds?.includes("web") ||
         initialGroundedHistory ||
         isGroundedStrategyRecord(selectedStrategy) ||
         strategyProvenance.grounded
       );
 
-      const newBinaryUploadCount = messages.filter((message) => Boolean(message.file?.data)).length;
-      if (newBinaryUploadCount > 1) {
+      const postMergeBinaryUploadCount = messages.filter((message) => Boolean(message.file?.data)).length;
+      if (postMergeBinaryUploadCount > 1) {
         return res.status(400).json({ code: "VALIDATION_ERROR", error: "Bir sorğuda yalnız bir fayl yüklənə bilər." });
       }
       const existingFileIds = new Set((existingChat?.messages || []).map((m) => m?.file?.fileId).filter(Boolean));
@@ -418,7 +460,10 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       await Promise.all(messages.map(async (message) => {
         if (!message.file) return;
         transport.signal.throwIfAborted();
-        if (message.file.data) {
+        if (message === preppedUploadTarget && preparedUploadOutcome) {
+          if (!preparedUploadOutcome.ok) throw preparedUploadOutcome.error;
+          message.file = preparedUploadOutcome.file;
+        } else if (message.file.data) {
           message.file = await prepareUploadedContext(message.file);
         }
         let resolved;
@@ -576,18 +621,19 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         hasTaskContext: Boolean(selectedTask),
         hasAttachment: Boolean(hasAnyAttachment),
         personalizationApplied: Boolean(personalizationContext),
-        searchGrounded: Boolean(explicitWeb || hasGroundedHistory),
+        searchGrounded: Boolean(forceWebSearch || explicitWeb || hasGroundedHistory),
       };
 
       // One durable completion path for JSON, SSE and exact guest notices.
       // Never emit done before the authorized, revision-checked commit and replay record.
-      const complete = async (reply, groundingMetadata, { restrictedFeature = false, notice = false, grounded = false, truncated = false, finishReason = null } = {}) => {
+      const complete = async (reply, groundingMetadata, { restrictedFeature = false, notice = false, grounded = false, searchVerificationOffer = false, truncated = false, finishReason = null } = {}) => {
         const now = Date.now();
         const groundedAt = grounded ? new Date(Math.min(now, ...groundedHistoryDates)).toISOString() : undefined;
         const updatedMessages = [...messages, {
           role: "assistant", content: reply, model: selectedAskModel,
           interactionId: learningInteractionId, groundingMetadata, createdAt: new Date(now).toISOString(),
           ...(grounded ? { searchGrounded: true, groundedAt } : {}),
+          ...(searchVerificationOffer ? { searchVerificationOffer: true } : {}),
         }];
         const [, isCancelled] = await Promise.all([
           assertExecutionAuthorized(transport.signal),
@@ -605,6 +651,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           groundingMetadata, remainingGuestMessages: null, isGuest,
           ...(activeRunId ? { runId: activeRunId } : {}),
           ...(restrictedFeature ? { restrictedFeature: true } : {}),
+          ...(searchVerificationOffer ? { searchVerificationOffer: true } : {}),
           ...(truncated ? { truncated: true } : {}),
           ...(finishReason ? { finishReason } : {}),
         });
@@ -673,64 +720,38 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         res.setHeader("X-Helmer-Ask-Run-Id", activeRunId);
         res.setHeader("X-Helmer-Ask-Chat-Id", allocatedChatId);
       }
-
-      const decisionStartedAt = Date.now();
-      if (prefetchedSearchDecisionPromise) prefetchedDecisionUsed = true;
-      const decisionPromise = prefetchedSearchDecisionPromise || activeDecisionRouter.routeAsk({
-        prompt: lastUserMsg,
-        messages,
-        explicitWeb,
-        hasStrategyContext,
-        hasGroundedHistory,
-        hasMedia: Boolean(hasAnyAttachment),
-        signal: transport.signal,
-      });
-      decisionPromise.catch(() => {});
-
-      const registerRunSideEffect = Promise.resolve()
-        .then(() => activeAskRunManager.registerRun({
-          runId: activeRunId,
-          ownerId: req.ownerId,
-          chatId: allocatedChatId,
-          idempotencyKey: req.get('Idempotency-Key') || '',
-          prompt: lastUserMsg,
-          model: selectedAskModel,
-          requestTimeoutMs: limits.requestTimeoutMs,
-          requestStartedAt: learningStartedAt,
-          onCancel: () => {
-            if (req.securityContext) req.securityContext.explicitCancel = true;
-            transport.abortExplicit();
-          },
-        }))
-        .then((handle) => {
-          activeRunHandle = handle;
-          if (activeRunHandle?.alreadyCancelled) {
-            if (req.securityContext) req.securityContext.explicitCancel = true;
-            transport.abortExplicit();
-            transport.signal.throwIfAborted();
-          }
-          // Passive TCP disconnect after pre-flight must NOT kill generation; only explicit Stop aborts.
-          transport.enableBackgroundCompletion();
-          releaseDetachedGuard = req.detachAskExecutionGuard?.() || null;
-          releaseDetachedPolicy = req.securityContext?.enableAskBackgroundCompletion?.(limits.requestTimeoutMs) || null;
-          if (isStreamingRequest) {
-            transport.start();
-          }
-          return handle;
-        });
-
-      const [regOutcome, decisionOutcome] = await Promise.allSettled([registerRunSideEffect, decisionPromise]);
-      if (regOutcome.status === "rejected") throw regOutcome.reason;
-      if (decisionOutcome.status === "rejected") throw decisionOutcome.reason;
-      const searchDecision = decisionOutcome.value;
-      if (req.askTimings) {
-        req.askTimings.decisionWaitMs = Date.now() - decisionStartedAt;
-        req.askTimings.decisionLatencyMs = searchDecision?.latencyMs ?? null;
-        req.askTimings.decisionSource = searchDecision?.routerSource || null;
+      if (isStreamingRequest) {
+        transport.start();
       }
-      const enableSearch = explicitWeb || searchDecision.enableSearch;
-      const requireGrounding = explicitWeb || searchDecision.requireGrounding;
-      learningContext.searchGrounded = Boolean(enableSearch || hasGroundedHistory);
+
+      activeRunHandle = await activeAskRunManager.registerRun({
+        runId: activeRunId,
+        ownerId: req.ownerId,
+        chatId: allocatedChatId,
+        idempotencyKey: req.get('Idempotency-Key') || '',
+        prompt: lastUserMsg,
+        model: selectedAskModel,
+        requestTimeoutMs: limits.requestTimeoutMs,
+        requestStartedAt: learningStartedAt,
+        onCancel: () => {
+          if (req.securityContext) req.securityContext.explicitCancel = true;
+          transport.abortExplicit();
+        },
+      });
+      if (activeRunHandle?.alreadyCancelled) {
+        if (req.securityContext) req.securityContext.explicitCancel = true;
+        transport.abortExplicit();
+        transport.signal.throwIfAborted();
+      }
+      // Passive TCP disconnect after pre-flight must NOT kill generation; only explicit Stop aborts.
+      transport.enableBackgroundCompletion();
+      releaseDetachedGuard = req.detachAskExecutionGuard?.() || null;
+      releaseDetachedPolicy = req.securityContext?.enableAskBackgroundCompletion?.(limits.requestTimeoutMs) || null;
+
+      const enableSearch = true;
+      const mandatorySearch = forceWebSearch;
+      const requireGrounding = explicitWeb || isStrictRegulatoryGroundingQuery(lastUserMsg);
+      learningContext.searchGrounded = Boolean(requireGrounding || mandatorySearch || hasGroundedHistory);
 
       const fullInstructions = buildAskPrompt({ isGuest, remainingMessages });
       // Owned context is data, never a privileged system message. Authorization
@@ -746,7 +767,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       let reply = "";
       let activeModel = ASK_GEMINI_MODEL;
 
-      if (isStreamingRequest && enableSearch) {
+      if (isStreamingRequest && (requireGrounding || mandatorySearch)) {
         transport.send({ status: "searching", statusText: "Vebdə axtarıram", model: activeModel });
       }
       if (req.askTimings) req.askTimings.providerStartMs = Date.now() - req.askTimings.startedAt;
@@ -754,8 +775,14 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         model: selectedAskModel, instructions: fullInstructions, referenceContext,
         ...(trimmedPersonalizationContext ? { personalizationContext: trimmedPersonalizationContext } : {}),
         messages: messagesForPrompt,
-        thinkingLevel: requestedThinkingLevel, enableSearch, requireGrounding,
+        thinkingLevel: requestedThinkingLevel, enableSearch, requireGrounding, mandatorySearch,
         ownerId: req.ownerId, signal: transport.signal,
+        onSearchStart: async () => {
+          learningContext.searchGrounded = true;
+          if (isStreamingRequest && !requireGrounding && !mandatorySearch) {
+            transport.send({ status: "searching", statusText: "Vebdə axtarıram", model: activeModel });
+          }
+        },
         ...(isStreamingRequest ? { onChunk: async (chunk, groundingMetadata) => {
           if (req.askTimings && req.askTimings.firstChunkMs === undefined) req.askTimings.firstChunkMs = Date.now() - req.askTimings.startedAt;
           transport.send({ chunk, model: activeModel, groundingMetadata });
@@ -767,9 +794,17 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       transport.signal.throwIfAborted();
 
       const sanitizedGrounding = sanitizeGroundingMetadata(generated.groundingMetadata) || undefined;
-      const groundingActive = Boolean(enableSearch || sanitizedGrounding?.groundingChunks?.length || hasGroundedHistory);
+      const actuallyGrounded = Boolean(
+        generated.groundedSearchUsed ||
+        sanitizedGrounding?.groundingChunks?.length ||
+        sanitizedGrounding?.webSearchQueries?.length
+      );
+      const groundingActive = Boolean(requireGrounding || mandatorySearch || actuallyGrounded || hasGroundedHistory);
+      learningContext.searchGrounded = groundingActive;
+      const searchVerificationOffer = !requireGrounding && !mandatorySearch && !actuallyGrounded && hasSearchVerificationOffer(reply);
       await complete(reply, sanitizedGrounding, {
         grounded: groundingActive,
+        searchVerificationOffer,
         truncated: Boolean(generated.truncated),
         finishReason: generated.finishReason || null,
       });
@@ -851,9 +886,6 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         error: "Cavabı hazırlamaq mümkün olmadı.",
       });
     } finally {
-      if (prefetchController && !prefetchedDecisionUsed) {
-        prefetchController.abort();
-      }
       transport.dispose();
       await Promise.allSettled([
         cleanupOrphanedFiles(),

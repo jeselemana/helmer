@@ -493,8 +493,13 @@ function resolveOAuthErrorMessage(errorCode) {
     INVALID_GOOGLE_NONCE: isEn ? "Google verification nonce mismatch. Please try again." : "Google təsdiqi yenilənməlidir.",
     GOOGLE_ACCOUNT_MISMATCH: isEn ? "This email is linked to another Google account." : "Bu e-poçt başqa Google hesabına bağlıdır.",
     GOOGLE_ACCOUNT_LINK_REQUIRED: isEn ? "An account with this email already exists. Please sign in with your password first." : "Bu e-poçt ünvanı ilə artıq hesab mövcuddur. Təhlükəsizlik üçün əvvəlcə şifrə ilə daxil olun.",
+    GOOGLE_CONTACT_VERIFICATION_REQUIRED: isEn ? "Verify this email with Helmer first. You can create an account with your email and a password." : "Əvvəlcə e-poçtunuzu Helmer-də təsdiqləyin. E-poçt və şifrə ilə hesab yarada bilərsiniz.",
     INVALID_GOOGLE_AUDIENCE: isEn ? "Google token audience mismatch." : "Google token auditoriyası etibarsızdır.",
     INVALID_GOOGLE_ISSUER: isEn ? "Google token issuer mismatch." : "Google token mənbəyi etibarsızdır.",
+    MICROSOFT_AUTH_NOT_CONFIGURED: isEn ? "Microsoft sign-in is unavailable." : "Microsoft ilə giriş hazırda əlçatan deyil.",
+    MICROSOFT_OAUTH_CANCELLED: isEn ? "Microsoft sign-in was cancelled." : "Microsoft ilə giriş ləğv edildi.",
+    MICROSOFT_OAUTH_FAILED: isEn ? "Microsoft sign-in could not be completed. Please try again." : "Microsoft ilə giriş tamamlana bilmədi. Yenidən cəhd et.",
+    INVALID_MICROSOFT_STATE: isEn ? "Your Microsoft sign-in request expired or no longer matches this browser. Please try again." : "Microsoft giriş sorğusunun vaxtı bitib və ya sorğu bu brauzerə uyğun gəlmir. Yenidən cəhd et.",
     ACCOUNT_EXPIRED_DELETED: isEn ? "This account was permanently deleted after the 14-day grace period." : "Hesabınız 14 günlük gözləmə müddəti bitdiyinə görə tamamilə silinib.",
   };
   return messages[errorCode] || (isEn ? "Google sign-in could not be completed." : "Google ilə giriş tamamlana bilmədi.");
@@ -545,6 +550,24 @@ function googleSignInButton() {
   return wrapper;
 }
 
+function microsoftSignInButton() {
+  const link = document.createElement("a");
+  link.className = "microsoft-auth-button";
+  link.hidden = true;
+  link.href = `/api/auth/microsoft/authorize?${new URLSearchParams({ returnTo: pendingReturnPath })}`;
+
+  const logo = document.createElement("span");
+  logo.className = "microsoft-auth-logo";
+  logo.setAttribute("aria-hidden", "true");
+  for (let square = 0; square < 4; square++) logo.appendChild(document.createElement("span"));
+  link.append(logo, getLanguage() === "en" ? "Continue with Microsoft" : "Microsoft ilə davam et");
+
+  loadAuthConfig().then(config => {
+    if (link.isConnected) link.hidden = config?.microsoftOAuthEnabled !== true;
+  });
+  return link;
+}
+
 function renderLogin() {
   document.title = `${t("auth.login.title")} — Helmer Workspace`;
 
@@ -586,6 +609,7 @@ function renderLogin() {
   form.append(
     divider,
     googleSignInButton(),
+    microsoftSignInButton(),
   );
 
   const switcher = document.createElement("p");
@@ -730,6 +754,7 @@ function renderSignup() {
   form.append(
     divider,
     googleSignInButton(),
+    microsoftSignInButton(),
   );
   const availability = username.querySelector("small");
   let timer;
@@ -844,10 +869,15 @@ function renderSignup() {
 function renderEmailVerification() {
   document.title = `${t("auth.verifyEmail.title")} — Helmer Workspace`;
   const isEn = getLanguage() === "en";
-  const email = new URLSearchParams(location.search).get("email") || "";
-  const deliveryPending = new URLSearchParams(location.search).get("delivery") === "pending";
-  const requestedCooldown = Number(new URLSearchParams(location.search).get("cooldown"));
-  const content = shell(t("auth.verifyEmail.title"), t("auth.verifyEmail.subtitle", { email: email || (isEn ? "your email" : "e-poçtunuza") }));
+  const params = new URLSearchParams(location.search);
+  const microsoftEnrollment = params.get("provider") === "microsoft";
+  const email = params.get("email") || "";
+  const deliveryPending = params.get("delivery") === "pending";
+  const requestedCooldown = Number(params.get("cooldown"));
+  const subtitle = microsoftEnrollment
+    ? (isEn ? "Enter an email address you own, then request a verification code." : "Sizə məxsus e-poçt ünvanını daxil et və təsdiq kodu istə.")
+    : t("auth.verifyEmail.subtitle", { email: email || (isEn ? "your email" : "e-poçtunuza") });
+  const content = shell(t("auth.verifyEmail.title"), subtitle);
   const { form, submit } = formBase(t("auth.verifyEmail.submitBtn"));
   const emailField = field({ label: t("auth.signup.emailLabel"), name: "email", type: "email", autocomplete: "email", placeholder: isEn ? "name@company.com" : "ad@sirket.az" });
   emailField.querySelector("input").value = email;
@@ -870,9 +900,12 @@ function renderEmailVerification() {
       const minutes = Math.floor(remaining / 60);
       const secondsPart = remaining % 60;
       resend.disabled = remaining > 0;
-      const resendText = t("auth.verifyEmail.resendBtn");
+      const resendText = microsoftEnrollment
+        ? (isEn ? "Send code" : "Kodu göndər")
+        : t("auth.verifyEmail.resendBtn");
       resend.textContent = remaining > 0 ? `${resendText} · ${minutes}:${String(secondsPart).padStart(2, "0")}` : resendText;
-      resendHint.textContent = remaining > 0 ? (isEn ? "Please wait before requesting a new code" : "Yeni kod üçün qısa gözləmə") : (isEn ? "Didn't receive the code? Resend." : "Kod gəlməyibsə, yenidən göndər.");
+      resendHint.textContent = remaining > 0 ? (isEn ? "Please wait before requesting a new code" : "Yeni kod üçün qısa gözləmə") :
+        (microsoftEnrollment ? "" : (isEn ? "Didn't receive the code? Resend." : "Kod gəlməyibsə, yenidən göndər."));
       if (remaining > 0) window.setTimeout(update, 1000);
     };
     update();
@@ -880,12 +913,14 @@ function renderEmailVerification() {
   startResendCooldown(Number.isFinite(requestedCooldown) ? Math.min(60, Math.max(0, requestedCooldown)) : 0);
   resend.addEventListener("click", async () => {
     setFormError(form, "");
+    if (microsoftEnrollment && !form.email.reportValidity()) return;
     resend.disabled = true;
     try {
-      const data = await request("/api/auth/email-verification/resend", {
+      const data = await request(microsoftEnrollment ? "/api/auth/microsoft/enrollment/email" : "/api/auth/email-verification/resend", {
         method: "POST",
         body: JSON.stringify({ email: form.email.value }),
       });
+      if (microsoftEnrollment && form.isConnected) codeInput.focus();
       resendHint.textContent = data.message || t("auth.verifyEmail.resendSuccess");
       startResendCooldown(60);
     } catch (error) {
@@ -913,7 +948,7 @@ function renderEmailVerification() {
     if (!/^\d{6}$/.test(form.code.value.trim())) return setFormError(form, isEn ? "Enter the 6-digit verification code." : "6 rəqəmli təsdiq kodunu daxil et.", "code");
     submitState(submit, true, t("auth.verifyEmail.submitting"));
     try {
-      const data = await request("/api/auth/email-verification/confirm", {
+      const data = await request(microsoftEnrollment ? "/api/auth/microsoft/enrollment/confirm" : "/api/auth/email-verification/confirm", {
         method: "POST",
         body: JSON.stringify({ email: form.email.value, code: form.code.value.trim() }),
       });
@@ -1381,6 +1416,9 @@ export async function initializeAuthentication(onAuthenticated) {
       renderRoute();
     }
   });
+  if (location.pathname === "/verify-email" && new URLSearchParams(location.search).get("provider") === "microsoft") {
+    return renderRoute();
+  }
   if (AUTH_PATHS.has(location.pathname)) {
     try {
       const data = await request("/api/auth/me");

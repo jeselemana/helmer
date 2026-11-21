@@ -39,6 +39,9 @@ Password reset tokens are random, stored only as hashes, expire after 20 minutes
 
 ## Authentication API
 
+- `GET /api/auth/microsoft/authorize` starts Entra ID OpenID Connect sign-in.
+- `GET /api/auth/microsoft/callback` serves the first-party page that submits the OAuth response from the browser fragment to `POST /api/auth/microsoft/callback`.
+- `POST /api/auth/microsoft/reauth/complete` returns the one-time proof for a fresh Microsoft reauthentication in the same browser and Helmer session.
 - `POST /api/auth/signup`
 - `POST /api/auth/login`
 - `POST /api/auth/logout`
@@ -49,6 +52,21 @@ Password reset tokens are random, stored only as hashes, expire after 20 minutes
 - `POST /api/auth/forgot-password`
 - `POST /api/auth/reset-password`
 - `POST /api/auth/onboarding`
+
+To enable Microsoft sign-in, register a **Web** platform in Microsoft Entra with the exact redirect URI `https://helmeros.com/api/auth/microsoft/callback`. Select **Accounts in any organizational directory and personal Microsoft accounts**, then set the following server variables.
+
+- `MICROSOFT_CLIENT_ID` is the app registration's Application (client) ID.
+- `MICROSOFT_CLIENT_SECRET` is the client secret value, managed through the production secret store.
+- `MICROSOFT_REDIRECT_URI` is the registered HTTPS callback from the canonical `APP_URL` origin.
+- `MICROSOFT_TENANT_ID=common` enables personal and work or school accounts. Use `organizations`, `consumers`, or a tenant GUID to limit the account audience.
+
+For local development on port 5050, register `http://localhost:5050/api/auth/microsoft/callback` as an additional **Web** redirect URI and set `MICROSOFT_REDIRECT_URI` to that URI in the local `.env`. Open the app at `http://localhost:5050/login` so the callback returns to the same browser host.
+
+Signing in with Microsoft opens Helmer directly. Helmer identifies the account by the Entra tenant ID and OIDC subject. New Microsoft accounts start without a contact email or local password. Email-based recovery still requires a verified contact address.
+
+Before enabling public Microsoft sign-in, configure the same Microsoft registration and HTTPS callback in both Cloud Run regions. Route sign-in to the canonical host so the browser can return its host-bound state cookie. Use version-pinned Secret Manager references for server credentials, verify their rotation and access configuration, and review the OAuth request-log policy at the edge and Cloud Run. Microsoft recommends certificate credentials for confidential production clients.
+
+In Entra, set the app registration's Terms and Privacy links to `https://helmeros.com/terms` and `https://helmeros.com/privacy`. Complete publisher verification for the intended organizational rollout. Verify that fresh sign-ins return a signed `auth_time` for step-up, configure the ID token optional claim where required, and test both personal and organizational accounts. Also verify external email delivery through the configured production sender before relying on contact verification or password recovery.
 
 ## Export status
 
