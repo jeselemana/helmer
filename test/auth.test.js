@@ -887,11 +887,9 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   const revisionsMap = new Map([["chat_account_a_123", "rev_a"]]);
   let abortedBuild = false;
   let abortedAsk = false;
-  let abortedDesktopHistory = false;
 
   const sandbox = {
     crypto: { randomUUID: () => "uuid_fresh_after_clear" },
-    desktopHomeViewport: { matches: false },
     currentAbortController: { abort: () => { abortedBuild = true; } },
     currentAskAbortController: { abort: () => { abortedAsk = true; } },
     progressTimer: null,
@@ -971,9 +969,6 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
       askChatId: "chat_account_a_123",
       currentChatId: "chat_account_a_123",
       savedChats: [{ id: "chat_account_a_123", title: "Account A Secret Chat" }],
-      desktopHomeCommands: [{ chatId: "chat_account_a_123", prompt: "Account A secret command" }],
-      desktopHomeHistoryAt: 12345,
-      desktopHomeHistoryRequest: { controller: { abort: () => { abortedDesktopHistory = true; } } },
       askMessages: [{ role: "user", content: "Account A secret prompt" }],
       askDraft: "Account A unsent draft",
       askPluginIds: ["plugin_a"],
@@ -1068,10 +1063,6 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   assert.equal(sandbox.state.askChatId, null);
   assert.equal(sandbox.state.currentChatId, null);
   assert.equal(sandbox.state.savedChats.length, 0);
-  assert.equal(sandbox.state.desktopHomeCommands.length, 0);
-  assert.equal(sandbox.state.desktopHomeHistoryAt, 0);
-  assert.equal(sandbox.state.desktopHomeHistoryRequest, null);
-  assert.equal(abortedDesktopHistory, true);
   assert.equal(sandbox.state.askMessages.length, 0);
   assert.equal(sandbox.state.askDraft, "");
   assert.equal(sandbox.state.askPendingFile, null);
@@ -1540,6 +1531,47 @@ test("Regression 3 & 4: Google OAuth sub-first identification on email change an
   }, victimSessionCookie);
   assert.equal(mismatchAttempt.status, 401);
   assert.equal((await mismatchAttempt.json()).code, "GOOGLE_ACCOUNT_MISMATCH");
+
+  // Missing `iss` and multi-audience `aud` without matching `azp` are strictly rejected
+  const missingIssRes = await googleLoginWithPayload({
+    iss: undefined,
+    sub: "google_sub_no_iss",
+    email: "noiss@example.com",
+  });
+  assert.equal(missingIssRes.status, 401);
+  assert.equal((await missingIssRes.json()).code, "INVALID_GOOGLE_ISSUER");
+
+  const missingAzpRes = await googleLoginWithPayload({
+    aud: ["test-google-client-id.apps.googleusercontent.com", "other-client.apps.googleusercontent.com"],
+    azp: "other-client.apps.googleusercontent.com",
+    sub: "google_sub_wrong_azp",
+    email: "wrongazp@example.com",
+  });
+  assert.equal(missingAzpRes.status, 401);
+  assert.equal((await missingAzpRes.json()).code, "INVALID_GOOGLE_AUDIENCE");
+
+  // Logout clears helmer_guest cookie, and scheduleDeletion increments authVersion
+  const logoutRes = await fetch(`${base}/api/auth/logout`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: victimSessionCookie },
+    body: "{}",
+  });
+  assert.equal(logoutRes.status, 204);
+  const logoutCookies = logoutRes.headers.getSetCookie ? logoutRes.headers.getSetCookie() : [logoutRes.headers.get("set-cookie")];
+  assert.ok(logoutCookies.some((c) => c.startsWith("helmer_guest=;")), "Logout must clear HttpOnly helmer_guest cookie");
+
+  const guestResetRes = await fetch(`${base}/api/auth/guest/reset`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(guestResetRes.status, 200);
+  const resetCookies = guestResetRes.headers.getSetCookie ? guestResetRes.headers.getSetCookie() : [guestResetRes.headers.get("set-cookie")];
+  assert.ok(resetCookies.some((c) => c.startsWith("helmer_guest=;")), "Guest reset must clear HttpOnly helmer_guest cookie");
+
+  const beforeDel = await users.findById(victimUser.id);
+  const afterDel = await users.scheduleDeletion(victimUser.id, 14);
+  assert.equal(afterDel.authVersion, (beforeDel.authVersion || 1) + 1);
 });
 
 

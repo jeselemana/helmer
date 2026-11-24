@@ -34,8 +34,8 @@ test("style.css: mobile home gradient blooms upwards from under input bar and re
 
   // Desktop gradients still exist outside mobile media query
   assert.ok(
-    css.includes("radial-gradient(ellipse 72% 56% at 50% 48%"),
-    "Desktop base styles preserve their original desktop center gradient"
+    css.includes("radial-gradient(650px circle at 50% 48%"),
+    "Desktop base styles preserve their diffused desktop center gradient"
   );
 });
 

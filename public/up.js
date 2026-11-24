@@ -66,6 +66,16 @@ export function createUpView({ request: transport, getUser, getLanguage, onLogin
       return n;
     }
 
+    function deprecationNotice() {
+      return notice(
+        copy(
+          'As of November 26, 2026, the Helmer UP feature will be discontinued and will no longer be active on the platform.',
+          '26 noyabr 2026-cı il tarixindən etibarən Helmer UP funksiyası dayandırılacaq və platformada aktiv olmayacaq.'
+        ),
+        true
+      );
+    }
+
     function header() {
       const h = node('header', 'up-header'), title = node('div');
       const h1 = node('h1', 'up-title');
@@ -547,7 +557,7 @@ export function createUpView({ request: transport, getUser, getLanguage, onLogin
     function draw(message) {
       if (!valid()) return;
       clearTimeout(timer);
-      root.replaceChildren(header());
+      root.replaceChildren(header(), deprecationNotice());
       if (error) root.append(notice(error, true));
       root.setAttribute('aria-busy', String(busy));
       if (busy && !isGenerating) root.append(notice(message || copy('Processing…', 'İcra olunur…')));
@@ -570,6 +580,7 @@ export function createUpView({ request: transport, getUser, getLanguage, onLogin
     if (!userId) {
       root.append(
         header(),
+        deprecationNotice(),
         notice(copy('Sign in to test strategic decisions and save progress to your Helmer account.', 'Strateji qərarları sınamaq və nəticələri saxlamaq üçün daxil olun.')),
         button(copy('Sign in', 'Hesaba daxil ol'), onLogin),
         roadmapCard()

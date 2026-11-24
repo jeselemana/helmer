@@ -95,41 +95,36 @@ test("Settings: Profile Card is open by default with arrow on right, Theme is co
   assert.ok(css.includes(".account-profile-card .experience-accordion-icon {"), "CSS positions chevron arrow on the right");
   assert.ok(css.includes(".account-profile-body {"), "CSS rules for account-profile-body exist");
 
-  // Appearance & Surface Tone is placed in Experience (Personalization) tab and collapsed by default
+  // Appearance & Surface Tone and Default Workspace Mode are integrated in Workspace & Interface section for both auth and guest
   assert.ok(
-    script.includes('title: isEn ? "Appearance & Surface Tone" : "Vizual Görünüş və Mövzu"') &&
-    script.includes("badgeNode: themeBadge,\n      isOpen: false,"),
-    "Appearance & Surface Tone accordion is configured with isOpen: false"
+    script.includes("Appearance & Surface Tone") &&
+    script.includes("workspaceSection.append(modeBlock, themeBlock);"),
+    "Appearance & Surface Tone and Default Workspace Mode are rendered in Workspace & Interface section"
   );
   assert.ok(
-    script.includes("workspaceCategory.cardsContainer.append(modeAccordion, themeAccordion);") &&
-    script.includes("guestStack.append(masterCard, personalizationContainer, workspaceCategory.section);"),
-    "Theme studio accordion is integrated into Personalization (experience) tab for both auth and guest"
+    script.includes("aiSection.append(memoryHubBlock, autoSaveRow, scopesSubsection, plannerNotifRow);"),
+    "Strategy Auto-Save, Memory Hub, Scopes, and Planner Reminders are rendered in AI Intelligence & Memory section for authenticated users"
   );
   assert.ok(
-    script.includes("aiCategory.cardsContainer.append(autoSaveAccordion, memoryAccordion, scopesAccordion);"),
-    "Strategy Auto-Save is positioned up in AI category and is omitted from guest stack"
+    script.includes("form.append(hubHeader, splitLayout);") &&
+    script.includes("experience-sync-info-btn"),
+    "Top Profile Header + Master Switch with minimalist info icon and Split Layout are rendered in the Experience Hub form"
   );
   assert.ok(
-    script.includes("form.append(masterCard, personalizationContainer, workspaceCategory.section, formActions);"),
-    "Master AI toggle card is positioned at top of form, above personalizationContainer"
-  );
-  assert.ok(
-    css.includes(".experience-personalization-group.is-collapsed {") &&
-    script.includes('personalizationContainer.classList.toggle("is-collapsed", !isMasterEnabled);'),
-    "Personalization container collapses when AI personalization is deactivated"
+    css.includes(".experience-section-block.is-master-disabled {") &&
+    script.includes('aiSection.classList.toggle("is-master-disabled", !isMasterEnabled);'),
+    "AI and Brand sections dim gracefully when AI personalization is deactivated"
   );
 
-  // Default Workspace Mode in Experience tab should be an accordion, open by default, and unique
+  // Default Workspace Mode in Experience tab should be open and unique
   assert.ok(
-    script.includes('title: isEn ? "Default Workspace Mode" : "İlkin İş Rejimi"') &&
-    script.includes("badgeNode: modeBadge,\n      isOpen: true,"),
-    "Default Workspace Mode accordion is configured with isOpen: true"
+    script.includes('isEn ? "Default Workspace Mode" : "İlkin İş Rejimi"'),
+    "Default Workspace Mode block is configured"
   );
 
-  // Verify there is only one declaration of Default Workspace Mode accordion
-  const occurrences = (script.match(/title:\s*isEn \? "Default Workspace Mode" : "İlkin İş Rejimi"/g) || []).length;
-  assert.equal(occurrences, 1, "Exactly one Default Workspace Mode accordion is defined");
+  // Verify there is only one declaration of Default Workspace Mode
+  const occurrences = (script.match(/isEn \? "Default Workspace Mode" : "İlkin İş Rejimi"/g) || []).length;
+  assert.equal(occurrences, 1, "Exactly one Default Workspace Mode block is defined");
 
   // In Account tab: Profile Card -> Language selector (Storage diagnostics removed)
   const profileIndex = script.indexOf("panel.appendChild(profileCard);");

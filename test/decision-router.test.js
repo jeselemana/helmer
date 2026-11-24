@@ -585,7 +585,15 @@ test("HTTP integration: createAskHandler and createStrategyRouter respect Helmer
       configured: () => true,
       decisionRouter,
       chatRepository: {
-        getById: async () => null,
+        getById: async (id) => (id === "22222222-2222-4222-8222-222222222222" ? {
+          id,
+          ownerId,
+          revision: 1,
+          messages: [
+            { role: "user", content: "OpenAI GPT qiyməti?" },
+            { role: "assistant", content: "Qiymət məlumatı.", searchGrounded: true },
+          ],
+        } : null),
         saveChat: async ({ messages }) => ({ id: "22222222-2222-4222-8222-222222222222", revision: 1, messages }),
       },
       strategyRepository: { getById: async () => null },
@@ -611,9 +619,9 @@ test("HTTP integration: createAskHandler and createStrategyRouter respect Helmer
     "POST",
     "/api/ask",
     {
+      chatId: "22222222-2222-4222-8222-222222222222",
+      chatRevision: 1,
       messages: [
-        { role: "user", content: "OpenAI GPT qiyməti?" },
-        { role: "assistant", content: "Qiymət məlumatı.", searchGrounded: true },
         { role: "user", content: "Dəqiq?" },
       ],
     },

@@ -61,13 +61,82 @@ function asksForUserName(value) {
     || /\b(my name|who am i|do you know my name)\b/i.test(normalized);
 }
 
-const TRIVIAL_CONVERSATIONAL_RE = /^(?:salam|salamlar|sabahınız\s+xeyir|axşamınız\s+xeyir|günaydın|necəsən|necəsiniz|çox\s+sağ\s+ol|sağ\s+ol(?:un)?|təşəkkür(?:lər)?|minnətdaram|aydındır|tamam|yaxşı|əla|super|bəli|hə|xeyr|yox|davam\s+et|davam|bunu\s+qısalt|daha\s+qısa(?:\s+yaz)?|qısalt|xülasə\s+et|təkrarla|nümunə\s+ver|hi|hello|hey|thanks|thank\s+you|ok|okay|got\s+it|clear|continue|go\s+ahead|yes|no|shorter|summarize)[\s!?.…,]*$/iu;
+const EXPLICIT_CROSS_CHAT_RECALL_RE = /(?:əvvəlki\s+(?:söhbət|çat|chat|mesaj|plan|strategiya|brif|analiz|qeyd|danışıq)|keçən\s+(?:dəfə|söhbət|həftə|ay|gün)|daha\s+əvvəl\s+(?:yaz|danış|dem|soruş|saxla)|saxladığım\s+(?:strategiya|plan|brif)|yaddaş(?:da|ında)?\s+(?:nə\s+var|saxla|qeyd)|haqqımda\s+nə\s+bilirsən|previous\s+(?:chat|conversation|strategy|plan|session|discussion)|earlier\s+(?:chat|conversation|strategy)|last\s+time|remember\s+when|what\s+do\s+you\s+know\s+about\s+me|saved\s+strateg)/iu;
+
+export function isExplicitCrossChatRecall(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return false;
+  return asksForUserName(clean) || EXPLICIT_CROSS_CHAT_RECALL_RE.test(clean);
+}
+
+const TRIVIAL_SINGLE_WORDS = new Set([
+  "salam", "salamlar", "günaydın", "necəsən", "necəsiniz", "təşəkkür", "təşəkkürlər",
+  "minnətdaram", "aydındır", "tamam", "yaxşı", "əla", "super", "bəli", "hə", "xeyr",
+  "yox", "oldu", "sağol", "sağolun", "hi", "hello", "hey", "thanks", "ok", "okay",
+  "clear", "yes", "no", "sure", "cool", "great", "understood", "bye", "hələlik", "görüşərik",
+]);
+
+const TRIVIAL_PHRASE_RE = /^(?:sabahınız\s+xeyir|axşamınız\s+xeyir|çox\s+sağ\s+ol(?:un)?|sağ\s+ol(?:un)?|təşəkkür\s+edirəm|başa\s+düşdüm|işlər\s+necədir|nə\s+var\s+nə\s+yox|sən\s+kimsən|nə\s+iş\s+görürsən|səni\s+kim\s+yaradıb|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thank\s+you|thanks\s+a\s+lot|got\s+it|who\s+are\s+you|davam\s+et|davam|bunu\s+qısalt|daha\s+qısa(?:\s+yaz)?|qısalt|xülasə\s+et|təkrarla|nümunə\s+ver|continue|go\s+ahead|shorter|summarize)$/iu;
+
+const TRIVIAL_GREETING_OR_ACK_PHRASE_RE = /^(?:sabahınız\s+xeyir|axşamınız\s+xeyir|çox\s+sağ\s+ol(?:un)?|sağ\s+ol(?:un)?|təşəkkür\s+edirəm|başa\s+düşdüm|işlər\s+necədir|nə\s+var\s+nə\s+yox|sən\s+kimsən|nə\s+iş\s+görürsən|səni\s+kim\s+yaradıb|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thank\s+you|thanks\s+a\s+lot|got\s+it|who\s+are\s+you)$/iu;
+
+function isClauseOnlyTrivial(value, phraseRegex) {
+  const clean = String(value || "").trim();
+  if (!clean) return true;
+  if (clean.length > 160) return false;
+  const clauses = clean.split(/[,;!?.\n—-]+/).map((c) => c.trim()).filter(Boolean);
+  if (!clauses.length) return true;
+  return clauses.every((clause) => {
+    if (phraseRegex.test(clause)) return true;
+    const words = clause.toLocaleLowerCase("az").split(/\s+/).filter(Boolean);
+    return words.length > 0 && words.every((w) => TRIVIAL_SINGLE_WORDS.has(w));
+  });
+}
 
 function isTrivialConversationalMessage(value) {
   const clean = String(value || "").trim();
   if (!clean) return true;
   if (asksForUserName(clean)) return false;
-  return TRIVIAL_CONVERSATIONAL_RE.test(clean);
+  return isClauseOnlyTrivial(clean, TRIVIAL_PHRASE_RE);
+}
+
+const PERSONAL_OR_ORG_REFERENCE_RE = /(?<![\p{L}\p{N}])(?:mən|mənim|mənə|məni|məndə|məndən|biz|bizim|bizə|bizi|bizdə|bizdən|öz|özüm|özümüz|brend[a-zəıiöüçşğ]*|şirkət[a-zəıiöüçşğ]*|layihə[a-zəıiöüçşğ]*|mağaza[a-zəıiöüçşğ]*|komanda[a-zəıiöüçşğ]*|profil[a-zəıiöüçşğ]*|məhsul[a-zəıiöüçşğ]*|xidmət[a-zəıiöüçşğ]*|sayt[a-zəıiöüçşğ]*|tətbiq[a-zəıiöüçşğ]*|my|our|ours|we|us|brand[a-z]*|company|companies|business[a-z]*|project[a-z]*|team|startup|store|shop|product[a-z]*|service[a-z]*)(?![\p{L}\p{N}])/iu;
+
+const BUSINESS_DOMAIN_INTENT_RE = /(?<![\p{L}\p{N}])(?:strategiy[a-zəıiöüçşğ]*|marketinq[a-zəıiöüçşğ]*|satış[a-zəıiöüçşğ]*|müştəri[a-zəıiöüçşğ]*|hədəf[a-zəıiöüçşğ]*|auditoriy[a-zəıiöüçşğ]*|rəqib[a-zəıiöüçşğ]*|rəqabət[a-zəıiöüçşğ]*|bazar[a-zəıiöüçşğ]*|reklam[a-zəıiöüçşğ]*|kampaniy[a-zəıiöüçşğ]*|qiymət[a-zəıiöüçşğ]*|büdcə[a-zəıiöüçşğ]*|gəlir[a-zəıiöüçşğ]*|mənfəət[a-zəıiöüçşğ]*|xərc[a-zəıiöüçşğ]*|roi|roas|cac|ltv|kpi|okr|funnel|qıf|konversiy[a-zəıiöüçşğ]*|trafik[a-zəıiöüçşğ]*|seo|smm|kontent[a-zəıiöüçşğ]*|məzmun[a-zəıiöüçşğ]*|sloqan[a-zəıiöüçşğ]*|şüar[a-zəıiöüçşğ]*|başlıq[a-zəıiöüçşğ]*|usp|mövqelən[a-zəıiöüçşğ]*|böyümə[a-zəıiöüçşğ]*|inkişaf[a-zəıiöüçşğ]*|analiz[a-zəıiöüçşğ]*|təhlil[a-zəıiöüçşğ]*|plan[a-zəıiöüçşğ]*|prioritet[a-zəıiöüçşğ]*|icra[a-zəıiöüçşğ]*|swot|təklif[a-zəıiöüçşğ]*|brif[a-zəıiöüçşğ]*|post|reels|tiktok|instagram|facebook|linkedin|youtube|google\s+ads|meta\s+ads|e-?ticarət|ecommerce|b2b|b2c|saas|fintech|startap[a-zəıiöüçşğ]*|investor[a-zəıiöüçşğ]*|pitch|monetizasiy[a-zəıiöüçşğ]*|abunə[a-zəıiöüçşğ]*|retention|churn|onboarding|lead|marja|margin|pricing|budget|revenue|profit|growth|marketing|sales|customer[a-z]*|client[a-z]*|audience|competitor[a-z]*|market|campaign[a-z]*|strategy|strategies|strategic|conversion|branding|launch|copywriting|headline|slogan|ad|ads|value\s+proposition|go-to-market|gtm)(?![\p{L}\p{N}])/iu;
+
+const FOLLOWUP_CONTINUATION_RE = /(?<![\p{L}\p{N}])(?:bunu|bunun|buna|bundan|onu|onun|ona|burada|yuxarıda|bənd[a-zəıiöüçşğ]*|hissə[a-zəıiöüçşğ]*|addım[a-zəıiöüçşğ]*|variant[a-zəıiöüçşğ]*|davam|izah|detal[a-zəıiöüçşğ]*|ətraflı|nümunə[a-zəıiöüçşğ]*|alternativ[a-zəıiöüçşğ]*|this|that|above|step|point|more|detail[a-z]*|explain|example[a-z]*|continue)(?![\p{L}\p{N}])/iu;
+
+function hasProfileTokenOverlap(userMessage, settings) {
+  if (!settings || typeof settings !== "object") return false;
+  const queryTokens = tokens(userMessage);
+  if (!queryTokens.size) return false;
+  const profileParts = [
+    settings.brandName,
+    settings.industry,
+    settings.primaryMarket,
+    settings.targetAudience,
+    ...(Array.isArray(settings.memories) ? settings.memories.slice(0, 15).map((m) => m?.text) : []),
+  ].filter((part) => typeof part === "string" && part.trim());
+  if (!profileParts.length) return false;
+  return relevance(queryTokens, profileParts.join(" ")) > 0;
+}
+
+export function shouldSkipPersonalizationForMessage({
+  userMessage = "",
+  user = null,
+  hasAttachedContext = false,
+  isFollowup = false,
+} = {}) {
+  if (hasAttachedContext) return false;
+  const clean = String(userMessage || "").trim();
+  if (!clean) return true;
+  if (isExplicitCrossChatRecall(clean)) return false;
+  if (isClauseOnlyTrivial(clean, TRIVIAL_GREETING_OR_ACK_PHRASE_RE)) return true;
+  if (PERSONAL_OR_ORG_REFERENCE_RE.test(clean)) return false;
+  if (BUSINESS_DOMAIN_INTENT_RE.test(clean)) return false;
+  if (hasProfileTokenOverlap(clean, user?.settings)) return false;
+  if (isFollowup && FOLLOWUP_CONTINUATION_RE.test(clean)) return false;
+  return true;
 }
 
 function selectRelevantMemories(memories, userMessage, maxCount = 5, clipLength = 140) {
@@ -392,12 +461,19 @@ export async function buildPersonalizationContext({
   strategyRepository = null,
   mode = "ask",
   compact = false,
+  isFollowup = false,
+  hasAttachedContext = false,
 }) {
   if (!user) return "";
   if (mode === "strategy") return buildStrategyPersonalizationContext({ user });
 
   const settings = user.settings && typeof user.settings === "object" ? user.settings : {};
   if (settings.personalIntelligence !== true) return "";
+
+  const followupTurn = Boolean(isFollowup || currentChatId);
+  if (shouldSkipPersonalizationForMessage({ userMessage, user, hasAttachedContext, isFollowup: followupTurn })) {
+    return "";
+  }
 
   const sections = [];
 
@@ -444,6 +520,7 @@ export async function buildPersonalizationContext({
     settings.autoContext !== false &&
     userMessage &&
     !isTrivialConversationalMessage(userMessage) &&
+    (!followupTurn || isExplicitCrossChatRecall(userMessage)) &&
     (chatRepository || strategyRepository);
 
   if (allowCrossChat) {

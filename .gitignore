@@ -6,5 +6,7 @@ data/
 data/*
 .agents/
 gcp-key.json
+* 2.*
+**/* 2.*
 
 

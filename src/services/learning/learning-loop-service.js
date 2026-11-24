@@ -109,17 +109,24 @@ export class LearningLoopService {
     const now = input.createdAt || new Date().toISOString();
     const tokens = usageFields(input.usage);
     const cost = estimateCost(input.modelName, tokens.inputTokens, tokens.outputTokens);
+    const sanitizedPrompt = isRestricted
+      ? null
+      : sanitizeTrainingText(asText(input.userPrompt, this.config.maxPromptChars));
+    const sanitizedResponse = isRestricted
+      ? null
+      : sanitizeTrainingText(asText(input.modelResponse, this.config.maxResponseChars));
     const interaction = {
       id: input.id || this.createInteractionId(),
       ownerId: input.ownerId || null,
       sessionId: input.sessionId || null,
       mode: input.mode,
       taskType: input.taskType || `${input.mode}_general`,
-      userPrompt: isRestricted ? "[Zəruri əməliyyat qeydi - Məzmun ötürülmür]" : asText(input.userPrompt, this.config.maxPromptChars),
+      userPrompt: isRestricted ? "[Zəruri əməliyyat qeydi - Məzmun ötürülmür]" : sanitizedPrompt.text,
       relevantContext: isRestricted ? null : sanitizeRelevantContext(input.relevantContext),
       modelProvider: input.modelProvider || "unknown",
       modelName: input.modelName || "unknown",
-      modelResponse: isRestricted ? "[Məzmun gizlədilib - Töhfə deaktivdir]" : asText(input.modelResponse, this.config.maxResponseChars),
+      modelResponse: isRestricted ? "[Məzmun gizlədilib - Töhfə deaktivdir]" : sanitizedResponse.text,
+      containsSensitiveData: isRestricted ? false : Boolean(sanitizedPrompt.containsSensitiveData || sanitizedResponse.containsSensitiveData),
       ...tokens,
       estimatedCost: cost.estimatedCost,
       pricingSnapshot: cost.pricingSnapshot,
@@ -143,6 +150,7 @@ export class LearningLoopService {
         interaction.userPrompt = "[Zəruri əməliyyat qeydi - Məzmun ötürülmür]";
         interaction.modelResponse = "[Məzmun gizlədilib - Töhfə deaktivdir]";
         interaction.relevantContext = null;
+        interaction.containsSensitiveData = false;
       }
       const index = store.interactions.findIndex((item) => item.id === interaction.id);
       if (index === -1) store.interactions.push(interaction);
@@ -202,13 +210,16 @@ export class LearningLoopService {
         return null;
       }
       const siblings = store.iterations.filter((item) => item.parentInteractionId === parent.id);
+      const sanitizedModification = sanitizeTrainingText(asText(input.modificationRequest, this.config.maxPromptChars));
+      const sanitizedIterResponse = sanitizeTrainingText(asText(input.response, this.config.maxResponseChars));
       const iteration = {
         id: randomUUID(),
         parentInteractionId: parent.id,
         interactionId: input.interactionId || null,
         iterationNumber: siblings.length + 1,
-        modificationRequest: asText(input.modificationRequest, this.config.maxPromptChars),
-        response: asText(input.response, this.config.maxResponseChars),
+        modificationRequest: sanitizedModification.text,
+        response: sanitizedIterResponse.text,
+        containsSensitiveData: Boolean(sanitizedModification.containsSensitiveData || sanitizedIterResponse.containsSensitiveData),
         modelProvider: input.modelProvider || parent.modelProvider,
         modelName: input.modelName || parent.modelName,
         finalAccepted: input.finalAccepted === true,
@@ -262,7 +273,12 @@ export class LearningLoopService {
       qualityScore: quality.score,
       qualityBreakdown: quality.breakdown,
       candidateReason: reasonParts.join(", ") || "Quality threshold reached",
-      containsSensitiveData: inputSanitization.containsSensitiveData || outputSanitization.containsSensitiveData,
+      containsSensitiveData: Boolean(
+        interaction.containsSensitiveData ||
+        latestIteration?.containsSensitiveData ||
+        inputSanitization.containsSensitiveData ||
+        outputSanitization.containsSensitiveData
+      ),
       sanitizationStatus: inputSanitization.status === "redacted" || outputSanitization.status === "redacted" ? "redacted" : "clean",
       sanitizationResult: { input: inputSanitization.detections, output: outputSanitization.detections },
       sourceModelProvider: interaction.modelProvider,

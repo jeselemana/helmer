@@ -333,7 +333,7 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
             strategy: strategy ? sanitizeStrategyForCapabilityContext(strategy) : null,
             ...(briefText ? { brief: briefText } : {}),
             task: task ? { text: task.text, strategyTitle: task.strategyTitle } : null,
-          })
+          }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
         : "";
       const isRetry = chat?.messages.at(-1)?.role === "user" && chat.messages.at(-1).content === prompt;
       const incoming = payload.messages.at(-1);
@@ -347,14 +347,18 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
       history.at(-1).pluginIds = selection.plugins.map(plugin => plugin.id);
       const existingFileIds = new Set((chat?.messages || []).map((m) => m?.file?.fileId).filter(Boolean));
       activeOwnerId = req.ownerId;
-      let newBinaryUploads = 0;
+      let newInlineUploads = 0;
       for (const message of history) if (message.file) {
         transport.signal.throwIfAborted();
         assertCachedFileReference(message.file, chat);
         const hadInlineData = Boolean(message.file.data);
-        if (hadInlineData) {
-          newBinaryUploads += 1;
-          if (newBinaryUploads > 1) {
+        const isNewInlineUpload = Boolean(
+          hadInlineData ||
+          (message.file.textContent && (!message.file.fileId || !existingFileIds.has(message.file.fileId)))
+        );
+        if (isNewInlineUpload) {
+          newInlineUploads += 1;
+          if (newInlineUploads > 1) {
             throw Object.assign(new Error("Bir sorğuda yalnız bir fayl yüklənə bilər."), { status: 400, code: "VALIDATION_ERROR" });
           }
           message.file = await prepareUploadedContext(message.file);

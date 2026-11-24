@@ -65,7 +65,7 @@ test("5. script.js implements autoSave helpers, accordion, and generation logic"
   const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
   assert.ok(script.includes("isAutoSaveStrategiesEnabled"), "isAutoSaveStrategiesEnabled helper exists");
   assert.ok(script.includes("setAutoSaveStrategies"), "setAutoSaveStrategies helper exists");
-  assert.ok(script.includes("autoSaveAccordion"), "autoSaveAccordion exists");
+  assert.ok(script.includes("autoSaveRow"), "autoSaveRow exists");
   assert.ok(script.includes("autoSaveActive"), "autoSaveActive check in startGeneration exists");
   assert.ok(script.includes("autoSaveStrategies: isAutoSave"), "autoSaveStrategies included in form payload");
 });

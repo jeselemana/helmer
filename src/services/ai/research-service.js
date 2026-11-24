@@ -168,6 +168,53 @@ export function extractCleanDomain(urlOrDomain = "") {
   return clean;
 }
 
+export function sanitizeGroundedInlineLinks(text, sourcesOrMetadata = []) {
+  const str = String(text ?? "");
+  if (!str.includes("](")) return str;
+  const items = Array.isArray(sourcesOrMetadata)
+    ? sourcesOrMetadata
+    : (Array.isArray(sourcesOrMetadata?.groundingChunks) ? sourcesOrMetadata.groundingChunks : []);
+  const allowedExactUrls = new Set();
+  const allowedRootDomains = new Set();
+  for (const item of items) {
+    const rawUri = typeof item?.url === "string" ? item.url : (typeof item?.web?.uri === "string" ? item.web.uri : "");
+    const rawDomain = typeof item?.domain === "string" ? item.domain : (typeof item?.web?.domain === "string" ? item.web.domain : "");
+    if (rawUri.trim()) {
+      try {
+        const parsed = new URL(rawUri.trim());
+        if ((parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password) {
+          allowedExactUrls.add(parsed.href);
+          const cleanHost = extractCleanDomain(parsed.href);
+          if (cleanHost && !isLowQualityDomain(cleanHost)) allowedRootDomains.add(cleanHost);
+        }
+      } catch {}
+    }
+    if (rawDomain.trim()) {
+      const cleanDom = extractCleanDomain(rawDomain);
+      if (cleanDom && !isLowQualityDomain(cleanDom)) allowedRootDomains.add(cleanDom);
+    }
+  }
+  return str.replace(/(!?)\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_match, bang, label, rawUrl) => {
+    if (bang === "!") return label;
+    try {
+      const parsed = new URL(rawUrl);
+      if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+        return label;
+      }
+      if (allowedExactUrls.has(parsed.href)) {
+        return `[${label}](${parsed.href})`;
+      }
+      if (!parsed.search && !parsed.hash && parsed.pathname === "/") {
+        const cleanTarget = extractCleanDomain(parsed.hostname);
+        if (cleanTarget && allowedRootDomains.has(cleanTarget)) {
+          return `[${label}](${parsed.href})`;
+        }
+      }
+    } catch {}
+    return label;
+  });
+}
+
 const LOW_QUALITY_PATTERNS = Object.freeze([
   /(?:^|\.)blogspot\./i,
   /(?:^|\.)wordpress\./i,
@@ -575,7 +622,7 @@ export async function executeTargetedSearch({
       metadata = res?.candidates?.[0]?.groundingMetadata || res?.groundingMetadata;
       const extractedSources = extractGroundingSources(metadata);
       sources = enrichSourcesFromText(extractedSources);
-      return { text: sources.length ? text : "", sources, metadata, ok: true };
+      return { text: sources.length ? sanitizeGroundedInlineLinks(text, sources) : "", sources, metadata, ok: true };
     } catch (err) {
       assertExecutionActive(err, abortSignal);
       console.warn("[Deep Research] Gemini targeted search failed", { code: err?.code || "PROVIDER_ERROR" });
@@ -1498,6 +1545,7 @@ export class ResearchService {
         if (typeof sq?.query === "string" && sq.query.trim()) collectedQueries.add(sq.query.trim().slice(0, 160));
       }
       if (allowGoogleSearch || job.sources.length > 0) {
+        rawText = sanitizeGroundedInlineLinks(rawText, job.sources);
         const mergedGroundingMetadata = {
           groundingChunks: job.sources.slice(0, 30).map((s) => ({
             web: {

@@ -1,6 +1,10 @@
 (function () {
   const revisions = new Map();
   let turnstileToken = null;
+  let identityEpoch = 0;
+  ["helmer:logout", "helmer:user-changed", "helmer:auth-required"].forEach(event => {
+    window.addEventListener(event, () => { identityEpoch++; turnstileToken = null; });
+  });
 
   const DEFAULT_GOOGLE_CLIENT_ID =
     "471975374819-mgn2g8auc7q9eko71air922aoo7h963p.apps.googleusercontent.com";
@@ -176,6 +180,72 @@
     },
   };
 
+  // Each guest execution needs a fresh, single-use Turnstile proof.
+  async function verifyGuestRequest(signal, epoch) {
+    const configResponse = await originalFetch.call(window, "/api/auth/config", { signal });
+    if (!configResponse.ok) throw new Error("Təhlükəsizlik yoxlaması əlçatmazdır.");
+    const config = await configResponse.json();
+    if (epoch !== identityEpoch || signal?.aborted) throw new DOMException("Sorğu ləğv edildi.", "AbortError");
+    if (!config.turnstileSiteKey) throw new Error("Təhlükəsizlik yoxlaması konfiqurasiya edilməyib.");
+    return new Promise((resolve, reject) => {
+      const overlay = document.createElement("div");
+      overlay.className = "modal-backdrop active";
+      overlay.style.zIndex = "99999";
+      const card = document.createElement("div");
+      card.className = "modal-card";
+      const label = document.createElement("p");
+      label.textContent = "Davam etmək üçün təhlükəsizlik yoxlamasını tamamlayın.";
+      const slot = document.createElement("div");
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "İmtina";
+      card.append(label, slot, cancel);
+      overlay.append(card);
+      let widget;
+      let retry;
+      let finished = false;
+      const events = ["helmer:logout", "helmer:user-changed", "helmer:auth-required"];
+      const cleanup = () => {
+        clearTimeout(deadline);
+        clearTimeout(retry);
+        signal?.removeEventListener("abort", abort);
+        events.forEach(event => window.removeEventListener(event, abort));
+        if (widget !== undefined) window.turnstile?.remove(widget);
+        overlay.remove();
+      };
+      const finish = (error, token) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        if (error) reject(error); else resolve(token);
+      };
+      const abort = () => finish(new DOMException("Sorğu ləğv edildi.", "AbortError"));
+      const deadline = setTimeout(() => finish(new Error("Təhlükəsizlik yoxlamasının vaxtı bitdi.")), 120000);
+      cancel.onclick = abort;
+      signal?.addEventListener("abort", abort, { once: true });
+      events.forEach(event => window.addEventListener(event, abort));
+      if (signal?.aborted) return abort();
+      document.body.append(overlay);
+      const mount = () => {
+        if (finished) return;
+        if (!window.turnstile?.render) {
+          retry = setTimeout(mount, 100);
+          return;
+        }
+        try {
+          widget = window.turnstile.render(slot, {
+            sitekey: config.turnstileSiteKey,
+            action: "guest-ai",
+            callback: token => finish(null, token),
+            "error-callback": () => finish(new Error("Təhlükəsizlik yoxlaması uğursuz oldu.")),
+            "expired-callback": () => finish(new Error("Təhlükəsizlik yoxlamasının vaxtı bitdi.")),
+          });
+        } catch { finish(new Error("Təhlükəsizlik yoxlaması əlçatmazdır.")); }
+      };
+      mount();
+    });
+  }
+
   const originalFetch = window.fetch;
   window.fetch = async function (input, init = {}) {
     const url = typeof input === "string" ? input : input?.url || "";
@@ -190,6 +260,18 @@
       }
       init.headers = headers;
     }
-    return originalFetch.call(this, input, init);
+    const epoch = identityEpoch;
+    const response = await originalFetch.call(this, input, init);
+    if (isMutation && /\/api\/(?:ask|strategy)(?:\/|$)/.test(url) && response.status === 403) {
+      const failure = await response.clone().json().catch(() => ({}));
+      if (failure.code === "BOT_VERIFICATION_REQUIRED" || failure.code === "BOT_VERIFICATION_FAILED") {
+        const token = await verifyGuestRequest(init.signal, epoch);
+        if (epoch !== identityEpoch || init.signal?.aborted) throw new DOMException("Sorğu ləğv edildi.", "AbortError");
+        const headers = new Headers(init.headers);
+        headers.set("X-Helmer-Turnstile-Token", token);
+        return originalFetch.call(this, input, { ...init, headers });
+      }
+    }
+    return response;
   };
 })();

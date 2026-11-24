@@ -13,7 +13,9 @@ import { hashOpaqueToken } from "../src/auth/password.js";
 import { createIdentityMiddleware, requireAuth, SESSION_COOKIE } from "../src/http/auth-middleware.js";
 import { authErrorHandler, computeCodeChallenge, createAuthRouter } from "../src/http/auth-router.js";
 import { GUEST_COOKIE, guestSession } from "../src/http/session.js";
+import { createAskExecutionGuard } from "../src/http/ask-execution-guard.js";
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
+import { AiPolicy } from "../src/services/security/ai-policy.js";
 
 const APP = "https://app.example.com";
 const MICROSOFT = "https://login.microsoftonline.com";
@@ -520,4 +522,103 @@ test("login and signup render the Microsoft action below Google only when enable
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(document.querySelector(".microsoft-auth-button").hidden, true);
   await new Promise(resolve => setTimeout(resolve, 0));
+});
+
+test("Microsoft SSO accounts pass AiPolicy, Ask execution guard, and avoid per-request R2 sync storms while unverified email users stay blocked", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ms-ai-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new FileAuthStore(path.join(dir, "auth-store.json"));
+  let cloudRecord = null;
+  let cloudEtag = null;
+  const users = new FileUserRepository(path.join(dir, "users.json"), null, {
+    cloud: true,
+    readCloud: async ({ clone = true } = {}) => ({
+      record: cloudRecord ? (clone ? structuredClone(cloudRecord) : cloudRecord) : null,
+      etag: cloudEtag,
+      notFound: !cloudRecord,
+      isCloud: true,
+    }),
+    writeCloud: async (record) => {
+      cloudRecord = structuredClone(record);
+      cloudEtag = `"etag-${Date.now()}"`;
+      return true;
+    },
+  });
+  await users.ensure();
+
+  const msUser = await users.create({
+    fullName: "MS Workspace User",
+    username: "ms_workspace_user",
+    email: null,
+    passwordHash: null,
+    microsoftIdentity: { tenantId: FIRST_ORG, subject: "ms-sub-1" },
+  }, { allowSystemFields: true });
+
+  const unverifiedEmailUser = await users.create({
+    fullName: "Unverified Email User",
+    username: "unverified_email_user",
+    email: "pending@example.com",
+    passwordHash: "unused-hash",
+  });
+
+  let syncCount = 0;
+  const origSync = users.syncFromR2.bind(users);
+  users.syncFromR2 = async (force) => {
+    syncCount += 1;
+    return origSync(force);
+  };
+
+  const msToken = "ms-session-token-12345678901234567890";
+  const unverifiedToken = "unverified-session-token-1234567890";
+  await store.createSession(hashOpaqueToken(msToken), msUser.id, 3600, {
+    authVersion: msUser.authVersion || 1,
+  });
+  await store.createSession(hashOpaqueToken(unverifiedToken), unverifiedEmailUser.id, 3600, {
+    authVersion: unverifiedEmailUser.authVersion || 1,
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.securityContext = {}; next(); });
+  app.use(guestSession);
+  app.use(createIdentityMiddleware({ authStore: store, userRepository: users }));
+  const policy = new AiPolicy({ env: { SESSION_SECRET: "test-secret" } });
+  app.use(policy.middleware());
+  const askRouter = express.Router();
+  askRouter.post("/", (_req, res) => res.json({ ok: true }));
+  app.use("/api/ask", createAskExecutionGuard({ allowGuest: false }), askRouter);
+  app.get("/api/planner", requireAuth, (_req, res) => res.json({ ok: true }));
+
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => {
+    server.closeAllConnections?.();
+    server.close(resolve);
+  }));
+  const url = `http://127.0.0.1:${server.address().port}`;
+
+  const msPlanner = await fetch(`${url}/api/planner`, {
+    headers: { Cookie: `${SESSION_COOKIE}=${msToken}` },
+  });
+  assert.equal(msPlanner.status, 200);
+  assert.equal(syncCount, 0);
+
+  const msAsk = await fetch(`${url}/api/ask`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": "ms_ask_idempotency_key_0001",
+      Cookie: `${SESSION_COOKIE}=${msToken}`,
+    },
+    body: JSON.stringify({ messages: [{ role: "user", content: "Salam" }] }),
+  });
+  assert.equal(msAsk.status, 200);
+  assert.equal(syncCount, 0);
+
+  const unverifiedPlanner = await fetch(`${url}/api/planner`, {
+    headers: { Cookie: `${SESSION_COOKIE}=${unverifiedToken}` },
+  });
+  assert.equal(unverifiedPlanner.status, 403);
+  assert.equal((await unverifiedPlanner.json()).code, "EMAIL_VERIFICATION_REQUIRED");
+  assert.equal(syncCount, 1);
 });

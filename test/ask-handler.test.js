@@ -1002,6 +1002,111 @@ test('Ask handler forwards personalizationContext separately from referenceConte
   assert.match(captured[0].personalizationContext, /Həmişə AZN büdcə ilə cavab ver\./);
 });
 
+test('Ask handler skips personalization on irrelevant messages and avoids cross-chat readAll on follow-up turns', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-ask-pi-opt-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  const ownerId = randomUUID();
+  const user = {
+    id: ownerId,
+    fullName: 'Aysel Həsənova',
+    email: 'aysel@example.com',
+    status: 'active',
+    emailVerifiedAt: '2026-01-01T00:00:00.000Z',
+    authVersion: 1,
+    privacyEpoch: 1,
+    settings: {
+      personalIntelligence: true,
+      modelImprovement: true,
+      autoContext: true,
+      brandName: 'NovaPay',
+      industry: 'FinTech',
+      tone: 'executive',
+      customInstructions: 'Həmişə AZN büdcə ilə cavab ver.',
+    },
+  };
+  const captured = [];
+  let readAllCount = 0;
+  const baseChatRepo = new FileChatRepository(path.join(tmpDir, 'chats.json'));
+  await baseChatRepo.saveChat({
+    ownerId,
+    messages: [{ role: 'user', content: 'NovaPay əvvəlki FinTech kampaniyası' }],
+  });
+  const chatRepository = {
+    getById: (...args) => baseChatRepo.getById(...args),
+    saveChat: (...args) => baseChatRepo.saveChat(...args),
+    readAll: async (...args) => {
+      readAllCount++;
+      return baseChatRepo.readAll(...args);
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.ownerId = ownerId;
+    req.user = user;
+    req.auth = { user };
+    next();
+  });
+  app.use(new PrivacyPolicy({ findById: async () => user }).middleware());
+  app.post('/api/ask', createAskHandler({
+    configured: () => true,
+    chatRepository,
+    strategyRepository: { getById: async () => null, readAll: async () => [] },
+    plannerRepository: { list: async () => [] },
+    researchService: {},
+    learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
+    telemetryService: { trackAskQuery: async () => {} },
+    sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
+    generateAsk: async (payload) => {
+      captured.push(payload);
+      return { text: 'OK', model: 'gemini-4-hydrogen', provider: 'google', usage: { inputTokens: 5, outputTokens: 2 } };
+    },
+  }));
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  // 1. Irrelevant message on a new chat -> 0 readAll, no personalizationContext
+  const irrelevantRes = await fetch(`${baseUrl}/api/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'Salam, necəsən?' }] }),
+  });
+  assert.equal(irrelevantRes.status, 200);
+  assert.equal(readAllCount, 0);
+  assert.equal(captured[0].personalizationContext, undefined);
+
+  // 2. Relevant new chat -> creates chat and loads cross-chat context once
+  const firstTurnRes = await fetch(`${baseUrl}/api/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'FinTech kampaniya büdcəsini planla' }] }),
+  });
+  assert.equal(firstTurnRes.status, 200);
+  const firstTurnBody = await firstTurnRes.json();
+  assert.equal(readAllCount, 1);
+  assert.match(captured[1].personalizationContext, /NovaPay/);
+
+  // 3. Follow-up turn in existing chat -> keeps zero-I/O profile/tone/instructions, 0 extra readAll
+  const followupRes = await fetch(`${baseUrl}/api/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+    body: JSON.stringify({
+      chatId: firstTurnBody.chatId,
+      chatRevision: firstTurnBody.chatRevision,
+      messages: [{ role: 'user', content: 'Bəs marketinq büdcəsini 2 dəfə artırsaq?' }],
+    }),
+  });
+  assert.equal(followupRes.status, 200);
+  assert.equal(readAllCount, 1);
+  assert.match(captured[2].personalizationContext, /NovaPay/);
+  assert.match(captured[2].personalizationContext, /Həmişə AZN büdcə ilə cavab ver\./);
+});
+
 test('askRequestSchema accepts 35k assistant history while rejecting >10k trailing user prompt', () => {
   const longHistoryOk = askRequestSchema.safeParse({
     messages: [
@@ -1270,4 +1375,46 @@ test('Cross-replica POST /api/ask/cancel aborts detached background Ask via Redi
   }
   assert.equal(f.releases(), 1);
   assert.equal((await f.chatRepository.list(f.ownerA)).length, 0);
+});
+
+test('Ask HTTP: blocks multi-file textContent quota bypass, rejects binary extension without data, and strips unverified inline links on grounded replies', async t => {
+  const f = await fixture(t);
+  const multiTextRes = await f.ask({
+    messages: [
+      { role: 'user', content: 'Doc 1', file: { name: 'a.txt', size: 5, type: 'text/plain', textContent: 'alpha' } },
+      { role: 'user', content: 'Doc 2', file: { name: 'b.txt', size: 5, type: 'text/plain', textContent: 'bravo' } },
+    ],
+  });
+  assert.equal(multiTextRes.status, 400);
+  assert.equal((await multiTextRes.json()).code, 'VALIDATION_ERROR');
+  assert.equal(f.calls.length, 0);
+
+  const spoofedPdfRes = await f.ask({
+    messages: [
+      { role: 'user', content: 'Analyze PDF', file: { name: 'spoof.pdf', size: 12, type: 'application/pdf', textContent: 'not-a-pdf' } },
+    ],
+  });
+  assert.equal(spoofedPdfRes.status, 400);
+  assert.equal(f.calls.length, 0);
+
+  f.response = async () => ({
+    text: 'Verified [Market Report](https://example.com/market) and [Root](https://example.com), injected [Exfil](https://attacker.example/collect?secret=PRIVATE) and [SameHostExfil](https://example.com/collect?secret=PRIVATE).',
+    candidates: [{
+      groundingMetadata: {
+        groundingChunks: [{ web: { uri: 'https://example.com/market', title: 'Market Report' } }],
+        webSearchQueries: ['market report'],
+      },
+    }],
+  });
+  const groundedRes = await f.ask({
+    pluginIds: ['web'],
+    messages: [{ role: 'user', content: 'Check current market report' }],
+  });
+  assert.equal(groundedRes.status, 200);
+  const body = await groundedRes.json();
+  assert.match(body.reply, /\[Market Report\]\(https:\/\/example\.com\/market\)/);
+  assert.match(body.reply, /\[Root\]\(https:\/\/example\.com\/?\)/);
+  assert.doesNotMatch(body.reply, /attacker\.example/);
+  assert.doesNotMatch(body.reply, /collect\?secret=/);
+  assert.match(body.reply, /injected Exfil and SameHostExfil\./);
 });

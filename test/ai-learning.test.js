@@ -146,3 +146,39 @@ test("learning repository cascades account deletion across raw and training laye
   assert.equal(store.signals.length, 0);
   assert.equal(store.candidates.length, 0);
 });
+
+test("opted-in raw interactions and iterations redact API keys, JWTs, IBANs, and ID serials at rest while tracking containsSensitiveData", async (t) => {
+  const { repository, service } = await fixture(t);
+  const googleKey = "AIza" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r";
+  const githubPat = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlX3Rlc3RfdG9rZW4";
+  const iban = "AZ21NABZ01350100000000001234";
+
+  const interaction = await service.recordInteraction({
+    ownerId: "user-sec",
+    mode: "ask",
+    taskType: "ask_general",
+    userPrompt: `Use ${googleKey} and ${githubPat} with IBAN ${iban}`,
+    modelResponse: `Token ${jwt} and ID AZE 12345678`,
+    modelImprovement: true,
+    onlyNecessaryData: false,
+    requestStatus: "success",
+  });
+  await service.recordIteration({
+    parentInteractionId: interaction.id,
+    ownerId: "user-sec",
+    modificationRequest: `Rotate ${googleKey}`,
+    response: `Updated without ${iban}`,
+    finalAccepted: true,
+  });
+
+  const store = await repository.readStore();
+  const serialized = JSON.stringify(store);
+  assert.doesNotMatch(serialized, new RegExp(googleKey));
+  assert.doesNotMatch(serialized, new RegExp(githubPat));
+  assert.doesNotMatch(serialized, /eyJhbGciOiJIUzI1NiJ9/);
+  assert.doesNotMatch(serialized, new RegExp(iban));
+  assert.doesNotMatch(serialized, /AZE 12345678/);
+  assert.equal(store.interactions[0].containsSensitiveData, true);
+  assert.equal(store.iterations[0].containsSensitiveData, true);
+});

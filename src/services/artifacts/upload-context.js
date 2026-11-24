@@ -56,12 +56,17 @@ export function validUploadMetadata(file) {
 
 export async function prepareUploadedContext(file) {
   if (!validUploadMetadata(file)) throw validationError("Unsupported upload type");
-  if (!file.data) return file;
+  const extension = extractFileExtension(file.name);
+  if (!file.data) {
+    if (file.textContent !== undefined && !TEXT_LIKE_EXTENSIONS.has(extension)) {
+      throw validationError("Binary file uploads require encoded file data");
+    }
+    return file;
+  }
   const data = file.data.replace(/^data:[^;]+;base64,/, "");
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data) || data.length % 4 !== 0) throw validationError("Invalid file encoding");
   const buffer = Buffer.from(data, "base64");
   if (buffer.length > 20 * 1024 * 1024) throw validationError("Upload size limit exceeded", "FILE_TOO_LARGE");
-  const extension = extractFileExtension(file.name);
   if (extension === "pdf" && buffer.subarray(0, 5).toString() !== "%PDF-") throw validationError("Invalid PDF upload");
   if (["png", "jpg", "jpeg", "webp", "gif", "heic", "heif"].includes(extension) && !hasValidImageMagicBytes(buffer, extension)) {
     throw validationError("Invalid image upload");

@@ -98,10 +98,8 @@ test("Starter Guide JS: script.js implements mode-specific card, dismiss persist
   assert.ok(script.includes("guide-modal-step-item"), "guide-modal-step-item class used");
   assert.ok(script.includes("guide-modal-example-chip"), "guide-modal-example-chip class used");
 
-  // Integrated in views below the composer input form
-  assert.ok(script.includes('createHomeGuideCards(isEn, "build")'), "invoked in renderIntake (Build)");
-  assert.ok(script.includes('createHomeGuideCards(isEn, "ask")'), "invoked in renderAsk (Ask)");
-  assert.ok(script.includes("composerArea.append(form, helper, guideCards)"), "card placed below disclaimer in composerArea");
+  // Clean Build composer layout (guide modal & helper functions preserved without inline card clutter)
+  assert.ok(script.includes("composerArea.append(form, estimateCard);"), "Build composerArea appends form and estimateCard cleanly");
 
   // Overlay event listener and Esc key handling
   assert.ok(script.includes("guideModalOverlay?.addEventListener"), "guideModalOverlay backdrop click wired");

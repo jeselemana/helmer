@@ -17,6 +17,7 @@ import {
   createSharedAskLeaseHandle,
 } from './owner-execution-lease.js';
 import { requestFingerprint } from './request-fingerprint.js';
+import { hasVerifiedWorkspaceIdentity } from '../../auth/workspace-identity.js';
 
 const fail = (code, status = 503) => Object.assign(new Error(code), { code, status });
 export const CONCURRENT_PAUSE_CHECK_SYMBOL = Symbol('helmer.aiPolicy.concurrentPauseCheck');
@@ -355,7 +356,7 @@ export class AiPolicy {
       const reqPath = normalizeRequestPath(req.path);
       if (!/^\/api\/(?:ask|strategy|planner|up|user|artifacts)(?:\/|$)/i.test(reqPath)) return next();
       if (req.user?.status && req.user.status !== 'active') return res.status(403).json({ code: 'ACCOUNT_UNAVAILABLE', error: 'Hesab aktiv deyil.' });
-      if (req.user && !req.user.emailVerifiedAt) return res.status(403).json({ code: 'EMAIL_VERIFICATION_REQUIRED', error: 'E-poçtunu təsdiqlə.' });
+      if (req.user && !hasVerifiedWorkspaceIdentity(req.user)) return res.status(403).json({ code: 'EMAIL_VERIFICATION_REQUIRED', error: 'E-poçtunu təsdiqlə.' });
       const previousAuthorization = req.securityContext?.assertAuthorized;
       const guest = !req.user;
       if (req.securityContext) {

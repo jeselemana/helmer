@@ -227,6 +227,8 @@ export function detectSensitiveInformation(text) {
   // 5. Passwords / Secrets / API Keys
   const secretPatterns = [
     /(?:şifrə(?:m)?|parol(?:um)?|password|api[_-]?key|secret[_-]?key|token|auth[_-]?token)[\s:=]+[\S]{4,}/i,
+    /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{50,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/,
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   ];
 
   for (const regex of secretPatterns) {
@@ -267,15 +269,20 @@ export const AddMemoryItemSchema = z.object({
   category: z.enum(["business", "audience", "preference", "constraint", "general"]).optional().default("general"),
 }).strict();
 
+const guardSensitiveSettingField = (schema) =>
+  schema.refine((text) => !text || !detectSensitiveInformation(text).isSensitive, (text) => ({
+    message: detectSensitiveInformation(text || "").reason || "Ayarlarda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.",
+  }));
+
 export const UserSettingsSchema = z.object({
   personalIntelligence: z.boolean().optional(),
   modelImprovement: z.boolean().optional(),
-  brandName: z.string().trim().max(100, "Brend adı 100 simvoldan uzun ola bilməz.").optional(),
-  industry: z.string().trim().max(100, "Sənaye sahəsi 100 simvoldan uzun ola bilməz.").optional(),
-  targetAudience: z.string().trim().max(500, "Hədəf kütlə 500 simvoldan uzun ola bilməz.").optional(),
-  primaryMarket: z.string().trim().max(100, "Bazar məlumatı 100 simvoldan uzun ola bilməz.").optional(),
+  brandName: guardSensitiveSettingField(z.string().trim().max(100, "Brend adı 100 simvoldan uzun ola bilməz.")).optional(),
+  industry: guardSensitiveSettingField(z.string().trim().max(100, "Sənaye sahəsi 100 simvoldan uzun ola bilməz.")).optional(),
+  targetAudience: guardSensitiveSettingField(z.string().trim().max(500, "Hədəf kütlə 500 simvoldan uzun ola bilməz.")).optional(),
+  primaryMarket: guardSensitiveSettingField(z.string().trim().max(100, "Bazar məlumatı 100 simvoldan uzun ola bilməz.")).optional(),
   tone: z.enum(["professional", "direct", "creative", "executive", "concise", "friendly", "data_driven"]).optional(),
-  customInstructions: z.string().trim().max(2000, "Xüsusi təlimatlar 2000 simvoldan uzun ola bilməz.").optional(),
+  customInstructions: guardSensitiveSettingField(z.string().trim().max(2000, "Xüsusi təlimatlar 2000 simvoldan uzun ola bilməz.")).optional(),
   memories: z.array(UserMemoryItemSchema).max(50, "Maksimum 50 yaddaş qeydi saxlanıla bilər.").optional(),
   autoContext: z.boolean().optional(),
   strategyPersonalization: z.boolean().optional(),
@@ -299,12 +306,12 @@ export const ImportedMemoryItemSchema = z.object({
 }).strict();
 
 export const ImportMemoryPayloadSchema = z.object({
-  brandName: z.string().trim().max(100, "Brend adı 100 simvoldan uzun ola bilməz.").optional().default(""),
-  industry: z.string().trim().max(100, "Sənaye sahəsi 100 simvoldan uzun ola bilməz.").optional().default(""),
-  targetAudience: z.string().trim().max(500, "Hədəf kütlə 500 simvoldan uzun ola bilməz.").optional().default(""),
-  primaryMarket: z.string().trim().max(100, "Bazar məlumatı 100 simvoldan uzun ola bilməz.").optional().default(""),
+  brandName: guardSensitiveSettingField(z.string().trim().max(100, "Brend adı 100 simvoldan uzun ola bilməz.")).optional().default(""),
+  industry: guardSensitiveSettingField(z.string().trim().max(100, "Sənaye sahəsi 100 simvoldan uzun ola bilməz.")).optional().default(""),
+  targetAudience: guardSensitiveSettingField(z.string().trim().max(500, "Hədəf kütlə 500 simvoldan uzun ola bilməz.")).optional().default(""),
+  primaryMarket: guardSensitiveSettingField(z.string().trim().max(100, "Bazar məlumatı 100 simvoldan uzun ola bilməz.")).optional().default(""),
   tone: z.enum(["professional", "direct", "creative", "executive", "concise", "friendly", "data_driven"]).optional().default("professional"),
-  customInstructions: z.string().trim().max(2000, "Xüsusi təlimatlar 2000 simvoldan uzun ola bilməz.").optional().default(""),
+  customInstructions: guardSensitiveSettingField(z.string().trim().max(2000, "Xüsusi təlimatlar 2000 simvoldan uzun ola bilməz.")).optional().default(""),
   memories: z.array(ImportedMemoryItemSchema).max(50, "Maksimum 50 yaddaş qeydi saxlanıla bilər.").optional().default([]),
   mergeMode: z.enum(["merge", "replace"]).optional().default("merge"),
   enablePersonalIntelligence: z.boolean().optional().default(true),

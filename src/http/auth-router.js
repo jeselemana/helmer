@@ -30,6 +30,7 @@ import { hashOpaqueToken, hashPassword, verifyPassword } from "../auth/password.
 import { isDisposableEmail } from "../auth/disposable-emails.js";
 import { verifyTurnstileToken } from "../auth/turnstile.js";
 import { createMicrosoftOidc } from "../auth/microsoft-oidc.js";
+import { invalidateUserContextCache } from "../services/ai/personal-context.js";
 import {
   SESSION_TTL_SECONDS,
   clearGuestCookie,
@@ -67,6 +68,13 @@ export function verifyPkceChallenge(codeVerifier, expectedChallenge) {
   const expected = Buffer.from(expectedChallenge, "utf8");
   if (computed.length !== expected.length) return false;
   return timingSafeEqual(computed, expected);
+}
+
+function safeEqualStrings(left, right) {
+  if (typeof left !== "string" || typeof right !== "string") return false;
+  const leftBuf = Buffer.from(left, "utf8");
+  const rightBuf = Buffer.from(right, "utf8");
+  return leftBuf.length === rightBuf.length && timingSafeEqual(leftBuf, rightBuf);
 }
 
 export function sanitizeReturnTo(value) {
@@ -323,11 +331,19 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         try {
           const ticket = await googleClient.verifyIdToken({ idToken: payload.credential, audience: googleClientId });
           const profile = ticket.getPayload();
-          const validIssuer = !profile?.iss || profile.iss === 'https://accounts.google.com' || profile.iss === 'accounts.google.com';
+          const validIssuer = profile?.iss === 'https://accounts.google.com' || profile?.iss === 'accounts.google.com';
+          const validAudience = !profile?.aud || (
+            Array.isArray(profile.aud)
+              ? (profile.aud.includes(googleClientId) && profile.azp === googleClientId)
+              : (profile.aud === googleClientId && (profile.azp === undefined || profile.azp === googleClientId))
+          );
+          const validExpiry = profile?.exp === undefined || (Number.isFinite(Number(profile.exp)) && Number(profile.exp) * 1000 > Date.now() - 30000);
           accepted = Boolean(
-            profile?.nonce === payload.nonce &&
+            safeEqualStrings(profile?.nonce, payload.nonce) &&
             profile.email_verified === true &&
             validIssuer &&
+            validAudience &&
+            validExpiry &&
             req.user.googleSub &&
             profile.sub === req.user.googleSub
           );
@@ -358,12 +374,13 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     return deliverEmailVerificationCode({ userId: user.id, address, purpose, authVersion: user.authVersion || 1, fullName: user.fullName });
   }
 
-  async function claimGuestData(req, userId) {
+  async function claimGuestData(req, userId, res = null) {
     if (req.auth?.user && req.auth.user.id !== userId) return;
     if (req.guestOwnerId && strategyRepository?.claimOwner) await strategyRepository.claimOwner(req.guestOwnerId, userId);
     if (req.guestOwnerId && chatRepository?.claimOwner) await chatRepository.claimOwner(req.guestOwnerId, userId);
     if (req.guestOwnerId && plannerRepository?.claimOwner) await plannerRepository.claimOwner(req.guestOwnerId, userId);
     if (req.guestOwnerId && aiLearningRepository?.claimOwner) await aiLearningRepository.claimOwner(req.guestOwnerId, userId);
+    if (res && req.guestOwnerId) clearGuestCookie(req, res);
   }
 
   async function startEmailVerificationCooldown(req, email) {
@@ -402,7 +419,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         code: "INVALID_GOOGLE_ACCOUNT",
       };
     }
-    if (profile.iss && profile.iss !== "https://accounts.google.com" && profile.iss !== "accounts.google.com") {
+    if (!profile?.iss || (profile.iss !== "https://accounts.google.com" && profile.iss !== "accounts.google.com")) {
       return {
         status: 401,
         error: "Google token mənbəyi etibarsızdır.",
@@ -411,8 +428,8 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     }
     if (profile.aud && googleClientId) {
       const audMatches = Array.isArray(profile.aud)
-        ? profile.aud.includes(googleClientId)
-        : profile.aud === googleClientId;
+        ? profile.aud.includes(googleClientId) && profile.azp === googleClientId
+        : profile.aud === googleClientId && (profile.azp === undefined || profile.azp === googleClientId);
       if (!audMatches) {
         return {
           status: 401,
@@ -420,8 +437,14 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
           code: "INVALID_GOOGLE_AUDIENCE",
         };
       }
+    } else if (profile.azp !== undefined && googleClientId && profile.azp !== googleClientId) {
+      return {
+        status: 401,
+        error: "Google token auditoriyası etibarsızdır.",
+        code: "INVALID_GOOGLE_AUDIENCE",
+      };
     }
-    if (profile.exp !== undefined && Number(profile.exp) * 1000 <= Date.now() - 30000) {
+    if (profile.exp !== undefined && (!Number.isFinite(Number(profile.exp)) || Number(profile.exp) * 1000 <= Date.now() - 30000)) {
       return {
         status: 401,
         error: "Google giriş məlumatının vaxtı bitib.",
@@ -565,7 +588,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     }
 
     await startSession(req, res, authStore, user);
-    await claimGuestData(req, user.id);
+    await claimGuestData(req, user.id, res);
 
     if (telemetryService) {
       telemetryService.trackAuth({
@@ -785,7 +808,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     }
 
     const profile = ticket?.getPayload();
-    if (record.nonce && profile?.nonce !== record.nonce) {
+    if (!record.nonce || !safeEqualStrings(profile?.nonce, record.nonce)) {
       if (isBrowserRedirect) {
         return res.redirect(302, `/login?error=${encodeURIComponent("INVALID_GOOGLE_NONCE")}`);
       }
@@ -856,7 +879,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
 
   async function finishMicrosoftLogin(req, res, user) {
     await startSession(req, res, authStore, user);
-    await claimGuestData(req, user.id);
+    await claimGuestData(req, user.id, res);
     telemetryService?.trackAuth({
       ownerId: user.id,
       sessionId: req.guestOwnerId,
@@ -1251,7 +1274,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     await authStore.invalidateUserSessions(user.id);
     await startSession(req, res, authStore, verifiedUser);
     if (purpose === "signup") {
-      await claimGuestData(req, verifiedUser.id);
+      await claimGuestData(req, verifiedUser.id, res);
     }
     return res.json({ user: publicUser(verifiedUser) });
   }));
@@ -1318,7 +1341,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
 
     await startSession(req, res, authStore, currentUser);
     const updated = await userRepository.markLogin(currentUser.id);
-    await claimGuestData(req, currentUser.id);
+    await claimGuestData(req, currentUser.id, res);
     if (telemetryService) {
       telemetryService.trackAuth({
         ownerId: currentUser.id,
@@ -1353,10 +1376,32 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     }
     if (req.auth?.sessionId) await authStore.deleteSession(req.auth.sessionId);
     clearSessionCookie(req, res);
+    clearGuestCookie(req, res);
     setMicrosoftCookie(req, res, MICROSOFT_OAUTH, "", 0);
     setMicrosoftCookie(req, res, MICROSOFT_REAUTH, "", 0);
     setMicrosoftCookie(req, res, MICROSOFT_ENROLLMENT, "", 0);
     return res.status(204).end();
+  }));
+
+  router.post("/guest/reset", limit(authStore, "guest-reset", 10, 60), asyncRoute(async (req, res) => {
+    parseBody(EmptyBodySchema, req.body || {});
+    if (req.user) {
+      return res.status(400).json({ error: "Qeydiyyatlı hesab üçün çıxış funksiyasından istifadə edin.", code: "ALREADY_AUTHENTICATED" });
+    }
+    const guestId = req.guestOwnerId;
+    if (guestId && /^guest_[0-9a-f-]{36}$/i.test(guestId)) {
+      await Promise.all([
+        strategyRepository?.deleteAllByOwner ? strategyRepository.deleteAllByOwner(guestId) : Promise.resolve(),
+        chatRepository?.deleteAllByOwner ? chatRepository.deleteAllByOwner(guestId) : Promise.resolve(),
+        plannerRepository?.deleteAllByOwner ? plannerRepository.deleteAllByOwner(guestId) : Promise.resolve(),
+        aiLearningRepository?.deleteAllByOwner ? aiLearningRepository.deleteAllByOwner(guestId) : Promise.resolve(),
+        telemetryRepository?.deleteAllByOwner ? telemetryRepository.deleteAllByOwner(guestId) : Promise.resolve(),
+      ]);
+      invalidateUserContextCache(guestId);
+    }
+    clearGuestCookie(req, res);
+    res.set("Cache-Control", "no-store");
+    return res.json({ ok: true });
   }));
 
   router.post(
@@ -1447,6 +1492,9 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         settings: payload,
       };
       const updated = await userRepository.update(req.user.id, updateData, { allowSystemFields: true });
+      if (updated?.settings?.personalIntelligence === false || payload.memories !== undefined || payload.autoContext === false) {
+        invalidateUserContextCache(req.user.id);
+      }
       if (updated?.settings?.modelImprovement === false) await telemetryService?.repository?.scrubOwner?.(req.user.id);
 
       if (updated?.settings?.modelImprovement === false) {
@@ -1560,6 +1608,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     const updated = typeof userRepository.updateSettingsAtomically === "function"
       ? (await userRepository.updateSettingsAtomically(req.user.id, () => ({ settings: { memories: [] } }))).user
       : await userRepository.update(req.user.id, { settings: { memories: [] } });
+    invalidateUserContextCache(req.user.id);
     return res.json({ ok: true, user: publicUser(updated) });
   }));
 
@@ -1613,6 +1662,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
           settings: buildMergedSettings(req.user.settings && typeof req.user.settings === "object" ? req.user.settings : {}),
         });
     const totalMemories = Array.isArray(updated?.settings?.memories) ? updated.settings.memories.length : 0;
+    invalidateUserContextCache(req.user.id);
 
     return res.status(200).json({
       ok: true,

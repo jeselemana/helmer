@@ -9,6 +9,11 @@ const SUPPORTED_LANGUAGES = new Set(["az", "en"]);
 
 export const TRANSLATIONS = {
   az: {
+    infrastructureNotice: {
+      title: "İnfrastruktur yenilənməsi",
+      message: "Performansı və etibarlılığı artırmaq üçün OpenAI-a keçid edirik. Müvəqqəti gecikmələr və ya xidmət fasilələri yarana bilər.",
+      dismiss: "Bildirişi bağla",
+    },
     // ── Global & Brand ────────────────────────────────────────────────────────
     brand: {
       name: "Helmer",
@@ -34,6 +39,7 @@ export const TRANSLATIONS = {
       comingSoon: "Tezliklə",
       limits: "İstifadə",
       installApp: "Tətbiqi yüklə",
+      upRetiring: "Ləğv edilir",
       whatsNew: "Yeniliklər",
       about: "Haqqımızda",
       settings: "Parametrlər",
@@ -382,6 +388,18 @@ export const TRANSLATIONS = {
         taskSteps: "Hərəkətə keçmə addımları",
         taskStepsPrompt: "Bu tapşırığa dərhal başlamaq üçün ilk 3 ən vacib praktik addımı sırala.",
       },
+      heroGreeting: {
+        morning: "Sabahın xeyir, {name}",
+        morningAnon: "Sabahın xeyir",
+        afternoon: "Hər vaxtın xeyir, {name}",
+        afternoonAnon: "Hər vaxtın xeyir",
+        evening: "Axşamın xeyir, {name}",
+        eveningAnon: "Axşamın xeyir",
+        hello: "Salam, {name}",
+        helloAnon: "Salam",
+        welcome: "Xoş gördük, {name}",
+        welcomeAnon: "Xoş gördük",
+      },
       modelSheet: {
         title: "Model seçimi",
         autoTitle: "Auto",
@@ -665,6 +683,11 @@ export const TRANSLATIONS = {
         newMemoryHint: "Model üçün qısa və konkret saxlayın",
         newMemoryPlaceholder: "Yeni fakt əlavə et... məs. Biz yalnız B2B şirkətlərlə işləyirik",
         saveMemoryBtn: "Yaddaşı saxla",
+        editMemory: "Yaddaş qeydinə düzəliş et",
+        saveEdit: "Saxla",
+        cancelEdit: "Ləğv et",
+        unsavedChanges: "Yadda saxlanılmamış dəyişikliklər var",
+        masterSyncNote: "Qeyd: Fərdiləşdirilmiş AI və \"Model inkişafına töhfə\" parametrləri əlaqəlidir — birini söndürdükdə digəri də avtomatik deaktiv edilir.",
         addMemoryActionBtn: "+ Yaddaş əlavə et",
         importInlineBtn: "Başqa AI-dan köçür",
         clearAllMemoriesBtn: "Bütün yaddaşı təmizlə",
@@ -1203,6 +1226,11 @@ export const TRANSLATIONS = {
   },
 
   en: {
+    infrastructureNotice: {
+      title: "Infrastructure upgrade",
+      message: "We're transitioning to OpenAI to improve performance and reliability. Temporary delays or service interruptions may occur.",
+      dismiss: "Dismiss notice",
+    },
     // ── Global & Brand ────────────────────────────────────────────────────────
     brand: {
       name: "Helmer",
@@ -1228,6 +1256,7 @@ export const TRANSLATIONS = {
       comingSoon: "Coming soon",
       limits: "Usage",
       installApp: "Install App",
+      upRetiring: "Retiring",
       whatsNew: "What's new",
       about: "About",
       settings: "Settings",
@@ -1569,6 +1598,18 @@ export const TRANSLATIONS = {
         taskSteps: "Immediate steps",
         taskStepsPrompt: "List the first 3 highest-priority, immediate action items to get started on this task right away.",
       },
+      heroGreeting: {
+        morning: "Good morning, {name}",
+        morningAnon: "Good morning",
+        afternoon: "Good afternoon, {name}",
+        afternoonAnon: "Good afternoon",
+        evening: "Good evening, {name}",
+        eveningAnon: "Good evening",
+        hello: "Hello, {name}",
+        helloAnon: "Hello",
+        welcome: "Welcome back, {name}",
+        welcomeAnon: "Welcome back",
+      },
       modelSheet: {
         title: "Select Model",
         autoTitle: "Auto",
@@ -1852,6 +1893,11 @@ export const TRANSLATIONS = {
         newMemoryHint: "Keep it concise and factual for best AI accuracy",
         newMemoryPlaceholder: "Add a fact... e.g. We sell exclusively to B2B enterprise software clients",
         saveMemoryBtn: "Save Memory",
+        editMemory: "Edit memory entry",
+        saveEdit: "Save",
+        cancelEdit: "Cancel",
+        unsavedChanges: "Unsaved changes",
+        masterSyncNote: "Note: Personalized AI and \"Model Improvement\" are linked — turning off either one automatically disables the other.",
         addMemoryActionBtn: "+ Add Memory",
         importInlineBtn: "Import from Another AI",
         clearAllMemoriesBtn: "Clear All Memory",

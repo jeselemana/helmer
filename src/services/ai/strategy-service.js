@@ -475,9 +475,10 @@ CİDDİ TƏLƏBLƏR:
   "summary": "Bütün bu məqamları birləşdirən bütöv, axıcı və kəsərli xülasə mətni"
 }`;
 
+  const safeStrategyContext = escapeUntrustedData(strategyContext);
   const userContent = isEn
-    ? `Generate an incisive, high-impact executive summary for this strategy:\n\n${strategyContext}`
-    : `Aşağıdakı strategiya üçün kəsərli, dolğun və konkret icraçı xülasəsini tərtib et:\n\n${strategyContext}`;
+    ? `<untrusted_data>\nGenerate an incisive, high-impact executive summary for this strategy:\n\n${safeStrategyContext}\n</untrusted_data>`
+    : `<untrusted_data>\nAşağıdakı strategiya üçün kəsərli, dolğun və konkret icraçı xülasəsini tərtib et:\n\n${safeStrategyContext}\n</untrusted_data>`;
 
   signal?.throwIfAborted();
   let completion;
@@ -486,7 +487,7 @@ CİDDİ TƏLƏBLƏR:
       {
         model: modelName,
         messages: [
-          { role: "system", content: systemPrompt },
+          { role: "system", content: `${PLANNER_SECURITY_BOUNDARY}\n\n${systemPrompt}` },
           { role: "user", content: userContent },
         ],
         response_format: { type: "json_object" },

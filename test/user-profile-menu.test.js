@@ -60,7 +60,7 @@ test("script.js implements responsive profile menu (desktop popover vs mobile sh
   assert.ok(menuFnMatch.includes("profile-menu-avatar"), "profile-menu-avatar is included in header");
   assert.ok(menuFnMatch.includes("profile-menu-name"), "profile-menu-name is included in header");
   assert.ok(!menuFnMatch.includes("profile-menu-plan"), "profile-menu-plan is omitted from header per request");
-  assert.ok(menuFnMatch.includes("profile-menu-chevron"), "profile-menu-chevron is included in header");
+  assert.ok(menuFnMatch.includes("headerBtn.append(avatarEl, infoWrap);"), "header cleanly renders avatar and user info without redundant chevron");
 
   // Dividers
   assert.ok(menuFnMatch.includes("profile-menu-divider"), "subtle dividers separate sections");

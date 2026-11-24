@@ -307,6 +307,13 @@ export class RedisAuthStore {
   }
 
   async invalidateUserSessions(userId, exceptId = null) {
+    if (typeof this.client.eval === "function") {
+      await this.client.eval(
+        "local key = KEYS[1]; local exceptId = ARGV[1]; local ids = redis.call('smembers', key); for _, id in ipairs(ids) do if id ~= exceptId then redis.call('del', 'auth:session:' .. id) end end; redis.call('del', key); if exceptId ~= '' then local ttl = redis.call('ttl', 'auth:session:' .. exceptId); if ttl > 0 then redis.call('sadd', key, exceptId); redis.call('expire', key, ttl); end end; return #ids",
+        { keys: [this.userSessionsKey(userId)], arguments: [exceptId || ""] },
+      );
+      return;
+    }
     const ids = await this.client.sMembers(this.userSessionsKey(userId));
     const deletions = ids.filter((id) => id !== exceptId);
     if (deletions.length) await this.client.del(deletions.map((id) => this.sessionKey(id)));

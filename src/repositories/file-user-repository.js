@@ -453,6 +453,9 @@ export class FileUserRepository {
       if (effectiveChanges.settings) {
         const settings = { ...(current.settings || {}), ...effectiveChanges.settings };
         if (settings.personalIntelligence === false) settings.modelImprovement = false;
+        if (effectiveChanges.settings.modelImprovement === false && effectiveChanges.settings.personalIntelligence !== true) {
+          settings.personalIntelligence = false;
+        }
         const contextFields = ['personalIntelligence', 'modelImprovement', 'memories', 'autoContext', 'strategyPersonalization', 'autoSaveStrategies', 'customInstructions', 'brandName', 'industry', 'primaryMarket', 'targetAudience'];
         if (contextFields.some(key => JSON.stringify(settings[key]) !== JSON.stringify(current.settings?.[key]))) {
           effectiveChanges.privacyEpoch = (current.privacyEpoch || 0) + 1;
@@ -461,6 +464,9 @@ export class FileUserRepository {
       }
       if ((effectiveChanges.status !== undefined && effectiveChanges.status !== current.status) ||
           (effectiveChanges.scheduledDeletionAt !== undefined && effectiveChanges.scheduledDeletionAt !== current.scheduledDeletionAt)) effectiveChanges.privacyEpoch = (current.privacyEpoch || 0) + 1;
+      if (effectiveChanges.status === "pending_deletion" && current.status !== "pending_deletion" && effectiveChanges.authVersion === undefined) {
+        effectiveChanges.authVersion = (current.authVersion || 1) + 1;
+      }
       // SEC-08: If email is changed, reset emailVerifiedAt to null unless preserveEmailVerification is explicitly authorized
       let emailVerifiedAt = allowSystemFields && changes.emailVerifiedAt !== undefined
         ? changes.emailVerifiedAt
@@ -568,8 +574,12 @@ export class FileUserRepository {
         return { store, result: { user: current, result: outcome?.result ?? null }, modified: false };
       }
 
-      const nextSettings = { ...currentSettings, ...(outcome.settings || {}) };
+      const incomingSettings = outcome.settings || {};
+      const nextSettings = { ...currentSettings, ...incomingSettings };
       if (nextSettings.personalIntelligence === false) nextSettings.modelImprovement = false;
+      if (incomingSettings.modelImprovement === false && incomingSettings.personalIntelligence !== true) {
+        nextSettings.personalIntelligence = false;
+      }
       const contextFields = ['personalIntelligence', 'modelImprovement', 'memories', 'autoContext', 'strategyPersonalization', 'autoSaveStrategies', 'customInstructions', 'brandName', 'industry', 'primaryMarket', 'targetAudience'];
       let privacyEpoch = current.privacyEpoch || 0;
       if (contextFields.some((key) => JSON.stringify(nextSettings[key]) !== JSON.stringify(current.settings?.[key]))) {

@@ -135,7 +135,7 @@ test("5. LearningLoopService redacts interactions and prevents training candidat
   assert.equal(candidates.items.length, 0, "Restricted interactions must never become training candidates");
 });
 
-test("6. Deactivating modelImprovement via /settings preserves the independent personalIntelligence preference", async (t) => {
+test("6. Deactivating modelImprovement or personalIntelligence via /settings bidirectionally disables the other", async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-auth-"));
   t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
   const userRepo = new FileUserRepository(path.join(tmpDir, "users.json"), null, { mirrorToR2: false });
@@ -148,7 +148,7 @@ test("6. Deactivating modelImprovement via /settings preserves the independent p
     passwordHash: "hash12345",
   });
 
-  // Start with personalIntelligence enabled
+  // Start with personalIntelligence and modelImprovement enabled
   const updatedUser = await userRepo.update(user.id, {
     settings: { ...user.settings, personalIntelligence: true, modelImprovement: true },
   });
@@ -181,7 +181,21 @@ test("6. Deactivating modelImprovement via /settings preserves the independent p
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.user.settings.modelImprovement, false, "modelImprovement must be false");
-  assert.equal(data.user.settings.personalIntelligence, true, "Contribution and personalization are independent");
+  assert.equal(data.user.settings.personalIntelligence, false, "Deactivating modelImprovement must also disable personalIntelligence");
+
+  // Re-enable both, then deactivate personalIntelligence
+  await userRepo.update(user.id, {
+    settings: { ...data.user.settings, personalIntelligence: true, modelImprovement: true },
+  });
+  const res2 = await fetch(`${base}/api/auth/settings`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ personalIntelligence: false }),
+  });
+  assert.equal(res2.status, 200);
+  const data2 = await res2.json();
+  assert.equal(data2.user.settings.personalIntelligence, false, "personalIntelligence must be false");
+  assert.equal(data2.user.settings.modelImprovement, false, "Deactivating personalIntelligence must also disable modelImprovement");
 });
 
 test("7. Tone selection accepts professional, direct, creative, and executive without validation error", async (t) => {

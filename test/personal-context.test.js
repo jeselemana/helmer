@@ -455,7 +455,7 @@ test("automatic chat retrieval requires both personalization and model improveme
   assert.equal(reads, 1);
 });
 
-test("buildPersonalizationContext compact mode caps follow-up payload and skips cross-chat lookups on trivial greetings/acknowledgments", async () => {
+test("buildPersonalizationContext skips irrelevant messages, skips cross-chat lookups on follow-ups unless explicitly recalled, and preserves intelligence", async () => {
   let reads = 0;
   const chatRepository = {
     readAll: async () => {
@@ -479,6 +479,7 @@ test("buildPersonalizationContext compact mode caps follow-up payload and skips 
     settings: {
       personalIntelligence: true,
       brandName: "Helmer",
+      industry: "B2B SaaS",
       tone: "concise",
       customInstructions: "X".repeat(900),
       memories,
@@ -487,29 +488,82 @@ test("buildPersonalizationContext compact mode caps follow-up payload and skips 
     },
   };
 
-  const trivial = await buildPersonalizationContext({
-    user,
-    userMessage: "Çox sağ ol",
+  // 1. Trivial greetings/acks and unrelated off-topic questions skip personalization completely (0 reads, empty context)
+  for (const irrelevantMsg of ["Çox sağ ol", "Salam, necəsən?", "2+2 neçədir?", "Python-da sorting kodu yaz"]) {
+    const skipped = await buildPersonalizationContext({
+      user,
+      userMessage: irrelevantMsg,
+      currentChatId: "active-chat",
+      chatRepository,
+      compact: true,
+      isFollowup: true,
+    });
+    assert.equal(reads, 0, `Expected 0 reads for "${irrelevantMsg}"`);
+    assert.equal(skipped, "", `Expected empty personalization for "${irrelevantMsg}"`);
+  }
+
+  // 2. Profile overlap keeps personalization active even for non-marketing phrasing
+  const softwareUser = {
+    ...user,
+    settings: { ...user.settings, industry: "Python Backend" },
+  };
+  const profileOverlap = await buildPersonalizationContext({
+    user: softwareUser,
+    userMessage: "Python-da sorting kodu yaz",
     currentChatId: "active-chat",
     chatRepository,
     compact: true,
+    isFollowup: true,
   });
   assert.equal(reads, 0);
-  assert.match(trivial, /<user_personalization_context>/);
-  assert.match(trivial, /PRIORITY_CONSTRAINT_RULE/);
-  assert.doesNotMatch(trivial, /Pricing/);
+  assert.match(profileOverlap, /<user_personalization_context>/);
 
+  // 3. Relevant follow-up keeps zero-I/O profile/tone/memories while skipping cross-chat readAll
   const compactFollowup = await buildPersonalizationContext({
     user,
     userMessage: "SaaS strategy",
     currentChatId: "active-chat",
     chatRepository,
     compact: true,
+    isFollowup: true,
   });
-  assert.equal(reads, 1);
+  assert.equal(reads, 0);
   assert.match(compactFollowup, /<user_personalization_context>/);
-  const bulletCount = (compactFollowup.match(/^- Əlaqəli|Əvvəlki istifadəçi qeydi/gm) || []).length;
-  assert.ok(bulletCount <= 2);
+  assert.match(compactFollowup, /PRIORITY_CONSTRAINT_RULE/);
+  assert.doesNotMatch(compactFollowup, /Pricing/);
   const memoryBulletCount = (compactFollowup.match(/• \[/g) || []).length;
   assert.ok(memoryBulletCount <= 5);
+
+  // 4. Anaphoric continuation in an active chat keeps zero-I/O settings so the model never loses constraints
+  const continuation = await buildPersonalizationContext({
+    user,
+    userMessage: "2-ci bəndi daha ətraflı izah et",
+    currentChatId: "active-chat",
+    chatRepository,
+    compact: true,
+    isFollowup: true,
+  });
+  assert.equal(reads, 0);
+  assert.match(continuation, /PRIORITY_CONSTRAINT_RULE/);
+
+  // 5. Explicit cross-chat recall in a follow-up still executes cross-chat lookup
+  const explicitRecall = await buildPersonalizationContext({
+    user,
+    userMessage: "Əvvəlki söhbətdəki SaaS strategy qeydinə bax",
+    currentChatId: "active-chat",
+    chatRepository,
+    compact: true,
+    isFollowup: true,
+  });
+  assert.equal(reads, 1);
+  assert.match(explicitRecall, /SaaS pricing strategy/);
+  const bulletCount = (explicitRecall.match(/^- Əlaqəli|Əvvəlki istifadəçi qeydi/gm) || []).length;
+  assert.ok(bulletCount >= 1 && bulletCount <= 2);
+});
+
+test("UserSettingsSchema and ImportMemoryPayloadSchema reject secrets and PII inside customInstructions and profile fields", () => {
+  const googleKey = "AIza" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r";
+  assert.throws(() => UserSettingsSchema.parse({ customInstructions: `My key is ${googleKey}` }));
+  assert.throws(() => UserSettingsSchema.parse({ targetAudience: "Call +994 50 123 45 67" }));
+  assert.throws(() => ImportMemoryPayloadSchema.parse({ customInstructions: "IBAN AZ21NABZ01350100000000001234" }));
 });

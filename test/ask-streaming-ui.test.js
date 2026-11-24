@@ -104,7 +104,7 @@ test('source chips use titles, preserve destinations, collapse queries and rejec
   assert.equal(w.openedSources, metadata);
 });
 
-test('first words paint immediately and same-packet completion preserves a bounded streaming animation', async () => {
+test('LiveTypewriter renders streamed chunks and completions immediately without animation delay', async () => {
   let nextId = 0, now = 0;
   const frames = new Map(), timers = new Map();
   const context = vm.createContext({ window: {}, document: { hidden: false }, performance: { now: () => now },
@@ -113,47 +113,27 @@ test('first words paint immediately and same-packet completion preserves a bound
     setTimeout: callback => { timers.set(++nextId, callback); return nextId; },
     clearTimeout: id => timers.delete(id),
   });
-  const advanceFrame = (elapsed = 16) => {
-    now += elapsed;
-    const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback());
-  };
   const Typewriter = vm.runInContext(section('class LiveTypewriter {', 'function extractGroundingWebChunks(') + '; LiveTypewriter', context);
   const updates = []; let completions = 0;
   const writer = new Typewriter((text, done) => updates.push({ text, done }), () => completions++);
   const firstChunk = 'A long first chunk. '.repeat(500);
   writer.append(firstChunk);
-  assert.ok(updates[0].text.length > 0, 'First words must appear before the first animation frame');
-  assert.ok(updates[0].text.length < firstChunk.length, 'A large provider burst must animate instead of appearing all at once');
-  writer.append(' Next'); writer.append(' part'); writer.finish(); writer.finish();
-  assert.equal(frames.size, 1);
-  assert.equal(completions, 0, 'A done event in the same packet must not cancel the animation');
-  const initialLength = updates.at(-1).text.length;
-  advanceFrame();
-  assert.ok(updates.at(-1).text.length > initialLength);
-  assert.ok(updates.at(-1).text.length < firstChunk.length);
-  for (let i = 0; frames.size && i < 10; i++) advanceFrame();
-  await writer.waitForCompletion();
-  assert.ok(now <= 128, 'Large bursts must catch up in at most 120ms plus one frame');
+  assert.equal(updates[0].text, firstChunk, 'First chunk must appear immediately in full');
+  assert.equal(updates[0].done, false);
+  assert.equal(frames.size, 0, 'No requestAnimationFrame delay should be scheduled');
+  writer.append(' Next'); writer.append(' part');
   assert.equal(updates.at(-1).text, firstChunk + ' Next part');
+  writer.finish(); writer.finish();
+  await writer.waitForCompletion();
+  assert.equal(now, 0, 'Completion must not wait for animation timers');
+  assert.equal(updates.at(-1).text, firstChunk + ' Next part');
+  assert.equal(updates.at(-1).done, true);
   assert.equal(frames.size, 0); assert.equal(timers.size, 0); assert.equal(completions, 1);
   writer.finish(); writer.flush(); assert.equal(completions, 1);
 
-  context.document.hidden = true;
-  const hidden = new Typewriter(text => updates.push({ text }), () => {});
-  hidden.append('Hidden tab'); assert.equal(updates.at(-1).text, 'Hidden tab'); hidden.finish();
-  await hidden.waitForCompletion();
-  context.document.hidden = false;
   const stopped = new Typewriter(() => {}, () => {});
-  stopped.append('One long chunk to animate'); stopped.append(' two'); stopped.flush();
-  await stopped.waitForCompletion(); assert.equal(frames.size, 0);
-  const stalled = new Typewriter(() => {}, () => {});
-  stalled.append('A browser may throttle frame callbacks'); stalled.finish();
-  [...timers.values()][0](); await stalled.waitForCompletion();
-  assert.equal(stalled.currentText, stalled.targetText); assert.equal(frames.size, 0); assert.equal(timers.size, 0);
-  context.window.matchMedia = () => ({ matches: true });
-  const reduced = new Typewriter(() => {}, () => {});
-  reduced.append('Reduced motion must not animate'); reduced.finish(); await reduced.waitForCompletion();
-  assert.equal(reduced.currentText, reduced.targetText); assert.equal(frames.size, 0);
+  stopped.append('One long chunk'); stopped.append(' two'); stopped.flush();
+  await stopped.waitForCompletion(); assert.equal(frames.size, 0); assert.equal(timers.size, 0);
 });
 
 test('compact Ask omits inline source chips and cancels generation when closed', async t => {

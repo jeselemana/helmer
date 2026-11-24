@@ -318,10 +318,10 @@ test("CapabilityWorkflow streams chunks via onChunk when only @Web plugin is sel
   assert.equal(result.reply, "Birinci hissə İkinci hissə");
 });
 
-test("script.js implements 60 FPS LiveTypewriter, incremental block diffing, and zero-flicker completion", async () => {
+test("script.js implements immediate LiveTypewriter, incremental block diffing, and zero-flicker completion", async () => {
   const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
   assert.ok(scriptContent.includes("function parseAskRichTextBlocks("), "defines parseAskRichTextBlocks");
   assert.ok(scriptContent.includes("function patchAskRichTextElement("), "defines patchAskRichTextElement");
   assert.ok(scriptContent.includes("function finalizeStreamingAskMessageDom("), "defines finalizeStreamingAskMessageDom");
-  assert.ok(scriptContent.includes("this.rafId = requestAnimationFrame(() => this.tick());"), "LiveTypewriter uses requestAnimationFrame loop");
+  assert.ok(scriptContent.includes("class LiveTypewriter {"), "defines LiveTypewriter");
 });

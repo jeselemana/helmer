@@ -2,45 +2,56 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { TRANSLATIONS } from "../public/i18n.js";
 
-test("script.js: getUserFirstName, BUILD_CTA_LIST, ASK_CTA_LIST support personalized names with guest fallback", async () => {
+test("i18n: heroGreeting defines time-aware and rotating greetings in AZ and EN", () => {
+  for (const key of ["morning", "morningAnon", "afternoon", "afternoonAnon", "evening", "eveningAnon", "hello", "helloAnon", "welcome", "welcomeAnon"]) {
+    assert.ok(TRANSLATIONS.az.ask.heroGreeting[key], `AZ heroGreeting.${key} defined`);
+    assert.ok(TRANSLATIONS.en.ask.heroGreeting[key], `EN heroGreeting.${key} defined`);
+  }
+});
+
+test("script.js: two-tier hero renders dynamic greeting header and subtext CTA via safe element()", async () => {
   const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
 
   assert.ok(scriptContent.includes("function getUserFirstName()"), "getUserFirstName function is declared in script.js");
+  assert.ok(scriptContent.includes("function getHeroGreeting()"), "getHeroGreeting function is declared in script.js");
   assert.ok(scriptContent.includes("BUILD_CTA_LIST_AZ"), "BUILD_CTA_LIST_AZ is declared");
   assert.ok(scriptContent.includes("BUILD_CTA_LIST_EN"), "BUILD_CTA_LIST_EN is declared");
   assert.ok(scriptContent.includes("ASK_CTA_LIST_AZ"), "ASK_CTA_LIST_AZ is declared");
   assert.ok(scriptContent.includes("ASK_CTA_LIST_EN"), "ASK_CTA_LIST_EN is declared");
 
-  // Rule 4: Frontend XSS compliance - getBuildCta and getAskCta are passed to element() which sets textContent uniformly
-  assert.ok(scriptContent.includes('const title = element("h1", "ask-title", getBuildCta());'), "Build title rendered uniformly via element() safe textContent");
-  assert.ok(scriptContent.includes('const title = element("h1", "ask-title", getAskCta());'), "Ask title rendered uniformly via element() safe textContent");
+  // Frontend XSS compliance - passed to element() which sets textContent uniformly
+  assert.ok(scriptContent.includes('const title = element("h1", "ask-title", getHeroGreeting());'), "Hero greeting rendered uniformly via element() safe textContent");
+  assert.ok(scriptContent.includes('const subtitle = element("p", "ask-hero-subtitle", getBuildCta());'), "Build subtext CTA rendered safely");
+  assert.ok(scriptContent.includes('const subtitle = element("p", "ask-hero-subtitle", getAskCta());'), "Ask subtext CTA rendered safely");
 });
 
-test("script.js: CTAs include a balanced mix of personalized and natural nameless options", async () => {
-  const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-
-  // Verify that getBuildCta and getAskCta resolve function-based CTAs with user name
-  assert.ok(scriptContent.includes("const name = getUserFirstName();"), "getUserFirstName is called in getBuildCta / getAskCta");
-  assert.ok(scriptContent.includes("typeof item === \"function\" ? item(name) : item"), "function-based CTAs are resolved with name");
-
-  // Verify neutral, native business phrases in AZ and EN (both personalized and nameless)
-  assert.ok(scriptContent.includes("bu gün nə üzərində işləyirik?"), "AZ Build contains personalized neutral CTA");
-  assert.ok(scriptContent.includes("what are we building today?"), "EN Build contains personalized neutral CTA");
-  assert.ok(scriptContent.includes("Növbəti strategiyanı quraq."), "AZ Build contains natural nameless CTA");
-  assert.ok(scriptContent.includes("Let's map out your next strategy."), "EN Build contains natural nameless CTA");
-  assert.ok(scriptContent.includes("İdeyanı addım-addım plana çevirək."), "AZ Build contains structured planning CTA");
-  assert.ok(scriptContent.includes("Turn your brief into a clear plan."), "EN Build contains structured planning CTA");
-  assert.ok(scriptContent.includes("bu gün nəyi araşdıraq?"), "AZ Ask contains personalized neutral CTA");
-  assert.ok(scriptContent.includes("what would you like to explore?"), "EN Ask contains personalized neutral CTA");
-  assert.ok(scriptContent.includes("Nə ilə bağlı kömək lazımdır?"), "AZ Ask contains natural nameless CTA");
-  assert.ok(scriptContent.includes("How can I help today?"), "EN Ask contains natural nameless CTA");
-});
-
-test("style.css: ask-title has uniform reduced font-weight: 400 across all CTA elements", async () => {
+test("style.css: hero greeting header and subtext CTA use refined two-tier hierarchy", async () => {
   const cssContent = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
 
   assert.ok(cssContent.includes(".ask-title {"), ".ask-title class is defined in style.css");
-  assert.ok(cssContent.includes("font-weight: 400;"), ".ask-title font-weight is reduced to 400 uniformly");
+  assert.ok(cssContent.includes("font-weight: 600;"), ".ask-title uses clean authoritative weight");
+  assert.ok(cssContent.includes(".ask-hero-subtitle {"), ".ask-hero-subtitle class is defined in style.css");
+  assert.ok(cssContent.includes("color: #64748B;"), ".ask-hero-subtitle uses muted slate");
   assert.ok(!cssContent.includes(".ask-title-name {"), "no separate class or special bold distinction for name");
+});
+
+test("hero mode switcher: Ask / Build pill switcher is wired to setMode and styled with rounded pills", async () => {
+  const [scriptContent, cssContent] = await Promise.all([
+    fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8"),
+    fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8"),
+  ]);
+
+  assert.ok(scriptContent.includes("export function createHeroModeSwitcher("));
+  assert.ok(scriptContent.includes('setMode(id, { persistDefault: true })'));
+  assert.ok(scriptContent.includes('createHeroModeSwitcher("ask")'));
+  assert.ok(scriptContent.includes('createHeroModeSwitcher("build")'));
+
+  assert.ok(cssContent.includes(".hero-mode-switcher {"));
+  assert.ok(cssContent.includes("rgba(241, 245, 249, 0.85)"));
+  assert.ok(cssContent.includes("backdrop-filter: blur(8px)"));
+  assert.ok(cssContent.includes(".hero-mode-pill {"));
+  assert.ok(cssContent.includes(".hero-mode-pill.is-active {"));
+  assert.ok(cssContent.includes('[data-theme="dark"] .hero-mode-switcher'));
 });

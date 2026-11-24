@@ -48,7 +48,7 @@ export function createIdentityMiddleware({ authStore, userRepository }) {
         : await userRepository.findById(session.userId);
       const needsCloudRevalidation = Boolean(
         !user ||
-        (userRepository?.cloud && (session.authVersion !== (user.authVersion || 1) || !user.emailVerifiedAt))
+        (userRepository?.cloud && (session.authVersion !== (user.authVersion || 1) || !hasVerifiedWorkspaceIdentity(user)))
       );
       if (needsCloudRevalidation && typeof userRepository.syncFromR2 === "function") {
         await userRepository.syncFromR2(true).catch(() => {});

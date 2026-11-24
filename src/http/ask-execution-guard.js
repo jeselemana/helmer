@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { hasVerifiedWorkspaceIdentity } from "../auth/workspace-identity.js";
 import { requireAuth } from "./auth-middleware.js";
 
 // Both ordinary Ask and capability runs share the guard, so two tabs cannot overwrite a chat.
@@ -17,7 +18,7 @@ export function createAskExecutionGuard({
   const capacity = Number.isSafeInteger(maxConcurrent) && maxConcurrent > 0 ? maxConcurrent : 100;
   return async (req, res, next) => {
     if (!matchesRequest(req)) return next();
-    if (!req.auth?.user?.emailVerifiedAt && !(allowGuest && !req.user && req.ownerId?.startsWith("guest_"))) return requireAuth(req, res, next);
+    if (!hasVerifiedWorkspaceIdentity(req.auth?.user) && !(allowGuest && !req.user && req.ownerId?.startsWith("guest_"))) return requireAuth(req, res, next);
 
     const shared = allowParallelChats && redis?.isReady && req.user && req.body?.mode !== "research";
     const rawChatId = req.body?.chatId;

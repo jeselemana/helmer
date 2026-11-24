@@ -1,4 +1,6 @@
-import { extractCleanDomain, isGoogleRelayHostOrUrl, isLowQualityDomain, isHighSignalDomain } from "./research-service.js";
+import { extractCleanDomain, isGoogleRelayHostOrUrl, isLowQualityDomain, isHighSignalDomain, sanitizeGroundedInlineLinks } from "./research-service.js";
+
+export { sanitizeGroundedInlineLinks };
 
 export function sanitizeAskGroundingMetadata(metadata) {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;

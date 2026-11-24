@@ -110,16 +110,17 @@ test("mobile positioning: info cards are placed above the Input Bar and eliminat
     "createHomeGuideCards returns null when strategy or task is selected"
   );
 
-  // JS: renderAsk eliminates guide cards when strategy or task is selected
+  // JS: renderAsk no longer renders starter guide cards (replaced by personalized quick actions)
   assert.ok(
-    js.includes('const guideCards = (!isChatActive && !selectedStrategy && !selectedTask) ? createHomeGuideCards(isEn, "ask") : null;'),
-    "renderAsk suppresses guide cards when a strategy or task is selected"
+    !js.includes('createHomeGuideCards(isEn, "ask")'),
+    "renderAsk does not render legacy Ask starter guide cards"
   );
 
-  // JS: renderIntake eliminates guide cards when a strategy is active
+  // JS: renderIntake no longer renders inline starter guide cards in composerArea
   assert.ok(
-    js.includes("const isStrategySelected = Boolean(state.strategy || state.askStrategyId || state.askTaskId);"),
-    "renderIntake checks for active strategy before creating guide cards"
+    !js.includes('createHomeGuideCards(isEn, "build")') &&
+      js.includes("composerArea.append(form, estimateCard);"),
+    "renderIntake keeps composerArea clean without legacy inline guide cards"
   );
 });
 

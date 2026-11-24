@@ -391,3 +391,62 @@ test('UI hides Web plugin and wires interactive "Bəli" verification button + st
     assert.ok(styleCss.includes(selector), `style.css must include ${selector}`);
   }
 });
+
+test('Ask per-chat googleSearchEnabled: false disables auto googleSearch while preserving Bəli one-shot opt-in and UI toggle', async (t) => {
+  let callIndex = 0;
+  const h = await createAskHarness(t, {
+    streamEvents: async function* (params) {
+      callIndex += 1;
+      if (callIndex === 1) {
+        assert.equal(params.config.tools, undefined, 'googleSearch tool must NOT be attached when googleSearchEnabled is false');
+        assert.match(params.config.systemInstruction, /\[SEARCH DISABLED FOR THIS CHAT\]/);
+        assert.match(params.config.systemInstruction, /\[CRITICAL VERIFICATION OFFER\]/);
+        yield {
+          text: 'Əsas vergi dərəcəsi barədə ümumi məlumat.\n\nİstəsəniz, bunu aktual məlumatlarla dəqiqləşdirə bilərəm.',
+        };
+        return;
+      }
+      assert.deepEqual(params.config.tools, [{ googleSearch: {} }]);
+      assert.match(params.config.systemInstruction, /MANDATORY SEARCH EXECUTION/);
+      yield {
+        text: 'Aktual Mərkəzi Bank qərarına əsasən uçot dərəcəsi dəqiqləşdirildi.',
+        candidates: [{
+          groundingMetadata: {
+            webSearchQueries: ['Mərkəzi Bank uçot dərəcəsi 2026'],
+            groundingChunks: [{ web: { uri: 'https://cbar.az/az', title: 'CBAR' } }],
+          },
+        }],
+      };
+    },
+  });
+
+  const firstRes = await h.ask({
+    stream: true,
+    googleSearchEnabled: false,
+    messages: [{ role: 'user', content: '2026-cı ildə Mərkəzi Bankın faiz dərəcəsi nə qədərdir?' }],
+  });
+  assert.equal(firstRes.status, 200);
+  const firstEvents = sse(await firstRes.text());
+  const firstDone = firstEvents.at(-1);
+  assert.equal(firstDone.done, true);
+  assert.equal(firstDone.searchVerificationOffer, true);
+
+  const verifyRes = await h.ask({
+    stream: true,
+    chatId: firstDone.chatId,
+    chatRevision: firstDone.chatRevision,
+    forceWebSearch: true,
+    replaceAssistantIndex: 1,
+    messages: [{ role: 'user', content: '2026-cı ildə Mərkəzi Bankın faiz dərəcəsi nə qədərdir?' }],
+  });
+  assert.equal(verifyRes.status, 200);
+  const verifyDone = sse(await verifyRes.text()).at(-1);
+  assert.equal(verifyDone.done, true);
+  assert.equal(verifyDone.groundingMetadata.groundingChunks[0].web.uri, 'https://cbar.az/az');
+
+  const scriptJs = await fs.readFile(path.resolve('public/script.js'), 'utf8');
+  assert.match(scriptJs, /function createAskGoogleSearchControls/);
+  assert.match(scriptJs, /askChatSearchOverrides:\s*new Map\(\)/);
+  assert.match(scriptJs, /googleSearchEnabled:\s*false/);
+  assert.match(scriptJs, /state\.askChatSearchOverrides\?\.clear\(\)/);
+});

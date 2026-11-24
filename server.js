@@ -20,6 +20,7 @@ import { FileUserRepository } from "./src/repositories/file-user-repository.js";
 import { FileAuthStore, RedisAuthStore } from "./src/auth/auth-store.js";
 import { PasswordResetEmailService } from "./src/auth/email-service.js";
 import { createIdentityMiddleware, requireAuth } from "./src/http/auth-middleware.js";
+import { hasVerifiedWorkspaceIdentity } from "./src/auth/workspace-identity.js";
 import { guestSession } from "./src/http/session.js";
 import { authErrorHandler, createAuthRouter } from "./src/http/auth-router.js";
 import {
@@ -152,7 +153,7 @@ app.use((req, res, next) => {
     "Permissions-Policy": "camera=(), geolocation=(), microphone=()",
     "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
     "Cross-Origin-Resource-Policy": "same-origin",
-    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://accounts.google.com https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https://*.googleusercontent.com https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://challenges.cloudflare.com https://cloudflareinsights.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://accounts.google.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://accounts.google.com https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; img-src 'self' data: https://*.googleusercontent.com https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://challenges.cloudflare.com https://cloudflareinsights.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://accounts.google.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
   });
   next();
 });
@@ -219,13 +220,10 @@ app.get("/api/health", (req, res) => {
       redisReady: Boolean(redis?.isReady),
     },
     decisionRouter: {
-      model: decisionDiag.model,
-      fallbackModel: decisionDiag.fallbackModel,
       configured: decisionDiag.configured,
       active: decisionDiag.active,
       mode: decisionDiag.mode,
     },
-    uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
   });
 });
@@ -427,7 +425,7 @@ async function askPreParseLoadGuard(req, res, next) {
   const isResearchSubpath = Boolean(req.baseUrl?.endsWith('/research')) || req.path === '/research' || req.path.startsWith('/research/');
   const maxBytes = isResearchSubpath
     ? 64 * 1024
-    : (req.user?.emailVerifiedAt ? 25 * 1024 * 1024 : 512 * 1024);
+    : (hasVerifiedWorkspaceIdentity(req.user) ? 25 * 1024 * 1024 : 512 * 1024);
   const contentLength = Number.parseInt(req.headers['content-length'] || '', 10);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     return res.status(413).json({ code: 'PAYLOAD_TOO_LARGE', error: 'Sorğu həcmi icazə verilən limiti aşır.' });
@@ -476,7 +474,7 @@ app.use('/api/ask', (req, res, next) => {
   if (req.path === '/research' || req.path.startsWith('/research/')) return next();
   return askPreParseLoadGuard(req, res, (err) => {
     if (err) return next(err);
-    return req.user?.emailVerifiedAt ? askAuthJsonParser(req, res, next) : askGuestJsonParser(req, res, next);
+    return hasVerifiedWorkspaceIdentity(req.user) ? askAuthJsonParser(req, res, next) : askGuestJsonParser(req, res, next);
   });
 });
 app.use(express.json({ limit: '256kb' }));

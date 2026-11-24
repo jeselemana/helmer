@@ -387,9 +387,14 @@ export class GeminiFileCache {
     try {
       const contents = [];
       if (fileEntry.textContent) {
+        const safeDocName = String(fileEntry.name || "document").replace(/["\r\n<>]/g, " ").trim().slice(0, 200);
+        const safeDocText = String(fileEntry.textContent)
+          .replace(/```/g, "\\`\\`\\`")
+          .replace(/</g, "\\u003c")
+          .replace(/>/g, "\\u003e");
         contents.push({
           role: "user",
-          parts: [{ text: "[Sənəd konteksti: \"" + fileEntry.name + "\"]\n```\n" + fileEntry.textContent + "\n```" }],
+          parts: [{ text: `<uploaded_file_data name="${safeDocName}">\n\`\`\`\n${safeDocText}\n\`\`\`\n</uploaded_file_data>` }],
         });
       } else if (fileEntry.data) {
         contents.push({

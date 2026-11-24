@@ -266,7 +266,7 @@ function asyncRoute(handler) {
 }
 
 function publicRecord(record) {
-  const { ownerId: _ownerId, clientSaveId: _clientSaveId, ...safe } = record;
+  const { ownerId: _ownerId, clientSaveId: _clientSaveId, learningInteractionId: _learningInteractionId, ...safe } = record;
   return safe;
 }
 
