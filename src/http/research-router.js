@@ -33,8 +33,11 @@ export function createResearchRouter({ researchService, chatRepository, strategy
           code: "VALIDATION_ERROR",
         });
       }
+      if (researchService.acceptNewJobs === false) {
+        return res.status(503).json({ code: "RESEARCH_DISABLED", error: "Deep Research müvəqqəti dayandırılıb." });
+      }
 
-      if (!hasGeminiConfiguration() && !researchService.geminiClient) {
+      if (!researchService.openAIClient && !hasGeminiConfiguration() && !researchService.geminiClient) {
         return res.status(503).json({
           code: "GEMINI_NOT_CONFIGURED",
           error: "Gemini xidməti konfiqurasiya edilməyib. Zəhmət olmasa GEMINI_API_KEY əlavə edin.",

@@ -1,3 +1,4 @@
+import { splitReferenceSchema } from "../services/ai/split-view.js";
 import { assertExecutionAuthorized } from '../services/security/execution-control.js';
 import { createAskTransport } from './ask-transport.js';
 import { createAskConfig } from '../services/ai/ask-config.js';
@@ -79,14 +80,15 @@ export const askRequestSchema = z.object({
     searchVerificationOffer: z.boolean().optional(), searchVerificationResolved: z.boolean().optional(),
     updatedAt: z.string().max(100).optional(), id: uuid.optional(),
   }).strict()).min(1).max(200),
-  model: z.string().max(100).optional(), mode: z.enum(["ask", "research"]).optional(), thinkingLevel: z.enum(["low", "medium", "high", "off", "auto"]).optional(),
+  model: z.string().max(100).optional(), mode: z.enum(["ask", "research"]).optional(), thinkingLevel: z.enum(["none", "low", "medium", "high", "off", "auto"]).optional(),
   googleSearchEnabled: z.boolean().optional(),
   forceWebSearch: z.boolean().optional(),
   replaceAssistantIndex: z.number().int().min(0).max(200).optional(),
+  replaceAssistantId: uuid.optional(),
   strategyId: uuid.optional(), briefId: uuid.optional(), taskId: uuid.optional(), chatId: uuid.optional(),
   pluginIds: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)).max(6).optional(),
   chatRevision: z.number().int().positive().optional(),
-  artifactId: uuid.optional(), stream: z.boolean().optional(),
+  artifactId: uuid.optional(), stream: z.boolean().optional(), splitView: splitReferenceSchema.optional(),
 }).strict().refine(
   (data) => {
     const last = data.messages.at(-1);
@@ -94,8 +96,12 @@ export const askRequestSchema = z.object({
   },
   { message: "Sonuncu istifadəçi mesajı 10000 simvoldan uzun ola bilməz.", path: ["messages"] }
 ).refine(
-  (data) => data.replaceAssistantIndex === undefined || (data.forceWebSearch === true && Boolean(data.chatId)),
-  { message: "replaceAssistantIndex requires forceWebSearch and chatId.", path: ["replaceAssistantIndex"] }
+  (data) => data.replaceAssistantIndex === undefined || (Boolean(data.chatId) &&
+    (data.forceWebSearch === true || (data.thinkingLevel === "high" && Boolean(data.replaceAssistantId)))),
+  { message: "A replacement requires a chat and a supported regeneration action.", path: ["replaceAssistantIndex"] }
+).refine(
+  (data) => !data.replaceAssistantId || (data.replaceAssistantIndex !== undefined && Boolean(data.chatId)),
+  { message: "replaceAssistantId requires an assistant index and chat.", path: ["replaceAssistantId"] }
 );
 
 function storedMessage(message) {
@@ -187,6 +193,9 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
       if (payload.mode === "research") {
         return next();
       }
+      if (payload.googleSearchEnabled === false && (payload.forceWebSearch || payload.pluginIds?.includes("web"))) {
+        return res.status(400).json({ code: "WEB_SEARCH_DISABLED", error: "Veb axtarışı deaktivdir." });
+      }
       const prompt = payload.messages.at(-1)?.content || "";
       if (payload.messages.at(-1)?.role !== "user" || (!prompt.trim() && !payload.messages.at(-1)?.file)) return res.status(400).json({ error: "Mesaj daxil edilməyib.", code: "VALIDATION_ERROR" });
       const chat = payload.chatId ? await chats.getById(payload.chatId, req.ownerId) : null;
@@ -200,7 +209,7 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
         ? Number(payload.chatRevision)
         : expectedRevision;
       if (chat && clientRevision !== expectedRevision) return res.status(409).json({ code: 'REVISION_CONFLICT', revision: expectedRevision });
-      if (payload.forceWebSearch === true) {
+      if (payload.forceWebSearch === true || payload.replaceAssistantIndex !== undefined) {
         if (chat) req.preloadedAskChat = chat;
         return next();
       }
@@ -229,6 +238,9 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
         isArtifactFromGroundedContext(previous, chat, chatStrategy) || chatStrategyMissingOrGrounded;
       const effectivePreviousForSelection = previousIsGrounded && !payload.artifactId ? null : previous;
       const selection = resolveCapabilityIntent({ registry, pluginIds: payload.pluginIds, prompt, previousArtifact: effectivePreviousForSelection });
+      if (payload.googleSearchEnabled === false && selection.plugins.some(plugin => plugin.id === "web")) {
+        return res.status(400).json({ code: "WEB_SEARCH_DISABLED", error: "Veb axtarışı deaktivdir." });
+      }
       if (selection.intent === "chat" || (selection.plugins.length === 1 && selection.plugins[0].id === "web")) {
         if (chat) req.preloadedAskChat = chat;
         if (chatStrategy) req.preloadedAskStrategy = chatStrategy;

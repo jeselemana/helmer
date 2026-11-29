@@ -541,7 +541,7 @@ export class FileChatRepository {
             try {
               await this.redis.set(this.tenantRedisKey(ownerId), JSON.stringify(nextRecords));
             } catch (err) {
-              console.error(`Redis chat write error (${ownerId}):`, err?.message || err);
+              console.error(`Redis chat write error (${tenantKey}):`, { name: err?.name, code: err?.code });
             }
           }
         };

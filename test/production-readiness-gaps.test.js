@@ -249,7 +249,7 @@ test("[P1] Tenant deletion: false success prevention & tombstone OCC retry", asy
     const ownerId = "usr_del_err";
     const mockFailingCloud = {
       cloud: true,
-      readCloud: async () => ({ record: [{ id: "item_1" }], etag: "etag_1", notFound: false }),
+      readCloud: async () => ({ record: [{ id: "item_1", ownerId }], etag: "etag_1", notFound: false }),
       writeCloud: async () => {
         throw new Error("R2 Connection Refused: 503");
       },

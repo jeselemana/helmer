@@ -1,4 +1,4 @@
-// Ask owns its latency/output limits. Build, Research and UP retain their settings.
+// Ask owns its latency/output limits. Build and Research retain their settings.
 export function createAskConfig(env = process.env) {
   const bounded = (name, fallback, min, max) => {
     const value = Number(env[name]);

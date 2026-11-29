@@ -1,10 +1,13 @@
+import { ASTRA_ACTIVE_MESSAGE, astraDispatchContext, createAstraBuildAdmission } from "../services/security/astra-build-admission.js";
+import { markProviderCostMilestone } from "../services/telemetry/provider-cost.js";
 import { assertExecutionActive, assertExecutionAuthorized, createExecutionController } from '../services/security/execution-control.js';
 import { executionContext } from '../services/security/privacy-policy.js';
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express from "express";
+import { z } from "zod";
 import { createAskExecutionGuard } from "./ask-execution-guard.js";
-import { acquireIdempotencyLock } from "./execution-lock.js";
+import { acquireIdempotencyLock, readExecutionStatus } from "./execution-lock.js";
 import { httpStatusOf, publicErrorMessage } from "./error-response.js";
 import {
   AssessRequestSchema,
@@ -27,7 +30,8 @@ import { buildStrategyPersonalizationContext } from "../services/ai/personal-con
 import { detectTargetMarket } from "../services/ai/prompts.js";
 import { BuildEstimateRequestSchema } from "../services/ai/build-estimate.js";
 import { buildConfig } from "../services/ai/build-config.js";
-import { createHelmerDecisionRouter, deterministicBuildFallbackRoute } from "../services/ai/decision-router.js";
+import { deterministicBuildFallbackRoute } from "../services/ai/decision-router.js";
+import { BUILD_RESPONSES_MODEL } from "../services/ai/responses-config.js";
 import {
   isGroundedStrategyRecord,
   isExpiredGroundedStrategyRecord,
@@ -80,9 +84,12 @@ export function computePayloadFingerprint(operation, payload, resourceId = null)
     request: typeof payload?.request === "string" ? payload.request.trim() : null,
     language: payload?.language || null,
     autoSave: payload?.autoSave !== undefined ? Boolean(payload.autoSave) : null,
+    ...(payload?.webSearch !== undefined ? { webSearch: payload.webSearch } : {}),
+    ...(payload?.scope !== undefined ? { scope: payload.scope } : {}),
     strategy: payload?.strategy && typeof payload.strategy === "object" ? canonicalize(payload.strategy) : null,
     ...(payload?.buildMode !== undefined ? { buildMode: payload.buildMode } : {}),
     ...(payload?.fasterThinkingLevel !== undefined ? { fasterThinkingLevel: payload.fasterThinkingLevel } : {}),
+    ...(payload?.buildOperationId !== undefined ? { buildOperationId: payload.buildOperationId } : {}),
     ...(payload?.round !== undefined ? { round: Number(payload.round) } : {}),
   };
   return createHash("sha256").update(JSON.stringify(canonicalize(norm))).digest("hex");
@@ -111,6 +118,10 @@ const requestWindows = new Map();
 
 function publicBuildFailure(error) {
   const messages = {
+    ASTRA_BUILD_ACTIVE: ASTRA_ACTIVE_MESSAGE,
+    ASTRA_ADMISSION_UNAVAILABLE: "Astra istifadəsi hazırda yoxlanıla bilmir. Bir az sonra yenidən cəhd edin.",
+    ASTRA_AUTH_REQUIRED: "Astra ilə Build yaratmaq üçün hesabınıza daxil olun.",
+    ASTRA_OPERATION_COMPLETE: "Bu Astra əməliyyatı artıq tamamlanıb.",
     AI_NOT_CONFIGURED: "AI bağlantısının server konfiqurasiyası tamamlanmayıb.",
     AI_AUTH_ERROR: "AI bağlantısı doğrulanmadı. Serverin giriş icazələrini yoxlayın.",
     AI_PROVIDER_CONFIG_ERROR: "AI bağlantısının server konfiqurasiyasını yoxlamaq lazımdır.",
@@ -285,7 +296,12 @@ function resolveLanguage(req, payloadLang) {
 function getReqPrivacySnapshot(req) {
   if (req?.securityContext?.privacySnapshot) return req.securityContext.privacySnapshot;
   if (req?.user) {
-    return { enabled: req.user.settings?.modelImprovement === true, epoch: req.user.privacyEpoch || 0, ownerId: req.user.id };
+    return {
+      enabled: req.user.settings?.modelImprovement === true && req.user.settings?.personalIntelligence !== false,
+      epoch: req.user.privacyEpoch || 0,
+      ownerId: req.user.id,
+      authVersion: req.user.authVersion || 1,
+    };
   }
   return null;
 }
@@ -301,11 +317,12 @@ async function runTrackedBuild({
   onlyNecessaryData = false,
   modelImprovement = true,
   privacySnapshot = null,
+  splitContextUsed = () => false,
 }) {
   if (!learningLoop && !telemetryService) return { result: await execute(() => {}), interactionId: null };
   const interactionId = learningLoop ? learningLoop.createInteractionId() : null;
   const startedAt = Date.now();
-  let providerMeta = { provider: "google", model: buildConfig.strategistModel, usage: null, stageMetrics: [] };
+  let providerMeta = { provider: "openai", model: BUILD_RESPONSES_MODEL, usage: null, stageMetrics: [] };
   const isRestricted = onlyNecessaryData || modelImprovement === false;
   let searchObserved = false;
   let searchAttempted = false;
@@ -354,7 +371,7 @@ async function runTrackedBuild({
       providerMeta = { ...providerMeta, ...meta, usage: nextUsage, stageMetrics };
     });
     const groundingActive = searchObserved || isGroundedStrategyRecord(result);
-    const effectiveRestricted = Boolean(isRestricted || groundingActive);
+    const effectiveRestricted = Boolean(isRestricted || groundingActive || splitContextUsed());
     if (learningLoop) {
       logWithoutBlocking(learningLoop.recordInteraction({
         id: interactionId,
@@ -393,7 +410,7 @@ async function runTrackedBuild({
     return { result, interactionId, providerMeta };
   } catch (error) {
     const errorGroundingActive = searchObserved || searchAttempted;
-    const errorRestricted = Boolean(isRestricted || errorGroundingActive);
+    const errorRestricted = Boolean(isRestricted || errorGroundingActive || splitContextUsed());
     if (learningLoop) {
       logWithoutBlocking(learningLoop.recordInteraction({
         id: interactionId,
@@ -438,14 +455,334 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
   const router = express.Router();
   const telemetryService = options?.telemetryService || null;
   const routeIdempotencyState = new Map();
-  const generationServices = options.generationServices || { assessBrief, generateStrategy, refineStrategy };
-  const decisionRouter = options?.decisionRouter || createHelmerDecisionRouter({ redis: options?.redis || null });
+  const workerInstanceId = randomUUID();
+  const localBuildJobs = new Map();
+  const BUILD_JOB_TTL_MS = 30 * 60 * 1000;
+  const CancelBuildRequestSchema = z.object({
+    idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/),
+  }).strict();
+
+  const buildJobsRedis = () => {
+    const client = options.redis || repository.redis;
+    return client?.isReady ? client : null;
+  };
+  const buildJobsKey = (ownerId) => `helmer:build-jobs:v1:${createHash("sha256").update(String(ownerId)).digest("hex")}`;
+  const buildCancelKey = (ownerId, idempotencyKey) => `helmer:build-cancel:v1:${createHash("sha256").update(`${ownerId}:${idempotencyKey}`).digest("hex")}`;
+  const buildCancelChannel = "helmer:build-cancel:events:v1";
+  const createBuildCancelledError = () => Object.assign(new Error("Build explicitly cancelled by user"), { code: "BUILD_CANCELLED", status: 499 });
+  const cancelWatchers = new Map();
+  let cancelSubscriber = null;
+  let cancelSubscriberInit = null;
+
+  function abortLocalBuildByKey(requestKey, ownerId) {
+    const cancelError = createBuildCancelledError();
+    let aborted = false;
+    const genEntry = activeGenerations.get(requestKey);
+    if (genEntry && genEntry.ownerId === ownerId) {
+      if (genEntry.securityContext) {
+        genEntry.securityContext.explicitCancel = true;
+        genEntry.securityContext.preCommitFailure = true;
+      }
+      genEntry.masterAbortController?.abort(cancelError);
+      aborted = true;
+    }
+    const refineEntry = activeRefinements.get(requestKey);
+    if (refineEntry && (!refineEntry.ownerId || refineEntry.ownerId === ownerId)) {
+      if (refineEntry.baseContext) {
+        refineEntry.baseContext.explicitCancel = true;
+        refineEntry.baseContext.preCommitFailure = true;
+      }
+      refineEntry.abortController?.abort(cancelError);
+      aborted = true;
+    }
+    const watchers = cancelWatchers.get(requestKey);
+    if (watchers) {
+      for (const notify of [...watchers]) {
+        try { notify(cancelError); } catch {}
+      }
+    }
+    return aborted;
+  }
+
+  function ensureCancelSubscriber() {
+    const r = buildJobsRedis();
+    if (!r || typeof r.duplicate !== "function") return;
+    if (cancelSubscriber?.isReady || cancelSubscriberInit) return;
+    cancelSubscriberInit = (async () => {
+      try {
+        const sub = r.duplicate();
+        sub.on?.("error", () => {});
+        await sub.connect();
+        await sub.subscribe(buildCancelChannel, (raw) => {
+          try {
+            const msg = JSON.parse(raw);
+            if (!msg?.ownerId || !msg?.idempotencyKey) return;
+            abortLocalBuildByKey(`${msg.ownerId}:${msg.idempotencyKey}`, msg.ownerId);
+          } catch {}
+        });
+        cancelSubscriber = sub;
+      } catch {
+        cancelSubscriber = null;
+      } finally {
+        cancelSubscriberInit = null;
+      }
+    })();
+  }
+
+  async function isBuildCancelled(ownerId, idempotencyKey) {
+    if (!ownerId || !idempotencyKey) return false;
+    const r = buildJobsRedis();
+    if (!r || typeof r.get !== "function") return false;
+    try {
+      return (await r.get(buildCancelKey(ownerId, idempotencyKey))) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function watchBuildCancellation(ownerId, idempotencyKey, onCancel) {
+    if (!ownerId || !idempotencyKey || typeof onCancel !== "function") return () => {};
+    const requestKey = `${ownerId}:${idempotencyKey}`;
+    let stopped = false;
+    let triggered = false;
+    const trigger = (err) => {
+      if (stopped || triggered) return;
+      triggered = true;
+      onCancel(err || createBuildCancelledError());
+    };
+    let set = cancelWatchers.get(requestKey);
+    if (!set) {
+      set = new Set();
+      cancelWatchers.set(requestKey, set);
+    }
+    set.add(trigger);
+    ensureCancelSubscriber();
+    const check = async () => {
+      if (stopped || triggered) return;
+      if (await isBuildCancelled(ownerId, idempotencyKey)) {
+        trigger(createBuildCancelledError());
+      }
+    };
+    void check();
+    const timer = buildJobsRedis() ? setInterval(() => { void check(); }, 1500) : null;
+    timer?.unref?.();
+    return () => {
+      stopped = true;
+      if (timer) clearInterval(timer);
+      const current = cancelWatchers.get(requestKey);
+      if (current) {
+        current.delete(trigger);
+        if (current.size === 0) cancelWatchers.delete(requestKey);
+      }
+    };
+  }
+
+  async function saveOwnerBuildJob(ownerId, patch) {
+    if (!ownerId || !patch?.idempotencyKey) return null;
+    const now = Date.now();
+    const record = {
+      idempotencyKey: String(patch.idempotencyKey),
+      ownerId,
+      operation: patch.operation || "generate",
+      status: patch.status || "running",
+      stage: patch.stage || patch.status || "running",
+      title: typeof patch.title === "string" ? patch.title.slice(0, 140) : "",
+      savedId: patch.savedId || null,
+      startedAt: patch.startedAt || now,
+      updatedAt: now,
+      completedAt: patch.completedAt || null,
+      workerInstanceId: patch.workerInstanceId || workerInstanceId,
+    };
+    const updateList = (existing = []) => {
+      const filtered = (Array.isArray(existing) ? existing : [])
+        .filter((item) => item && item.ownerId === ownerId && item.idempotencyKey !== record.idempotencyKey && (now - (item.updatedAt || item.startedAt || 0)) < BUILD_JOB_TTL_MS);
+      const prev = (Array.isArray(existing) ? existing : []).find((item) => item?.idempotencyKey === record.idempotencyKey);
+      const merged = {
+        ...(prev || {}),
+        ...record,
+        startedAt: prev?.startedAt || record.startedAt,
+        title: record.title || prev?.title || "",
+        savedId: record.savedId || prev?.savedId || null,
+      };
+      return [merged, ...filtered].slice(0, 5);
+    };
+    const nextLocal = updateList(localBuildJobs.get(ownerId));
+    localBuildJobs.set(ownerId, nextLocal);
+    const r = buildJobsRedis();
+    if (r) {
+      try {
+        const raw = await r.get(buildJobsKey(ownerId));
+        const parsed = raw ? JSON.parse(raw) : [];
+        const merged = updateList(parsed);
+        await r.set(buildJobsKey(ownerId), JSON.stringify(merged), { PX: BUILD_JOB_TTL_MS });
+      } catch {}
+    }
+    return nextLocal[0];
+  }
+
+  async function listOwnerBuildJobs(ownerId) {
+    if (!ownerId) return [];
+    const now = Date.now();
+    let jobs = localBuildJobs.get(ownerId) || [];
+    const r = buildJobsRedis();
+    if (r) {
+      try {
+        const raw = await r.get(buildJobsKey(ownerId));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) jobs = parsed;
+        }
+      } catch {}
+    }
+    const recent = jobs.filter((item) => item && item.ownerId === ownerId && (now - (item.updatedAt || item.startedAt || 0)) < BUILD_JOB_TTL_MS);
+    if (recent.length === 0) return [];
+    let tenantRecords = null;
+    const loadTenantRecords = async () => {
+      if (tenantRecords !== null) return tenantRecords;
+      tenantRecords = typeof repository.readTenant === "function"
+        ? await repository.readTenant(ownerId, { coalesce: false }).catch(() => [])
+        : await repository.readAll(ownerId).catch(() => []);
+      return tenantRecords;
+    };
+    const reconciled = [];
+    for (const job of recent) {
+      const requestKey = `${ownerId}:${job.idempotencyKey}`;
+      if (job.status === "running") {
+        const localRunning = activeGenerations.has(requestKey);
+        if (localRunning) {
+          reconciled.push(job);
+          continue;
+        }
+        const records = await loadTenantRecords();
+        const saved = records.find((rec) => rec.ownerId === ownerId && rec.clientSaveId === job.idempotencyKey && rec.saveOrigin !== "manual" && !isExpiredGroundedStrategyRecord(rec));
+        if (saved) {
+          const completed = await saveOwnerBuildJob(ownerId, {
+            ...job,
+            status: "completed",
+            stage: "completed",
+            savedId: saved.id,
+            title: saved.title || saved.strategy?.title || job.title,
+            completedAt: saved.createdAt ? Date.parse(saved.createdAt) || now : now,
+          });
+          reconciled.push(completed || job);
+          continue;
+        }
+        const backend = await readExecutionStatus({
+          ownerId,
+          idempotencyKey: job.idempotencyKey,
+          operation: job.operation === "refine" ? "refine" : "generate",
+          redis: options.redis || repository.redis,
+          locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
+          storage: options.leaseStorage,
+        }).catch(() => ({ running: false, result: null }));
+        if (backend.running) {
+          reconciled.push(job);
+        } else if (backend.result?.tracked?.result) {
+          const completed = await saveOwnerBuildJob(ownerId, {
+            ...job,
+            status: "completed",
+            stage: "completed",
+            savedId: backend.result.tracked.savedRecord?.id || null,
+            title: backend.result.tracked.result?.title || job.title,
+            completedAt: now,
+          });
+          reconciled.push(completed || job);
+        } else {
+          const interrupted = await saveOwnerBuildJob(ownerId, {
+            ...job,
+            status: "interrupted",
+            stage: "interrupted",
+            completedAt: now,
+          });
+          reconciled.push(interrupted || job);
+        }
+      } else {
+        reconciled.push(job);
+      }
+    }
+    return reconciled.map(({ workerInstanceId: _wid, ...pub }) => pub);
+  }
+  const admitAstra = options.astraAdmission || createAstraBuildAdmission(options.redis || repository.redis);
+  const admitBuild = (req, payload, operationId, phase, binding = payload.brief) =>
+    payload.buildMode === "astra" ? admitAstra({ userId: req.user?.id, operationId, phase, brief: binding }) : null;
+  const executionPayload = (payload, permit) => permit?.mode === "auto"
+    ? { ...payload, buildMode: "auto", fasterThinkingLevel: undefined }
+    : payload;
+  const astraReceiptSecret = options.astraReceiptSecret || process.env.AUTH_SECRET || process.env.SESSION_SECRET;
+  async function observeBuild(req, operation, payload, signal, execute, savedId = null) {
+    const observer = options.splitView?.observe(req, operation, payload, signal, savedId);
+    try {
+      const result = await execute(observer);
+      if (observer) {
+        if (operation === "assessing") observer.finish(result.assessment);
+        else observer.finish(result.savedRecord?.strategy || result.result || result.strategy?.strategy || result.strategy, result.savedRecord?.id || savedId);
+        await observer.flush();
+      }
+      return result;
+    } catch (error) {
+      observer?.fail();
+      throw error;
+    }
+  }
+
+  function astraReceipt(strategy, ownerId) {
+    if (!astraReceiptSecret || !strategy.orchestration?.generatorModel) return null;
+    const { orchestration, ...content } = strategy;
+    return createHmac("sha256", astraReceiptSecret)
+      .update(JSON.stringify(canonicalize(["astra-autofallback-v1", ownerId, orchestration.generatorModel, content])))
+      .digest("base64url");
+  }
+  const executionResult = (strategy, permit, ownerId) => {
+    if (permit?.mode !== "auto") return strategy;
+    const receipt = astraReceipt(strategy, ownerId);
+    return {
+      ...strategy,
+      orchestration: {
+        ...strategy.orchestration,
+        buildMode: "auto",
+        astraUsage: {
+          requestedModel: "gpt-6.2-astra", effectiveMode: "auto", reason: "rolling_limit",
+          ...(receipt ? { receipt } : {}),
+        },
+      },
+    };
+  };
+  function verifyAstraReceipt(strategy, ownerId) {
+    const metadata = strategy.orchestration?.astraUsage;
+    if (!metadata) return;
+    const expected = astraReceipt(strategy, ownerId);
+    if (expected && metadata.receipt && timingSafeEqual(Buffer.from(metadata.receipt), Buffer.from(expected))) {
+      strategy.orchestration.buildMode = "auto";
+    } else {
+      delete strategy.orchestration.astraUsage;
+    }
+  }
+  async function finishAstra(permit, success) {
+    try { await permit?.finish?.(success); }
+    catch { console.warn("Astra admission settlement unavailable"); }
+  }
+  async function withAstra(permit, execute) {
+    let success = false;
+    try {
+      const result = await astraDispatchContext.run(permit, execute);
+      success = true;
+      return result;
+    } finally {
+      await finishAstra(permit, success);
+    }
+  }
+  const generationServices = options.generationServices || {
+    assessBrief: payload => assessBrief(payload, options.buildOrchestrator),
+    generateStrategy: payload => generateStrategy(payload, options.buildOrchestrator),
+    refineStrategy: (payload, ownerId, signal, personalization, onChunk, onUsage) =>
+      refineStrategy(payload, ownerId, signal, personalization, onChunk, onUsage, options.buildOrchestrator),
+  };
+  const decisionRouter = options?.decisionRouter;
   const resolvePreFlightBuildDecision = async ({ payload, existingStrategy = null, isBriefGeneration = true, signal }) => {
-    const effectiveBuildMode = payload.buildMode === "faster"
-      ? "faster"
-      : (payload.buildMode || (existingStrategy?.orchestration?.buildMode === "faster" ? "faster" : "auto"));
-    if (effectiveBuildMode === "faster") {
-      return { buildDecision: null, effectiveBuildMode: "faster" };
+    const savedBuildMode = existingStrategy?.orchestration?.buildMode;
+    const effectiveBuildMode = payload.buildMode || (savedBuildMode === "faster" ? "faster" : "auto");
+    if (!decisionRouter || effectiveBuildMode !== "auto") {
+      return { buildDecision: null, effectiveBuildMode };
     }
     const promptText = payload.action === "custom" ? payload.request : (payload.brief || "");
     const existingSummary = existingStrategy?.summary || payload.strategy?.summary || "";
@@ -545,7 +882,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         detached = true;
         entry.subscribers.delete(subId);
         entry.subscriberContexts.delete(subId);
-        if (entry.subscribers.size === 0 && !entry.settled) {
+        if (entry.subscribers.size === 0 && !entry.settled && !entry.detached) {
           entry.abortController.abort();
           entry.releaseLease?.();
         }
@@ -593,22 +930,44 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }
 
     const baseContext = req?.securityContext || null;
-    const lease = refineKey && baseContext?.transferToBackground ? baseContext.transferToBackground() : null;
+    const refineDetached = Boolean(
+      options.detachBuildOnDisconnect &&
+      req?.user &&
+      refineKey &&
+      baseContext?.transferToBackground &&
+      req.complete &&
+      !req.aborted &&
+      !res?.destroyed
+    );
+    const lease = refineKey && baseContext?.transferToBackground
+      ? baseContext.transferToBackground({ detachedBackground: refineDetached })
+      : null;
+    const releaseRefineGuard = refineDetached ? req.detachAskExecutionGuard?.() : null;
     const abortController = baseContext ? new AbortController() : createExecutionController();
     let leaseReleased = false;
     const entry = {
       promise: null,
+      ownerId: req?.ownerId || null,
       fingerprint,
       abortController,
       subscribers: new Set(),
       subscriberContexts: new Map(),
       settled: false,
+      detached: refineDetached,
       result: null,
       lease,
+      baseContext,
       releaseLease: () => {
-        if (leaseReleased || !lease?.release) return;
+        if (leaseReleased || (!lease?.release && !releaseRefineGuard)) return;
         leaseReleased = true;
-        return Promise.resolve().then(() => lease.release()).catch(() => {});
+        if (baseContext) {
+          baseContext.isBackgroundJob = false;
+          baseContext.detachedBackground = false;
+        }
+        return Promise.allSettled([
+          lease?.release ? Promise.resolve().then(() => lease.release()) : Promise.resolve(),
+          releaseRefineGuard ? Promise.resolve().then(() => releaseRefineGuard()) : Promise.resolve(),
+        ]).catch(() => {});
       },
     };
 
@@ -650,9 +1009,45 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         }
       : null;
 
+    const refineIdempotencyKey = refineKey && req?.ownerId && refineKey.startsWith(`${req.ownerId}:`)
+      ? refineKey.slice(req.ownerId.length + 1)
+      : null;
+    const stopRefineCancelWatch = watchBuildCancellation(req?.ownerId, refineIdempotencyKey, (cancelError) => {
+      if (baseContext) {
+        baseContext.explicitCancel = true;
+        baseContext.preCommitFailure = true;
+      }
+      abortController.abort(cancelError);
+    });
+    const runRefine = async () => {
+      try {
+        if (await isBuildCancelled(req?.ownerId, refineIdempotencyKey)) {
+          if (baseContext) {
+            baseContext.explicitCancel = true;
+            baseContext.preCommitFailure = true;
+          }
+          const cancelError = createBuildCancelledError();
+          abortController.abort(cancelError);
+          throw cancelError;
+        }
+        const out = await execute(abortController.signal);
+        if (await isBuildCancelled(req?.ownerId, refineIdempotencyKey)) {
+          if (baseContext) {
+            baseContext.explicitCancel = true;
+            baseContext.preCommitFailure = true;
+          }
+          const cancelError = createBuildCancelledError();
+          abortController.abort(cancelError);
+          throw cancelError;
+        }
+        return out;
+      } finally {
+        stopRefineCancelWatch();
+      }
+    };
     const refinePromise = sharedContext
-      ? executionContext.run(sharedContext, () => execute(abortController.signal))
-      : execute(abortController.signal);
+      ? executionContext.run(sharedContext, runRefine)
+      : runRefine();
     entry.promise = refinePromise;
     if (refineKey) {
       activeRefinements.set(refineKey, entry);
@@ -804,7 +1199,11 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
   const estimateRateLimit = rateLimit(20, 10 * 60 * 1000, "estimate", options?.redis);
   const generationRateLimit = rateLimit(30, 10 * 60 * 1000, "generation", options?.redis);
-  router.use((req, res, next) => (req.path === "/estimate" ? estimateRateLimit : generationRateLimit)(req, res, next));
+  const statusRateLimit = rateLimit(180, 10 * 60 * 1000, "generation-status", options?.redis);
+  router.use((req, res, next) => {
+    if (req.method === "GET" && req.path === "/generation-status") return statusRateLimit(req, res, next);
+    return (req.path === "/estimate" ? estimateRateLimit : generationRateLimit)(req, res, next);
+  });
   router.use((req, res, next) => {
     if (isGenerationRequest(req)) {
       const headerKey = readRequestHeaderKey(req);
@@ -837,7 +1236,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     res.setHeader("Cache-Control", "no-store");
     try {
       const responseBody = await runWithRouteIdempotency("estimate", req.ownerId, idKey, fingerprint, async () => {
-        const buildDecision = payload.buildMode === "faster"
+        const buildDecision = ["faster", "astra"].includes(payload.buildMode)
           ? null
           : (await resolvePreFlightBuildDecision({
             payload,
@@ -851,7 +1250,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           buildDecision,
           ownerId: req.ownerId,
           signal: controller.signal,
-        });
+        }, options.buildOrchestrator);
         await assertExecutionAuthorized(controller.signal);
         return { preparationEstimate };
       });
@@ -880,40 +1279,46 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
       try {
         const responseBody = await runWithRouteIdempotency("assess", req.ownerId, idKey, fingerprint, async () => {
-          const language = resolveLanguage(req, payload.language);
-          const personalizationContext = buildStrategyPersonalizationContext({
-            user: req.user,
-          });
-          const marketMode = detectTargetMarket({ brief: payload.brief, answers: payload.answers });
-          const modelImprovement = isModelImprovementEnabled(req);
-          const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
-            payload,
-            isBriefGeneration: true,
-            signal: abortController.signal,
-          });
-          let preparationEstimate;
-          const tracked = await runTrackedBuild({
-            learningLoop, telemetryService, ownerId: req.ownerId, taskType: "build_assess", userPrompt: payload.brief,
-            relevantContext: { personalizationApplied: Boolean(personalizationContext), language, marketMode },
-            execute: (onUsage) => generationServices.assessBrief({
-              ...payload,
-              ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
-              buildDecision,
-              language,
-              ownerId: req.ownerId,
-              personalizationContext,
+          const permit = await admitBuild(req, payload, payload.buildOperationId || idKey, `assess:${payload.round}`);
+          return withAstra(permit, () => observeBuild(req, "assessing", payload, abortController.signal, async (splitObserver) => {
+            abortController.signal.throwIfAborted();
+            const effectivePayload = executionPayload(payload, permit);
+            const language = resolveLanguage(req, payload.language);
+            const personalizationContext = buildStrategyPersonalizationContext({
+              user: req.user,
+            });
+            const marketMode = detectTargetMarket({ brief: payload.brief, answers: payload.answers });
+            const modelImprovement = isModelImprovementEnabled(req);
+            const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
+              payload: effectivePayload,
+              isBriefGeneration: true,
               signal: abortController.signal,
-              onUsage,
-              onEstimate: value => { preparationEstimate = value; },
-            }),
-            onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
-            modelImprovement,
-            privacySnapshot: getReqPrivacySnapshot(req),
-          });
-          return {
-            assessment: tracked.result,
-            preparationEstimate,
-          };
+            });
+            let preparationEstimate;
+            const tracked = await runTrackedBuild({
+              learningLoop, telemetryService, ownerId: req.ownerId, taskType: "build_assess", userPrompt: payload.brief,
+              relevantContext: { personalizationApplied: Boolean(personalizationContext), language, marketMode },
+              execute: (onUsage) => generationServices.assessBrief({
+                ...effectivePayload,
+                ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
+                buildDecision,
+                language,
+                ownerId: req.ownerId,
+                personalizationContext,
+                signal: abortController.signal,
+                onUsage, splitObserver,
+                onEstimate: value => { preparationEstimate = value; },
+              }),
+              onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
+              modelImprovement,
+              privacySnapshot: getReqPrivacySnapshot(req),
+              splitContextUsed: () => splitObserver?.contextUsed,
+            });
+            return {
+              assessment: tracked.result,
+              preparationEstimate,
+            };
+          }));
         });
         if (!res.writableEnded) {
           res.json({
@@ -956,7 +1361,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         }
         if (existingSaved.payloadFingerprint) {
           const matchesCanonical = existingSaved.payloadFingerprint === fingerprint;
-          const matchesLegacy = existingSaved.payloadFingerprint === computeLegacyPayloadFingerprint("generate", payload);
+          const matchesLegacy = payload.buildMode !== "astra" && payload.webSearch === undefined &&
+            existingSaved.payloadFingerprint === computeLegacyPayloadFingerprint("generate", payload);
           if (!matchesCanonical && !matchesLegacy) {
             const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
             conflictErr.code = "IDEMPOTENCY_CONFLICT";
@@ -973,7 +1379,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           if (
             savedBrief !== reqBrief ||
             savedAnswers !== reqAnswers ||
-            (savedBuildMode && reqBuildMode && savedBuildMode !== reqBuildMode)
+            payload.webSearch !== undefined ||
+            ((savedBuildMode || reqBuildMode === "astra") && reqBuildMode && savedBuildMode !== reqBuildMode)
           ) {
             const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
             conflictErr.code = "IDEMPOTENCY_CONFLICT";
@@ -1032,7 +1439,15 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       const maxWaitMs = 60000;
       const pollStart = Date.now();
       while (Date.now() - pollStart < maxWaitMs) {
+        if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
+          const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
+          throw abortErr;
+        }
         await new Promise((r) => setTimeout(r, 200));
+        if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
+          const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
+          throw abortErr;
+        }
 
         const persisted = await findSaved();
         if (persisted) return persisted;
@@ -1058,17 +1473,54 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       }
     }
 
+    // Hold both admission leases while an authenticated Build generation is running.
+    // Passive disconnect (navigation, reload, tab close, or single-device logout) does NOT abort
+    // an already-authorized Build; explicit cancel via POST /api/strategy/cancel or security revocation does.
+    const detached = Boolean(options.detachBuildOnDisconnect && user &&
+      req.securityContext?.transferToBackground && req.detachAskExecutionGuard &&
+      req.complete && !req.aborted && !req.res?.destroyed);
+    const backgroundLease = detached ? req.securityContext.transferToBackground({ detachedBackground: true }) : null;
+    const releaseBackgroundGuard = detached ? req.detachAskExecutionGuard() : null;
+
     // 4. Create in-flight generation with subscriber tracking
     const masterAbortController = createExecutionController();
-    const generationSignal = AbortSignal.any([masterAbortController.signal, distLock.signal]);
+    const generationSignal = AbortSignal.any([masterAbortController.signal, distLock.signal, backgroundLease?.signal].filter(Boolean));
     const subscribers = new Set([subscriberId]);
     const onChunkListeners = new Map();
     if (onChunk) {
       onChunkListeners.set(subscriberId, onChunk);
     }
 
+    if (user) {
+      void saveOwnerBuildJob(ownerId, {
+        idempotencyKey: payload.idempotencyKey,
+        operation: "generate",
+        status: "running",
+        stage: "generating",
+        title: typeof payload.brief === "string" ? payload.brief.trim().slice(0, 80) : "",
+      });
+    }
+
+    const stopGenCancelWatch = watchBuildCancellation(ownerId, payload.idempotencyKey, (cancelError) => {
+      if (req.securityContext) {
+        req.securityContext.explicitCancel = true;
+        req.securityContext.preCommitFailure = true;
+      }
+      masterAbortController.abort(cancelError);
+    });
+
     const generationPromise = (async () => {
+      let permit, success = false;
       try {
+        if (await isBuildCancelled(ownerId, payload.idempotencyKey)) {
+          if (req.securityContext) {
+            req.securityContext.explicitCancel = true;
+            req.securityContext.preCommitFailure = true;
+          }
+          const cancelError = createBuildCancelledError();
+          masterAbortController.abort(cancelError);
+          throw cancelError;
+        }
         // The pre-lock snapshot may have been read before another replica committed.
         const completed = await findSaved();
         if (completed) return completed;
@@ -1087,151 +1539,203 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         }
         generationSignal.throwIfAborted();
         await distLock.assertOwned();
-        const language = resolveLanguage(req, payload.language);
-        const personalizationContext = buildStrategyPersonalizationContext({
-          user,
-        });
-        const marketMode = detectTargetMarket({ brief: payload.brief, answers: payload.answers });
-        const modelImprovement = isModelImprovementEnabled(req);
-        const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
-          payload,
-          isBriefGeneration: true,
-          signal: generationSignal,
-        });
-        const tracked = await runTrackedBuild({
-          learningLoop,
-          telemetryService,
-          ownerId,
-          taskType: "build_generate",
-          userPrompt: payload.brief,
-          relevantContext: {
-            personalizationApplied: Boolean(personalizationContext),
-            language,
-            marketMode,
-            decisionRouterSource: buildDecision?.routerSource,
-          },
-          execute: (onUsage) =>
-            generationServices.generateStrategy({
-              ...payload,
-              ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
-              buildDecision,
-              language,
-              ownerId,
-              personalizationContext,
-              signal: generationSignal,
-              onUsage,
-              onChunk: (chunkInfo) => {
-                for (const listener of onChunkListeners.values()) {
-                  try { listener(chunkInfo); } catch {}
-                }
-              },
-            }),
-          onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
-          modelImprovement,
-          privacySnapshot: getReqPrivacySnapshot(req),
-        });
-
-        generationSignal.throwIfAborted();
-        await distLock.assertOwned();
-        await assertExecutionAuthorized(generationSignal);
-        const strategy = tracked.result;
-        const isGroundedGeneration =
-          isGroundedStrategyRecord(strategy) ||
-          Boolean(tracked.providerMeta?.stageMetrics?.some((stage) => stage.groundingActive));
-        if (isGroundedGeneration) {
-          if (typeof repository.rememberProvenance === "function") {
-            await repository.rememberProvenance(ownerId, strategy, {
-              clientSaveId: payload.idempotencyKey,
-              forceGrounded: true,
-            });
-          } else {
-            rememberGroundedStrategyProvenance(ownerId, strategy, {
-              clientSaveId: payload.idempotencyKey,
-              forceGrounded: true,
-            });
-          }
-        }
-        const isGuest = !user && (Boolean(req?.securityContext?.guest) || String(ownerId || "").startsWith("guest_"));
-        const explicitAutoSave = typeof req?.body?.autoSave === "boolean" ? req.body.autoSave : undefined;
-        const shouldAutoSave = isGuest
-          ? false
-          : explicitAutoSave !== undefined
-            ? explicitAutoSave
-            : (user?.settings?.autoSaveStrategies !== false);
-
-        let savedRecord = null;
-        if (shouldAutoSave) {
-          const now = new Date().toISOString();
-          req?.securityContext?.markMutationPending?.();
-          savedRecord = await repository.create(
-            {
-              clientSaveId: payload.idempotencyKey,
-              saveOrigin: "generate",
-              payloadFingerprint: fingerprint,
-              brief: payload.brief,
-              answers: payload.answers,
-              strategy,
-              versions: [
-                {
-                  versionNumber: 1,
-                  data: strategy,
-                  changeRequest: "İlkin strategiya",
-                  createdAt: now,
-                },
-              ],
-              learningInteractionId: tracked.interactionId,
-            },
+        permit = await admitBuild(req, payload, payload.idempotencyKey, "generate");
+        return await astraDispatchContext.run(permit, () => observeBuild(req, "generating", payload, generationSignal, async (splitObserver) => {
+          generationSignal.throwIfAborted();
+          const effectivePayload = executionPayload(payload, permit);
+          const language = resolveLanguage(req, payload.language);
+          const personalizationContext = buildStrategyPersonalizationContext({
+            user,
+          });
+          const marketMode = detectTargetMarket({ brief: payload.brief, answers: payload.answers });
+          const modelImprovement = isModelImprovementEnabled(req);
+          const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
+            payload: effectivePayload,
+            isBriefGeneration: true,
+            signal: generationSignal,
+          });
+          const tracked = await runTrackedBuild({
+            learningLoop,
+            telemetryService,
             ownerId,
-          );
-          if (!savedRecord) {
-            const error = new Error("Tenant was deleted during generation.");
-            error.code = "TENANT_DELETED";
-            error.status = 404;
-            throw error;
+            taskType: "build_generate",
+            userPrompt: payload.brief,
+            relevantContext: {
+              personalizationApplied: Boolean(personalizationContext),
+              language,
+              marketMode,
+              decisionRouterSource: buildDecision?.routerSource,
+            },
+            execute: (onUsage) =>
+              generationServices.generateStrategy({
+                ...effectivePayload,
+                ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
+                buildDecision,
+                language,
+                ownerId,
+                personalizationContext,
+                signal: generationSignal,
+                onUsage, splitObserver,
+                onChunk: (chunkInfo) => {
+                  for (const listener of onChunkListeners.values()) {
+                    try { listener(chunkInfo); } catch {}
+                  }
+                },
+              }),
+            onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
+            modelImprovement,
+            privacySnapshot: getReqPrivacySnapshot(req),
+            splitContextUsed: () => splitObserver?.contextUsed,
+          });
+
+          generationSignal.throwIfAborted();
+          if (await isBuildCancelled(ownerId, payload.idempotencyKey)) {
+            if (req.securityContext) {
+              req.securityContext.explicitCancel = true;
+              req.securityContext.preCommitFailure = true;
+            }
+            const cancelError = createBuildCancelledError();
+            masterAbortController.abort(cancelError);
+            throw cancelError;
           }
-        }
-        if (isGroundedGeneration && savedRecord) {
-          if (typeof repository.rememberProvenance === "function") {
-            await repository.rememberProvenance(ownerId, savedRecord, {
-              id: savedRecord.id,
-              clientSaveId: savedRecord.clientSaveId || payload.idempotencyKey,
-              forceGrounded: true,
-            });
-          } else {
-            rememberGroundedStrategyProvenance(ownerId, savedRecord, {
-              id: savedRecord.id,
-              clientSaveId: savedRecord.clientSaveId || payload.idempotencyKey,
-              forceGrounded: true,
+          await distLock.assertOwned();
+          await assertExecutionAuthorized(generationSignal);
+          const strategy = executionResult(tracked.result, permit, req.ownerId);
+          const isGroundedGeneration =
+            isGroundedStrategyRecord(strategy) ||
+            Boolean(tracked.providerMeta?.stageMetrics?.some((stage) => stage.groundingActive));
+          if (isGroundedGeneration) {
+            if (typeof repository.rememberProvenance === "function") {
+              await repository.rememberProvenance(ownerId, strategy, {
+                clientSaveId: payload.idempotencyKey,
+                forceGrounded: true,
+              });
+            } else {
+              rememberGroundedStrategyProvenance(ownerId, strategy, {
+                clientSaveId: payload.idempotencyKey,
+                forceGrounded: true,
+              });
+            }
+          }
+          const isGuest = !user && (Boolean(req?.securityContext?.guest) || String(ownerId || "").startsWith("guest_"));
+          const explicitAutoSave = typeof req?.body?.autoSave === "boolean" ? req.body.autoSave : undefined;
+          const shouldAutoSave = isGuest
+            ? false
+            : explicitAutoSave !== undefined
+              ? explicitAutoSave
+              : (user?.settings?.autoSaveStrategies !== false);
+
+          let savedRecord = null;
+          if (shouldAutoSave) {
+            const now = new Date().toISOString();
+            req?.securityContext?.markMutationPending?.();
+            savedRecord = await repository.create(
+              {
+                clientSaveId: payload.idempotencyKey,
+                saveOrigin: "generate",
+                payloadFingerprint: fingerprint,
+                brief: payload.brief,
+                answers: payload.answers,
+                strategy,
+                versions: [
+                  {
+                    versionNumber: 1,
+                    data: strategy,
+                    changeRequest: "İlkin strategiya",
+                    createdAt: now,
+                  },
+                ],
+                learningInteractionId: tracked.interactionId,
+              },
+              ownerId,
+            );
+            if (!savedRecord) {
+              const error = new Error("Tenant was deleted during generation.");
+              error.code = "TENANT_DELETED";
+              error.status = 404;
+              throw error;
+            }
+          }
+          if (isGroundedGeneration && savedRecord) {
+            if (typeof repository.rememberProvenance === "function") {
+              await repository.rememberProvenance(ownerId, savedRecord, {
+                id: savedRecord.id,
+                clientSaveId: savedRecord.clientSaveId || payload.idempotencyKey,
+                forceGrounded: true,
+              });
+            } else {
+              rememberGroundedStrategyProvenance(ownerId, savedRecord, {
+                id: savedRecord.id,
+                clientSaveId: savedRecord.clientSaveId || payload.idempotencyKey,
+                forceGrounded: true,
+              });
+            }
+          }
+          const completedResult = { ...tracked, result: savedRecord?.strategy || strategy, savedRecord };
+          const escalatedToFlagship = Boolean(completedResult.result?.orchestration?.escalatedToFlagship);
+          req?.securityContext?.recordIdempotentResult?.(200, {
+            strategy: completedResult.result,
+            savedStrategy: savedRecord ? publicRecord(savedRecord) : null,
+            savedId: savedRecord ? savedRecord.id : null,
+            ...(escalatedToFlagship
+              ? { escalatedToFlagship: true, routingTier: "flagship" }
+              : (completedResult.result?.orchestration?.buildMode === "auto"
+                ? { escalatedToFlagship: false, routingTier: "standard" }
+                : {})),
+          });
+          if (!shouldAutoSave) await distLock.saveResult({ fingerprint, tracked: completedResult });
+          markProviderCostMilestone(req.securityContext, "ai_result_committed");
+          success = true;
+          if (user) {
+            void saveOwnerBuildJob(ownerId, {
+              idempotencyKey: payload.idempotencyKey,
+              operation: "generate",
+              status: "completed",
+              stage: "completed",
+              title: savedRecord?.title || completedResult.result?.title || "",
+              savedId: savedRecord ? savedRecord.id : null,
+              completedAt: Date.now(),
             });
           }
+          return completedResult;
+        }));
+      } catch (genError) {
+        if (user) {
+          const isExplicitCancel = Boolean(req.securityContext?.explicitCancel || genError?.code === "BUILD_CANCELLED");
+          const isInterrupted = Boolean(genError?.code === "SERVER_SHUTDOWN");
+          void saveOwnerBuildJob(ownerId, {
+            idempotencyKey: payload.idempotencyKey,
+            operation: "generate",
+            status: isExplicitCancel ? "cancelled" : isInterrupted ? "interrupted" : "failed",
+            stage: isExplicitCancel ? "cancelled" : isInterrupted ? "interrupted" : "failed",
+            completedAt: Date.now(),
+          });
         }
-        const completedResult = { ...tracked, result: savedRecord?.strategy || tracked.result, savedRecord };
-        const escalatedToFlagship = Boolean(completedResult.result?.orchestration?.escalatedToFlagship);
-        req?.securityContext?.recordIdempotentResult?.(200, {
-          strategy: completedResult.result,
-          savedStrategy: savedRecord ? publicRecord(savedRecord) : null,
-          savedId: savedRecord ? savedRecord.id : null,
-          ...(escalatedToFlagship
-            ? { escalatedToFlagship: true, routingTier: "flagship" }
-            : (completedResult.result?.orchestration?.buildMode === "auto"
-              ? { escalatedToFlagship: false, routingTier: "standard" }
-              : {})),
-        });
-        if (!shouldAutoSave) await distLock.saveResult({ fingerprint, tracked: completedResult });
-        return completedResult;
+        throw genError;
       } finally {
+        stopGenCancelWatch();
+        await finishAstra(permit, success);
         if (distLock) {
           await distLock.release().catch(() => {});
+        }
+        if (backgroundLease) {
+          req.securityContext.isBackgroundJob = false;
+          req.securityContext.detachedBackground = false;
+          await Promise.allSettled([backgroundLease.release(), releaseBackgroundGuard?.()]);
         }
       }
     })();
 
     const entry = {
+      ownerId,
+      idempotencyKey: payload.idempotencyKey,
       fingerprint,
       promise: generationPromise,
       masterAbortController,
+      securityContext: req.securityContext || null,
       subscribers,
       onChunkListeners,
+      detached,
     };
 
     activeGenerations.set(requestKey, entry);
@@ -1256,7 +1760,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       const cleanupSubscriber = () => {
         disconnected = true;
         entry?.subscribers.delete(subscriberId);
-        if (entry?.subscribers.size === 0) entry.masterAbortController.abort();
+        if (entry?.subscribers.size === 0 && !entry.detached) entry.masterAbortController.abort();
       };
       const onReqClose = () => {
         if (!req.complete && !res.writableEnded) cleanupSubscriber();
@@ -1272,6 +1776,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           onEntry: value => { entry = value; if (disconnected) cleanupSubscriber(); },
         });
         if (!disconnected && !res.writableEnded && !res.destroyed) {
+          markProviderCostMilestone(req.securityContext, "ai_first_user_output");
           const savedRecord = tracked.savedRecord || null;
           const escalatedToFlagship = Boolean(tracked.result?.orchestration?.escalatedToFlagship);
           res.json({
@@ -1322,7 +1827,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         if (generationEntry) {
           generationEntry.subscribers?.delete(subscriberId);
           generationEntry.onChunkListeners?.delete(subscriberId);
-          if (generationEntry.subscribers?.size === 0) {
+          if (generationEntry.subscribers?.size === 0 && !generationEntry.detached) {
             generationEntry.masterAbortController?.abort();
           }
         }
@@ -1338,6 +1843,9 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       res.flushHeaders?.();
 
       const closeSlowStream = () => {
+        if (!generationEntry?.detached) {
+          generationEntry?.masterAbortController?.abort();
+        }
         res.destroy();
         onClose();
       };
@@ -1363,7 +1871,9 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       }, 15000);
 
       const sendEvent = (data) => {
-        return writeFrame(`data: ${JSON.stringify(data)}\n\n`);
+        const sent = writeFrame(`data: ${JSON.stringify(data)}\n\n`);
+        if (sent && (data.chunk || data.done)) markProviderCostMilestone(req.securityContext, "ai_first_user_output");
+        return sent;
       };
 
       try {
@@ -1450,40 +1960,49 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         req,
         res,
         execute: async (signal) => {
-          const language = resolveLanguage(req, payload.language);
-          const personalizationContext = buildStrategyPersonalizationContext({
-            user: req.user,
-          });
-          const marketMode = detectTargetMarket({ brief: payload.brief, answers: payload.answers, strategy: payload.strategy });
-          const modelImprovement = isModelImprovementEnabled(req);
-          const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
-            payload,
-            existingStrategy: payload.strategy,
-            isBriefGeneration: false,
-            signal,
-          });
-          const tracked = await runTrackedBuild({
-            learningLoop, telemetryService, ownerId: req.ownerId, taskType: `build_refine_${payload.action}`, userPrompt: payload.action === "custom" ? payload.request : payload.action,
-            relevantContext: { personalizationApplied: Boolean(personalizationContext), language, marketMode },
-            execute: (onUsage) => generationServices.refineStrategy({
-              ...payload,
-              ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
-              buildDecision,
-              language,
-            }, req.ownerId, signal, personalizationContext, undefined, onUsage),
-            onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
-            modelImprovement,
-            privacySnapshot: getReqPrivacySnapshot(req),
-          });
-          const escalatedToFlagship = Boolean(tracked.result?.orchestration?.escalatedToFlagship);
-          return {
-            strategy: tracked.result,
-            ...(escalatedToFlagship
-            ? { escalatedToFlagship: true, routingTier: "flagship" }
-            : (tracked.result?.orchestration?.buildMode === "auto"
-              ? { escalatedToFlagship: false, routingTier: "standard" }
-              : {})),
-          };
+          const permit = await admitBuild(req, payload, effectiveKey, "refine", fingerprint);
+          return withAstra(permit, () => observeBuild(req, "refining", payload, signal, async (splitObserver) => {
+            signal.throwIfAborted();
+            const effectivePayload = executionPayload(payload, permit);
+            const language = resolveLanguage(req, payload.language);
+            const personalizationContext = buildStrategyPersonalizationContext({
+              user: req.user,
+            });
+            const marketMode = detectTargetMarket({ brief: payload.brief, answers: payload.answers, strategy: payload.strategy });
+            const modelImprovement = isModelImprovementEnabled(req);
+            const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
+              payload: effectivePayload,
+              existingStrategy: payload.strategy,
+              isBriefGeneration: false,
+              signal,
+            });
+            const tracked = await runTrackedBuild({
+              learningLoop, telemetryService, ownerId: req.ownerId, taskType: `build_refine_${payload.action}`, userPrompt: payload.action === "custom" ? payload.request : payload.action,
+              relevantContext: { personalizationApplied: Boolean(personalizationContext), language, marketMode },
+              execute: (onUsage) => generationServices.refineStrategy({
+                ...effectivePayload,
+                ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
+                buildDecision,
+                language, splitObserver,
+              }, req.ownerId, signal, personalizationContext, undefined, onUsage),
+              onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
+              modelImprovement,
+              privacySnapshot: getReqPrivacySnapshot(req),
+              splitContextUsed: () => splitObserver?.contextUsed,
+            });
+            const strategy = executionResult(tracked.result, permit, req.ownerId);
+            const escalatedToFlagship = Boolean(strategy?.orchestration?.escalatedToFlagship);
+            const responsePayload = {
+              strategy,
+              ...(escalatedToFlagship
+              ? { escalatedToFlagship: true, routingTier: "flagship" }
+              : (strategy?.orchestration?.buildMode === "auto"
+                ? { escalatedToFlagship: false, routingTier: "standard" }
+                : {})),
+            };
+            req.securityContext?.recordIdempotentResult?.(200, responsePayload);
+            return responsePayload;
+          }));
         },
       });
       if (!res.writableEnded && !res.destroyed && !res.closed) {
@@ -1496,6 +2015,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     "/save",
     asyncRoute(async (req, res) => {
       const payload = parse(SaveStrategyRequestSchema, req.body);
+      verifyAstraReceipt(payload.strategy, req.ownerId);
+      for (const version of payload.versions) verifyAstraReceipt(version.data, req.ownerId);
       if (typeof repository.loadOwnerProvenance === "function") {
         await repository.loadOwnerProvenance(req.ownerId);
       }
@@ -1635,8 +2156,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
       const payload = parse(RefineRequestSchema, {
         action: clientPayload.action,
+        scope: clientPayload.scope,
         request: clientPayload.request,
         language: clientPayload.language,
+        webSearch: clientPayload.webSearch,
         idempotencyKey: clientPayload.idempotencyKey,
         buildMode: clientPayload.buildMode,
         fasterThinkingLevel: clientPayload.fasterThinkingLevel,
@@ -1655,13 +2178,16 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         if (completedVersion) {
           if (completedVersion.payloadFingerprint) {
             const matchesCanonical = completedVersion.payloadFingerprint === fingerprint;
-            const matchesLegacy = completedVersion.payloadFingerprint === computeLegacyPayloadFingerprint("refine_id", clientPayload, req.params.id);
+            const matchesLegacy = clientPayload.buildMode !== "astra" && clientPayload.webSearch === undefined && clientPayload.scope === undefined &&
+              completedVersion.payloadFingerprint === computeLegacyPayloadFingerprint("refine_id", clientPayload, req.params.id);
             if (!matchesCanonical && !matchesLegacy) {
               const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
               conflictErr.code = "IDEMPOTENCY_CONFLICT";
               conflictErr.status = 409;
               throw conflictErr;
             }
+          } else if (clientPayload.buildMode === "astra" || clientPayload.webSearch !== undefined || clientPayload.scope !== undefined) {
+            throw Object.assign(new Error("Idempotency fingerprint differs"), { code: "IDEMPOTENCY_CONFLICT", status: 409 });
           }
           return res.json({ strategy: publicRecord(existing) });
         }
@@ -1688,64 +2214,77 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         req,
         res,
         execute: async (signal) => {
-          const language = resolveLanguage(req, payload.language);
-          const personalizationContext = buildStrategyPersonalizationContext({
-            user: req.user,
-          });
-          const modelImprovement = isModelImprovementEnabled(req);
-          const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
-            payload,
-            existingStrategy: payload.strategy,
-            isBriefGeneration: false,
-            signal,
-          });
-          const tracked = await runTrackedBuild({
-            learningLoop, telemetryService, ownerId: req.ownerId, taskType: `build_refine_${payload.action}`, userPrompt: payload.action === "custom" ? payload.request : payload.action,
-            relevantContext: { resourceId: existing.id, personalizationApplied: Boolean(personalizationContext), language },
-            execute: (onUsage) => generationServices.refineStrategy({
-              ...payload,
-              ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
-              buildDecision,
-              language,
-            }, req.ownerId, signal, personalizationContext, undefined, onUsage),
-            onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
-            modelImprovement,
-            privacySnapshot: getReqPrivacySnapshot(req),
-          });
-          const strategy = tracked.result;
-          const changeRequest = payload.action === "custom" ? payload.request : payload.action;
-          await assertExecutionAuthorized(signal);
-          req.securityContext?.markMutationPending?.();
-          const updated = await repository.appendVersion(
-            req.params.id,
-            req.ownerId,
-            strategy,
-            changeRequest,
-            { clientSaveId: effectiveKey || null, payloadFingerprint: fingerprint }
-          );
-          const escalatedToFlagship = Boolean(strategy?.orchestration?.escalatedToFlagship);
-          const responsePayload = {
-            strategy: publicRecord(updated),
-            ...(escalatedToFlagship
-            ? { escalatedToFlagship: true, routingTier: "flagship" }
-            : (strategy?.orchestration?.buildMode === "auto"
-              ? { escalatedToFlagship: false, routingTier: "standard" }
-              : {})),
-          };
-          req.securityContext?.recordIdempotentResult?.(200, responsePayload);
-          const isGroundedRefine = isGroundedStrategyRecord(strategy) || tracked.providerMeta?.stageMetrics?.some(stage => stage.groundingActive);
-          if (modelImprovement && !isGroundedRefine && learningLoop && existing.learningInteractionId) {
-            logWithoutBlocking(
-              learningLoop.recordIteration({
-                parentInteractionId: existing.learningInteractionId, interactionId: tracked.interactionId, ownerId: req.ownerId,
-                privacySnapshot: getReqPrivacySnapshot(req),
-                modificationRequest: changeRequest, response: strategy, modelProvider: tracked.providerMeta.provider,
-                modelName: tracked.providerMeta.model, finalAccepted: false,
-              }),
-              "Build iteration logging",
+          const permit = await admitBuild(req, payload, effectiveKey, "refine", fingerprint);
+          return withAstra(permit, () => observeBuild(req, "refining", payload, signal, async (splitObserver) => {
+            signal.throwIfAborted();
+            const effectivePayload = executionPayload(payload, permit);
+            const language = resolveLanguage(req, payload.language);
+            const personalizationContext = buildStrategyPersonalizationContext({
+              user: req.user,
+            });
+            const modelImprovement = isModelImprovementEnabled(req);
+            const { buildDecision, effectiveBuildMode } = await resolvePreFlightBuildDecision({
+              payload: effectivePayload,
+              existingStrategy: payload.strategy,
+              isBriefGeneration: false,
+              signal,
+            });
+            const tracked = await runTrackedBuild({
+              learningLoop, telemetryService, ownerId: req.ownerId, taskType: `build_refine_${payload.action}`, userPrompt: payload.action === "custom" ? payload.request : payload.action,
+              relevantContext: { resourceId: existing.id, personalizationApplied: Boolean(personalizationContext), language },
+              execute: (onUsage) => generationServices.refineStrategy({
+                ...effectivePayload,
+                ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
+                buildDecision,
+                language, splitObserver,
+              }, req.ownerId, signal, personalizationContext, undefined, onUsage),
+              onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
+              modelImprovement,
+              privacySnapshot: getReqPrivacySnapshot(req),
+              splitContextUsed: () => splitObserver?.contextUsed,
+            });
+            const strategy = executionResult(tracked.result, permit, req.ownerId);
+            const changeRequest = payload.action === "custom" ? payload.request : payload.action;
+            await assertExecutionAuthorized(signal);
+            req.securityContext?.markMutationPending?.();
+            const updated = await repository.appendVersion(
+              req.params.id,
+              req.ownerId,
+              strategy,
+              changeRequest,
+              { clientSaveId: effectiveKey || null, payloadFingerprint: fingerprint, expectedBase: {
+                versionId: existing.currentVersionId ?? null,
+                strategy: existing.strategy,
+              } }
             );
-          }
-          return responsePayload;
+            if (!updated) {
+              throw Object.assign(new Error("Refinement target is no longer available"), { code: "EXECUTION_REVOKED", status: 403 });
+            }
+            const escalatedToFlagship = Boolean(strategy?.orchestration?.escalatedToFlagship);
+            const responsePayload = {
+              strategy: publicRecord(updated),
+              ...(escalatedToFlagship
+              ? { escalatedToFlagship: true, routingTier: "flagship" }
+              : (strategy?.orchestration?.buildMode === "auto"
+                ? { escalatedToFlagship: false, routingTier: "standard" }
+                : {})),
+            };
+            req.securityContext?.recordIdempotentResult?.(200, responsePayload);
+            markProviderCostMilestone(executionContext.getStore(), "ai_result_committed");
+            const isGroundedRefine = isGroundedStrategyRecord(strategy) || tracked.providerMeta?.stageMetrics?.some(stage => stage.groundingActive);
+            if (modelImprovement && !splitObserver?.contextUsed && !isGroundedRefine && learningLoop && existing.learningInteractionId) {
+              logWithoutBlocking(
+                learningLoop.recordIteration({
+                  parentInteractionId: existing.learningInteractionId, interactionId: tracked.interactionId, ownerId: req.ownerId,
+                  privacySnapshot: getReqPrivacySnapshot(req),
+                  modificationRequest: changeRequest, response: strategy, modelProvider: tracked.providerMeta.provider,
+                  modelName: tracked.providerMeta.model, finalAccepted: false,
+                }),
+                "Build iteration logging",
+              );
+            }
+            return responsePayload;
+          }, existing.id));
         },
       });
       if (!res.writableEnded && !res.destroyed && !res.closed) {
@@ -1761,6 +2300,73 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       res.json({ strategies });
     }),
   );
+
+  router.get("/generation-status", asyncRoute(async (req, res) => {
+    const idempotencyKey = readRequestHeaderKey(req);
+    if (!/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)) {
+      return res.status(400).json({ code: "IDEMPOTENCY_KEY_REQUIRED", error: "Etibarlı sorğu açarı tələb olunur." });
+    }
+    if (!req.ownerId) return res.status(401).json({ code: "AUTH_REQUIRED" });
+    res.set("Cache-Control", "private, no-store");
+    const { ownerId } = req;
+    const backend = await readExecutionStatus({
+      ownerId, idempotencyKey, operation: "generate",
+      redis: options.redis || repository.redis,
+      locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
+      storage: options.leaseStorage,
+    });
+    const records = typeof repository.readTenant === "function"
+      ? await repository.readTenant(ownerId, { coalesce: false })
+      : await repository.readAll(ownerId);
+    const saved = records.find(record => record.ownerId === ownerId && record.clientSaveId === idempotencyKey &&
+      record.saveOrigin !== "manual" && !isExpiredGroundedStrategyRecord(record));
+    const cached = backend.result?.tracked;
+    if (saved || (cached?.result && !cached.savedRecord && !isExpiredGroundedStrategyRecord(cached.result))) {
+      await req.securityContext?.assertAuthorized?.();
+      return res.json({
+        status: "completed",
+        strategy: saved?.strategy || cached.result,
+        savedStrategy: saved && req.user ? publicRecord(saved) : null,
+        savedId: saved && req.user ? saved.id : null,
+      });
+    }
+    const running = backend.running || activeGenerations.has(`${ownerId}:${idempotencyKey}`);
+    return res.json({ status: running ? "running" : "unknown" });
+  }));
+
+  router.get("/jobs/active", asyncRoute(async (req, res) => {
+    if (!req.user || !req.ownerId) return res.status(401).json({ code: "AUTH_REQUIRED" });
+    res.set("Cache-Control", "private, no-store");
+    const jobs = await listOwnerBuildJobs(req.ownerId);
+    return res.json({ jobs });
+  }));
+
+  router.post("/cancel", asyncRoute(async (req, res) => {
+    if (!req.user || !req.ownerId) return res.status(401).json({ code: "AUTH_REQUIRED" });
+    const parsed = CancelBuildRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: "VALIDATION_ERROR", error: "Etibarlı sorğu açarı tələb olunur." });
+    }
+    res.set("Cache-Control", "private, no-store");
+    const { idempotencyKey } = parsed.data;
+    const requestKey = `${req.ownerId}:${idempotencyKey}`;
+    const cancelled = abortLocalBuildByKey(requestKey, req.ownerId);
+    const r = buildJobsRedis();
+    if (r) {
+      await r.set(buildCancelKey(req.ownerId, idempotencyKey), "1", { EX: 300 }).catch(() => {});
+      if (typeof r.publish === "function") {
+        await r.publish(buildCancelChannel, JSON.stringify({ ownerId: req.ownerId, idempotencyKey })).catch(() => {});
+      }
+    }
+    await saveOwnerBuildJob(req.ownerId, {
+      idempotencyKey,
+      operation: "generate",
+      status: "cancelled",
+      stage: "cancelled",
+      completedAt: Date.now(),
+    });
+    return res.json({ cancelled: true, activeAborted: cancelled, idempotencyKey });
+  }));
 
   router.get(
     "/:id",
@@ -1820,6 +2426,35 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }),
   );
 
+  router.shutdown = async () => {
+    const shutdownError = Object.assign(new Error("Server shutting down"), { code: "SERVER_SHUTDOWN", status: 503 });
+    const pending = [];
+    for (const entry of activeGenerations.values()) {
+      if (entry.securityContext && !entry.securityContext.mutationCommitted) {
+        entry.securityContext.preCommitFailure = true;
+        entry.securityContext.isBackgroundJob = false;
+        entry.securityContext.detachedBackground = false;
+      }
+      entry.masterAbortController?.abort(shutdownError);
+      if (entry.promise) pending.push(entry.promise.catch(() => {}));
+    }
+    for (const entry of activeRefinements.values()) {
+      if (entry.baseContext && !entry.baseContext.mutationCommitted) {
+        entry.baseContext.preCommitFailure = true;
+        entry.baseContext.isBackgroundJob = false;
+        entry.baseContext.detachedBackground = false;
+      }
+      entry.abortController?.abort(shutdownError);
+      if (entry.promise) pending.push(entry.promise.catch(() => {}));
+    }
+    if (pending.length) {
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise((resolve) => setTimeout(resolve, 3000).unref?.()),
+      ]);
+    }
+  };
+
   return router;
 }
 
@@ -1850,6 +2485,17 @@ export function strategyErrorHandler(error, req, res, next) {
       details: error.details,
     });
   }
+
+  if (["REFINEMENT_SCOPE_REQUIRED", "REFINEMENT_SCOPE_INVALID", "REFINEMENT_BASE_CHANGED"].includes(error.code)) {
+    const messages = {
+      REFINEMENT_SCOPE_REQUIRED: "Dəyişdirmək istədiyiniz sahəni və ya bütün strategiyanı seçin.",
+      REFINEMENT_SCOPE_INVALID: "Dəyişiklik üçün seçilən sahələri yoxlayın.",
+      REFINEMENT_BASE_CHANGED: "Strategiya bu müddətdə dəyişib. Ən son versiyada yenidən cəhd edin.",
+    };
+    return res.status(error.code === "REFINEMENT_BASE_CHANGED" ? 409 : 422).json({ error: messages[error.code], code: error.code });
+  }
+
+  if (typeof error.code === "string" && error.code.startsWith("ASTRA_")) return res.status(httpStatusOf(error)).json(publicBuildFailure(error));
 
   if (error.code === "IDEMPOTENCY_CONFLICT" || error.status === 409) {
     return res.status(409).json({

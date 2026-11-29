@@ -1,3 +1,5 @@
+import { OPENAI_STANDARD_PRICING } from "../ai/responses-config.js";
+import { estimateProviderCostMicros } from "../telemetry/provider-cost.js";
 import { randomUUID } from "node:crypto";
 import { estimateCost, learningConfig } from "./config.js";
 import { calculateQualityScore } from "./quality-score.js";
@@ -108,7 +110,16 @@ export class LearningLoopService {
     const isRestricted = Boolean(groundingActive || input.onlyNecessaryData === true || input.modelImprovement === false || (this.privacyPolicy && !await this.privacyPolicy.allows(input.ownerId, input.privacySnapshot)));
     const now = input.createdAt || new Date().toISOString();
     const tokens = usageFields(input.usage);
-    const cost = estimateCost(input.modelName, tokens.inputTokens, tokens.outputTokens);
+    const rates = OPENAI_STANDARD_PRICING[input.modelName];
+    const cost = rates ? {
+      estimatedCost: Number.isSafeInteger(tokens.inputTokens) && Number.isSafeInteger(tokens.outputTokens) ? estimateProviderCostMicros(rates, {
+        inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens,
+        cachedInputTokens: input.usage?.cached_input_tokens,
+        cacheWriteTokens: input.usage?.cache_write_tokens,
+        searchCalls: input.usage?.searchCalls,
+      }) / 1_000_000 : null,
+      pricingSnapshot: { model: input.modelName, inputPerMillion: rates.input, outputPerMillion: rates.output },
+    } : estimateCost(input.modelName, tokens.inputTokens, tokens.outputTokens);
     const sanitizedPrompt = isRestricted
       ? null
       : sanitizeTrainingText(asText(input.userPrompt, this.config.maxPromptChars));

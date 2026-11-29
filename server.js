@@ -1,10 +1,11 @@
+import "./src/services/security/paid-api-tests.js";
 import "dotenv/config";
+import { hasOpenAIConfiguration } from "./src/services/ai/config.js";
 import { publicAskErrorCode } from './src/http/ask-errors.js';
 import { sanitizeAskGroundingMetadata } from './src/services/ai/ask-grounding.js';
 import { createAskHandler, createAskCancelHandler } from './src/http/ask-handler.js';
-import { createAskService } from './src/services/ai/ask-service.js';
+import { createAskResponsesService } from './src/services/ai/ask-responses.js';
 import { createAskRunManager } from './src/services/ai/ask-run-manager.js';
-import { DECISION_MODEL, createHelmerDecisionRouter } from './src/services/ai/decision-router.js';
 import { readTenantObject } from "./src/http/r2-storage.js";
 import { z } from "zod";
 import { EmptyBodySchema } from "./src/domain/strategy.js";
@@ -29,12 +30,11 @@ import {
 } from "./src/http/strategy-router.js";
 import { FileStrategyRepository } from "./src/repositories/file-strategy-repository.js";
 import { FileChatRepository } from "./src/repositories/file-chat-repository.js";
-import { FileUpRepository } from "./src/repositories/file-up-repository.js";
-import { UpService } from "./src/services/up/up-service.js";
-import { createUpRouter } from "./src/http/up-router.js";
+import { LegacyAccountData } from "./src/repositories/legacy-account-data.js";
 import { FilePlannerRepository } from "./src/repositories/file-planner-repository.js";
 import { createPlannerRouter } from "./src/http/planner-router.js";
 import { getOpenAIClient } from "./src/services/ai/client.js";
+import { buildAdaptiveRoutingEnabled } from "./src/services/ai/build-decision-router.js";
 import { httpStatusOf, publicErrorMessage } from "./src/http/error-response.js";
 import { geminiFileCache } from "./src/services/ai/gemini-file-cache.js";
 import { ASK_INSTRUCTIONS, GUEST_RESTRICTION_NOTICES } from "./src/services/ai/prompts.js";
@@ -65,14 +65,18 @@ import { createPluginRegistry } from "./src/services/plugins/registry.js";
 import { CapabilityWorkflow } from "./src/services/plugins/workflow.js";
 import { createCapabilityRouter, createArtifactRouter } from "./src/http/capability-router.js";
 import { createAskExecutionGuard } from "./src/http/ask-execution-guard.js";
-import { createWebResearch } from "./src/services/plugins/research.js";
 import { DistributedResearchService as ResearchService } from "./src/services/ai/distributed-research.js";
 import { createResearchRouter } from "./src/http/research-router.js";
+import { createSplitViewRouter, guardSplitAsk } from "./src/http/split-view-router.js";
+import { createSplitView } from "./src/services/ai/split-view.js";
+import { LOCAL_ORIGIN } from "./src/services/security/local-runtime.js";
 import { GuestRetention } from "./src/services/security/guest-retention.js";
 
 validateSecurityConfig();
 
 const isProduction = process.env.NODE_ENV === "production";
+const localRuntime = process.env.NODE_ENV === "development" && process.env.HELMER_LOCAL_RUNTIME === "true" &&
+  process.env.APP_URL === LOCAL_ORIGIN && process.env.PORT === "5050" && process.env.HELMER_LISTEN_HOST === "127.0.0.1";
 
 // ES module üçün __dirname
 const __filename = fileURLToPath(import.meta.url);
@@ -92,7 +96,19 @@ await ensureStartupRedisConnection(redis, process.env);
 
 const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", 1);
+const trustProxyHopsRaw = Number(process.env.TRUST_PROXY_HOPS);
+const trustProxyHops = Number.isInteger(trustProxyHopsRaw) && trustProxyHopsRaw >= 0 && trustProxyHopsRaw <= 5 ? trustProxyHopsRaw : 1;
+app.set("trust proxy", localRuntime ? false : trustProxyHops);
+if (localRuntime) {
+  app.use((req, res, next) => {
+    if (req.get("Host")?.toLowerCase() !== new URL(LOCAL_ORIGIN).host) {
+      return res.status(421).json({ code: "INVALID_LOCAL_HOST" });
+    }
+    // Loopback is directly exposed to the browser, with no trusted proxy.
+    for (const name of ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "forwarded"]) delete req.headers[name];
+    next();
+  });
+}
 // Operational timings contain no account identifiers, prompts or outputs.
 app.use((req, res, next) => {
   if (req.method === "POST" && req.path === "/api/ask") {
@@ -137,6 +153,7 @@ const trustedOrigins = new Set([...defaultOrigins, ...configuredOrigins]);
 function isTrustedRequestOrigin(req, origin) {
   const normalized = normalizeOrigin(origin);
   if (!normalized) return false;
+  if (process.env.NODE_ENV === "development" && localRuntime) return normalized === LOCAL_ORIGIN;
   if (process.env.NODE_ENV === 'production' && !normalized.startsWith('https://')) return false;
   if (process.env.NODE_ENV !== 'production' && /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(normalized)) {
     return true;
@@ -207,26 +224,32 @@ app.get("/.well-known/microsoft-identity-association.json", (_req, res) => {
   });
 });
 
-// 🩺 Health & Storage Diagnostics
-app.get("/api/health", (req, res) => {
+// 🩺 Health & Readiness Diagnostics
+let shuttingDown = false;
+const healthHandler = (req, res) => {
   const redisRequired = Boolean(process.env.REDIS_URL || process.env.REQUIRE_REDIS === "true");
-  if (process.env.NODE_ENV === "production" && redisRequired && !redis?.isReady) res.status(503);
-  const decisionDiag = sharedDecisionRouter.getSyncStatus();
+  if (shuttingDown) {
+    return res.status(503).json({
+      status: "shutting_down",
+      app: "Helmer",
+      timestamp: new Date().toISOString(),
+    });
+  }
+  const unavailable = process.env.NODE_ENV === "production" && redisRequired && !redis?.isReady;
+  if (unavailable) res.status(503);
   return res.json({
-    status: process.env.NODE_ENV !== "production" || !redisRequired || redis?.isReady ? "ok" : "unavailable",
+    status: unavailable ? "unavailable" : "ok",
     app: "Helmer",
     storage: {
       r2Configured: isR2Configured(),
       redisReady: Boolean(redis?.isReady),
     },
-    decisionRouter: {
-      configured: decisionDiag.configured,
-      active: decisionDiag.active,
-      mode: decisionDiag.mode,
-    },
+    decisionRouter: { configured: false, active: false, mode: "disabled" },
     timestamp: new Date().toISOString(),
   });
-});
+};
+app.get("/api/health", healthHandler);
+app.get("/ready", healthHandler);
 
 app.get(["/favicon.ico", "/favicon.png", "/MarketifyAINewFavicon.png", "/MarketifyAIpwaicon.png", "/pwa-icon.png"], (req, res) => {
   res.setHeader("Content-Type", "image/png");
@@ -264,7 +287,7 @@ app.use((req, res, next) => {
   return publicStaticHandler(req, res, next);
 });
 
-const openai = process.env.OPENAI_API_KEY ? getOpenAIClient() : null;
+const openai = hasOpenAIConfiguration() ? getOpenAIClient() : null;
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const STRATEGIES_PATH = path.join(DATA_DIR, "strategies.json");
@@ -278,7 +301,6 @@ const TELEMETRY_PATH = path.join(DATA_DIR, "telemetry.json");
 const strategyRepository = new FileStrategyRepository(STRATEGIES_PATH, redis);
 const chatRepository = new FileChatRepository(CHATS_PATH, redis);
 const askRunManager = createAskRunManager({ redis });
-const sharedDecisionRouter = createHelmerDecisionRouter({ redis });
 const durableStore = new DurableStore(path.join(DATA_DIR, 'security-v4'));
 const researchJobStore = new ResearchJobStore(path.join(DATA_DIR, 'research-jobs-v1'));
 const artifactRepository = new ArtifactRepository(path.join(DATA_DIR, "artifacts"), redis);
@@ -287,6 +309,7 @@ const cleanupQueue = new CleanupQueue(durableStore, artifactRepository, geminiFi
 chatRepository.cleanupQueue = cleanupQueue;
 const pluginRegistry = createPluginRegistry();
 const plannerRepository = new FilePlannerRepository(PLANNER_PATH, redis);
+const legacyAccountData = new LegacyAccountData(DATA_DIR);
 const guestRetention = new GuestRetention([
   { repo: strategyRepository, prefix: 'strategies-v1', directory: path.join(DATA_DIR, 'strategies') },
   { repo: chatRepository, prefix: 'chats-v1', directory: path.join(DATA_DIR, 'chats'), chats: true },
@@ -299,8 +322,6 @@ const privacyPolicy = new PrivacyPolicy(userRepository, authStore);
 const learningLoop = new LearningLoopService(aiLearningRepository, undefined, privacyPolicy);
 const telemetryRepository = new FileTelemetryRepository(TELEMETRY_PATH, redis);
 const telemetryService = new TelemetryService(telemetryRepository, privacyPolicy, { strategyRepository });
-const upRepository = new FileUpRepository(path.join(DATA_DIR, "up-v1"));
-const upService = new UpService(upRepository, { telemetry: telemetryService });
 const emailService = new PasswordResetEmailService({ dataDir: DATA_DIR });
 const staticAdminIds = new Set(
   String(process.env.ADMIN_USER_IDS || '').split(',').map(value => value.trim()).filter(Boolean)
@@ -367,7 +388,7 @@ async function syncAllStores() {
   }
 
   await refreshAdminIdentities();
-  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, upRepository, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
+  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
   guestRetention.prune().catch(() => {});
   strategyRepository.pruneInactiveGroundedData().catch(() => {});
   chatRepository.pruneInactiveGroundedData().catch(() => {});
@@ -375,16 +396,22 @@ async function syncAllStores() {
 
 // Periodic background check for expired account deletion (every 1 hour)
 setInterval(() => {
-  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, upRepository, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
+  refreshAdminIdentities().catch(() => {});
+  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
   guestRetention.prune().catch(() => {});
   strategyRepository.pruneInactiveGroundedData().catch(() => {});
   chatRepository.pruneInactiveGroundedData().catch(() => {});
 }, 60 * 60 * 1000).unref();
 
+// Keep ADMIN_USERNAMES allowlist synchronized across running replicas (every 5 minutes)
+setInterval(() => {
+  refreshAdminIdentities().catch(() => {});
+}, 5 * 60 * 1000).unref();
+
 const requireAdmin = createRequireAdmin(adminUsernames);
 const allowParallelAskChats = true;
 const aiPolicy = new AiPolicy({
-  redis, allowParallelAskChats,
+  redis, allowParallelAskChats, guestAskQuotaEnabled: true,
   canReplay: createReplayResourceCheck({
     chatRepository, strategyRepository,
     getResearchJob: (jobId, ownerId) => researchService.getJob(jobId, ownerId),
@@ -507,7 +534,14 @@ app.use((req, res, next) => {
   }
   next();
 });
+const splitView = createSplitView({
+  enabled: process.env.HELMER_SPLIT_VIEW === "true",
+  redis, chats: chatRepository, strategies: strategyRepository,
+  requireRedis: process.env.NODE_ENV === "production",
+});
+app.post("/api/ask", guardSplitAsk(splitView));
 app.use(aiPolicy.middleware());
+app.use("/api/split-view", createSplitViewRouter(splitView, { rateLimit: askRateLimit(48, 60_000, "split-view") }));
 app.get('/api/security/config', (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({
@@ -529,7 +563,7 @@ app.use("/api/auth", createAuthRouter({
   chatRepository,
   plannerRepository,
   aiLearningRepository,
-  upRepository,
+  legacyAccountData,
   appUrl: APP_URL,
   telemetryService,
   cleanupQueue,
@@ -546,12 +580,55 @@ app.use("/api/auth/admin-mfa", createAdminMfaRouter({
     } catch {}
   },
 }));
-app.use("/api/strategy", createStrategyRouter(strategyRepository, learningLoop, {
-  telemetryService, redis, decisionRouter: sharedDecisionRouter,
+const strategyRouter = createStrategyRouter(strategyRepository, learningLoop, {
+  telemetryService, redis, splitView, detachBuildOnDisconnect: true,
   hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId),
-}));
-app.use("/api/up", createUpRouter(upService));
-app.use("/api/planner", createPlannerRouter(plannerRepository, { strategyRepository, telemetryService }));
+});
+app.use("/api/strategy", strategyRouter);
+const crudRateWindows = new Map();
+function createCrudRateLimit(scope, maxRequests, windowSeconds) {
+  const windowMs = windowSeconds * 1000;
+  return async (req, res, next) => {
+    const actor = req.ownerId || req.ip || req.socket?.remoteAddress || "127.0.0.1";
+    const key = `${scope}:${actor}`;
+    if (redis?.isReady) {
+      try {
+        const redisKey = `helmer:rate:crud:${createHash("sha256").update(key).digest("hex")}`;
+        const [, rawCount] = await redis.multi()
+          .set(redisKey, "0", { NX: true, EX: windowSeconds })
+          .incr(redisKey)
+          .exec();
+        if (Number(rawCount) > maxRequests) {
+          res.setHeader("Retry-After", String(windowSeconds));
+          return res.status(429).json({ error: "Çox sayda sorğu göndərildi. Bir az sonra yenidən cəhd edin.", code: "RATE_LIMITED" });
+        }
+        return next();
+      } catch {
+        // Fallback to local window on transient Redis error
+      }
+    }
+    const now = Date.now();
+    const record = crudRateWindows.get(key) || { count: 0, resetAt: now + windowMs };
+    if (now > record.resetAt) {
+      record.count = 0;
+      record.resetAt = now + windowMs;
+    }
+    record.count += 1;
+    crudRateWindows.set(key, record);
+    if (crudRateWindows.size > 5000) {
+      for (const [k, v] of crudRateWindows.entries()) {
+        if (now > v.resetAt) crudRateWindows.delete(k);
+      }
+    }
+    if (record.count > maxRequests) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((record.resetAt - now) / 1000))));
+      return res.status(429).json({ error: "Çox sayda sorğu göndərildi. Bir az sonra yenidən cəhd edin.", code: "RATE_LIMITED" });
+    }
+    return next();
+  };
+}
+
+app.use("/api/planner", createCrudRateLimit("planner-crud", 120, 60), createPlannerRouter(plannerRepository, { strategyRepository, telemetryService }));
 app.use("/api/learning/signals", createAiLearningSignalRouter(learningLoop));
 app.use("/api/telemetry", createTelemetryClientRouter(telemetryService));
 app.use("/admin/api/telemetry", requireAuth, requireAdmin, createTelemetryAdminRouter(telemetryService));
@@ -560,18 +637,18 @@ app.get("/admin/api/storage-status", requireAuth, requireAdmin, async (req, res)
   const r2Test = await testR2Connection();
   const userStore = await userRepository.readStore();
   const authData = typeof authStore.read === "function" ? await authStore.read() : null;
-  const decisionDiag = await sharedDecisionRouter.getDiagnostics().catch(() => sharedDecisionRouter.getSyncStatus());
   return res.json({
     r2: r2Test,
     redis: {
       configured: Boolean(process.env.REDIS_URL),
       isReady: Boolean(redis?.isReady),
     },
-    decisionRouter: decisionDiag,
+    decisionRouter: { configured: false, active: false, mode: "disabled" },
     counts: {
       users: userStore?.users?.length || 0,
       activeSessions: Object.keys(authData?.sessions || {}).length,
     },
+    buildAdaptiveRouting: { enabled: buildAdaptiveRoutingEnabled() },
     timestamp: new Date().toISOString(),
   });
 });
@@ -902,6 +979,7 @@ app.get("/api/usage/stats", async (req, res, next) => {
   }
 });
 
+app.use("/api/ask/chats", createCrudRateLimit("ask-chats-crud", 120, 60));
 app.get("/api/ask/chats", async (req, res) => {
   try {
     const chats = await chatRepository.list(req.ownerId);
@@ -1045,22 +1123,22 @@ function foregroundAskRateLimit(req, res, next) {
   return standardAskRateLimit(req, res, next);
 }
 
-const generateAsk = createAskService({ sanitizeGroundingMetadata: sanitizeAskGroundingMetadata });
+const generateAsk = createAskResponsesService();
 
 const capabilityWorkflow = new CapabilityWorkflow({
   registry: pluginRegistry, artifacts: artifactRepository,
-  research: createWebResearch({
-    geminiResearch: async ({ messages, instructions, signal, onChunk }) => {
-      const researchInstructions = `${ASK_INSTRUCTIONS}\nResearch the user's request with live Google Search. Cite sources; never fabricate unavailable statistics.`;
-      return generateAsk({ messages, instructions: researchInstructions, referenceContext: instructions,
-        enableSearch: true, requireGrounding: true, onChunk, signal,
-        ownerId: executionContext.getStore()?.ownerId,
-      });
-    },
-  }),
+  research: async ({ messages, instructions, signal, onChunk, onSearchStart }) => {
+    const researchInstructions = `${ASK_INSTRUCTIONS}\nResearch the user's request with hosted web search. Cite verified sources.`;
+    return generateAsk({ messages, instructions: researchInstructions, referenceContext: instructions,
+      enableSearch: true, requireGrounding: true, onChunk, onSearchStart, signal, providerStage: "capability_research",
+      ownerId: executionContext.getStore()?.ownerId,
+    });
+  },
 });
 const researchService = new ResearchService({
   jobStore: researchJobStore, redis, userRepository, authStore,
+  acceptNewJobs: Boolean(openai),
+  openAIClient: openai,
   chatRepository,
   strategyRepository,
   plannerRepository,
@@ -1096,6 +1174,8 @@ app.post("/api/ask", foregroundAskRateLimit, createAskHandler({
   chatRepository, strategyRepository, plannerRepository, researchService, learningLoop, telemetryService,
   sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
   generateAsk,
+  nativeResponses: true,
+  reserveGuestAnswer: req => aiPolicy.reserveGuestAskAnswer(req),
   cleanupQueue,
   askRunManager,
 }));
@@ -1170,7 +1250,11 @@ app.post("/admin/api/legal-reports/delete", requireAuth, requireAdmin, async (re
 });
 
 // Admin UI & Protected Assets
-app.get("/admin-mfa", requireAuth, (req, res) => { res.set("Cache-Control", "no-store"); res.sendFile(path.join(__dirname, "public", "admin-mfa.html")); });
+app.get("/admin-mfa", requireAuth, (req, res) => {
+  if (!adminUsernames.has(req.user.id)) return res.status(404).end();
+  res.set("Cache-Control", "no-store");
+  return res.sendFile(path.join(__dirname, "public", "admin-mfa.html"));
+});
 app.get("/admin.js", requireAdmin, (req, res) => { res.set("Cache-Control", "private, no-store"); res.sendFile(path.join(__dirname, "public", "admin.js")); });
 app.get("/admin.css", requireAdmin, (req, res) => { res.set("Cache-Control", "private, no-store"); res.sendFile(path.join(__dirname, "public", "admin.css")); });
 app.get("/index_admin.html", requireAdmin, (req, res) => res.redirect(301, "/admin"));
@@ -1229,37 +1313,35 @@ async function startServer() {
     console.error("Initial storage initialization failed", { code: err.code });
   }
 
-  const server = app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, process.env.HELMER_LISTEN_HOST || "0.0.0.0", () => {
     console.log(`✅ Helmer is live on port ${PORT}`);
-    const decisionStatus = sharedDecisionRouter.getSyncStatus();
-    console.info(
-      `[DecisionRouter] model=${DECISION_MODEL} status=${decisionStatus.mode} configured=${decisionStatus.configured} keySource=${decisionStatus.keySource}`
-    );
   });
 
   // 🔁 Render üçün keep-alive
-  const keepAlive = setInterval(() => {
+  const keepAlive = localRuntime ? null : setInterval(() => {
     fetch(process.env.APP_URL || "https://helmeros.com").catch(() =>
       console.log("⚠️ Keep-alive ping alınmadı")
     );
   }, 10 * 60 * 1000);
-  keepAlive.unref();
+  keepAlive?.unref();
 
-  let shuttingDown = false;
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`🛑 ${signal} received, draining connections...`);
     clearInterval(keepAlive);
     askRunManager.dispose();
-    const researchShutdown = researchService.shutdown().catch(error => console.error('Research shutdown failed', { code: error.code }));
-    server.close(async () => {
-      await researchShutdown;
+    const strategyShutdown = strategyRouter.shutdown?.().catch(error => console.error('Strategy shutdown failed', { code: error?.code })) || Promise.resolve();
+    const researchShutdown = researchService.shutdown().catch(error => console.error('Research shutdown failed', { code: error?.code }));
+    const finishExit = async () => {
+      await Promise.allSettled([strategyShutdown, researchShutdown]);
       if (redis?.isOpen) await redis.quit().catch(() => {});
       process.exit(0);
-    });
-    // Long-lived SSE streams would otherwise hold the process open forever.
-    setTimeout(() => process.exit(0), 10_000).unref();
+    };
+    server.close(() => { void finishExit(); });
+    // Close active SSE/keep-alive streams cleanly after drain grace so Redis quit finishes before SIGKILL.
+    setTimeout(() => { server.closeAllConnections?.(); }, 4_000).unref();
+    setTimeout(() => { void finishExit(); }, 8_000).unref();
     server.closeIdleConnections?.();
   };
   process.once("SIGTERM", () => shutdown("SIGTERM"));

@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -302,7 +304,7 @@ test('730-day physical retention prunes inactive tenants across disk, .provenanc
   app.use((req, _res, next) => { req.ownerId = httpOwner; req.user = userObj; req.auth = { user: userObj }; next(); });
   app.use(new PrivacyPolicy({ findById: async id => (id === httpOwner ? userObj : null) }).middleware());
   app.use(aiPolicy.middleware());
-  app.use('/api/strategy', createStrategyRouter(httpRepo, new LearningLoopService(new FileAiLearningRepository(path.join(httpDir, 'learning.json'), null, { mirrorToR2: false }))));
+  app.use('/api/strategy', createStrategyRouter(httpRepo, new LearningLoopService(new FileAiLearningRepository(path.join(httpDir, 'learning.json'), null, { mirrorToR2: false })), { buildOrchestrator: legacyBuildOrchestrator }));
   app.use(strategyErrorHandler);
 
   const server = app.listen(0, '127.0.0.1');

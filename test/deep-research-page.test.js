@@ -355,7 +355,7 @@ test("Deep Research nav badge (Yeni/New) and permanently dismissible model upgra
   assert.equal(TRANSLATIONS.en.deepResearch.navNewBadge, "New");
   assert.equal(
     TRANSLATIONS.az.deepResearch.modelUpgradeNotice,
-    "Diqqətinizə çatdırırıq ki, araşdırmaların keyfiyyətinin artırılması məqsədilə yaxın zamanda cari Deep Research modeli yeni və daha təkmilləşdirmiş model ilə əvəzlənəcək. Anlayışınıza görə təşəkkür edirik.",
+    "Dərin Araşdırma artıq GPT-6.2 Sol ilə işləyir.",
   );
   assert.ok(TRANSLATIONS.en.deepResearch.modelUpgradeNotice);
 

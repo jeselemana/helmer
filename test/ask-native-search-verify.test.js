@@ -23,7 +23,7 @@ import { configureProviderPolicy, wrapProvider } from '../src/services/security/
 
 const sse = (text) => text.split(/\r?\n\r?\n/).filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)));
 
-async function createAskHarness(t, { streamEvents } = {}) {
+async function createAskHarness(t, { streamEvents, responsesGenerate = null } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-native-ask-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
@@ -96,6 +96,7 @@ async function createAskHarness(t, { streamEvents } = {}) {
   }));
   app.post('/api/ask', createAskHandler({
     configured: () => true,
+    nativeResponses: Boolean(responsesGenerate),
     chatRepository,
     strategyRepository: null,
     plannerRepository: null,
@@ -115,7 +116,7 @@ async function createAskHarness(t, { streamEvents } = {}) {
       trackAskQuery: async (entry) => { telemetry.push(entry); },
     },
     sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
-    generateAsk,
+    generateAsk: responsesGenerate || generateAsk,
   }));
 
   const server = app.listen(0, '127.0.0.1');
@@ -148,6 +149,42 @@ async function createAskHarness(t, { streamEvents } = {}) {
     baseUrl,
   };
 }
+
+test('Responses refresh reserves an owned target, preserves later turns, and replays the same answer', async t => {
+  const observed = [];
+  const h = await createAskHarness(t, { responsesGenerate: async args => {
+    observed.push(args);
+    return { text: 'Verified update', model: args.model, provider: 'openai', groundedSearchUsed: true,
+      groundingMetadata: { groundingChunks: [{ web: { uri: 'https://openai.com/', title: 'OpenAI' } }] } };
+  } });
+  const targetId = randomUUID();
+  const prior = [
+    { role: 'user', content: 'How do I benchmark margin?' },
+    { role: 'assistant', content: 'Original answer', interactionId: targetId, searchVerificationOffer: true },
+    { role: 'user', content: 'Unrelated later follow-up' },
+    { role: 'assistant', content: 'Later answer' },
+  ];
+  const chat = await h.chatRepository.saveChat({ ownerId: h.ownerId, messages: prior });
+  const body = {
+    model: 'gpt-6.1-terra', forceWebSearch: true, googleSearchEnabled: true,
+    replaceAssistantIndex: 1, replaceAssistantId: targetId, chatId: chat.id, chatRevision: chat.revision,
+    messages: [{ role: 'user', content: 'Client text cannot replace the original prompt.' }],
+  };
+  assert.equal((await h.ask({ ...body, googleSearchEnabled: false })).status, 400);
+  assert.equal((await h.ask({ ...body, replaceAssistantId: randomUUID() })).status, 404);
+  assert.equal(observed.length, 0);
+  const idem = randomUUID();
+  const response = await h.ask(body, idem);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.chat.messages[1].previousResponse.content, 'Original answer');
+  assert.equal(result.chat.messages[1].content, 'Verified update');
+  assert.deepEqual(result.chat.messages.slice(2).map(message => message.content), prior.slice(2).map(message => message.content));
+  assert.deepEqual(observed[0].messages.map(message => message.content), [prior[0].content]);
+  assert.equal(observed[0].mandatorySearch, true);
+  assert.equal((await h.ask(body, idem)).status, 200);
+  assert.equal(observed.length, 1);
+});
 
 test('hasSearchVerificationOffer matches AZ/EN critical verification offers and rejects normal answers', () => {
   assert.equal(hasSearchVerificationOffer(`Bu barədə əsas məlumat belədir.\n\n${ASK_SEARCH_VERIFICATION_OFFER_AZ}`), true);

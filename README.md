@@ -9,15 +9,17 @@ Helmer is an AI strategy workspace built on the project's existing Express and v
 3. Start with `npm start`.
 4. Open `http://localhost:8080` in the browser.
 
-For local development, use `npm run dev` so changes to imported server modules restart the process automatically. With `npm start`, restart the server after backend changes. If `PORT` is configured in `.env`, use that port instead of `8080`.
+For local development, use `npm run dev` and open `http://localhost:5050`. The launcher binds to loopback, uses the existing local `data/` records, and requires a dedicated loopback Redis instance (`HELMER_LOCAL_REDIS_URL`, default `redis://127.0.0.1:6380`). In the ignored `.env.local` file, set `HELMER_LOCAL_SESSION_SECRET` and `HELMER_LOCAL_AUTH_SECRET` to independently generated random secrets. Keep this file readable only by your user.
+
+Google Identity Services needs `http://localhost:5050` in the OAuth client's authorized JavaScript origins. For Google authorization code flow, configure the client secret and register `http://localhost:5050/api/auth/google/callback`. For Microsoft, register `http://localhost:5050/api/auth/microsoft/callback` as a Web redirect. Local OAuth client credentials can be set in `.env.local`. Email verification and recovery use an explicitly configured local delivery service via `HELMER_LOCAL_RESEND_API_KEY` or `HELMER_LOCAL_SMTP_HOST` and its local credentials. To use a localhost-authorized Turnstile widget for signup and guest generation, set both `HELMER_LOCAL_TURNSTILE_SITE_KEY` and `HELMER_LOCAL_TURNSTILE_SECRET_KEY`.
+
+Authorized live model testing uses `npm run dev -- --allow-paid-api-tests`. Set `ALLOW_PAID_API_TESTS=true`, a dedicated `PAID_API_TEST_OPENAI_API_KEY`, and the approved `PAID_API_MAX_CALLS`, `PAID_API_MAX_TOKENS`, and `PAID_API_MAX_USD_MICROS` in `.env.local`. Hosted search reserves its worst-case input before dispatch. Use the approved limits for that run. Standard test commands use fixtures.
 
 ## Configuration
 
-- `GEMINI_API_KEY` — required for Build mode (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-decision-1` via Vertex AI), Gemini Ask mode, and Live Search Grounding.
-- `OPENAI_API_KEY` — used for Build mode fallback (`gpt-6-sol`) and OpenAI Ask mode (`gpt-5.6-luna`, `gpt-5.6-terra`).
-- Build mode uses Auto (Gemini Decision 1 routing across `gemini-4-hydrogen` low/medium/high/xhigh and escalated `gemini-4-carbon` low/medium/high) or Faster (`gemini-4-hydrogen` Medium/High) and falls back to `gpt-6-sol`.
-- `OPENAI_ASK_MODEL` — model for Ask mode; defaults to `gpt-5.6-luna`.
-- Ask Flash uses `gemini-3.8-flash` with selectable Low, Medium, and High thinking levels.
+- `OPENAI_API_KEY` — server-side key for Ask (`gpt-6.1-terra`) and Build (`gpt-6.2-sol`). Ask supports none/low/medium/high and Build supports medium/high/xhigh. Both use the Responses API.
+- Web Search authorizes the hosted OpenAI tool in Ask. Build search availability is controlled by `ENABLE_BUILD_SEARCH_GROUNDING`. Deep Research currently rejects new jobs. See the [migration and rollback notes](docs/openai-migration.md).
+- Google Cloud / Gemini configuration is still used by existing structured artifact generation and retained for rollback.
 - `MAX_CLARIFICATION_ROUNDS` — defaults to `2`.
 - `PORT` — defaults to `8080`.
 - `APP_URL` — the canonical public origin, for example `https://helmerworkspace.com`.
@@ -85,7 +87,3 @@ See [Ask artifacts architecture and deployment](docs/ask-artifacts-v4.md) for pr
 - `npm run check` — JavaScript syntax checks.
 - `npm test` — auth/domain regression tests plus capability routing, real file integrity, versioning, ownership, recovery, orchestration and UI tests.
 - `npm run build` — static-app syntax validation; run `npm test` separately.
-
-## Helmer UP
-
-UP adds account-backed business practice with GPT-6 Luna generation/evaluation, deterministic Points, goals, streaks, levels and skill progression. Open it from UP in desktop/mobile navigation or `/workspace?view=up`. See [UP architecture and verification](docs/up-v4.md). `npm test` includes the UP security and persistence tests; `node scripts/test-up-live.js` runs an isolated live API smoke test, and `--cloud` checks real R2 conditional persistence.

@@ -1,7 +1,11 @@
-import { AnthropicVertex } from "@anthropic-ai/vertex-sdk";
+import { startPaidApiTest, reservePaidApiTest } from "../src/services/security/paid-api-tests.js";
 import dotenv from "dotenv";
 
-dotenv.config();
+dotenv.config({ quiet: true });
+startPaidApiTest();
+// This legacy probe has no bounded tariff or dedicated Vertex test transport.
+reservePaidApiTest("anthropic-vertex", { model: "claude-opus-5-5", max_tokens: 150 });
+const { AnthropicVertex } = await import("@anthropic-ai/vertex-sdk");
 
 const projectId = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT;
 console.log("Using Project ID:", projectId);

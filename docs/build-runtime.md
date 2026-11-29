@@ -1,6 +1,6 @@
 # Build on Vertex AI
 
-Build uses a dedicated ADC-authenticated Vertex AI client. Ask, Research, UP,
+Build uses a dedicated ADC-authenticated Vertex AI client. Ask, Research,
 Planner and artifacts retain their existing model routes and provider wrappers.
 The obsolete Build-only OpenAI transport and cross-provider recovery have been
 removed.
@@ -169,3 +169,25 @@ connectivity at the canonical US multi-region endpoint. In the current
 configuration, Build uses Decision 1 (`gemini-decision-1`) -> Gemini 4 Hydrogen
 (`low`/`medium`/`high`/`xhigh`) and Gemini 4 Carbon (`low`/`medium`/`high`)
 exclusively for Build strategy synthesis and refinement.
+
+## Astra admission and recovery
+
+Astra Build requires authenticated identity and an authoritative Redis primary. The first
+assessment and generation share a Build operation ID. Individual assessment mutations
+retain their existing per-request idempotency keys. A direct generation is admitted before
+provider dispatch. A separate refinement has its own operation ID. Estimates remain local.
+
+A single owner-scoped Redis Lua transition fences the active workflow and checks Redis
+server time against the rolling 30-minute window. The first Astra dispatch records one
+start. Later phases and retries reuse it. An assessment awaiting input holds the active
+slot for 30 minutes. A lease that expires before dispatch can be reclaimed. If a dispatch
+has no trusted provider terminal evidence, the Redis record keeps the workflow blocked
+for Astra. Reconcile such a record only after verifying the original request is terminal.
+Redis availability, write durability and a non-evicting admission store are production
+requirements for preserving this guarantee across failover.
+
+After three starts, a new Astra request uses the existing Auto flow. The same operation
+keeps that decision through assessment and generation. The result records the actual
+generator and a backend-issued Auto notice. Manual archive saves verify the notice receipt
+against the owner and strategy content. Other models continue to use the existing owner
+execution leases.

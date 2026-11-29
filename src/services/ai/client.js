@@ -1,25 +1,59 @@
 import fs from "node:fs";
 import { buildConfig } from "./build-config.js";
+import { paidApiTestCredential, paidApiTestRequired } from "../security/paid-api-tests.js";
 import { wrapProvider } from "../security/provider-policy.js";
 import OpenAI from "openai";
 import { GoogleGenAI } from "@google/genai";
 import { hasOpenAIConfiguration, hasGeminiConfiguration } from "./config.js";
 
 let client;
+let guardedOpenAI;
 let geminiClient;
+let buildDecisionsClient;
 
-export function getOpenAIClient() {
-  if (!hasOpenAIConfiguration()) {
+function getOpenAITransport() {
+  if (!hasOpenAIConfiguration() && !(paidApiTestRequired() && process.env.PAID_API_TEST_OPENAI_API_KEY)) {
     const error = new Error("OpenAI is not configured.");
     error.code = "AI_NOT_CONFIGURED";
     throw error;
   }
 
   if (!client) {
-    client = wrapProvider(new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 180000, maxRetries: 0 }), "openai");
+    const test = paidApiTestRequired();
+    const localLiveKey = process.env.NODE_ENV === "development" && !process.env.K_SERVICE && process.env.HELMER_LOCAL_RUNTIME === "true"
+      ? process.env.HELMER_LOCAL_OPENAI_API_KEY?.trim()
+      : "";
+    const apiKey = test
+      ? process.env.PAID_API_TEST_OPENAI_API_KEY?.trim() || "disabled-local-provider"
+      : (localLiveKey || process.env.OPENAI_API_KEY);
+    client = wrapProvider(new OpenAI({
+      apiKey, timeout: 180000, maxRetries: 0,
+      ...(test ? { baseURL: "https://api.openai.com/v1", organization: null, project: null } : {}),
+    }), "openai", { realTransport: true, testCredential: () => paidApiTestCredential("openai") });
   }
 
   return client;
+}
+
+export function getOpenAIClient() {
+  const transport = getOpenAITransport();
+  guardedOpenAI ||= Object.freeze({
+    responses: Object.freeze({ create: transport.responses.create, parse: transport.responses.parse }),
+    chat: Object.freeze({ completions: Object.freeze({ create: transport.chat.completions.create }) }),
+  });
+  return guardedOpenAI;
+}
+
+export function getOpenAIBuildDecisionsClient() {
+  if (!buildDecisionsClient) {
+    const openAI = getOpenAITransport();
+    // The pinned SDK predates the Decisions resource. Its SDK transport still
+    // supplies the shared connection pool, credentials, timeout and signal.
+    buildDecisionsClient = wrapProvider({
+      decide: (body, options) => openAI.post("/decisions", { ...options, body }),
+    }, "openai-decisions", { realTransport: true, testCredential: () => paidApiTestCredential("openai") });
+  }
+  return buildDecisionsClient;
 }
 
 export function resolveGeminiClientOptions(env = process.env, existsSync = fs.existsSync) {
@@ -61,7 +95,7 @@ export function resolveGeminiClientOptions(env = process.env, existsSync = fs.ex
 }
 
 export function getGeminiClient() {
-  if (!hasGeminiConfiguration()) {
+  if (!hasGeminiConfiguration() && !(paidApiTestRequired() && process.env.PAID_API_TEST_GOOGLE_API_KEY)) {
     const error = new Error("Gemini xidməti konfiqurasiya edilməyib. GEMINI_API_KEY və ya Vertex layihə ID-si əlavə edin.");
     error.code = "GEMINI_NOT_CONFIGURED";
     throw error;
@@ -82,7 +116,15 @@ export function getGeminiClient() {
       delete process.env.GOOGLE_CLOUD_LOCATION;
     }
     try {
-      geminiClient = wrapProvider(new GoogleGenAI(options), "gemini");
+      const testKey = paidApiTestRequired() && process.env.PAID_API_TEST_GOOGLE_API_KEY?.trim();
+      const clientOptions = testKey ? {
+        apiKey: testKey, vertexai: testKey.startsWith("AQ."),
+        httpOptions: { timeout: 180000, retryOptions: { attempts: 1 } },
+      } : options;
+      geminiClient = googleClient(clientOptions, {
+        realTransport: true,
+        testCredential: testKey ? () => paidApiTestCredential("google") : null,
+      });
     } finally {
       if (options.vertexai && options.apiKey) {
         if (savedProject !== undefined) process.env.GOOGLE_CLOUD_PROJECT = savedProject;
@@ -109,6 +151,15 @@ export function resolveVertexBaseUrl(location = "us") {
 // Build uses isolated Vertex AI clients and ADC/Cloud Run service identity.
 // Explicit project/location override any ambient Gemini/Google API keys in the SDK.
 const buildVertexClients = new Map();
+
+function googleClient(options, guard) {
+  const sdk = wrapProvider(new GoogleGenAI(options), "gemini", guard);
+  if (!paidApiTestRequired()) return sdk;
+  return { models: {
+    generateContent: sdk.models.generateContent,
+    generateContentStream: sdk.models.generateContentStream,
+  } };
+}
 
 export function resolveBuildVertexClientOptions(env = process.env, existsSync = fs.existsSync, locationOverride = null) {
   const credentialPath = env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
@@ -139,7 +190,7 @@ export function getBuildVertexClient(location = null) {
 
   if (!buildVertexClients.has(defaultLoc)) {
     const primaryOptions = resolveBuildVertexClientOptions(process.env, fs.existsSync, defaultLoc);
-    buildVertexClients.set(defaultLoc, wrapProvider(new GoogleGenAI(primaryOptions), "gemini", { buildVertex: true }));
+    buildVertexClients.set(defaultLoc, googleClient(primaryOptions, { buildVertex: true, realTransport: true }));
   }
 
   const primaryClient = buildVertexClients.get(defaultLoc);
@@ -154,7 +205,7 @@ export function getBuildVertexClient(location = null) {
 
   if (!buildVertexClients.has(targetLoc)) {
     const targetOptions = resolveBuildVertexClientOptions(process.env, fs.existsSync, targetLoc);
-    buildVertexClients.set(targetLoc, wrapProvider(new GoogleGenAI(targetOptions), "gemini", { buildVertex: true }));
+    buildVertexClients.set(targetLoc, googleClient(targetOptions, { buildVertex: true, realTransport: true }));
   }
 
   return buildVertexClients.get(targetLoc);
@@ -247,7 +298,7 @@ export function getDecisionVertexClient(location = null, env = process.env) {
   const options = resolveDecisionVertexConfig(env, fs.existsSync, location);
   const cacheKey = `${options.location || "default"}|${options.project || ""}|${options.apiKey ? "key" : "adc"}`;
   if (!decisionVertexClients.has(cacheKey)) {
-    decisionVertexClients.set(cacheKey, wrapProvider(new GoogleGenAI(options), "gemini"));
+    decisionVertexClients.set(cacheKey, googleClient(options, { realTransport: true }));
   }
   return decisionVertexClients.get(cacheKey);
 }
@@ -275,7 +326,7 @@ export async function callDecisionsApi({
 
 const decisionsClient = wrapProvider({
   decide: requestDecision,
-}, "decision");
+}, "decision", { realTransport: options => !process.env.NODE_TEST_CONTEXT || options?.fetcher === fetch });
 
 async function requestDecision(params, { apiKey, signal, fetcher }) {
   const response = await fetcher("https://generativelanguage.googleapis.com/v1beta/decisions", {

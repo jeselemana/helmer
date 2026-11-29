@@ -102,7 +102,7 @@ test('guest HTTP: more than 5 answers succeed without daily limit or CTA, and pe
   assert.equal(quota.askPerMinuteLimit, 7);
 });
 
-test('guest HTTP: direct Planner, saved strategy, UP, research, user, and artifacts routes stop before storage', async t => {
+test('guest HTTP: direct Planner, saved strategy, research, user, and artifacts routes stop before storage', async t => {
   const f = await fixture(t);
   for (const [path, method, feature] of [
     ['/api/planner', 'GET', 'planner'], ['/api/planner', 'POST', 'planner'],
@@ -118,7 +118,6 @@ test('guest HTTP: direct Planner, saved strategy, UP, research, user, and artifa
     assert.equal((await response.json()).error, GUEST_RESTRICTION_NOTICES[feature]);
   }
   for (const [path, method] of [
-    ['/api/up/challenges', 'GET'],
     ['/api/user/memory', 'GET'],
     ['/api/artifacts', 'POST'],
     ['/api/ask/research', 'POST'],

@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -353,7 +355,7 @@ test('HTTP idempotency & conflicts: header vs body key mismatch, /estimate & /as
   app.use((req, _res, next) => { req.ownerId = ownerId; req.user = userObj; req.auth = { user: userObj }; next(); });
   app.use(new PrivacyPolicy({ findById: async id => (id === ownerId ? userObj : null) }).middleware());
   app.use(aiPolicy.middleware());
-  app.use('/api/strategy', createStrategyRouter(repo, learning));
+  app.use('/api/strategy', createStrategyRouter(repo, learning, { buildOrchestrator: legacyBuildOrchestrator }));
   app.use(strategyErrorHandler);
 
   const server = app.listen(0, '127.0.0.1');
@@ -499,7 +501,7 @@ test('Shared activeRefinements on /refine and /:id/refine keep work alive when f
       }
       next();
     });
-    app.use('/api/strategy', createStrategyRouter(repo, learning));
+    app.use('/api/strategy', createStrategyRouter(repo, learning, { buildOrchestrator: legacyBuildOrchestrator }));
     app.use(strategyErrorHandler);
     const server = app.listen(0, '127.0.0.1');
     await new Promise(resolve => server.once('listening', resolve));

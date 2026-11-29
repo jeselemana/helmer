@@ -23,6 +23,13 @@ export function migrateUser(user) {
       ...(currentSettings.modelImprovement !== undefined ? { modelImprovement: currentSettings.modelImprovement !== false } : {}),
       defaultMode: currentSettings.defaultMode === "ask" ? "ask" : "build",
       language: currentSettings.language === "en" ? "en" : "az",
+      ...(Array.isArray(currentSettings.dismissedReleases)
+        ? {
+            dismissedReleases: [
+              ...new Set(currentSettings.dismissedReleases.filter((id) => typeof id === "string" && id.trim().length > 0)),
+            ],
+          }
+        : {}),
     },
   };
 }

@@ -373,6 +373,7 @@ export class FileUserRepository {
           plannerNotifications: true,
           defaultMode: "build",
           language: "az",
+          dismissedReleases: [],
         },
         authVersion: 1,
         privacyEpoch: 0,
@@ -456,7 +457,7 @@ export class FileUserRepository {
         if (effectiveChanges.settings.modelImprovement === false && effectiveChanges.settings.personalIntelligence !== true) {
           settings.personalIntelligence = false;
         }
-        const contextFields = ['personalIntelligence', 'modelImprovement', 'memories', 'autoContext', 'strategyPersonalization', 'autoSaveStrategies', 'customInstructions', 'brandName', 'industry', 'primaryMarket', 'targetAudience'];
+        const contextFields = ['personalIntelligence', 'modelImprovement', 'memories', 'autoContext', 'strategyPersonalization', 'autoSaveStrategies', 'customInstructions', 'tone', 'brandName', 'industry', 'primaryMarket', 'targetAudience'];
         if (contextFields.some(key => JSON.stringify(settings[key]) !== JSON.stringify(current.settings?.[key]))) {
           effectiveChanges.privacyEpoch = (current.privacyEpoch || 0) + 1;
         }
@@ -580,7 +581,7 @@ export class FileUserRepository {
       if (incomingSettings.modelImprovement === false && incomingSettings.personalIntelligence !== true) {
         nextSettings.personalIntelligence = false;
       }
-      const contextFields = ['personalIntelligence', 'modelImprovement', 'memories', 'autoContext', 'strategyPersonalization', 'autoSaveStrategies', 'customInstructions', 'brandName', 'industry', 'primaryMarket', 'targetAudience'];
+      const contextFields = ['personalIntelligence', 'modelImprovement', 'memories', 'autoContext', 'strategyPersonalization', 'autoSaveStrategies', 'customInstructions', 'tone', 'brandName', 'industry', 'primaryMarket', 'targetAudience'];
       let privacyEpoch = current.privacyEpoch || 0;
       if (contextFields.some((key) => JSON.stringify(nextSettings[key]) !== JSON.stringify(current.settings?.[key]))) {
         privacyEpoch += 1;
@@ -596,7 +597,7 @@ export class FileUserRepository {
     });
   }
 
-  deleteUser(id, { strategyRepository = null, chatRepository = null, plannerRepository = null, upRepository = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null } = {}) {
+  deleteUser(id, { strategyRepository = null, chatRepository = null, plannerRepository = null, legacyAccountData = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null } = {}) {
     return this.mutateUsers(async (store) => {
       const userExists = store.users.some((user) => user.id === id);
       if (!userExists) {
@@ -606,7 +607,7 @@ export class FileUserRepository {
       if (strategyRepository?.deleteAllByOwner) await strategyRepository.deleteAllByOwner(id);
       if (chatRepository?.deleteAllByOwner) await chatRepository.deleteAllByOwner(id);
       if (plannerRepository?.deleteAllByOwner) await plannerRepository.deleteAllByOwner(id);
-      if (upRepository?.deleteAllByOwner) await upRepository.deleteAllByOwner(id);
+      if (legacyAccountData?.deleteAllByOwner) await legacyAccountData.deleteAllByOwner(id);
       if (aiLearningRepository?.deleteAllByOwner) await aiLearningRepository.deleteAllByOwner(id);
       if (telemetryRepository?.deleteAllByOwner) await telemetryRepository.deleteAllByOwner(id);
       if (authStore?.invalidateUserSessions) await authStore.invalidateUserSessions(id);
@@ -626,7 +627,7 @@ export class FileUserRepository {
     });
   }
 
-  async purgeExpiredAccounts({ strategyRepository = null, chatRepository = null, plannerRepository = null, upRepository = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null } = {}) {
+  async purgeExpiredAccounts({ strategyRepository = null, chatRepository = null, plannerRepository = null, legacyAccountData = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null } = {}) {
     return this.mutateUsers(async (store) => {
       const now = new Date();
       const expiredUsers = store.users.filter((user) => {
@@ -651,7 +652,7 @@ export class FileUserRepository {
           if (strategyRepository?.deleteAllByOwner) await strategyRepository.deleteAllByOwner(userId);
           if (chatRepository?.deleteAllByOwner) await chatRepository.deleteAllByOwner(userId);
           if (plannerRepository?.deleteAllByOwner) await plannerRepository.deleteAllByOwner(userId);
-          if (upRepository?.deleteAllByOwner) await upRepository.deleteAllByOwner(userId);
+          if (legacyAccountData?.deleteAllByOwner) await legacyAccountData.deleteAllByOwner(userId);
           if (aiLearningRepository?.deleteAllByOwner) await aiLearningRepository.deleteAllByOwner(userId);
           if (telemetryRepository?.deleteAllByOwner) await telemetryRepository.deleteAllByOwner(userId);
           if (authStore?.invalidateUserSessions) await authStore.invalidateUserSessions(userId);

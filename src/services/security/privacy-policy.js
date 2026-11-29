@@ -49,12 +49,24 @@ export class PrivacyPolicy {
                 context.sessionId && this.authStore?.getSession(context.sessionId),
               ]);
               const snapshot = context.privacySnapshot;
+              // Single-device logout revokes the session cookie and closes frontend streams,
+              // but already-authorized detached Build execution continues until completion
+              // unless revoked by account status, deletion, privacyEpoch, or authVersion
+              // (password change, email change, or logout-all).
+              const sessionRequired = !context.detachedBackground;
+              const invalidSession = this.authStore && (
+                (sessionRequired && !session) ||
+                (session && (
+                  session.userId !== context.ownerId ||
+                  session.protocolVersion !== 2 ||
+                  session.authVersion !== snapshot?.authVersion ||
+                  (session.expiresAt !== undefined && session.expiresAt <= Date.now())
+                ))
+              );
               if (!user || user.status !== 'active' || user.scheduledDeletionAt ||
                   !snapshot || (user.privacyEpoch || 0) !== snapshot.epoch ||
                   (snapshot.authVersion !== undefined && (user.authVersion || 1) !== snapshot.authVersion) ||
-                  (this.authStore && (!session || session.userId !== context.ownerId ||
-                    session.protocolVersion !== 2 || session.authVersion !== snapshot.authVersion ||
-                    (session.expiresAt !== undefined && session.expiresAt <= Date.now())))) {
+                  invalidSession) {
                 throw Object.assign(new Error('Execution authorization revoked'), { code: 'EXECUTION_REVOKED', status: 403 });
               }
             }

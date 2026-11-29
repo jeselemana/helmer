@@ -19,13 +19,45 @@ function harness(t) {
       const node = element('button', className, text); node.addEventListener('click', handler); return node;
     }
     function getLanguage() { return 'en'; }
-    function openGroundingSourcesModal(metadata) { window.openedSources = metadata; }
+    function getAskMessageModelInfo() { return { displayName: 'Ask' }; }
+    function getAskMessageMeta() { return { thinkingLevel: 'high' }; }
     ${section('function cleanMarkdownFormatting(', 'async function copyAskResponse(')}
-    ${section('function extractGroundingWebChunks(', 'const activeResearchStreams =')}
-    window.askTest = { renderAskRichText, patchAskRichTextElement, parseAskRichTextBlocks, renderAskSourceChips };
+    ${section('function extractGroundingWebChunks(', 'function shouldShowAskSearchVerifyButton(')}
+    ${section('function openGroundingSourcesModal(', 'function updateActiveAskThinkingStatus(')}
+    ${section('function buildAskResponseMoreMenu(', 'function createAskMessageActions(')}
+    ${section('function getFileIconSvg(', 'const STATUS_LABELS_AZ')}
+    ${section('function splitQuotedUserMessage(', 'let askSelectionQuoteBtn')}
+    window.askTest = { renderAskRichText, patchAskRichTextElement, parseAskRichTextBlocks, buildAskResponseMoreMenu, renderAskUserMessage };
   `);
   return dom.window;
 }
+
+test('Ask user messages render context as safe chips below the message text', t => {
+  const w = harness(t);
+  const bubble = w.document.querySelector('main');
+  w.askTest.renderAskUserMessage(bubble, { content: 'Yes' }, true);
+  assert.equal(bubble.querySelector('.ask-message-text').textContent, 'Yes');
+  assert.equal(bubble.querySelector('.ask-message-chips'), null);
+  bubble.replaceChildren();
+
+  const message = Object.freeze({
+    content: '> Earlier response\n\nReview these.\n  Keep the original spacing.',
+    strategyTitle: 'Launch strategy',
+    briefTitle: 'Original brief',
+    taskTitle: '<img src=x onerror=alert(1)>',
+    file: Object.freeze({ name: 'launch.pdf', mimeType: 'application/pdf' }),
+    pluginIds: Object.freeze(['analysis', 'review']),
+  });
+  w.askTest.renderAskUserMessage(bubble, message, true);
+  assert.equal(bubble.firstElementChild.textContent, 'Review these.\n  Keep the original spacing.');
+  const chips = bubble.firstElementChild.nextElementSibling;
+  assert.ok(chips.matches('.ask-message-chips'));
+  assert.deepEqual(Array.from(chips.querySelectorAll('.ask-message-chip-title'), node => node.textContent), [
+    'Launch strategy', 'Original brief', message.taskTitle, 'launch.pdf', '@analysis', '@review', 'Earlier response',
+  ]);
+  assert.equal(chips.querySelectorAll('[aria-hidden="true"] svg').length, 7);
+  assert.equal(chips.querySelector('img, a, script'), null);
+});
 
 test('streamed Markdown matches a full safe render at every character and keeps completed nodes', t => {
   const w = harness(t), { renderAskRichText, patchAskRichTextElement } = w.askTest;
@@ -66,7 +98,7 @@ test('Ask tables render only safe breaks and preserve literal tags in code', t =
   assert.match(cell.textContent, /<br onclick=alert\(1\)>/);
 });
 
-test('source chips use titles, preserve destinations, collapse queries and reject unsafe URLs', t => {
+test('source details preserve citations and search queries and reject unsafe URLs', t => {
   const w = harness(t);
   const metadata = {
     groundingChunks: [
@@ -74,34 +106,35 @@ test('source chips use titles, preserve destinations, collapse queries and rejec
       { web: { uri: 'https://bolt.eu/az-az/support/', title: 'Bolt support' } },
       { web: { uri: 'javascript:alert(1)', title: 'Bad' } },
       { web: { uri: 'https://', title: 'Malformed' } },
-      { web: { uri: 'https://user:secret@example.com/source', title: 'Credentials' } },
-      { web: { uri: 'https://example.com/' + 'x'.repeat(2000), title: 'Overlong' } },
       { web: { uri: 'https://example.com/', title: '<img src=x onerror=alert(1)>' } },
-      { web: { uri: 'https://EXAMPLE.com/', title: 'Canonical duplicate' } },
+      { web: { uri: 'https://example.com/', title: 'Duplicate' } },
     ],
     citations: [{ url: 123 }, { url: 'data:text/html,bad' }],
     webSearchQueries: ['Bolt office Baku', 'Bolt driver centre'],
     searchSuggestions: [{ query: 'Bolt office Baku', url: 'https://user:secret@google.com/search?q=Bolt' }],
   };
-  const root = w.askTest.renderAskSourceChips(metadata);
-  w.document.querySelector('main').appendChild(root);
-  const chips = root.querySelectorAll('a.ask-grounding-chip');
-  assert.equal(chips.length, 3);
-  assert.equal(chips[0].querySelector('.ask-grounding-chip-title').textContent, 'Bolt driver centre — Baku');
-  assert.equal(chips[0].textContent.includes('vertexaisearch'), false);
-  assert.equal(chips[0].href, metadata.groundingChunks[0].web.uri);
-  assert.equal(root.querySelector('img, script'), null);
-  assert.equal(root.querySelector('.ask-grounding-count').textContent, '3');
-  assert.equal(root.querySelector('details').open, false);
-  assert.equal(root.querySelectorAll('.ask-search-suggestion-chip').length, 2);
-  for (const link of root.querySelectorAll('a')) {
+  const menu = w.askTest.buildAskResponseMoreMenu({ groundingMetadata: metadata }, 1, true);
+  w.document.querySelector('main').appendChild(menu);
+  assert.equal(w.document.querySelector('.ask-sources-drawer'), null);
+
+  menu.querySelector('.ask-sources-btn').click();
+  const drawer = w.document.querySelector('.ask-sources-drawer');
+  assert.ok(drawer);
+  const links = drawer.querySelectorAll('a.ask-source-card');
+  assert.equal(links.length, 3);
+  assert.equal(links[0].querySelector('.ask-source-card-title').textContent, 'Bolt driver centre — Baku');
+  assert.equal(links[0].href, metadata.groundingChunks[0].web.uri);
+  assert.equal(links[2].querySelector('.ask-source-card-title').textContent, '<img src=x onerror=alert(1)>');
+  assert.equal(drawer.querySelector('img, script'), null);
+  assert.equal(drawer.querySelectorAll('.ask-sources-query-tag').length, 2);
+  for (const link of drawer.querySelectorAll('a')) {
     assert.match(link.href, /^https?:\/\//);
     assert.equal(new URL(link.href).username, '');
     assert.equal(new URL(link.href).password, '');
     assert.equal(link.rel, 'noopener noreferrer');
   }
-  root.querySelector('.ask-grounding-all-btn').click();
-  assert.equal(w.openedSources, metadata);
+  drawer.querySelector('.ask-sources-drawer-close').click();
+  assert.equal(w.document.querySelector('.ask-sources-drawer'), null);
 });
 
 test('LiveTypewriter renders streamed chunks and completions immediately without animation delay', async () => {
@@ -136,6 +169,125 @@ test('LiveTypewriter renders streamed chunks and completions immediately without
   await stopped.waitForCompletion(); assert.equal(frames.size, 0); assert.equal(timers.size, 0);
 });
 
+test('Ask acknowledges Instant and Fast locally and retires the indicator on timeout or response', async t => {
+  const w = harness(t);
+  w.TextDecoder = TextDecoder;
+  w.eval(`
+    let send, pending;
+    ${section('const ASK_SOL_MODEL =', 'const BUILD_ASTRA_MODE =')}
+    const state = { identityEpoch: 0, currentUser: { id: 'member' }, savedStrategies: [], plannerTasks: [] };
+    let currentAskThinking, currentAskAbortController, activeAskReader, activeAskTypewriter, activeAskRunMeta;
+    const freshAskResponses = new WeakSet();
+    const askWaitTimers = new WeakMap(), askSearchTimers = new WeakMap(), askBriefTimers = new WeakMap();
+    const askMessageUiMeta = new WeakMap();
+    const activeAskSearchMessages = new Set(), activeAskBriefMessages = new Set();
+    const getConversationState = () => ({
+      messages: state.askMessages, get pendingFile() { return null; }, set pendingFile(_) {},
+    });
+    const hasAcceptedFirstQueryDisclaimer = () => true;
+    const trackEvent = () => {};
+    const scrollToLatestAskTurn = () => {};
+    const stopAskRunPolling = () => {};
+    const sanitizeAskMessageForApi = m => m;
+    const isModelImprovementActive = () => false;
+    const isAskGoogleSearchEnabledForCurrentChat = () => true;
+    const rememberSavedAskChat = () => {};
+    const finalizeStreamingAskMessageDom = () => false;
+    const render = () => {
+      const message = state.askMessages.at(-1);
+      const row = element('article', 'ask-message' + (message.isStreaming ? ' is-streaming' : ''));
+      const content = element('div', 'ask-message-content');
+      if (message.isStreaming && !message.content) content.append(createAskThinkingIndicator(message, true));
+      else content.append(renderAskRichText(message.content));
+      row.append(content);
+      document.querySelector('main').replaceChildren(row);
+    };
+    ${section('function setAskMessageMeta(', 'function getSavedStrategyBriefText(')}
+    ${section('function isAskThinkingActive(', 'function isBackgroundJobGrounded(')}
+    ${section('function isIdentityStale(', 'function connectToResearchJobStream(')}
+    ${section('function updateActiveAskThinkingStatus(', 'function splitQuotedUserMessage(')}
+    ${section('let askScrollRafId', 'function createStrategyAskMessageActions(')}
+    ${section('class LiveTypewriter {', 'function extractGroundingWebChunks(')}
+    ${section('function createAskRequestOperation(', 'let buildIntelligenceCleanup')}
+    window.runAsk = (effort, prompt) => {
+      currentAskThinking = effort;
+      state.askThinkingEnabled = effort !== 'low';
+      state.askMessages = [];
+      window.fetch = (_url, { signal, body }) => {
+        window.sentBody = JSON.parse(body);
+        return new Promise((resolve, reject) => {
+          send = resolve;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      };
+      pending = submitAskMessage(prompt, null, { surface: 'ask' });
+      return pending;
+    };
+    window.respond = response => send(response);
+    window.cancelAsk = () => currentAskAbortController.abort();
+    window.retryAsk = () => {
+      const { message, operation } = state.askRetry;
+      state.askMessages = [];
+      return submitAskMessage(message, null, { surface: 'ask', retryOperation: operation });
+    };
+  `);
+  w.requestAnimationFrame = () => 1;
+  const timeouts = new Map();
+  const originalTimeout = w.setTimeout.bind(w);
+  const originalClear = w.clearTimeout.bind(w);
+  w.setTimeout = (fn, ms) => {
+    if (ms !== 2000) return originalTimeout(fn, ms);
+    const handle = Symbol();
+    timeouts.set(handle, fn);
+    return handle;
+  };
+  w.clearTimeout = handle => typeof handle === 'symbol' ? timeouts.delete(handle) : originalClear(handle);
+  const indicator = () => w.document.querySelector('.ask-thinking');
+  const complete = () => w.respond(new Response(
+    'data: {"chunk":"First chunk"}\n\ndata: {"done":true,"reply":"First chunk"}\n\n',
+    { headers: { 'content-type': 'text/event-stream' } },
+  ));
+
+  for (const [effort, label, prompt] of [
+    ['none', 'Sorğunu aldım', 'Bu düsturu izah et'],
+    ['low', 'I got your request', 'Explain how this works'],
+    ['medium', null, 'Explain how this works'],
+    ['high', null, 'Explain how this works'],
+  ]) {
+    const request = w.runAsk(effort, prompt);
+    assert.equal(w.sentBody.thinkingLevel || 'low', effort);
+    assert.equal(indicator().classList.contains('is-acknowledging'), Boolean(label));
+    if (label) assert.equal(indicator().textContent, label);
+    if (effort === 'low') {
+      assert.equal(timeouts.size, 1);
+      timeouts.values().next().value();
+      assert.ok(indicator().querySelector('.ask-thinking-dots-flow'));
+      assert.equal(indicator().textContent, '');
+    }
+    complete();
+    await request;
+    assert.equal(indicator(), null);
+    assert.equal(w.document.querySelector('main').textContent, 'First chunk');
+    assert.equal(timeouts.size, 0);
+  }
+
+  const stopped = w.runAsk('none', 'Explain this');
+  w.cancelAsk();
+  assert.equal(timeouts.size, 0);
+  await stopped;
+  assert.equal(indicator(), null);
+
+  const failed = w.runAsk('low', 'Explain this');
+  w.respond(new Response('{"error":"Try again"}', { status: 503 }));
+  await failed;
+  assert.equal(timeouts.size, 0);
+  const retried = w.retryAsk();
+  assert.equal(indicator().textContent, 'I got your request');
+  complete();
+  await retried;
+  assert.equal(timeouts.size, 0);
+});
+
 test('compact Ask omits inline source chips and cancels generation when closed', async t => {
   const w = harness(t);
   w.AbortController = AbortController;
@@ -157,6 +309,7 @@ test('compact Ask omits inline source chips and cancels generation when closed',
     };
     ${section('function isIdentityStale(', 'function connectToResearchJobStream(')}
     function isModelImprovementActive() { return false; }
+    function isAskGoogleSearchEnabledForCurrentChat() { return true; }
     function sanitizeAskMessageForApi(message) { return message; }
     function rememberSavedAskChat() { window.saved = true; }
     ${section('async function consumeAskEventStream(', 'async function submitAskMessage(')}

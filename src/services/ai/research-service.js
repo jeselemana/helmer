@@ -1,3 +1,4 @@
+import { markProviderCostMilestone } from "../telemetry/provider-cost.js";
 import { assertExecutionActive } from '../security/execution-control.js';
 import { privacySnapshot, executionContext } from "../security/privacy-policy.js";
 import { randomUUID } from "node:crypto";
@@ -8,6 +9,9 @@ import { extractGroundingSources } from "./strategy-service.js";
 import { logWithoutBlocking } from "../learning/learning-loop-service.js";
 import { generateSelectiveResearchArtifacts } from "../artifacts/research-artifact-builder.js";
 import { isWithinGroundedRetention } from "./grounded-chat-retention.js";
+import { SOL_RESPONSES_MODEL, BUILD_RESPONSES_OUTPUT_LIMIT } from "./responses-config.js";
+import { assertResponsesComplete, responsesFailure, responsesText, responsesWebEvidence, WEB_SEARCH_TOOL } from "./responses-output.js";
+import { privacySafeIdentifier } from "./llm-router.js";
 
 export const CreateResearchJobSchema = z.object({
   prompt: z.string().trim().min(2).max(10000).optional(),
@@ -294,18 +298,27 @@ export function buildResearchPrompt({
   taskContext = "",
   gatheredEvidence = "",
   enableSearch = true,
+  hostedSearch = false,
 }) {
   const safePrompt = escapePromptXml(prompt);
   const safeStrategy = strategyContext ? `\n\n<untrusted_data>\n${escapePromptXml(strategyContext)}\n</untrusted_data>` : "";
   const safeTask = taskContext ? `\n\n<untrusted_data>\n${escapePromptXml(taskContext)}\n</untrusted_data>` : "";
   const safeEvidence = gatheredEvidence ? escapePromptXml(gatheredEvidence) : "";
   const isEn = language === "en";
-  const searchDirectiveEn = enableSearch
+  const searchDirectiveEn = hostedSearch
+    ? (enableSearch
+      ? "Use hosted web_search to examine primary sources. Plan the required research dimensions, group independent lookups where possible, cross-check material figures, resolve gaps, and attach verified citations to the claims they support. If the user names multiple source documents, locate and cite each separately. Identify any requested document you could not verify. Preserve the source's precision. Cite the specific passage or table for exact figures. Never infer exact values from an unlabeled chart or invent unavailable figures."
+      : "Live web search is disabled. Work from the supplied context and stable knowledge, label unverified facts, and never claim live verification or invent URLs.")
+    : enableSearch
     ? "You have real-time access to live Google Search Grounding to inspect current official filings, technical architectures, and financial disclosures."
     : gatheredEvidence
       ? "Live search is unavailable in this synthesis step. Use only the supplied research evidence, identify missing facts, and never claim to have performed a new search."
       : "Google Search is disabled by the user for this request. Web search is strictly forbidden. Do NOT claim to have searched the web or fabricate live URLs; rely strictly on your internal analytical knowledge and any provided strategy/task context.";
-  const searchDirectiveAz = enableSearch
+  const searchDirectiveAz = hostedSearch
+    ? (enableSearch
+      ? "İlkin mənbələri hosted web_search ilə araşdır. Araşdırma istiqamətlərini planlaşdır, müstəqil axtarışları mümkün olduqda qruplaşdır, əsas rəqəmləri çarpaz yoxla, boşluqları araşdır və təsdiqlənmiş istinadları aid olduğu faktların yanında göstər. İstifadəçi bir neçə mənbə sənədinin adını çəkibsə, hər birini ayrıca tap və istinad et. Təsdiqləyə bilmədiyin sənədi göstər. Mənbənin dəqiqlik səviyyəsini saxla. Dəqiq rəqəmlər üçün onları göstərən konkret abzası və ya cədvəli istinad et. Qrafikdə birbaşa göstərilməyən dəqiq rəqəmləri çıxarma və əlçatmaz rəqəmləri uydurma."
+      : "Canlı veb axtarışı bağlıdır. Verilmiş kontekstdən və sabit biliklərdən istifadə et, yoxlanmamış faktları qeyd et, canlı yoxlama apardığını iddia etmə və URL uydurma.")
+    : enableSearch
     ? "Canlı veb axtarış və Google Search Grounding vasitəsilə ən son rəsmi hesabatlara, texniki arxitekturalara və maliyyə disclosures-ə çıxışın var."
     : gatheredEvidence
       ? "Bu sintez mərhələsində canlı axtarış əlçatan deyil. Yalnız təqdim edilmiş araşdırma sübutlarından istifadə et, çatışmayan faktları göstər və yeni axtarış apardığını iddia etmə."
@@ -723,6 +736,7 @@ export class ResearchService {
     learningLoop = null,
     telemetryService = null,
     geminiClient = null,
+    openAIClient = null,
     artifactRepository = null,
   }) {
     this.chatRepository = chatRepository;
@@ -731,6 +745,7 @@ export class ResearchService {
     this.learningLoop = learningLoop;
     this.telemetryService = telemetryService;
     this.geminiClient = geminiClient;
+    this.openAIClient = openAIClient;
     this.artifactRepository = artifactRepository;
     this.activeJobs = new Map();
     this.runningJobPromises = new Set();
@@ -788,6 +803,8 @@ export class ResearchService {
     executionLease = null,
   }) {
     const allowGoogleSearch = googleSearchEnabled !== false;
+    const model = this.openAIClient ? SOL_RESPONSES_MODEL : "gemini-3.8-flash";
+    const provider = this.openAIClient ? "openai" : "google";
     if (this.hasActiveJobForOwner(ownerId)) {
       const busyErr = new Error("Active research job already running for owner");
       busyErr.code = "EXECUTION_BUSY";
@@ -944,7 +961,7 @@ export class ResearchService {
       verifiedResearchSources: true,
       status: "pending",
       jobId,
-      model: "gemini-3.8-flash",
+      model,
       query: researchPrompt,
       steps,
       sources: [],
@@ -957,6 +974,7 @@ export class ResearchService {
     const intendedChatId = chatId || randomUUID();
     const startedAt = Date.now();
     const intent = { id: jobId, messageId, ownerId, sessionId, chatId: intendedChatId, prompt: researchPrompt, language, googleSearchEnabled: allowGoogleSearch, strategyContext, taskContext, strategyId: effectiveStrategyId, briefId: effectiveBriefId, taskId: effectiveTaskId, privacySnapshot: privacySnapshot(user), status: 'pending', steps, sources: [], verifiedResearchSources: true, artifacts: [], content: '', createdAt: now, deadlineAt: startedAt + 10 * 60 * 1000, checkpoint: {} };
+    if (this.openAIClient) Object.assign(intent, { model, provider });
     executionLease?.lease.signal?.throwIfAborted();
     executionLease?.controller?.signal.throwIfAborted();
     if (executionLease) executionLease.intent = intent;
@@ -982,6 +1000,7 @@ export class ResearchService {
       sessionId,
       chatId: savedChat.id,
       prompt: researchPrompt,
+      ...(this.openAIClient ? { model, provider } : {}),
       language,
       googleSearchEnabled: allowGoogleSearch,
       strategyContext,
@@ -1092,6 +1111,7 @@ export class ResearchService {
 
     const isEn = job.language === "en";
     const allowGoogleSearch = job.googleSearchEnabled !== false;
+    const hostedSearch = job.provider === "openai";
     job.sources = [];
     job.groundingMetadata = null;
     job.verifiedResearchSources = true;
@@ -1184,7 +1204,7 @@ export class ResearchService {
       let searchResults = [];
       let collectedEvidence = "";
 
-      if (allowGoogleSearch) {
+      if (allowGoogleSearch && !hostedSearch) {
         subqueries = job.checkpoint.subqueries || await decomposeResearchTopic({
           prompt: job.prompt,
           language: job.language,
@@ -1375,13 +1395,13 @@ export class ResearchService {
           currentStep: "gap_analysis",
           stepStatus: gapSearchSucceeded ? "completed" : "failed",
         });
-      } else {
+      } else if (!allowGoogleSearch) {
         if (planStep) {
           planStep.status = "completed";
           planStep.timestamp = new Date().toISOString();
           planStep.detail = isEn
-            ? "Google Search disabled; preparing direct synthesis"
-            : "Google Search deaktivdir; birbaşa sintez hazırlanır";
+            ? "Web search disabled; preparing direct synthesis"
+            : "Veb axtarışı deaktivdir; birbaşa sintez hazırlanır";
         }
         job.steps = [
           ...(planStep ? [planStep] : []),
@@ -1401,11 +1421,11 @@ export class ResearchService {
       // STEP 4: Deep Strategic Synthesis (Gemini 3.8 Flash High)
       // ----------------------------------------------------
       const synthStep = job.steps.find((s) => s.key === "synthesize");
-      if (synthStep) {
+      if (synthStep && !(hostedSearch && allowGoogleSearch)) {
         synthStep.status = "running";
         synthStep.timestamp = new Date().toISOString();
       }
-      await persistAndBroadcast({ currentStep: "synthesize", stepStatus: "running" });
+      if (!hostedSearch) await persistAndBroadcast({ currentStep: "synthesize", stepStatus: "running" });
 
       const { systemInstruction, userContent } = buildResearchPrompt({
         prompt: job.prompt,
@@ -1414,6 +1434,7 @@ export class ResearchService {
         taskContext: job.taskContext,
         gatheredEvidence: collectedEvidence,
         enableSearch: allowGoogleSearch,
+        hostedSearch,
       });
 
       let rawText = "";
@@ -1421,12 +1442,58 @@ export class ResearchService {
       let primarySucceeded = false;
       let hasSynthesisSources = false;
       let response = null;
+      let firstTokenMs = job.checkpoint.synthesis?.firstTokenMs ?? null;
 
       if (job.checkpoint.synthesis?.verifiedResearchSources === true) {
         ({ rawText, metadata, response } = job.checkpoint.synthesis);
         const verified = enrichSourcesFromText(extractGroundingSources(metadata));
         hasSynthesisSources = verified.length > 0;
         job.sources = enrichSourcesFromText([...job.sources, ...verified]);
+        primarySucceeded = true;
+      } else if (hostedSearch) {
+        // A recovered lease cannot prove that an earlier, uncheckpointed
+        // provider request stopped. Require a new user action in that case.
+        if (job.checkpoint.synthesisDispatch) throw responsesFailure("RESEARCH_DISPATCH_UNCERTAIN", 503);
+        job.checkpoint.synthesisDispatch = true;
+        if (this.persistCheckpoint) await this.persistCheckpoint(jobId, { checkpoint: job.checkpoint }, { worker: job });
+        else await persistAndBroadcast();
+        assertWithinDeadline();
+        const signal = job.abortController.signal;
+        const started = performance.now();
+        const stream = await this.openAIClient.responses.create({
+          model: job.model, store: false, stream: true, reasoning: { effort: "low" },
+          safety_identifier: privacySafeIdentifier(job.ownerId),
+          instructions: systemInstruction, input: userContent,
+          max_output_tokens: BUILD_RESPONSES_OUTPUT_LIMIT,
+          ...(allowGoogleSearch ? {
+            tools: [WEB_SEARCH_TOOL], tool_choice: { type: "web_search" }, max_tool_calls: 6,
+          } : {}),
+        }, { signal, helmerStage: "research_synthesis" });
+        for await (const event of stream) {
+          assertWithinDeadline();
+          if (event.type === "error" || event.type === "response.error") throw responsesFailure("AI_PROVIDER_UNAVAILABLE", 503);
+          if (event.type === "response.web_search_call.in_progress" || event.type === "response.output_text.delta") {
+            const writing = event.type === "response.output_text.delta";
+            if (writing && typeof event.delta === "string" && event.delta) firstTokenMs ??= Math.round(performance.now() - started);
+            const phase = job.steps.find(step => step.key === (writing ? "synthesize" : "search"));
+            if (phase?.status === "pending") {
+              if (planStep) planStep.status = "completed";
+              phase.status = "running";
+              phase.timestamp = new Date().toISOString();
+              await this.broadcast(jobId, { type: "step", status: job.status, steps: job.steps, currentStep: phase.key, stepStatus: "running" });
+            }
+          }
+          if (["response.completed", "response.incomplete", "response.failed"].includes(event.type)) response = event.response;
+        }
+        assertResponsesComplete(response);
+        const evidence = responsesWebEvidence(response);
+        if ((!allowGoogleSearch && evidence.calls.length) || (allowGoogleSearch && (!evidence.grounded || !evidence.metadata))) {
+          throw responsesFailure("GROUNDING_UNAVAILABLE", 503);
+        }
+        metadata = evidence.metadata;
+        job.sources = enrichSourcesFromText(extractGroundingSources(metadata));
+        hasSynthesisSources = job.sources.length > 0;
+        rawText = responsesText(response).trim();
         primarySucceeded = true;
       } else if (hasGeminiConfiguration() || this.geminiClient) {
         try {
@@ -1561,7 +1628,7 @@ export class ResearchService {
       } else {
         metadata = null;
       }
-      job.checkpoint.synthesis = { rawText, metadata, verifiedResearchSources: true, response: response ? { usageMetadata: response.usageMetadata, usage: response.usage } : null };
+      job.checkpoint.synthesis = { rawText, metadata, verifiedResearchSources: true, response: response ? { usageMetadata: response.usageMetadata, usage: response.usage } : null, ...(hostedSearch ? { firstTokenMs } : {}) };
       await persistAndBroadcast();
 
       if (synthStep) {
@@ -1601,6 +1668,7 @@ export class ResearchService {
       await this.assertJobAuthorized?.(job);
       job.status = "completed";
       if (await this.persistJobMessage(job) === false) return;
+      markProviderCostMilestone(executionContext.getStore(), "ai_result_committed");
 
       await this.broadcast(jobId, {
         type: "done",
@@ -1666,6 +1734,7 @@ export class ResearchService {
     for (const send of job.subscribers) {
       try {
         send(eventData);
+        if (eventData.type === "done") markProviderCostMilestone(executionContext.getStore(), "ai_first_user_output");
       } catch (err) {
         console.warn("[Deep Research] Error sending to subscriber:", err?.message || err);
       }

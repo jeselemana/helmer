@@ -127,12 +127,18 @@ export const StrategySchema = z.object({
       searchEntryPoint: z.object({
         renderedContent: z.string().max(50000).nullable().optional(),
       }).strict().nullable().optional(),
-      buildMode: z.enum(["auto", "faster"]).nullable().optional(),
-      mode: z.enum(["auto", "faster"]).nullable().optional(),
+      buildMode: z.enum(["auto", "faster", "astra"]).nullable().optional(),
+      mode: z.enum(["auto", "faster", "astra"]).nullable().optional(),
+      astraUsage: z.object({
+        requestedModel: z.literal("gpt-6.2-astra"),
+        effectiveMode: z.literal("auto"),
+        reason: z.literal("rolling_limit"),
+        receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
+      }).strict().optional(),
       generatorModel: z.string().trim().max(100).nullable().optional(),
       strategistModel: z.string().trim().max(100).nullable().optional(),
       thinkingLevel: z.string().trim().max(32).nullable().optional(),
-      fasterThinkingLevel: z.enum(["medium", "high"]).nullable().optional(),
+      fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).nullable().optional(),
       escalatedToFlagship: z.boolean().nullable().optional(),
       routingTier: z.enum(["standard", "flagship"]).nullable().optional(),
       sourcesCount: z.number().int().nonnegative().nullable().optional(),
@@ -171,9 +177,10 @@ export const AssessRequestSchema = z.object({
   brief: z.string().trim().min(8).max(8000),
   answers: z.array(ClarificationAnswerSchema).max(10).default([]),
   round: z.number().int().min(0).max(2).default(0),
+  buildOperationId: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/).optional(),
   language: z.enum(["az", "en"]).optional(),
-  buildMode: z.enum(["auto", "faster"]).optional(),
-  fasterThinkingLevel: z.enum(["medium", "high"]).optional(),
+  buildMode: z.enum(["auto", "faster", "astra"]).optional(),
+  fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
 }).strict();
 
 export const GenerateRequestSchema = z.object({
@@ -183,20 +190,32 @@ export const GenerateRequestSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(120),
   language: z.enum(["az", "en"]).optional(),
   autoSave: z.boolean().optional().default(true),
-  buildMode: z.enum(["auto", "faster"]).optional(),
-  fasterThinkingLevel: z.enum(["medium", "high"]).optional(),
+  webSearch: z.boolean().optional(),
+  buildMode: z.enum(["auto", "faster", "astra"]).optional(),
+  fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
 }).strict();
 
 export const EmptyBodySchema = z.object({}).strict();
 
+export const StrategyRefinementScopeSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("strategy") }).strict(),
+  z.object({ mode: z.literal("fields"), fields: z.array(z.union([
+    z.object({ field: z.enum(["title", "summary", "sections", "priorities", "actionPlan", "kpis", "risks", "assumptions", "nextSteps"]) }).strict(),
+    z.object({ field: z.literal("context"), key: z.enum(["business", "objective", "market", "targetAudience"]) }).strict(),
+    z.object({ field: z.literal("section"), id: z.string().trim().min(1).max(80), key: z.enum(["title", "summary", "content", "bullets"]) }).strict(),
+  ])).min(1).max(32) }).strict(),
+]);
+
 export const RefineByIdRequestSchema = z
   .object({
     action: z.enum(refinementActions),
+    scope: StrategyRefinementScopeSchema.optional(),
     request: z.string().trim().max(2000).default(""),
     language: z.enum(["az", "en"]).optional(),
+    webSearch: z.boolean().optional(),
     idempotencyKey: z.string().trim().max(120).optional(),
-    buildMode: z.enum(["auto", "faster"]).optional(),
-    fasterThinkingLevel: z.enum(["medium", "high"]).optional(),
+    buildMode: z.enum(["auto", "faster", "astra"]).optional(),
+    fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
   })
   .strict()
   .superRefine((value, context) => {
@@ -215,11 +234,13 @@ export const RefineRequestSchema = z
     answers: z.array(ClarificationAnswerSchema).max(10).default([]),
     strategy: StrategySchema,
     action: z.enum(refinementActions),
+    scope: StrategyRefinementScopeSchema.optional(),
     request: z.string().trim().max(2000).default(""),
     language: z.enum(["az", "en"]).optional(),
+    webSearch: z.boolean().optional(),
     idempotencyKey: z.string().trim().max(120).optional(),
-    buildMode: z.enum(["auto", "faster"]).optional(),
-    fasterThinkingLevel: z.enum(["medium", "high"]).optional(),
+    buildMode: z.enum(["auto", "faster", "astra"]).optional(),
+    fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
   })
   .strict()
   .superRefine((value, context) => {

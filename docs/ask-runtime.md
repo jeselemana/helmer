@@ -68,7 +68,7 @@ On 2026-10-25, the syntax/artifact checks passed and all 644 tests passed, with
 zero failures, cancellations or skipped tests. The suite includes Ask streaming,
 grounding, upload context, strict validation, owner isolation, authentication,
 CSRF, source-chip XSS, cancellation, provider reservations, privacy redaction,
-replay-store failure and Build/Research/UP regressions.
+replay-store failure and Build/Research regressions.
 
 The tests use deterministic provider and Redis fixtures and temporary tenant
 stores; they do not establish live Google, Redis or R2 availability, production

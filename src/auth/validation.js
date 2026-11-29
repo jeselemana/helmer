@@ -137,13 +137,6 @@ export const AccountUpdateSchema = z.object({
   email: z.string().trim().email("Düzgün e-poçt ünvanı daxil et.").max(254).transform(normalizeEmail),
 }).strict();
 
-export const OnboardingSchema = z.object({
-  role: z.string().trim().max(100).optional(),
-  goal: z.string().trim().max(200).optional(),
-  focus: z.string().trim().max(100).optional(),
-  skipped: z.boolean().optional(),
-}).strict();
-
 /**
  * Detects sensitive personal data (phone numbers, residential addresses, payment info,
  * identification codes, passwords) in user memory text.
@@ -243,6 +236,11 @@ export function detectSensitiveInformation(text) {
   return { isSensitive: false };
 }
 
+const rejectSensitiveText = (fallback) => (text, ctx) => {
+  const result = detectSensitiveInformation(text || "");
+  if (result.isSensitive) ctx.addIssue({ code: "custom", message: result.reason || fallback });
+};
+
 export const UserMemoryItemSchema = z.object({
   id: z.string().trim().min(1).max(100),
   text: z
@@ -250,9 +248,7 @@ export const UserMemoryItemSchema = z.object({
     .trim()
     .min(1, "Yaddaş mətni boş ola bilməz.")
     .max(500, "Yaddaş mətni 500 simvoldan çox ola bilməz.")
-    .refine((text) => !detectSensitiveInformation(text).isSensitive, (text) => ({
-      message: detectSensitiveInformation(text).reason || "Yaddaşda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.",
-    })),
+    .superRefine(rejectSensitiveText("Yaddaşda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.")),
   category: z.enum(["business", "audience", "preference", "constraint", "general"]).default("general"),
   createdAt: z.string().max(80),
 }).strict();
@@ -263,16 +259,19 @@ export const AddMemoryItemSchema = z.object({
     .trim()
     .min(1, "Qeyd daxil edin.")
     .max(500, "Qeyd 500 simvoldan uzun ola bilməz.")
-    .refine((text) => !detectSensitiveInformation(text).isSensitive, (text) => ({
-      message: detectSensitiveInformation(text).reason || "Yaddaşda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.",
-    })),
+    .superRefine(rejectSensitiveText("Yaddaşda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.")),
   category: z.enum(["business", "audience", "preference", "constraint", "general"]).optional().default("general"),
 }).strict();
 
 const guardSensitiveSettingField = (schema) =>
-  schema.refine((text) => !text || !detectSensitiveInformation(text).isSensitive, (text) => ({
-    message: detectSensitiveInformation(text || "").reason || "Ayarlarda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.",
-  }));
+  schema.superRefine(rejectSensitiveText("Ayarlarda həssas şəxsi məlumatların saxlanılmasına icazə verilmir."));
+
+export const OnboardingSchema = z.object({
+  role: guardSensitiveSettingField(z.string().trim().max(100)).optional(),
+  goal: guardSensitiveSettingField(z.string().trim().max(200)).optional(),
+  focus: guardSensitiveSettingField(z.string().trim().max(100)).optional(),
+  skipped: z.boolean().optional(),
+}).strict();
 
 export const UserSettingsSchema = z.object({
   personalIntelligence: z.boolean().optional(),
@@ -299,9 +298,7 @@ export const ImportedMemoryItemSchema = z.object({
     .trim()
     .min(1, "Qeyd daxil edin.")
     .max(500, "Qeyd 500 simvoldan uzun ola bilməz.")
-    .refine((text) => !detectSensitiveInformation(text).isSensitive, (text) => ({
-      message: detectSensitiveInformation(text).reason || "Yaddaşda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.",
-    })),
+    .superRefine(rejectSensitiveText("Yaddaşda həssas şəxsi məlumatların saxlanılmasına icazə verilmir.")),
   category: z.enum(["business", "audience", "preference", "constraint", "general"]).optional().default("general"),
 }).strict();
 
@@ -331,5 +328,14 @@ export function parseBody(schema, body) {
 }
 
 export { UsernameSchema, PasswordSchema };
+
+export const ReleaseDismissSchema = z.object({
+  releaseId: z
+    .string()
+    .trim()
+    .min(1, "Buraxılış identifikatoru tələb olunur.")
+    .max(64, "Buraxılış identifikatoru 64 simvoldan uzun ola bilməz.")
+    .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i, "Buraxılış identifikatoru yanlış formatdadır."),
+}).strict();
 
 export const EmptyBodySchema = z.object({}).strict();

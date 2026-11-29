@@ -648,7 +648,7 @@ test("workspace source overlays and planner reminder use account-scoped lifecycl
   assert.match(toast, /planner-visit-toast-close", dismiss/);
   assert.doesNotMatch(toast, /sessionStorage/);
   assert.match(script, /autoContextAvailable = userSettings\.modelImprovement === true/);
-  assert.match(script, /!isStreamingMsg[^\n]*\{\n\s+const chips = renderAskSourceChips\(message\.groundingMetadata\)/);
+  assert.match(script, /if \(!isStreamingMsg && message\.content\) \{[\s\S]*?createAskMessageActions\(message, messageIndex, isEn\)/);
 });
 
 test("Redis pre-parse errors flow into the local rate window", async () => {

@@ -3,8 +3,8 @@ import { resolveEffectiveModelPricing } from "../security/ai-policy.js";
 
 export const BuildEstimateRequestSchema = z.object({
   brief: z.string().trim().min(8).max(8000),
-  buildMode: z.enum(["auto", "faster"]).optional(),
-  fasterThinkingLevel: z.enum(["medium", "high"]).optional(),
+  buildMode: z.enum(["auto", "faster", "astra"]).optional(),
+  fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
 }).strict();
 
 // Web-verified Build rate snapshot (USD per 1M tokens / search query):
@@ -90,7 +90,7 @@ export function buildRoutingInput({ brief, answers = [], assumptions = [], build
   const payload = { brief: brief.trim(), answers, assumptions };
   if (buildMode === "faster") {
     payload.buildMode = "faster";
-    payload.fasterThinkingLevel = fasterThinkingLevel === "high" ? "high" : "medium";
+    payload.fasterThinkingLevel = fasterThinkingLevel || "medium";
   }
   return JSON.stringify(payload);
 }

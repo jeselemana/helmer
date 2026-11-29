@@ -1,4 +1,4 @@
-import { assertExecutionActive } from '../security/execution-control.js';
+import { assertExecutionActive, assertExecutionAuthorized } from '../security/execution-control.js';
 import {
   StrategyAssessmentSchema,
   StrategySchema,
@@ -15,6 +15,7 @@ import { aiConfig, hasOpenAIConfiguration } from "./config.js";
 import { getOpenAIClient } from "./client.js";
 import { LLMProviderError, extractJsonFromText } from "./llm-router.js";
 import { runBuildOrchestration } from "./build-orchestrator.js";
+import { createScopedRefinement, mergeStrategyRefinement, resolveRefinementScope } from "./build-refinement-scope.js";
 import { isGroundedStrategyRecord } from "./grounded-chat-retention.js";
 import { buildRoutingInput } from "./build-estimate.js";
 import {
@@ -170,9 +171,9 @@ export function alignNextStepsLogic(nextSteps = [], language = "az") {
   });
 }
 
-export async function estimateBuildPreparation({ brief, buildMode = "auto", fasterThinkingLevel = "medium", buildDecision = null, ownerId, signal }) {
+export async function estimateBuildPreparation({ brief, buildMode = "auto", fasterThinkingLevel = "medium", buildDecision = null, ownerId, signal }, orchestrate = runBuildOrchestration) {
   const routingInput = buildRoutingInput({ brief, buildMode, fasterThinkingLevel });
-  return runBuildOrchestration({
+  return orchestrate({
     schema: StrategyAssessmentSchema, assessment: true, estimateOnly: true,
     name: "build_estimate", instructions: "", input: routingInput, routingInput, ownerId, signal,
     buildMode, fasterThinkingLevel, buildDecision,
@@ -193,7 +194,8 @@ export async function assessBrief({
   onChunk,
   onUsage,
   onEstimate,
-}) {
+  splitObserver,
+}, orchestrate = runBuildOrchestration) {
   const isEn = language === "en";
   const sufficiency = evaluateBriefSufficiency(brief, { round, answers });
   const forcedAskQuestions =
@@ -226,11 +228,11 @@ export async function assessBrief({
 
   const instructions = buildAssessorPrompt({ brief, answers });
 
-  const data = await runBuildOrchestration({
+  const data = await orchestrate({
     schema: StrategyAssessmentSchema, name: "strategy_assessment",
     instructions, input, personalizationContext, ownerId, signal, onChunk, onUsage,
     routingInput: buildRoutingInput({ brief, answers, buildMode, fasterThinkingLevel }), onEstimate,
-    assessment: true,
+    assessment: true, splitObserver,
     buildMode, fasterThinkingLevel, buildDecision,
   });
 
@@ -310,6 +312,7 @@ export async function generateStrategy({
   answers = [],
   assumptions = [],
   language = "az",
+  webSearch = true,
   buildMode = "auto",
   fasterThinkingLevel = "medium",
   buildDecision = null,
@@ -318,22 +321,24 @@ export async function generateStrategy({
   personalizationContext = "",
   onChunk,
   onUsage,
-}) {
+  splitObserver,
+}, orchestrate = runBuildOrchestration) {
   const isEn = language === "en";
-  const normalizedMode = buildMode === "faster" ? "faster" : "auto";
-  const normalizedFasterThinking = fasterThinkingLevel === "high" ? "high" : "medium";
+  const normalizedMode = ["faster", "astra"].includes(buildMode) ? buildMode : "auto";
+  const normalizedFasterThinking = fasterThinkingLevel;
   const languageDirective = isEn
     ? "\n\nLanguage Directive: The user has selected English. Generate the entire strategy in clear, professional English."
     : "\n\nLanguage Directive: Strategiyanı təmiz, peşəkar Azərbaycan dilində hazırla.";
 
   const input = JSON.stringify({ brief, answers, assumptions, languageDirective });
   const instructions = buildStrategyPrompt({ brief, answers, buildMode: normalizedMode });
-  const rawStrategyData = await runBuildOrchestration({
+  const rawStrategyData = await orchestrate({
     schema: StrategySchema, name: "helmer_strategy", instructions, input,
-    personalizationContext, ownerId, signal, onChunk, onUsage,
+    personalizationContext, ownerId, signal, onChunk, onUsage, splitObserver,
     routingInput: buildRoutingInput({ brief, answers, assumptions, buildMode: normalizedMode, fasterThinkingLevel: normalizedFasterThinking }),
     onEstimate: preparationEstimate => onChunk?.({ preparationEstimate }),
     buildMode: normalizedMode,
+    webSearch,
     fasterThinkingLevel: normalizedFasterThinking,
     buildDecision,
   });
@@ -346,16 +351,20 @@ export async function generateStrategy({
   return strategyData;
 }
 
-export async function refineStrategy(payload, ownerId, signal, personalizationContext = "", onChunk, onUsage) {
+export async function refineStrategy(payload, ownerId, signal, personalizationContext = "", onChunk, onUsage, orchestrate = runBuildOrchestration) {
   if (isGroundedStrategyRecord(payload.strategy)) {
     throw Object.assign(new Error("Grounded strategy is restricted"), { code: "GROUNDED_STRATEGY_RESTRICTED", status: 422 });
   }
-  const effectiveBuildMode = (payload.buildMode || payload.strategy?.orchestration?.buildMode || "auto") === "faster" ? "faster" : "auto";
+  const scope = resolveRefinementScope(payload);
+  const scoped = scope.mode === "fields" ? createScopedRefinement(scope) : null;
+  const savedBuildMode = payload.strategy?.orchestration?.buildMode;
+  const selectedBuildMode = payload.buildMode || (savedBuildMode === "faster" ? savedBuildMode : "auto");
+  const effectiveBuildMode = ["faster", "astra"].includes(selectedBuildMode) ? selectedBuildMode : "auto";
   const effectiveFasterThinking = (
     payload.fasterThinkingLevel ||
-    payload.strategy?.orchestration?.fasterThinkingLevel ||
+    (effectiveBuildMode === "faster" && payload.strategy?.orchestration?.fasterThinkingLevel) ||
     (effectiveBuildMode === "faster" && String(payload.strategy?.orchestration?.thinkingLevel || "").toUpperCase() === "HIGH" ? "high" : "medium")
-  ) === "high" ? "high" : "medium";
+  );
   const languageDirective = payload.language === "en"
     ? "Generate the refined strategy in professional English."
     : "Strategiyanı peşəkar Azərbaycan dilində hazırla.";
@@ -365,31 +374,41 @@ export async function refineStrategy(payload, ownerId, signal, personalizationCo
     strategy: payload.strategy,
     buildMode: effectiveBuildMode,
   });
-  const rawStrategyData = await runBuildOrchestration({
-    schema: StrategySchema, name: "helmer_refined_strategy", instructions, refinement: true,
-    input: `${buildRefinementInput(payload)}\n${languageDirective}`,
-    searchIntentInput: `${payload.action} ${payload.request || ""}`,
+  const { orchestration: _previousProvenance, ...existingContent } = payload.strategy || {};
+  const refinementRequest = (payload.request || "").normalize("NFKC").toLowerCase();
+  const strategySections = Array.isArray(payload.strategy?.sections) ? payload.strategy.sections : [];
+  const referencedSections = strategySections.filter(section =>
+    typeof section?.title === "string" && section.title && refinementRequest.includes(section.title.normalize("NFKC").toLowerCase()));
+  const rawStrategyData = await orchestrate({
+    schema: scoped?.schema || StrategySchema, name: scoped ? "helmer_scoped_refinement" : "helmer_refined_strategy", instructions, refinement: true,
+    input: `${buildRefinementInput({ ...payload, strategy: scoped ? existingContent : payload.strategy,
+      scope: scoped?.targets || scope })}\n${languageDirective}`,
+    searchIntentInput: payload.request || "",
     routingInput: JSON.stringify({
-      brief: payload.brief,
-      answers: payload.answers,
       action: payload.action,
       request: payload.request,
-      summary: payload.strategy?.summary,
-      objective: payload.strategy?.context?.objective,
-      market: payload.strategy?.context?.market,
-      sectionTitles: Array.isArray(payload.strategy?.sections)
-        ? payload.strategy.sections.slice(0, 8).map((s) => s?.title).filter(Boolean)
-        : undefined,
-      kpis: Array.isArray(payload.strategy?.kpis)
-        ? payload.strategy.kpis.slice(0, 6).map((k) => `${k?.name || ""}: ${k?.target || ""}`.trim()).filter(Boolean)
-        : undefined,
-      assumptions: Array.isArray(payload.strategy?.assumptions)
-        ? payload.strategy.assumptions.slice(0, 6)
-        : undefined,
+      scope,
+      context: {
+        originalBrief: payload.brief,
+        answers: payload.answers,
+        summary: payload.strategy?.summary,
+        objective: payload.strategy?.context?.objective,
+        market: payload.strategy?.context?.market,
+        sectionTitles: strategySections.map(section => section?.title).filter(Boolean),
+        ...(referencedSections.length ? { referencedSections } : {}),
+        kpis: Array.isArray(payload.strategy?.kpis)
+          ? payload.strategy.kpis.map((k) => `${k?.name || ""}: ${k?.target || ""}`.trim()).filter(Boolean)
+          : undefined,
+        assumptions: payload.strategy?.assumptions,
+      },
     }),
-    personalizationContext, ownerId, signal, onChunk, onUsage,
+    personalizationContext, ownerId, signal, onUsage, splitObserver: payload.splitObserver,
+    onChunk: onChunk && (event => {
+      if (event.chunk === undefined && event.finishReason === undefined) return onChunk(event);
+    }),
     onEstimate: preparationEstimate => onChunk?.({ preparationEstimate }),
     buildMode: effectiveBuildMode,
+    webSearch: payload.webSearch,
     fasterThinkingLevel: effectiveFasterThinking,
     buildDecision: payload.buildDecision || null,
   });
@@ -397,7 +416,18 @@ export async function refineStrategy(payload, ownerId, signal, personalizationCo
   if (Array.isArray(strategyData?.nextSteps)) {
     strategyData.nextSteps = alignNextStepsLogic(strategyData.nextSteps, payload.language || "az");
   }
-  return strategyData;
+  assertExecutionActive(undefined, signal);
+  const merged = scoped
+    ? scoped.apply(payload.strategy, strategyData, steps => alignNextStepsLogic(steps, payload.language || "az"))
+    : mergeStrategyRefinement(payload.strategy, strategyData, scope);
+  if (onChunk) {
+    // Only the validated merge may be published as refinement content.
+    await assertExecutionAuthorized(signal);
+    await onChunk({ chunk: JSON.stringify(merged) });
+    await assertExecutionAuthorized(signal);
+    await onChunk({ finishReason: "STOP" });
+  }
+  return merged;
 }
 
 export async function summarizeStrategyWithLuna({
@@ -492,7 +522,7 @@ CİDDİ TƏLƏBLƏR:
         ],
         response_format: { type: "json_object" },
       },
-      signal ? { signal } : undefined,
+      { signal, helmerStage: "strategy_summary" },
     );
   } catch (error) {
     assertExecutionActive(error, signal);
@@ -668,7 +698,7 @@ CİDDİ TƏLƏBLƏR:
         ],
         response_format: { type: "json_object" },
       },
-      signal ? { signal } : undefined,
+      { signal, helmerStage: "summarize" },
     );
   } catch (error) {
     assertExecutionActive(error, signal);
@@ -683,6 +713,9 @@ CİDDİ TƏLƏBLƏR:
         inputTokens: completion.usage.prompt_tokens,
         outputTokens: completion.usage.completion_tokens,
         totalTokens: completion.usage.total_tokens,
+        cachedInputTokens: completion.usage.prompt_tokens_details?.cached_tokens,
+        cacheWriteTokens: completion.usage.prompt_tokens_details?.cache_write_tokens,
+        reasoningTokens: completion.usage.completion_tokens_details?.reasoning_tokens,
       },
     });
   }
@@ -849,7 +882,7 @@ CİDDİ TƏLƏBLƏR:
         ],
         response_format: { type: "json_object" },
       },
-      signal ? { signal } : undefined,
+      { signal, helmerStage: "prioritize" },
     );
   } catch (error) {
     assertExecutionActive(error, signal);
@@ -864,6 +897,9 @@ CİDDİ TƏLƏBLƏR:
         inputTokens: completion.usage.prompt_tokens,
         outputTokens: completion.usage.completion_tokens,
         totalTokens: completion.usage.total_tokens,
+        cachedInputTokens: completion.usage.prompt_tokens_details?.cached_tokens,
+        cacheWriteTokens: completion.usage.prompt_tokens_details?.cache_write_tokens,
+        reasoningTokens: completion.usage.completion_tokens_details?.reasoning_tokens,
       },
     });
   }

@@ -22,9 +22,9 @@ test("script.js: two-tier hero renders dynamic greeting header and subtext CTA v
   assert.ok(scriptContent.includes("ASK_CTA_LIST_EN"), "ASK_CTA_LIST_EN is declared");
 
   // Frontend XSS compliance - passed to element() which sets textContent uniformly
-  assert.ok(scriptContent.includes('const title = element("h1", "ask-title", getHeroGreeting());'), "Hero greeting rendered uniformly via element() safe textContent");
-  assert.ok(scriptContent.includes('const subtitle = element("p", "ask-hero-subtitle", getBuildCta());'), "Build subtext CTA rendered safely");
-  assert.ok(scriptContent.includes('const subtitle = element("p", "ask-hero-subtitle", getAskCta());'), "Ask subtext CTA rendered safely");
+  assert.ok(scriptContent.includes('const title = element("h1", "ask-title", inSplit ? t("split.askEmptyTitle") : getHeroGreeting());'), "Hero greeting rendered uniformly via element() safe textContent");
+  assert.ok(scriptContent.includes('const subtitle = element("p", "ask-hero-subtitle", inSplit ? t("split.buildEmptyBody") : getBuildCta());'), "Build subtext CTA rendered safely");
+  assert.ok(scriptContent.includes('const subtitle = element("p", "ask-hero-subtitle", inSplit ? t("split.askEmptyBody") : getAskCta());'), "Ask subtext CTA rendered safely");
 });
 
 test("style.css: hero greeting header and subtext CTA use refined two-tier hierarchy", async () => {

@@ -14,6 +14,7 @@ These directives are MANDATORY and NON-NEGOTIABLE across all coding, refactoring
 ### 1. Mandatory Pre-Commit & Verification Gates
 - **Security Diff Review**: Before every git commit, perform a full security review. Verify that no secrets, credentials, API keys, private tokens, debug routes, or bypass flags (`DEBUG=true`, bypassed guards) exist or are staged.
 - **Strict Verification Gate**: Before declaring any task, feature, refactor, or commit complete, run `npm run check` and `npm test`. All tests must pass (100%). Any failure, type error, or syntax mismatch blocks completion immediately.
+- **Mandatory Post-Deploy Git Commit & Push**: Every production deployment MUST be accompanied by a clean git commit and push to the remote repository (`origin/main`) after passing the security diff review and verification gates (`npm run check` and `npm test`). Never leave deployed changes uncommitted or unpushed.
 - **Error Hygiene (No Leaks)**: Never expose raw database errors, stack traces, or internal error messages in API responses. Log details internally and return sanitized, generic error payloads to clients.
 
 ---
@@ -32,13 +33,13 @@ These directives are MANDATORY and NON-NEGOTIABLE across all coding, refactoring
 - **Atomic Concurrency**: All file and cloud state updates must be synchronized through `TenantLockManager` and committed using `writeJsonAtomically`.
 - **Multi-Replica Authoritative Revalidation (R2 ETag Conditional Reads)**: `FileAuthStore` (`getSession`, `write`, `mutate`) and `FileUserRepository` (`readStore`, `writeStore`, `mutateUsers`) MUST pass `{ force: true }` to `readR2JsonWithMeta` (`If-None-Match` conditional ETag revalidation) on R2 reads so `logout`, `logout-all`, password resets/changes, and `authVersion` increments take effect immediately across all Cloud Run replicas without stale cache windows.
 - **Cross-Account Frontend Workspace & Async State Isolation**:
-  - On `helmer:logout`, `helmer:auth-required`, and `helmer:user-changed`, `clearUserScopedWorkspaceState()` MUST increment `state.identityEpoch`, abort all in-flight `AbortController` instances (`currentAbortController`, `currentAskAbortController`, `activeResearchStreams`, `cancelBuildEstimate()`), clear `sessionStorage` (`helmer_active_ask_chat`, `helmer_planner_visit_notif_shown`), clear `window.helmerSecurity.revisions`, and wipe all Build, Ask, Planner, and UP in-memory/DOM state.
-  - Every async loader, SSE stream, polling loop, and mutation in `public/script.js` and `public/up.js` (including `requestRefinement`, `saveStrategy`, `ensureStrategyAskContext`, `startAssessment`, `startGeneration`, `autoSaveBackgroundJob`, `resumeBackgroundJobs`, `submitAskMessage`, `regenerateAskMessageWithThinking`, `connectToResearchJobStream`, `pollResearchJob`, Planner & Strategy Archive mutations) MUST capture `(epoch, expectedUserId)` before `await` and verify `!isIdentityStale(epoch, expectedUserId)` before mutating `state` or rendering to the DOM.
+  - On `helmer:logout`, `helmer:auth-required`, and `helmer:user-changed`, `clearUserScopedWorkspaceState()` MUST increment `state.identityEpoch`, abort all in-flight `AbortController` instances (`currentAbortController`, `currentAskAbortController`, `activeResearchStreams`, `cancelBuildEstimate()`), clear `sessionStorage` (`helmer_active_ask_chat`, `helmer_planner_visit_notif_shown`), clear `window.helmerSecurity.revisions`, and wipe all Build, Ask, and Planner in-memory/DOM state.
+  - Every async loader, SSE stream, polling loop, and mutation in `public/script.js` (including `requestRefinement`, `saveStrategy`, `ensureStrategyAskContext`, `startAssessment`, `startGeneration`, `autoSaveBackgroundJob`, `resumeBackgroundJobs`, `submitAskMessage`, `regenerateAskMessageWithThinking`, `connectToResearchJobStream`, `pollResearchJob`, Planner & Strategy Archive mutations) MUST capture `(epoch, expectedUserId)` before `await` and verify `!isIdentityStale(epoch, expectedUserId)` before mutating `state` or rendering to the DOM.
 
 ---
 
 ### 4. AI Execution & Concurrency Control (All Generation Routes)
-- **Universal Scope**: Mandatory for `/api/ask`, `/api/strategy`, `/api/up`, and any future generation or streaming endpoints.
+- **Universal Scope**: Mandatory for `/api/ask`, `/api/strategy`, and any future generation or streaming endpoints.
 - **Per-Tenant Execution Limits**: With Redis admission available, authenticated foreground `POST /api/ask` requests may run in parallel across separate chats. Limit submissions to 15 per owner and 60 per IP in a rolling minute, returning 429 `RATE_LIMITED` with `Retry-After`. Keep one writer per existing chat. Guests, other AI routes, and background research retain exclusive owner admission. An exclusive execution cannot overlap with active Ask work. Reject execution conflicts with 429 `EXECUTION_BUSY`. Keep the execution guard, background-job check, and atomic Redis leases across replicas.
 - **Platform-Wide Capacity & Heartbeats**: Enforce global concurrent execution limits and Redis provider slots via atomic Lua scripts and heartbeat lease renewals.
 - **Idempotency & Fingerprinting**: All mutating generation endpoints require an `Idempotency-Key` header (`^[A-Za-z0-9_-]{16,100}$`). In Build mode, always compute canonical payload fingerprints (`computePayloadFingerprint`) and reject parameter mismatches with 409 `IDEMPOTENCY_CONFLICT`.
@@ -59,15 +60,16 @@ These directives are MANDATORY and NON-NEGOTIABLE across all coding, refactoring
 
 ---
 
-### 6. Research Boundaries, Grounding & Source Chips (Zero SSRF)
+### 6. Research Boundaries, Grounding & Source Details (Zero SSRF)
 - **No Arbitrary Fetch / Scraping**: The server must NEVER perform direct HTTP requests (`fetch`, `axios`) to arbitrary user-supplied URLs.
-- **Grounding Exclusivity**: Real-time web research must ONLY be conducted via the official Google Search Grounding tool through the `@google/genai` SDK.
+- **Grounding Exclusivity**: New Ask and Build generations must conduct real-time web research only with the OpenAI Responses API hosted `web_search` tool. The server grants access per request. Existing Deep Research jobs may finish under the previous deployment revision, and historical Google Search records remain readable.
 - **Source Filtering & Sanitization**:
   - Filter all search results against `LOW_QUALITY_DOMAINS` and prioritize `HIGH_SIGNAL_DOMAINS`.
   - All web source URLs must be strictly sanitized (`https?://` only) to protect against malicious URL schemes (`javascript:`, `data:`).
-  - Linked sources MUST be rendered in a compact chip format directly at the end of the response. Titles and domains must be safely rendered without raw `innerHTML`.
+  - Source titles and domains must be safely rendered without raw `innerHTML`. Follow the Ask source display rule in Section 8.
 - **Grounding Data Isolation & 2-Year Retention**:
   - Responses grounded with Google Search must NEVER be forwarded to learning loops, telemetry, cross-chat personalization, or Build/Strategy/Artifact generation (`isRestricted = true`). Telemetry and learning loop entries for grounded queries must redact interaction content (`onlyNecessaryData: true`). In Ask mode, synthesized assistant reply text may remain in the active conversation's chat context (without raw grounding metadata/sources) for multi-turn continuity.
+  - The same content redaction and isolation apply to OpenAI-grounded responses. Within the same Ask conversation, verified OpenAI citation data and minimal tool provenance may accompany synthesized text. Never forward historical Google grounding metadata to OpenAI.
   - Grounded assistant turns stored in user chat history have a strict maximum retention of 2 years (`MAX_GROUNDED_CHAT_RETENTION_MS`). Stored records older than 2 years must be pruned during store sanitization and tenant maintenance.
 
 ---
@@ -91,8 +93,8 @@ These directives are MANDATORY and NON-NEGOTIABLE across all coding, refactoring
 
 ---
 
-### 8. Ask Mode Web Search Grounding & Source Chips (Frontend XSS & Sanitization)
-- **Grounding Source Chips**: Whenever an Ask mode answer involves web search grounding, the linked sources MUST be rendered in a compact chip format directly at the end of the response.
+### 8. Ask Mode Web Search Grounding & Source Details (Frontend XSS & Sanitization)
+- **Grounding Source Details**: In standalone Ask conversations, show the web source list only in the response's source details. Never append a standalone Sources section under an Ask answer, whether streamed or loaded from chat history.
 - **Strict URL Sanitization**: All web source URLs must be strictly sanitized (`https?://` only) to protect against malicious URL schemes (`javascript:`, `data:`).
 - **Safe Rendering**: Web source titles and domains must be safely rendered without raw `innerHTML`.
 - **Zero Raw HTML Injection**: Never render dynamic user data, database records, or AI outputs via raw `innerHTML`.
@@ -141,3 +143,20 @@ When `!req.user` (anonymous guest session), the user is strictly treated as Unre
 4. **Planner Tasks ("Planner Tasks")**:
    - Notice: `"'Planner Tasks' bölməsindən istifadə etmək və tapşırıqlarınızı idarə etmək üçün qeydiyyatdan keçməlisiniz."`
 - **Zero Additional Fluff**: In all 4 cases, never provide additional explanations, workarounds, or alternative advice. Return exclusively the exact specified notice and direct the user to sign up.
+
+---
+
+### 13. API Cost Control Policy
+
+1. Standard development, debugging, unit, integration, regression, browser and end-to-end tests MUST use zero real paid API calls.
+2. Use mocks, fixtures, stubs or previously recorded provider responses for standard tests.
+3. Real test calls to OpenAI, Google Vertex AI or any other paid provider require the project owner's explicit prior approval for that run.
+4. Before requesting approval, state the purpose and necessity, model and reasoning effort, maximum calls and token usage, estimated cost and stop conditions.
+5. Never exceed the approved call, token or cost budgets. Count parallel calls, fallbacks and retries against the same limits.
+6. Never start benchmarks, routing or holdout evaluations, load tests or bulk model comparisons automatically.
+7. Never automatically retry a failed paid test without additional approval.
+8. Approval of a previous test does not authorize future tests.
+9. Never use production API keys in development or benchmarks. Use explicitly designated test credentials.
+10. Available API credit is not permission to spend it.
+11. When real provider validation is necessary, explain why and wait for approval. Report mocked and live validation accurately.
+12. The default workflow is mock-first, cost-aware and based on explicit approval. The standard verification gates in Section 1 use offline fixtures.

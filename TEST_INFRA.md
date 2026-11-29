@@ -53,9 +53,6 @@ node --test test/build-routing.test.js test/strategy-repository.test.js test/str
 
 # Ask, Chat & Background Research
 node --test test/ask-routing.test.js test/ask-deep-research.test.js test/capabilities.test.js
-
-# UP Progression Engine
-node --test test/up.test.js test/up-ui.test.js
 ```
 
 ---
@@ -76,7 +73,7 @@ node --test test/up.test.js test/up-ui.test.js
 ### Local Filesystem vs Network Sockets
 - **Repository & Domain Unit Tests**: Run entirely within temporary folders created via `fs.mkdtemp`. These execute identically inside and outside sandboxes.
 - **In-Memory Express Route Tests**: Test Express routers directly using `router.handle(req, res)` with mocked request/response objects. They do not bind TCP ports and require no loopback network privileges.
-- **Full HTTP Integration Tests**: Test files that launch real HTTP servers via `app.listen(0, "127.0.0.1")` and execute client `fetch()` (such as `test/capabilities.test.js` and `test/up.test.js`) require OS socket loopback permission. When running in restricted sandboxes, ensure `BypassSandbox: true` is enabled to allow `127.0.0.1` ephemeral port binding.
+- **Full HTTP Integration Tests**: Test files that launch real HTTP servers via `app.listen(0, "127.0.0.1")` and execute client `fetch()` (such as `test/capabilities.test.js`) require OS socket loopback permission. When running in restricted sandboxes, ensure `BypassSandbox: true` is enabled to allow `127.0.0.1` ephemeral port binding.
 
 ---
 

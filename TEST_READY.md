@@ -32,7 +32,7 @@ All four requested testing tiers (Tier 1: Feature Coverage, Tier 2: Boundary & C
 6. **Strategy Concurrency & Idempotency**: Deduplication of existing strategies by `clientSaveId` / `idempotencyKey` and schema minimum length constraints.
 7. **Streaming SSE Keepalive & Abort Handling**: SSE comment formatting (`: keepalive\n\n`) and AbortController signal propagation.
 8. **Citation URL Sanitization**: Safe protocol restriction to `http:` and `https:`, blocking `javascript:`, `file:`, `data:`, and `ftp:`.
-9. **Sharded Storage & Tenant Isolation**: Verification of per-tenant SHA-256 sharding in `FileUpRepository`, and cross-tenant access denial in `FileStrategyRepository`, `FileChatRepository`, and `FilePlannerRepository`.
+9. **Sharded Storage & Tenant Isolation**: Cross-tenant access denial in `FileStrategyRepository`, `FileChatRepository`, and `FilePlannerRepository`.
 10. **UUID Route Parameter Validation**: Validation regex `/^[0-9a-f-]{36}$/i` matching valid UUID v4 format and rejecting non-conforming IDs.
 
 ### Tier 2: Boundary & Corner Cases (`test/e2e-tier2-boundary-corner-cases.test.js`)

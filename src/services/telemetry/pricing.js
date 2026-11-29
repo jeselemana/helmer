@@ -1,3 +1,5 @@
+import { OPENAI_STANDARD_PRICING } from "../ai/responses-config.js";
+
 export const USD_TO_AZN_RATE = 1.70;
 
 const DEFAULT_PRICING = Object.freeze({
@@ -8,10 +10,8 @@ const DEFAULT_PRICING = Object.freeze({
   "gemini-3.5-flash-lite": { inputPerMillion: 0.30, outputPerMillion: 2.50 },
   "gemini-decision-1": { inputPerMillion: 0.10, outputPerMillion: 0.00 },
   "gpt-5.6-luna": { inputPerMillion: 0.25, outputPerMillion: 1.00 },
-  "gpt-6-luna": { inputPerMillion: 0.25, outputPerMillion: 1.00 },
   "gpt-5.6-terra": { inputPerMillion: 1.25, outputPerMillion: 5.00 },
   "gpt-6-sol": { inputPerMillion: 2.00, outputPerMillion: 10.00 },
-  "gpt-6.1-sol": { inputPerMillion: 2.00, outputPerMillion: 10.00 },
 });
 
 function getEnvNumber(name, fallback) {
@@ -21,6 +21,10 @@ function getEnvNumber(name, fallback) {
 
 export function getPricingForModel(modelName = "") {
   const model = String(modelName || "").toLowerCase().trim();
+  if (Object.hasOwn(OPENAI_STANDARD_PRICING, model)) {
+    const { input, output } = OPENAI_STANDARD_PRICING[model];
+    return { model, inputPerMillion: input, outputPerMillion: output };
+  }
   const fallback = DEFAULT_PRICING[model] || { inputPerMillion: 0.20, outputPerMillion: 0.80 };
 
   if (model.includes("luna")) {
@@ -75,11 +79,14 @@ export function getPricingForModel(modelName = "") {
   return { model, ...fallback };
 }
 
-export function calculateEstimatedCost(modelName, inputTokens, outputTokens) {
+export function calculateEstimatedCost(modelName, inputTokens, outputTokens, usage = {}) {
   const input = Number.isFinite(Number(inputTokens)) ? Math.max(0, Number(inputTokens)) : 0;
   const output = Number.isFinite(Number(outputTokens)) ? Math.max(0, Number(outputTokens)) : 0;
 
-  if (input === 0 && output === 0) {
+  const model = String(modelName || "").toLowerCase().trim();
+  const responsesRates = Object.hasOwn(OPENAI_STANDARD_PRICING, model) ? OPENAI_STANDARD_PRICING[model] : null;
+  const searchCalls = responsesRates && Number.isSafeInteger(usage.searchCalls) ? Math.max(0, usage.searchCalls) : 0;
+  if (input === 0 && output === 0 && searchCalls === 0) {
     return {
       costUsd: 0,
       costAzn: 0,
@@ -90,7 +97,11 @@ export function calculateEstimatedCost(modelName, inputTokens, outputTokens) {
   }
 
   const rates = getPricingForModel(modelName);
-  const costUsd = Number(((input / 1_000_000) * rates.inputPerMillion + (output / 1_000_000) * rates.outputPerMillion).toFixed(6));
+  const cached = responsesRates ? Math.min(input, Math.max(0, Number(usage.cached_input_tokens ?? usage.cachedInputTokens) || 0)) : 0;
+  const writes = responsesRates ? Math.min(input - cached, Math.max(0, Number(usage.cache_write_tokens ?? usage.cacheWriteTokens) || 0)) : 0;
+  const inputMicros = (input - cached - writes) * rates.inputPerMillion +
+    cached * (responsesRates?.cachedInput || 0) + writes * (responsesRates?.cacheWrite30m || 0);
+  const costUsd = Number(((inputMicros + output * rates.outputPerMillion) / 1_000_000 + searchCalls * (responsesRates?.search || 0)).toFixed(6));
   const costAzn = Number((costUsd * USD_TO_AZN_RATE).toFixed(6));
 
   return {

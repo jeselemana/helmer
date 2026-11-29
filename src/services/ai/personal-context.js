@@ -139,7 +139,7 @@ export function shouldSkipPersonalizationForMessage({
   return true;
 }
 
-function selectRelevantMemories(memories, userMessage, maxCount = 5, clipLength = 140) {
+function selectRelevantMemories(memories, userMessage, maxCount = 5, clipLength = 140, minRelevance = 0) {
   if (!Array.isArray(memories) || !memories.length) return [];
   const queryTokens = tokens(userMessage);
   const scored = memories.map((m, idx) => {
@@ -149,7 +149,7 @@ function selectRelevantMemories(memories, userMessage, maxCount = 5, clipLength 
     return { m, idx, rel, isConstraint };
   });
   scored.sort((a, b) => b.rel - a.rel || b.isConstraint - a.isConstraint || a.idx - b.idx);
-  return scored.slice(0, maxCount).map(({ m }) => {
+  return scored.filter(item => item.rel >= minRelevance).slice(0, maxCount).map(({ m }) => {
     const categoryLabel = CATEGORY_LABELS[m.category] || "Qeyd";
     return `• [${categoryLabel}]: ${clip(m.text, clipLength)}`;
   });
@@ -463,6 +463,7 @@ export async function buildPersonalizationContext({
   compact = false,
   isFollowup = false,
   hasAttachedContext = false,
+  minimizeProfile = false,
 }) {
   if (!user) return "";
   if (mode === "strategy") return buildStrategyPersonalizationContext({ user });
@@ -471,7 +472,8 @@ export async function buildPersonalizationContext({
   if (settings.personalIntelligence !== true) return "";
 
   const followupTurn = Boolean(isFollowup || currentChatId);
-  if (shouldSkipPersonalizationForMessage({ userMessage, user, hasAttachedContext, isFollowup: followupTurn })) {
+  const skipRetrieval = shouldSkipPersonalizationForMessage({ userMessage, user, hasAttachedContext, isFollowup: followupTurn });
+  if (skipRetrieval && !minimizeProfile) {
     return "";
   }
 
@@ -479,7 +481,20 @@ export async function buildPersonalizationContext({
 
   const profileLines = [];
   const toneKey = settings.tone || "professional";
-  if (compact) {
+  if (minimizeProfile) {
+    const queryTokens = tokens(userMessage);
+    const businessRequest = !skipRetrieval && PERSONAL_OR_ORG_REFERENCE_RE.test(userMessage) && BUSINESS_DOMAIN_INTENT_RE.test(userMessage);
+    if (asksForUserName(userMessage) && user.fullName) profileLines.push(`• Ad: ${clip(user.fullName, 60)}`);
+    for (const [label, value] of [
+      ["Brend", settings.brandName], ["Sahə", settings.industry],
+      ["Bazar", settings.primaryMarket], ["Auditoriya", settings.targetAudience],
+    ]) {
+      if (value && (businessRequest || relevance(queryTokens, value) > 0)) profileLines.push(`• ${label}: ${clip(value, 120)}`);
+    }
+    if (settings.tone && settings.tone !== "professional") {
+      profileLines.push(`• ${TONE_DIRECTIVES[toneKey] || TONE_DIRECTIVES.professional}`);
+    }
+  } else if (compact) {
     if (user.fullName && asksForUserName(userMessage)) profileLines.push(`• Ad: ${clip(user.fullName, 60)}`);
     if (settings.brandName) profileLines.push(`• Brend: ${clip(settings.brandName, 60)}`);
     if (settings.industry) profileLines.push(`• Sahə: ${clip(settings.industry, 60)}`);
@@ -501,11 +516,13 @@ export async function buildPersonalizationContext({
   }
 
   if (settings.customInstructions && settings.customInstructions.trim()) {
-    sections.push(`[İstifadəçinin Xüsusi Təlimatları]\n${clip(settings.customInstructions, compact ? 500 : 1500)}`);
+    sections.push(`[İstifadəçinin Xüsusi Təlimatları]\n${clip(settings.customInstructions, minimizeProfile ? 1000 : compact ? 500 : 1500)}`);
   }
 
-  if (Array.isArray(settings.memories) && settings.memories.length) {
-    const memoryLines = compact
+  if ((!minimizeProfile || !skipRetrieval) && Array.isArray(settings.memories) && settings.memories.length) {
+    const memoryLines = minimizeProfile
+      ? selectRelevantMemories(settings.memories, userMessage, 3, 160, 1)
+      : compact
       ? selectRelevantMemories(settings.memories, userMessage, 5, 140)
       : settings.memories.slice(0, 15).map((m) => {
           const categoryLabel = CATEGORY_LABELS[m.category] || "Qeyd";
@@ -516,7 +533,7 @@ export async function buildPersonalizationContext({
     }
   }
 
-  const allowCrossChat = settings.modelImprovement === true &&
+  const allowCrossChat = (!minimizeProfile || !skipRetrieval) && settings.modelImprovement === true &&
     settings.autoContext !== false &&
     userMessage &&
     !isTrivialConversationalMessage(userMessage) &&
@@ -531,7 +548,7 @@ export async function buildPersonalizationContext({
       chatRepository,
       strategyRepository,
       userProfile: { fullName: user.fullName },
-      maxItems: compact ? 2 : 4,
+      maxItems: compact || minimizeProfile ? 2 : 4,
     });
     if (relevantExcerpts) {
       sections.push(`[Əlaqəli Əvvəlki Fəaliyyət Konteksti]\n${relevantExcerpts}`);
@@ -540,7 +557,7 @@ export async function buildPersonalizationContext({
 
   if (!sections.length) return "";
 
-  const header = compact
+  const header = compact || minimizeProfile
     ? "\n\nActive user Personal Experience summary (apply tone/relevant constraints lightly without echoing):"
     : "\n\nThe user has enabled Personal Experience (Fərdiləşdirilmiş təcrübə). Apply the verified brand profile, preferred tone, custom instructions, and relevant context below to tailor your answer/strategy specifically to their business. Personalize naturally without unnecessarily echoing or reciting these system instructions back to the user.";
   return `${header}\n<user_personalization_context>\n${sections.join("\n\n")}\n</user_personalization_context>`;

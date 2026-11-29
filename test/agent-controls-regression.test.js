@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { FileUserRepository } from '../src/repositories/file-user-repository.js';
 import { PrivacyPolicy, privacySnapshot, executionContext } from '../src/services/security/privacy-policy.js';
 import { wrapProvider, configureProviderPolicy } from '../src/services/security/provider-policy.js';
 import { getRelevantUserContext, invalidateUserContextCache } from '../src/services/ai/personal-context.js';
 import { DistributedResearchService } from '../src/services/ai/distributed-research.js';
 import { DurableStore } from '../src/services/security/durable-store.js';
-import { AiPolicy, isAiRequest } from '../src/services/security/ai-policy.js';
+import { AiPolicy } from '../src/services/security/ai-policy.js';
+import { requestFingerprint } from '../src/services/security/request-fingerprint.js';
 import { EventEmitter } from 'node:events';
 import { ungroundedFallbackConfig } from '../src/services/ai/grounding-fallback.js';
 import { providerUsage } from '../src/services/security/provider-usage.js';
@@ -160,6 +161,63 @@ test('HTTP admission transfers its tenant lease to background work until explici
   assert.equal(await redis.get(`security:owner-execution:${ownerId}`), null);
 });
 
+test('Build JSON and SSE share a claim and preserve the response format on replay', async () => {
+  const redis = new RedisFixture();
+  const policies = Array.from({ length: 2 }, () => new AiPolicy({ redis, env: { NODE_ENV: 'production' } }));
+  const ownerId = randomUUID();
+  const user = { emailVerifiedAt: 'now' };
+  const result = { strategy: { title: 'Fixture' }, savedId: null };
+  const body = { brief: 'Regional fixture' };
+  const send = async (replica, route, key, payload = body, next = () => assert.fail('Unexpected execution')) => {
+    const response = new ResponseFixture();
+    const headers = new Map();
+    response.setHeader = (name, value) => headers.set(name, value);
+    response.end = value => response.json(value);
+    const req = { method: 'POST', path: `/api/strategy/${route}`, ownerId, user, body: payload, securityContext: {}, get: () => key, ip: '127.0.0.1' };
+    await policies[replica].middleware()(req, response, () => next(req));
+    return { response, headers };
+  };
+  const key = randomUUID();
+  let lease, context;
+  await send(0, 'generate-stream', key, body, req => {
+    context = req.securityContext;
+    lease = context.transferToBackground();
+  });
+  const pending = await send(1, 'generate', key);
+  assert.equal(pending.response.statusCode, 409);
+  assert.equal(pending.response.body.code, 'REQUEST_ALREADY_SUBMITTED');
+  context.recordIdempotentResult(200, result);
+  await lease.release();
+  const json = await send(1, 'generate', key);
+  assert.deepEqual(json.response.body, result);
+  const stream = await send(1, 'generate-stream', key);
+  assert.equal(stream.headers.get('Content-Type'), 'text/event-stream; charset=utf-8');
+  assert.equal(stream.response.body, `data: ${JSON.stringify({ ...result, done: true })}\n\ndata: [DONE]\n\n`);
+  const conflict = await send(1, 'generate', key, { brief: 'Different input' });
+  assert.equal(conflict.response.body.code, 'IDEMPOTENCY_CONFLICT');
+
+  const legacyKey = randomUUID();
+  const legacyHash = createHash('sha256').update(`${ownerId}:/api/strategy/generate-stream:${legacyKey}`).digest('hex');
+  await redis.set(`security:request:${legacyHash}`, JSON.stringify({ state: 'reserved', fingerprint: requestFingerprint(body) }));
+  const legacy = await send(1, 'generate', legacyKey);
+  assert.equal(legacy.response.body.code, 'REQUEST_ALREADY_SUBMITTED');
+
+  const startedKey = randomUUID();
+  const startedHash = createHash('sha256').update(`${ownerId}:/api/strategy/generate:${startedKey}`).digest('hex');
+  await redis.set(`security:request:${startedHash}`, JSON.stringify({ state: 'started', fingerprint: requestFingerprint(body) }));
+  let reconciledOnStream = false;
+  let startedLease;
+  await send(1, 'generate-stream', startedKey, body, req => {
+    reconciledOnStream = true;
+    startedLease = req.securityContext.transferToBackground();
+    req.securityContext.recordIdempotentResult(200, result);
+  });
+  assert.equal(reconciledOnStream, true);
+  await startedLease.release();
+  const replayedAfterReconcile = await send(0, 'generate', startedKey);
+  assert.deepEqual(replayedAfterReconcile.response.body, result);
+});
+
 test('research across replicas rejects a second job and ordinary requests while the first job is active', async t => {
   const f = await researchFixture(t), ownerId = randomUUID();
   let unblock; const gate = new Promise(resolve => { unblock = resolve; });
@@ -196,26 +254,6 @@ test('durable recovery reuses checkpointed phases, preserves deadline and never 
   assert.equal(service.runningJobPromises.size, 0);
 });
 
-test('UP submit/retry are AI requests and replay is bound to the same canonical payload', async () => {
-  const redis = new RedisFixture(), policy = new AiPolicy({ redis, env: { NODE_ENV: 'production' } });
-  const path = `/api/up/challenges/${randomUUID()}/submit`, ownerId = randomUUID();
-  assert.equal(isAiRequest({ method: 'POST', path }), true);
-  assert.equal(isAiRequest({ method: 'POST', path: path.replace('submit', 'retry') }), true);
-  const send = async body => {
-    const res = new ResponseFixture();
-    const req = { method: 'POST', path, ownerId, user: { emailVerifiedAt: 'now' }, body, securityContext: {}, get: () => 'up-replay-fixture-key', socket: {}, ip: '127.0.0.1' };
-    let calls = 0;
-    await policy.middleware()(req, res, () => { calls++; res.json({ points: 30 }); });
-    await new Promise(resolve => setImmediate(resolve));
-    return { res, calls };
-  };
-  assert.equal((await send({ answer: 'A', language: 'en' })).calls, 1);
-  const replay = await send({ language: 'en', answer: 'A' });
-  assert.equal(replay.calls, 0); assert.deepEqual(replay.res.body, { points: 30 });
-  const conflict = await send({ answer: 'B', language: 'en' });
-  assert.equal(conflict.res.statusCode, 409); assert.equal(conflict.res.body.code, 'IDEMPOTENCY_CONFLICT');
-});
-
 test('ungrounded fallback drops search claims and tool/cache state while preserving safety, abort and file instructions', () => {
   const signal = new AbortController().signal, safetySettings = [{ category: 'fixture' }];
   const config = ungroundedFallbackConfig({ tools: [{ googleSearch: {} }], toolConfig: {}, cachedContent: 'old-search-prompt', systemInstruction: 'Google Search is actively configured', safetySettings, abortSignal: signal, maxOutputTokens: 123 }, 'base instructions', 'attached file instructions');
@@ -231,17 +269,17 @@ test('cost reservation includes explicit tool call bound; reported usage and obs
   const params = { model: 'gpt-6.1-sol', input: 'fixture', tools: [{ type: 'web_search' }], max_tool_calls: 4, max_output_tokens: 10 };
   const release = await policy.reserveProvider(context, params);
   const reserved = Number(redis.budgetReservations[0][0]);
-  assert.equal(reserved, Math.ceil(Buffer.byteLength(JSON.stringify(params)) * 2 + 10 * 10 + 4 * 0.05 * 1000000));
+  assert.equal(reserved, Math.ceil(Buffer.byteLength(JSON.stringify(params)) * 2.5 + 10 * 10 + 4 * 0.01 * 1000000));
   await release.recordUsage({ inputTokens: 1000, outputTokens: 100000, searchCalls: 4 });
   await release.recordUsage({ inputTokens: 1000, outputTokens: 100000, searchCalls: 4 });
   assert.equal(redis.usageWrites.length, 1);
-  assert.equal(Number(redis.usageWrites[0][0]), 1000 * 2 + 100000 * 10 + 4 * 50000 - reserved);
+  assert.equal(Number(redis.usageWrites[0][0]), 1000 * 2 + 100000 * 10 + 4 * 10000 - reserved);
   await release(); await release(); assert.equal(redis.slots.size, 0);
 });
 
 test('usage normalization includes Gemini thinking tokens and OpenAI completed search calls', () => {
-  assert.deepEqual(providerUsage({ usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 11, thoughtsTokenCount: 13 } }), { inputTokens: 7, outputTokens: 24, searchCalls: 0 });
-  assert.deepEqual(providerUsage({ response: { usage: { input_tokens: 20, output_tokens: 5 }, output: [{ type: 'web_search_call', status: 'completed' }] } }), { inputTokens: 20, outputTokens: 5, searchCalls: 1 });
+  assert.deepEqual(providerUsage({ usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 11, thoughtsTokenCount: 13 } }), { inputTokens: 7, outputTokens: 24, reasoningTokens: 13, searchCalls: 0 });
+  assert.deepEqual(providerUsage({ response: { usage: { input_tokens: 20, output_tokens: 5 }, output: [{ type: 'web_search_call', status: 'completed', action: { type: 'search' } }] } }), { inputTokens: 20, outputTokens: 5, searchCalls: 1, webToolCalls: 1, unknownWebToolCalls: 0 });
   assert.equal(providerUsage({ usage: { input_tokens: -1, output_tokens: 10 } }), null);
 });
 
@@ -540,41 +578,6 @@ test('usage reconciliation refunds unused tokens once, retains unknown search ch
   assert.equal(redis.usageWrites.length, 1);
   assert.equal(Number(redis.usageWrites[0][0]), Math.ceil(100 * 1.50 + 200 * 7.50 + 35000) - reservation);
   await release();
-});
-
-test('UP HTTP safely replays a 503 after durable completion without repeating reward or accepting a different answer', async t => {
-  const express = (await import('express')).default;
-  const { createUpRouter } = await import('../src/http/up-router.js');
-  const { UpService } = await import('../src/services/up/up-service.js');
-  const { FileUpRepository } = await import('../src/repositories/file-up-repository.js');
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-up-replay-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const ownerId = randomUUID(), id = randomUUID(), repository = new FileUpRepository(directory, { cloud: false });
-  await repository.mutate(ownerId, state => {
-    state.preferences = { dailyGoal: 10, weeklyGoal: 20, interests: ['Finance'], timezone: 'Asia/Baku' };
-    state.challenges.push({ id, ownerId, title: 'Fixture', status: 'ready', category: 'Finance', difficulty: 1, maximumPoints: 40, answer: null,
-      options: [{ id: 'A', text: 'Fixture A', score: 40, is_optimal: true }, { id: 'B', text: 'Fixture B', score: 10 }], attempts: 0 });
-  });
-  const service = new UpService(repository, { ai: { generate: () => assert.fail('No model call'), evaluate: () => assert.fail('No model call') } });
-  const flush = service.flush.bind(service); let failAfterCommit = true;
-  service.flush = async (...args) => { if (failAfterCommit) { failAfterCommit = false; throw new Error('Simulated response failure after commit'); } return flush(...args); };
-  const redis = new RedisFixture(), policy = new AiPolicy({ redis, env: { NODE_ENV: 'production' } });
-  const app = express(); app.use(express.json());
-  app.use((req, res, next) => {
-    req.ownerId = ownerId; req.user = { id: ownerId, emailVerifiedAt: 'now' }; req.auth = { user: req.user };
-    req.securityContext = { ownerId, assertAuthorized: async () => {} };
-    executionContext.run(req.securityContext, next);
-  });
-  app.use(policy.middleware()); app.use('/api/up', createUpRouter(service));
-  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const url = `http://127.0.0.1:${server.address().port}/api/up/challenges/${id}/submit`;
-  const send = answer => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'safe-http-replay-key' }, body: JSON.stringify({ selectedOption: answer, language: 'en' }) });
-  const failed = await send('A'); assert.equal(failed.status, 503); await failed.text();
-  await new Promise(resolve => setImmediate(resolve));
-  const replay = await send('A'); assert.equal(replay.status, 200); assert.equal((await replay.json()).status, 'completed');
-  const changed = await send('B'); assert.equal(changed.status, 409); assert.equal((await changed.json()).code, 'IDEMPOTENCY_CONFLICT');
-  const state = await repository.read(ownerId); assert.equal(state.transactions.length, 1); assert.equal(state.totalPoints, 40);
 });
 
 test('Office upload preflight bounds non-XML parts before handing the archive to ExcelJS', async () => {
@@ -936,12 +939,9 @@ test('Priority 2: Research separates empty search from failed search, bounds ret
   assert.equal(lastEvent.error, null);
 });
 
-test('Priority 3: Planner and UP propagate AbortSignal to provider calls and Planner rechecks authorization before saving priorities', async t => {
+test('Priority 3: Planner propagates AbortSignal to provider calls and rechecks authorization before saving priorities', async t => {
   const express = (await import('express')).default;
   const { createPlannerRouter } = await import('../src/http/planner-router.js');
-  const { UpService } = await import('../src/services/up/up-service.js');
-  const { UpAI } = await import('../src/services/up/ai.js');
-  const { FileUpRepository } = await import('../src/repositories/file-up-repository.js');
 
   const ownerId = randomUUID();
   const taskId = randomUUID();
@@ -993,129 +993,9 @@ test('Priority 3: Planner and UP propagate AbortSignal to provider calls and Pla
   assert.equal((await res.json()).code, 'EXECUTION_REVOKED');
   assert.equal(plannerSignalPassed, true);
   assert.equal(updatePrioritiesCalled, false);
-
-  // Verify UpService -> UpAI passes AbortSignal into client.responses.create and aborts cleanly
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-up-signal-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const upRepo = new FileUpRepository(directory, { cloud: false });
-  await upRepo.mutate(ownerId, state => {
-    state.preferences = { dailyGoal: 50, weeklyGoal: 350, interests: ['Strategy'], timezone: 'Asia/Baku' };
-  });
-  let upSignalReceived = null;
-  const upClient = {
-    responses: {
-      create: async (_payload, options) => {
-        upSignalReceived = options?.signal || null;
-        throw Object.assign(new Error('Request was aborted.'), { name: 'AbortError' });
-      },
-    },
-  };
-  const upService = new UpService(upRepo, { ai: new UpAI(upClient) });
-  const upAbort = new AbortController();
-  upAbort.abort(Object.assign(new Error('Kill switch paused'), { code: 'EXECUTION_DISABLED', status: 503 }));
-  await assert.rejects(
-    executionContext.run({ ownerId, signal: upAbort.signal, assertAuthorized: async () => {} }, () => upService.start(ownerId, 'en')),
-    { code: 'EXECUTION_DISABLED' },
-  );
-  // Also test when abort happens inside responses.create
-  const inFlightAbort = new AbortController();
-  const upClientInFlight = {
-    responses: {
-      create: async (_payload, options) => {
-        upSignalReceived = options?.signal || null;
-        inFlightAbort.abort(Object.assign(new Error('Revoked'), { code: 'EXECUTION_REVOKED', status: 403 }));
-        const abortErr = new Error('Request was aborted.');
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      },
-    },
-  };
-  const upService2 = new UpService(upRepo, { ai: new UpAI(upClientInFlight) });
-  await assert.rejects(
-    executionContext.run({ ownerId, signal: inFlightAbort.signal, assertAuthorized: async () => {} }, () => upService2.start(ownerId, 'en')),
-    { code: 'EXECUTION_REVOKED' },
-  );
-  assert.equal(upSignalReceived, inFlightAbort.signal);
 });
 
-test('Priority 4: UP frontend retains Idempotency-Key across retries and generic AI routes distinguish pre-commit 5xx, post-commit replay and ambiguous mid-mutation 5xx', async t => {
-  const { createUpView } = await import('../public/up.js');
-  const sentHeaders = [];
-  let shouldFail = true;
-  let capturedRequest = null;
-  // Intercept transport passed into createUpView
-  createUpView({
-    request: async (path, options) => {
-      sentHeaders.push({ path, key: options.headers?.['Idempotency-Key'] });
-      if (shouldFail) throw new Error('Temporary 503');
-      return { id: 'ch-1' };
-    },
-    getUser: () => ({ id: 'u1' }),
-    getLanguage: () => 'en',
-  });
-  // Verify directly via a minimal host mount that triggers load + start retry
-  const makeNode = tag => ({
-    tag, className: '', textContent: '', attributes: {}, children: [],
-    classList: { add() {} },
-    setAttribute(k, v) { this.attributes[k] = v; },
-    addEventListener(ev, fn) { this[`on_${ev}`] = fn; },
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = [...items]; },
-    querySelector() { return null; },
-    get isConnected() { return true; },
-  });
-  globalThis.document = {
-    createElement: makeNode,
-    createTextNode: text => ({ text }),
-  };
-  try {
-    const host = makeNode('div');
-    const mount = createUpView({
-      request: async (reqPath, options = {}) => {
-        if (options.method === 'POST' && reqPath.startsWith('/api/up/challenges')) {
-          sentHeaders.push({ path: reqPath, key: options.headers?.['Idempotency-Key'] });
-          if (shouldFail) throw new Error('503 Service Unavailable');
-          return { id: 'ch-1', title: 'Dilemma', status: 'ready', options: [{ id: 'A', text: 'Opt A', score: 40, is_optimal: true }] };
-        }
-        return {
-          onboardingComplete: true,
-          totalPoints: 0,
-          streak: 0,
-          level: { level: 1, floor: 0, next: 100 },
-          daily: { points: 0, goal: 50 },
-          weekly: { points: 0, goal: 350 },
-          recommendation: { category: 'Strategy' },
-          preferences: { dailyGoal: 50, weeklyGoal: 350, interests: ['Strategy'] },
-          activeChallenge: null,
-          skills: [],
-          history: [],
-        };
-      },
-      getUser: () => ({ id: 'u1' }),
-      getLanguage: () => 'en',
-    });
-    mount(host);
-    await new Promise(resolve => setTimeout(resolve, 20));
-    const findButtons = node => {
-      const out = [];
-      if (node?.tag === 'button') out.push(node);
-      for (const child of node?.children || []) out.push(...findButtons(child));
-      return out;
-    };
-    const startBtn1 = findButtons(host).find(b => /Start|Başla/i.test(b.textContent));
-    startBtn1.on_click();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    shouldFail = false;
-    const startBtn2 = findButtons(host).find(b => /Start|Başla/i.test(b.textContent));
-    startBtn2.on_click();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(sentHeaders.length, 2);
-    assert.ok(sentHeaders[0].key);
-    assert.equal(sentHeaders[0].key, sentHeaders[1].key, 'Failed challenge POST retry must reuse the same Idempotency-Key');
-  } finally {
-    delete globalThis.document;
-  }
-
+test('Priority 4: Generic AI routes distinguish pre-commit 5xx, post-commit replay and ambiguous mid-mutation 5xx', async t => {
   // Generic AI routes with AiPolicy.middleware(): pre-commit 5xx is retryable; post-commit 5xx replays without duplicate execution; ambiguous mid-mutation 5xx blocks with REQUEST_ALREADY_SUBMITTED
   const express = (await import('express')).default;
   const redis = new RedisFixture();

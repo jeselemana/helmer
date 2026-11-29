@@ -1,5 +1,3 @@
-import { shouldEnableSearch } from "./search-router.js";
-
 const DEEP_REASONING_HIGH_PATTERN = /(hərtərəfli dərin analiz|hərtərəfli analiz|hərtərəfli təhlil|geniş təhlil|rəqib analizi|swot analizi|swot matrisi|audit hesabatı|maliyyə modeli|tam marketinq planı|daha dərindən düşün|dərindən düşün|bütün detalları ilə|deep analysis|in-depth analysis|competitor analysis|financial model|marketing plan|think deeper)/i;
 
 const MULTI_STEP_MODELING_MEDIUM_PATTERN = /(?:çoxmərhələli|maliyyə modelləşdir|büdcə bölgüsü|budget breakdown|cac\s*\/\s*ltv|unit economics|sensitivity|həssaslıq analizi|arxitektura auditi|sistem arxitekturası|proqnoz modeli|multi-step|cohort|dcf|npv|irr)/i;
@@ -22,7 +20,7 @@ export function resolveAskModelRoute() {
 // Auto-routing for Gemini 4 Hydrogen thinking levels (low, medium, high)
 export function resolveAskThinkingLevel({ requestedThinkingLevel = "auto", lastUserMsg = "", hasStrategyContext = false } = {}) {
   const normalized = String(requestedThinkingLevel || "auto").toLowerCase().trim();
-  if (["low", "medium", "high", "off"].includes(normalized)) {
+  if (["none", "low", "medium", "high", "off"].includes(normalized)) {
     return normalized;
   }
   const cleanMsg = String(lastUserMsg || "").trim();

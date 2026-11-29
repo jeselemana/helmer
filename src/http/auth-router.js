@@ -22,6 +22,7 @@ import {
   ResetPasswordSchema,
   SignupSchema,
   UserSettingsSchema,
+  ReleaseDismissSchema,
   UsernameSchema,
   normalizeEmail,
   parseBody,
@@ -181,6 +182,9 @@ export function publicUser(user) {
       autoSaveStrategies: settings.autoSaveStrategies !== false,
       defaultMode: settings.defaultMode === "ask" ? "ask" : "build",
       language: settings.language === "en" ? "en" : "az",
+      dismissedReleases: Array.isArray(settings.dismissedReleases)
+        ? [...new Set(settings.dismissedReleases.filter((id) => typeof id === "string" && id.trim().length > 0))]
+        : [],
     },
     createdAt: user.createdAt,
   };
@@ -271,13 +275,13 @@ async function startSession(req, res, authStore, user) {
   return sessionId;
 }
 
-export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, upRepository, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, microsoftEnv = process.env, microsoftFetcher = undefined, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined }) {
+export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, microsoftEnv = process.env, microsoftFetcher = undefined, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined }) {
   const telemetryRepository = telemetryService?.repository;
   const purgeExpired = () => userRepository.purgeExpiredAccounts({
     strategyRepository,
     chatRepository,
     plannerRepository,
-    upRepository,
+    legacyAccountData,
     aiLearningRepository,
     telemetryRepository,
     authStore,
@@ -1261,7 +1265,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     await purgeExpired();
     const user = await verificationUser(payload.email);
     const purpose = user?.pendingEmail === payload.email ? 'email-change' : 'signup';
-    if (purpose === "email-change" && user?.microsoftIdentity && req.auth?.user?.id !== user.id) {
+    if (purpose === "email-change" && req.auth?.user?.id !== user.id) {
       return res.status(400).json({ error: "Təsdiq kodu yanlışdır və ya vaxtı bitib.", code: "INVALID_EMAIL_VERIFICATION_CODE" });
     }
     const tokenId = user ? hashOpaqueToken(`${user.id}:${payload.email}:${user.authVersion || 1}:${purpose}:${payload.code}`) : hashOpaqueToken(`missing:${payload.code}`);
@@ -1535,6 +1539,31 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
   );
 
   router.post(
+    "/releases/dismiss",
+    limit(authStore, "release-dismiss", 30, 15 * 60, (req) => req.user?.id),
+    asyncRoute(async (req, res) => {
+      if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
+      const { releaseId } = parseBody(ReleaseDismissSchema, req.body);
+      const { user: updated } = await userRepository.updateSettingsAtomically(req.user.id, (currentSettings) => {
+        const existing = Array.isArray(currentSettings.dismissedReleases)
+          ? currentSettings.dismissedReleases.filter((id) => typeof id === "string" && id.trim().length > 0)
+          : [];
+        if (existing.includes(releaseId)) {
+          return { settings: currentSettings, modified: false };
+        }
+        const nextDismissed = [...existing, releaseId].slice(-50);
+        return {
+          settings: { dismissedReleases: nextDismissed },
+          modified: true,
+        };
+      });
+      if (!updated) return res.status(404).json({ error: "İstifadəçi tapılmadı.", code: "USER_NOT_FOUND" });
+      const pub = publicUser(updated);
+      return res.json({ user: pub, dismissedReleases: pub.settings.dismissedReleases });
+    })
+  );
+
+  router.post(
     "/settings/memory",
     limit(authStore, "settings-memory-add", 30, 15 * 60, (req) => req.user?.id),
     asyncRoute(async (req, res) => {
@@ -1575,6 +1604,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
 
   router.delete(
     "/settings/memory/:id",
+    limit(authStore, "settings-memory-delete", 60, 15 * 60, (req) => req.user?.id),
     asyncRoute(async (req, res) => {
       parseBody(EmptyBodySchema, req.body ?? {});
       if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
@@ -1602,7 +1632,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     })
   );
 
-  router.delete("/settings/memory", asyncRoute(async (req, res) => {
+  router.delete("/settings/memory", limit(authStore, "settings-memory-clear", 20, 15 * 60, (req) => req.user?.id), asyncRoute(async (req, res) => {
     parseBody(EmptyBodySchema, req.body || {});
     if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
     const updated = typeof userRepository.updateSettingsAtomically === "function"
@@ -1672,7 +1702,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     });
   }));
 
-  router.post("/onboarding", asyncRoute(async (req, res) => {
+  router.post("/onboarding", limit(authStore, "onboarding", 20, 15 * 60, (req) => req.user?.id), asyncRoute(async (req, res) => {
     if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
     const payload = parseBody(OnboardingSchema, req.body);
     const currentSettings = req.user.settings && typeof req.user.settings === "object" ? req.user.settings : {};

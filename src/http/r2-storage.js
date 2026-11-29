@@ -187,33 +187,6 @@ export async function testR2Connection() {
   }
 }
 
-// UP uses one conditional object per owner, making the answer, ledger and progression
-// one atomic commit across Cloud Run replicas. A configured R2 failure never falls back.
-function upKey(ownerHash) {
-  if (!/^[a-f0-9]{64}$/.test(ownerHash)) throw new Error('Invalid UP owner key');
-  return `data/up-v1/${ownerHash}.json`;
-}
-export async function readUpObject(ownerHash) {
-  try {
-    const response = await getS3Client().send(new GetObjectCommand({ Bucket: getBucket(), Key: upKey(ownerHash) }));
-    return { record: JSON.parse(await response.Body.transformToString()), etag: response.ETag };
-  } catch (error) {
-    if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) return { record: null, etag: null };
-    throw error;
-  }
-}
-export async function writeUpObject(ownerHash, record, etag) {
-  try {
-    await getS3Client().send(new PutObjectCommand({ Bucket: getBucket(), Key: upKey(ownerHash),
-      Body: JSON.stringify(record), ContentType: 'application/json', ...(etag ? { IfMatch: etag } : { IfNoneMatch: '*' }) }));
-    return true;
-  } catch (error) {
-    const statusCode = error.$metadata?.httpStatusCode;
-    if (statusCode === 409 || statusCode === 412 || error.name === "PreconditionFailed") return false;
-    throw error;
-  }
-}
-
 const MAX_R2_ETAG_CACHE_ENTRIES = 256;
 const R2_REVALIDATE_TTL_MS = Number.parseInt(process.env.R2_REVALIDATE_TTL_MS || "30000", 10) || 30000;
 const _r2EtagCache = new Map();

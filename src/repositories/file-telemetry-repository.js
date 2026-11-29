@@ -117,18 +117,14 @@ export class FileTelemetryRepository extends AtomicJsonStore {
     });
   }
 
-  async recordEvent(event, { prepare, ownerId = null, once = false } = {}) {
+  async recordEvent(event, { prepare, ownerId = null } = {}) {
     return this.shardByKey(this.tenantKey(ownerId)).update(async (store) => {
       if (store.deleted) return null;
       const permitted = prepare ? await prepare(event) : event;
-      if (!once || !store.events.some(existing => existing.id === permitted.id)) store.events.unshift(permitted);
+      store.events.unshift(permitted);
       if (store.events.length > MAX_STORED_EVENTS) store.events = store.events.slice(0, MAX_STORED_EVENTS);
       return permitted;
     });
-  }
-
-  async recordEventOnce(event, options = {}) {
-    return this.recordEvent(event, { ...options, once: true });
   }
 
   async recordEventsBatch(events) {

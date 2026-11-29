@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import { installBuildRoutingFixture } from './helpers/build-routing-fixture.js';
 installBuildRoutingFixture();
 import test from 'node:test';
@@ -314,7 +316,7 @@ test('HTTP Regression 2: Grounded PDF export & unsaved grounded feedback never s
   app.use(new PrivacyPolicy({ findById: async id => (id === ownerId ? userRecord : null) }).middleware());
   app.use(aiPolicy.middleware());
   app.use('/api/telemetry', createTelemetryClientRouter(telemetryService, { strategyRepository: strategyRepo }));
-  app.use('/api/strategy', createStrategyRouter(strategyRepo, learningService, { telemetryService }));
+  app.use('/api/strategy', createStrategyRouter(strategyRepo, learningService, { telemetryService, buildOrchestrator: legacyBuildOrchestrator }));
   app.use(strategyErrorHandler);
 
   const server = app.listen(0, '127.0.0.1');
@@ -482,7 +484,7 @@ test('Server provenance defeats client stripping of orchestration on /save, /ref
   });
   t.after(() => configureProviderPolicy(undefined));
 
-  const router = createStrategyRouter(strategyRepo, learningService, { telemetryService });
+  const router = createStrategyRouter(strategyRepo, learningService, { telemetryService, buildOrchestrator: legacyBuildOrchestrator });
   const app = express();
   app.use(express.json());
   const userRecord = { id: ownerId, status: 'active', emailVerifiedAt: new Date().toISOString(), authVersion: 1, settings: { modelImprovement: true, personalIntelligence: true } };

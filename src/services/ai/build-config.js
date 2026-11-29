@@ -24,10 +24,12 @@ export const buildConfig = Object.freeze({
   assessmentTimeoutMs: 60000,
   scoutTimeoutMs: Number.isFinite(parsedScoutTimeoutMs) && parsedScoutTimeoutMs >= 5000 ? parsedScoutTimeoutMs : 35000,
   finalTimeoutMs: Object.freeze({
+    NONE: 180000,
     LOW: 180000,
     MEDIUM: 240000,
     HIGH: 360000,
     XHIGH: 420000,
+    MAX: 420000,
   }),
   carbonTimeoutMs: Object.freeze({
     LOW: 240000,

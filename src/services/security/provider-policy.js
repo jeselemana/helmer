@@ -1,26 +1,50 @@
+import { getAstraDispatchPermit } from "./astra-build-admission.js";
 import { parseResponse } from "openai/lib/ResponsesParser.mjs";
-import { CONCURRENT_PAUSE_CHECK_SYMBOL } from './ai-policy.js';
+import { beginProviderCost, estimateProviderCostMicros } from '../telemetry/provider-cost.js';
+import { paidApiTestRequired, reservePaidApiTest, startPaidApiTest, stopPaidApiTest } from './paid-api-tests.js';
+import { BUILD_DECISIONS_PRICING, OPENAI_STANDARD_PRICING } from '../ai/responses-config.js';
+import { CONCURRENT_PAUSE_CHECK_SYMBOL, resolveEffectiveModelPricing } from './ai-policy.js';
 import { executionContext } from './privacy-policy.js';
 import { providerUsage } from './provider-usage.js';
 import { isValidBuildOutputReservation, resolveBuildOutputReservation } from "../ai/build-config.js";
+import { resolveResponsesOutputLimit } from "../ai/responses-config.js";
 let policy;
 export function configureProviderPolicy(value) { policy = value; }
 export async function assertPlatformEnabled(options) { await policy?.assertEnabled?.(options); }
-export function wrapProvider(client, kind, { buildVertex = false } = {}) {
+export function wrapProvider(client, kind, { buildVertex = false, realTransport = false, testCredential, costLog } = {}) {
   if (client.__helmerProtected) return client;
   function protect(target, method, type) {
     if (typeof target?.[method] !== 'function') return;
     const original = target[method].bind(target);
     target[method] = async (params, options) => {
+      if (type === 'responses' && params && typeof params === 'object') {
+        if (params.store === true) {
+          throw Object.assign(new Error('OpenAI Responses storage must be disabled'), { code: 'PROVIDER_STORE_FORBIDDEN', status: 500 });
+        }
+        if (params.store !== false) {
+          params = { ...params, store: false };
+        }
+      }
+      const real = typeof realTransport === 'function' ? realTransport(options) : realTransport;
+      const paidTest = real && paidApiTestRequired();
+      if (paidTest) {
+        startPaidApiTest(undefined);
+        if (!testCredential) throw Object.assign(new Error('Test credentials not supported'), { code: 'PAID_API_TEST_CREDENTIAL_REQUIRED', status: 503 });
+        testCredential();
+      }
       const outputTokenReservation = buildVertex ? resolveBuildOutputReservation(params) : undefined;
       if (buildVertex && (!isValidBuildOutputReservation(params.model, outputTokenReservation) || params.config?.maxOutputTokens !== undefined ||
           (params.config?.tools && (!Array.isArray(params.config.tools) || params.config.tools.length > 1 || params.config.tools.some(tool =>
             !tool?.googleSearch || Object.keys(tool).length !== 1 || Object.keys(tool.googleSearch).length !== 0))))) {
         throw Object.assign(new Error('Invalid Build provider configuration'), { code: 'EXECUTION_UNAVAILABLE', status: 503 });
       }
-      if (!policy) return original(params, options);
+      if (!policy) {
+        if (real) throw Object.assign(new Error('Provider policy unavailable'), { code: 'EXECUTION_UNAVAILABLE', status: 503 });
+        return original(params, options);
+      }
       const context = executionContext.getStore();
       if (!context?.ownerId) throw Object.assign(new Error('Missing execution identity'), { code: 'EXECUTION_UNAVAILABLE', status: 503 });
+      const astraPermit = getAstraDispatchPermit(params.model, context);
       const measure = async (name, operation) => {
         const startedAt = Date.now();
         try { return await operation(); }
@@ -34,8 +58,10 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
       const authorize = options => measure('authorizationMs', () => context.assertAuthorized?.(options));
       const enabled = options => measure('platformMs', () => assertPlatformEnabled(options));
       context.signal?.throwIfAborted();
+      const decisions = type === 'decision' || type === 'openai-decisions';
       const reserveOptions = {
         ...(buildVertex ? { outputTokenReservation } : {}),
+        ...(type === 'openai-decisions' ? { openAIDecisions: true } : {}),
         [CONCURRENT_PAUSE_CHECK_SYMBOL]: true,
       };
       const [enabledResult, authResult, reserveResult] = await Promise.allSettled([
@@ -68,8 +94,19 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
           (tool) => tool?.googleSearch || /web_search/.test(tool?.type || '')
         )
       );
+      const searchIds = new Set();
+      let observation, terminalStatus, requestSignal, upstreamStatus;
       const observe = value => {
-        lastUsage = providerUsage(value) || lastUsage;
+        const measured = providerUsage(value, type);
+        if (value?.response || !value?.[Symbol.asyncIterator]) observation?.firstEvent();
+        const response = value?.response ?? value;
+        if (["completed", "incomplete", "failed", "cancelled"].includes(response?.status)) terminalStatus = response.status;
+        for (const item of response?.output || []) {
+          if (item.type === 'web_search_call' && item.id) searchIds.add(item.id);
+        }
+        if (value?.item?.type === 'web_search_call' && value.item.id) searchIds.add(value.item.id);
+        if (value?.type?.startsWith('response.web_search_call.') && value.item_id) searchIds.add(value.item_id);
+        lastUsage = measured || lastUsage;
         const gm = value?.candidates?.[0]?.groundingMetadata || value?.groundingMetadata;
         if (gm && (gm.webSearchQueries?.length || gm.groundingChunks?.length || gm.groundingSupports?.length || gm.searchEntryPoint)) {
           groundedSearchUsed = true;
@@ -81,7 +118,7 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
         ) {
           groundedSearchUsed = true;
         }
-        if (value?.candidates?.[0]?.finishReason || value?.status === 'completed') {
+        if (value?.candidates?.[0]?.finishReason || value?.status === 'completed' || value?.type === 'response.completed') {
           sawTerminalFinish = true;
         }
         if (typeof value?.text === 'string' && value.text.length > 0) {
@@ -99,13 +136,16 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
         }
       };
       const resolveSearchSettlement = (baseSearchCalls = 0) => {
+        if (type === 'responses' && terminalStatus && lastUsage) {
+          return { searchCalls: baseSearchCalls, searchUsageKnown: true, searchSettlementEvidence: 'provider_terminal' };
+        }
         if (!searchToolRequested && !groundedSearchUsed && baseSearchCalls === 0) {
           return { searchCalls: 0, searchUsageKnown: true, searchSettlementEvidence: 'no_search_tool' };
         }
         if (groundedSearchUsed || baseSearchCalls > 0) {
           return {
-            searchCalls: Math.max(1, baseSearchCalls || 0),
-            searchUsageKnown: true,
+            searchCalls: Math.max(1, baseSearchCalls || 0, searchIds.size),
+            searchUsageKnown: type === 'gemini' || Boolean(terminalStatus && lastUsage),
             searchSettlementEvidence: groundedSearchUsed ? 'provider_grounding_metadata' : 'provider_usage_search_calls',
           };
         }
@@ -123,7 +163,23 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
         if (released) return;
         released = true;
         clearInterval(authorizationTimer);
+        const status = terminalStatus || (requestSignal?.aborted ? 'cancelled' : completedSuccessfully ? 'completed' : 'failed');
+        if (paidTest && providerDispatched && status !== 'completed') stopPaidApiTest();
+        const searchSettlement = resolveSearchSettlement(lastUsage?.searchCalls || 0);
+        if (observation) {
+          const rates = type === 'openai-decisions' ? BUILD_DECISIONS_PRICING :
+            OPENAI_STANDARD_PRICING[params.model] ?? resolveEffectiveModelPricing(params.model);
+          const measured = lastUsage && { ...lastUsage, ...searchSettlement };
+          const estimatedUsdMicros = measured && searchSettlement.searchUsageKnown ? estimateProviderCostMicros(rates, measured) : null;
+          const estimatedWebSearchUsdMicros = searchSettlement.searchUsageKnown && rates && type !== 'gemini'
+            ? Math.round(searchSettlement.searchCalls * (rates.search ?? 0) * 1_000_000) : null;
+          observation.finish(status, measured, estimatedUsdMicros, estimatedWebSearchUsdMicros,
+            Math.max(lastUsage?.webToolCalls || 0, searchIds.size, groundedSearchUsed ? 1 : 0));
+        }
         try {
+          if (astraPermit && providerDispatched && (terminalStatus || [400, 401, 403, 404, 422, 429].includes(upstreamStatus))) {
+            await astraPermit.settleDispatch();
+          }
           if (lastUsage) {
             const searchSettlement = resolveSearchSettlement(lastUsage.searchCalls || 0);
             const usageToRecord = {
@@ -159,7 +215,7 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
       try {
         context.signal?.throwIfAborted();
         const signals = [context.signal, type === 'gemini' ? params.config?.abortSignal : options?.signal].filter(Boolean);
-        const signal = signals.length ? AbortSignal.any(signals) : undefined;
+        const signal = requestSignal = signals.length ? AbortSignal.any(signals) : undefined;
         let payload;
         if (type === 'gemini') {
           const rawThinking = params.config?.thinkingConfig;
@@ -176,15 +232,35 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
             },
           };
         }
-        else if (type === 'decision') payload = params;
+        else if (decisions) payload = params;
         else if (type === 'chat') payload = { ...params, store: false, ...(params.max_completion_tokens ? { max_completion_tokens: Math.min(params.max_completion_tokens, 16384) } : { max_tokens: Math.min(params.max_tokens || 16384, 16384) }) };
-        else payload = { ...params, store: false, max_output_tokens: Math.min(params.max_output_tokens || 16384, 16384), ...(context.guest ? { max_tool_calls: 1 } : {}) };
+        else {
+          const maxOutput = resolveResponsesOutputLimit(params.model);
+          payload = { ...params, store: false, max_output_tokens: Math.min(params.max_output_tokens || maxOutput, maxOutput) };
+          if (context.guest && searchToolRequested) payload.max_tool_calls = 1;
+        }
         signal?.throwIfAborted();
+        if (paidTest) reservePaidApiTest(type, payload);
+        const { helmerStage, helmerAttempt, ...transportOptions } = options || {};
+        const attempts = context.providerStageAttempts ||= new Map();
+        const stage = helmerStage || type;
+        const attempt = helmerAttempt || (attempts.get(stage) || 0) + 1;
+        attempts.set(stage, attempt);
+        if (astraPermit) {
+          await astraPermit.beforeDispatch();
+          if (signal?.aborted) {
+            await astraPermit.cancelUndispatched();
+            signal.throwIfAborted();
+          }
+        }
+        if ((real && !process.env.NODE_TEST_CONTEXT) || costLog) {
+          observation = beginProviderCost(context, { params: payload, type, kind, stage: helmerStage, attempt }, costLog);
+        }
         providerDispatched = true;
-        decisionDispatched = type === 'decision';
+        decisionDispatched = decisions;
         context.providerStarted = true;
         if (context.timings) context.timings.providerRequestMs = Date.now() - context.timings.startedAt;
-        const value = await original(payload, type === 'gemini' ? undefined : { ...options, signal });
+        const value = await original(payload, type === 'gemini' ? undefined : { ...transportOptions, signal, ...(paidTest ? { maxRetries: 0 } : {}) });
         observe(value);
         if (value?.[Symbol.asyncIterator]) return (async function* () {
           // Grounded Ask keeps this prelude private until its source and fresh
@@ -212,6 +288,7 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
           };
           try {
             for await (const event of value) {
+              observation?.firstEvent();
               if (context.timings && context.timings.firstProviderEventMs === undefined) {
                 context.timings.firstProviderEventMs = Date.now() - context.timings.startedAt;
               }
@@ -232,15 +309,16 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
               }
             }
             if (prelude.length) yield* drain();
-            completedSuccessfully = true;
+            completedSuccessfully = type !== 'responses' || sawTerminalFinish;
           }
           finally { await finish(); }
         })();
-        const postCheckOptions = type === 'decision' ? { maxStaleMs: 2500 } : undefined;
+        const postCheckOptions = decisions ? { maxStaleMs: 2500 } : undefined;
         await Promise.all([enabled(postCheckOptions), authorize(postCheckOptions)]);
         completedSuccessfully = true;
         await finish(); return value;
       } catch (error) {
+        upstreamStatus = error?.status;
         if (/^EXECUTION_/.test(error.code || '')) context.controller?.abort(error);
         try { await finish(); } catch {}
         throw error;
@@ -253,8 +331,8 @@ export function wrapProvider(client, kind, { buildVertex = false } = {}) {
     // Explicit caching creates an additional billable operation and persistent
     // provider data. Use bounded local context until it has its own admission.
     if (client.caches?.create) client.caches.create = async () => { throw Object.assign(new Error('Provider context caching disabled'), { code: 'CACHE_DISABLED' }); };
-  } else if (kind === 'decision') {
-    protect(client, 'decide', 'decision');
+  } else if (kind === 'decision' || kind === 'openai-decisions') {
+    protect(client, 'decide', kind);
   } else {
     protect(client.responses, 'create', 'responses');
     if (client.responses?.parse) client.responses.parse = async (params, options) => parseResponse(await client.responses.create(params, options), params);

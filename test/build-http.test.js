@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
@@ -65,7 +67,7 @@ async function fixture(t) {
   app.use(new PrivacyPolicy({ findById: async id => users.get(id) }).middleware());
   app.use(policy.middleware());
   const learning = { createInteractionId: randomUUID, recordInteraction: async data => f.learning.push(data) };
-  app.use('/api/strategy', createStrategyRouter(repository, learning, { hasActiveJobForOwner: owner => f.background === owner }));
+  app.use('/api/strategy', createStrategyRouter(repository, learning, { buildOrchestrator: legacyBuildOrchestrator, hasActiveJobForOwner: owner => f.background === owner }));
   app.use(strategyErrorHandler);
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -520,7 +522,7 @@ test('Build HTTP Redis hardening: distributed rate-limit and route idempotency s
     app.use((req, _res, next) => { req.ownerId = req.get('X-Test-Owner') || f.ownerA; req.user = f.users.get(req.ownerId); req.auth = { user: req.user }; next(); });
     app.use(new PrivacyPolicy({ findById: async id => f.users.get(id) }).middleware());
     app.use(f.policy.middleware());
-    app.use('/api/strategy', createStrategyRouter(f.repository, null, { redis: sharedRedis }));
+    app.use('/api/strategy', createStrategyRouter(f.repository, null, { redis: sharedRedis, buildOrchestrator: legacyBuildOrchestrator }));
     app.use(strategyErrorHandler);
     const srv = app.listen(0, '127.0.0.1');
     await new Promise(resolve => srv.once('listening', resolve));
@@ -574,4 +576,39 @@ test('Build HTTP Redis hardening: distributed rate-limit and route idempotency s
   assert.equal(assessBlocked.status, 429);
   assert.equal((await assessBlocked.json()).code, 'RATE_LIMITED');
   assert.ok(Number(assessBlocked.headers.get('retry-after')) >= 1);
+});
+
+test('Build generation status reads running, saved and cached results without dispatching or crossing tenants', async t => {
+  const f = await fixture(t);
+  const payload = { ...f.payload(), webSearch: false };
+  const status = (ownerId = f.ownerA, key = payload.idempotencyKey) => fetch(f.baseUrl + '/generation-status', {
+    headers: { 'Idempotency-Key': key, 'X-Test-Owner': ownerId },
+  });
+  let unblock, signalEntered;
+  f.hold = new Promise(resolve => { unblock = resolve; });
+  const entered = new Promise(resolve => { signalEntered = resolve; });
+  f.onProviderCall = signalEntered;
+  t.after(() => unblock());
+  const work = f.post('/generate', payload);
+  await entered;
+  assert.equal((await (await status()).json()).status, 'running');
+  assert.equal((await (await status(f.ownerB)).json()).status, 'unknown');
+  assert.equal((await status(f.ownerA, 'invalid')).status, 400);
+  unblock();
+  const result = await (await work).json();
+  assert.ok(result.savedId);
+  const calls = f.calls.length;
+  const recovered = await (await status()).json();
+  assert.equal(recovered.savedId, result.savedId);
+  assert.equal(recovered.strategy.title, result.strategy.title);
+  assert.equal((await (await status(f.ownerB)).json()).status, 'unknown');
+  assert.equal(f.calls.length, calls);
+
+  const unsaved = { ...f.payload(), autoSave: false, webSearch: false };
+  const generated = await (await f.post('/generate', unsaved)).json();
+  assert.ok(generated.strategy);
+  const cached = await (await status(f.ownerA, unsaved.idempotencyKey)).json();
+  assert.equal(cached.status, 'completed');
+  assert.equal(cached.savedId, null);
+  assert.deepEqual(cached.strategy, generated.strategy);
 });

@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import { installBuildRoutingFixture } from "./helpers/build-routing-fixture.js";
 installBuildRoutingFixture();
 import test from "node:test";
@@ -22,6 +24,20 @@ import { createStrategyRouter } from "../src/http/strategy-router.js";
 import { getGeminiClient } from "../src/services/ai/client.js";
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test("legacy Build recovery leaves expired guests out of the archive and rejects mixed-owner shards", async t => {
+  const dir = await fixture(t);
+  const filename = path.join(dir, "strategies.json");
+  const ownerId = "usr_archive";
+  const expired = { id: randomUUID(), ownerId: "guest_archived", createdAt: new Date(Date.now() - 8 * 86400000).toISOString() };
+  const brief = { id: randomUUID(), ownerId, createdAt: new Date().toISOString(), brief: "Original brief", versions: [] };
+  await writeJsonAtomically(filename, [expired, brief]);
+  const repo = new FileStrategyRepository(filename, null, { cloud: false });
+  assert.deepEqual(await repo.readTenant(ownerId), [brief]);
+  await assert.rejects(fs.access(repo.tenantFilePath(repo.tenantKey(expired.ownerId))), { code: "ENOENT" });
+  await writeJsonAtomically(repo.tenantFilePath(repo.tenantKey(ownerId)), [expired]);
+  await assert.rejects(repo.readTenant(ownerId), { code: "STORAGE_CORRUPT" });
+});
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-v4-hardening-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -87,9 +103,17 @@ for (const [name, Repository, field] of [
     const dir = await fixture(t);
     const storage = cloudStore();
     let conflicts = 0;
+    let initialReads = 0;
+    let releaseInitialReads;
+    const initialReadBarrier = new Promise(resolve => { releaseInitialReads = resolve; });
     const options = {
       cloud: true,
-      readCloud: async () => { const snapshot = await storage.read(); await pause(2); return snapshot; },
+      readCloud: async () => {
+        const snapshot = await storage.read();
+        if (++initialReads === 2) releaseInitialReads();
+        await initialReadBarrier;
+        return snapshot;
+      },
       writeCloud: async (data, etag) => { const ok = await storage.write("key", data, etag); if (!ok) conflicts++; return ok; },
     };
     const redis = { isReady: true, get: async () => JSON.stringify({ [field]: [{ id: "stale" }] }), set: async () => {} };
@@ -236,12 +260,12 @@ test("v4: generation rechecks authority after locking across independent router 
     strategiesDir: path.join(dir, "strategies"),
     create: async (payload, ownerId) => { const saved = { ...payload, ownerId, id: randomUUID() }; rows.push(saved); return saved; },
   };
-  const a = createStrategyRouter({ ...common, readTenant: async () => structuredClone(rows) });
+  const a = createStrategyRouter({ ...common, readTenant: async () => structuredClone(rows) }, null, { buildOrchestrator: legacyBuildOrchestrator });
   const b = other.createStrategyRouter({ ...common, readTenant: async () => {
     const snapshot = structuredClone(rows);
     if (++reads === 1) { readStarted(); await firstComplete; }
     return snapshot;
-  } });
+  } }, null, { buildOrchestrator: legacyBuildOrchestrator });
   const payload = { brief: "A shared test brief", answers: [], idempotencyKey: randomUUID() };
   const pendingB = send(b, "/generate", payload);
   await secondRead;
@@ -262,8 +286,8 @@ test("v4: saved refinement respects opt-out and restricted iterations never pers
   t.after(() => { client.models.generateContent = original; });
   client.models.generateContent = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy()) });
   const existing = { id: randomUUID(), ownerId: "owner", brief: "Private initial brief", answers: [], strategy: sampleStrategy(), versions: [], learningInteractionId: parent.id };
-  const router = createStrategyRouter({ getById: async () => existing, appendVersion: async (_id, _owner, strategy) => ({ ...existing, strategy }) }, learning);
-  const answer = await send(router, `/${existing.id}/refine`, { action: "custom", request: "Confidential launch plan", idempotencyKey: randomUUID() });
+  const router = createStrategyRouter({ getById: async () => existing, appendVersion: async (_id, _owner, strategy) => ({ ...existing, strategy }) }, learning, { buildOrchestrator: legacyBuildOrchestrator });
+  const answer = await send(router, `/${existing.id}/refine`, { action: "custom", scope: { mode: "strategy" }, request: "Confidential launch plan", idempotencyKey: randomUUID() });
   assert.equal(answer.req.listenerCount("close"), 0);
   await pause(20);
   await learning.recordIteration({ parentInteractionId: parent.id, ownerId: "owner", modificationRequest: "Private iteration", response: "Private output" });
@@ -283,7 +307,7 @@ test("v4: auto-save disabled still replays across independent instances and reje
   client.models.generateContent = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy(`Result ${++calls}`)) });
   const other = await import(`../src/http/strategy-router.js?v4=${randomUUID()}`);
   const repository = { strategiesDir: path.join(dir, "strategies"), readTenant: async () => [] };
-  const a = createStrategyRouter(repository), b = other.createStrategyRouter(repository);
+  const a = createStrategyRouter(repository, null, { buildOrchestrator: legacyBuildOrchestrator }), b = other.createStrategyRouter(repository, null, { buildOrchestrator: legacyBuildOrchestrator });
   const payload = { brief: "A shared test brief", answers: [], idempotencyKey: randomUUID(), autoSave: false };
   const first = await send(a, "/generate", payload);
   const replay = await send(b, "/generate", payload);

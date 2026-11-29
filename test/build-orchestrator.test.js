@@ -379,7 +379,7 @@ test('Build routes enforce finite stage-appropriate request deadlines; other mod
   for (const path of ['/api/strategy/generate', '/api/strategy/generate-stream', '/api/strategy/refine']) {
     assert.equal(aiRequestTimeoutMs({ method: 'POST', path }), 600000);
   }
-  for (const path of ['/api/ask', '/api/ask/research', '/api/up/challenges', '/api/planner/summarize']) {
+  for (const path of ['/api/ask', '/api/ask/research', '/api/planner/summarize']) {
     assert.equal(aiRequestTimeoutMs({ method: 'POST', path }), 180000);
   }
 });

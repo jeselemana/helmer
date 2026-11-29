@@ -27,6 +27,15 @@ export function guestBuildIpPerMinuteLimit(env = process.env) {
   return Math.max(guestBuildPerMinuteLimit(env) * 2, 16);
 }
 
+function isProductionRuntime(env = process.env) {
+  return env.NODE_ENV === 'production' || Boolean(env.K_SERVICE);
+}
+
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
 export function validateSecurityConfig(env = process.env) {
   guestAskPerMinuteLimit(env);
   guestAskIpPerMinuteLimit(env);
@@ -35,7 +44,11 @@ export function validateSecurityConfig(env = process.env) {
   if (env.REQUIRE_REDIS === 'true' && !env.REDIS_URL?.trim()) {
     throw new Error('REDIS_URL is required when REQUIRE_REDIS is enabled');
   }
-  if (env.NODE_ENV !== 'production') return;
+  const prod = isProductionRuntime(env);
+  if (prod && (env.HELMER_LOCAL_RUNTIME === 'true' || env.HELMER_LOCAL_LIVE_AI === 'true')) {
+    throw new Error('Local runtime and local live AI flags are forbidden in production environments');
+  }
+  if (!prod) return;
   const missing = [];
   if (!env.SESSION_SECRET?.trim()) missing.push('SESSION_SECRET');
   if (!env.AUTH_SECRET?.trim()) missing.push('AUTH_SECRET');
@@ -47,8 +60,25 @@ export function validateSecurityConfig(env = process.env) {
   if (missing.length > 0) {
     throw new Error(`Production environment requires configured secrets: ${missing.join(', ')}`);
   }
+  if (env.SESSION_SECRET.trim().length < 32) {
+    throw new Error('SESSION_SECRET must be at least 32 characters in production');
+  }
+  if (env.AUTH_SECRET.trim().length < 32) {
+    throw new Error('AUTH_SECRET must be at least 32 characters in production');
+  }
   if (!env.APP_URL || !/^https:\/\//.test(env.APP_URL)) {
     throw new Error('APP_URL must be an HTTPS URL in production');
+  }
+  if (env.REDIS_ALLOW_INSECURE_PRIVATE_NETWORK !== 'true') {
+    let parsedRedis;
+    try {
+      parsedRedis = new URL(env.REDIS_URL.trim());
+    } catch {
+      throw new Error('REDIS_URL must be a valid Redis URL in production');
+    }
+    if (parsedRedis.protocol === 'redis:' && !isLoopbackHost(parsedRedis.hostname)) {
+      throw new Error('REDIS_URL must use rediss:// (TLS) for non-loopback hosts in production');
+    }
   }
   const hasTurnstileSiteKey = Boolean(env.TURNSTILE_SITE_KEY?.trim() || env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim());
   if (hasTurnstileSiteKey && !env.TURNSTILE_SECRET_KEY?.trim()) {
@@ -57,7 +87,7 @@ export function validateSecurityConfig(env = process.env) {
 }
 
 export async function ensureStartupRedisConnection(redis, env = process.env) {
-  const required = env.NODE_ENV === 'production' || env.REQUIRE_REDIS === 'true';
+  const required = isProductionRuntime(env) || env.REQUIRE_REDIS === 'true';
   if (!redis) {
     if (required) {
       throw new Error('Fatal: Redis client is required in production or when REQUIRE_REDIS=true.');

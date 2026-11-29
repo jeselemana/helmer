@@ -10,9 +10,11 @@ function harness(t) {
   const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://helmer.local' });
   t.after(() => dom.window.close());
   dom.window.eval(`
-    const state = {brief:'Prepare a secure technical strategy',mode:'build',status:'draft',currentUser:{id:'a'}};
+    ${source.match(/^const BUILD_ASTRA_MODE = .*;$/m)[0]}
+    const state = {buildFasterThinkingLevel:'medium',brief:'Prepare a secure technical strategy',mode:'build',status:'draft',currentUser:{id:'a'}};
     function element(tag, cls, text) { const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n; }
     function getLanguage() { return 'az'; }
+    function render() {}
     window.timers=[]; window.setTimeout=fn=>{window.timers.push(fn);return window.timers.length;};window.clearTimeout=()=>{};
     window.requests=[];
     async function api(path,opts) { return new Promise(resolve=>window.requests.push({path,opts,resolve})); }
@@ -57,38 +59,49 @@ test('typing debounce cancels stale requests and editing prevents obsolete estim
   assert.equal(h.state.buildPreparationEstimate.maxMinutes,4);
   h.scheduleBuildEstimate();assert.equal(w.requests.length,2);
 });
-test('createBuildModelSelector enables Faster with Medium default and High thinking selector, and passes Faster params to estimate', t => {
-  const w=harness(t),h=w.h;
+test('Build picker sends the selected Astra effort and restores the existing Auto estimate', t => {
+  const w = harness(t), h = w.h;
   h.state.buildModel = 'auto';
-  h.state.buildFasterThinkingLevel = 'medium';
   const menu = h.createBuildModelSelector(false);
   w.document.body.append(menu);
   const options = menu.querySelectorAll('.ask-model-option');
   assert.equal(options.length, 3);
-  const [autoBtn, fasterMedBtn, fasterHighBtn] = options;
-  assert.equal(fasterMedBtn.disabled, false);
-  assert.equal(fasterHighBtn.disabled, false);
-  const thinkingCard = menu.querySelector('.build-faster-thinking-card');
-  assert.equal(thinkingCard.hidden, true);
-
-  // Click Faster Medium -> activates Faster Medium
-  fasterMedBtn.click();
-  assert.equal(h.state.buildModel, 'faster');
-  assert.equal(h.state.buildFasterThinkingLevel, 'medium');
-  assert.equal(thinkingCard.hidden, false);
-  assert.equal(menu.querySelector('.ask-model-name').textContent, 'Faster · Med');
-
-  // Click Faster High -> switches to Faster High
-  fasterHighBtn.click();
-  assert.equal(h.state.buildModel, 'faster');
-  assert.equal(h.state.buildFasterThinkingLevel, 'high');
-  assert.equal(menu.querySelector('.ask-model-name').textContent, 'Faster · High');
-
-  // Verify scheduleBuildEstimate sends buildMode: 'faster' and fasterThinkingLevel: 'high'
+  const [autoBtn, astraBtn, neonBtn] = options;
+  assert.equal(autoBtn.disabled, false);
+  assert.equal(astraBtn.disabled, false);
+  assert.equal(neonBtn.disabled, true);
+  assert.match(neonBtn.textContent, /Gemini 4 Neon/);
+  assert.match(neonBtn.textContent, /Tezliklə/);
+  assert.match(astraBtn.textContent, /GPT-6\.2 Astra/);
+  assert.equal(menu.querySelector('.ask-model-name').textContent, 'Auto');
+  assert.equal(autoBtn.classList.contains('is-active'), true);
+  assert.equal(astraBtn.classList.contains('is-active'), false);
+  assert.equal(autoBtn.querySelector('.ask-model-check').hidden, false);
+  assert.equal(astraBtn.querySelector('.ask-model-check').hidden, true);
+  assert.equal(menu.querySelector('.build-effort-control'), null);
+  astraBtn.click();
   w.timers.at(-1)();
-  const lastBody = JSON.parse(w.requests.at(-1).opts.body);
-  assert.equal(lastBody.buildMode, 'faster');
-  assert.equal(lastBody.fasterThinkingLevel, 'high');
+  assert.equal(JSON.parse(w.requests.at(-1).opts.body).buildMode, 'astra');
+  assert.equal(JSON.parse(w.requests.at(-1).opts.body).fasterThinkingLevel, 'medium');
+  const astraMenu = h.createBuildModelSelector(false);
+  const [autoAfter, astraAfter] = astraMenu.querySelectorAll('.ask-model-option');
+  assert.equal(autoAfter.classList.contains('is-active'), false);
+  assert.equal(astraAfter.classList.contains('is-active'), true);
+  assert.equal(autoAfter.querySelector('.ask-model-check').hidden, true);
+  assert.equal(astraAfter.querySelector('.ask-model-check').hidden, false);
+  assert.equal(astraMenu.querySelector('.build-effort-control select'), null);
+  const segments = astraMenu.querySelectorAll('.build-effort-segment');
+  assert.equal(segments.length, 3);
+  assert.equal(segments[0].getAttribute('aria-checked'), 'true');
+  segments[1].click();
+  assert.equal(h.state.buildFasterThinkingLevel, 'high');
+  assert.equal(segments[1].getAttribute('aria-checked'), 'true');
+  assert.equal(segments[0].getAttribute('aria-checked'), 'false');
+  autoBtn.click();
+  w.timers.at(-1)();
+  const body = JSON.parse(w.requests.at(-1).opts.body);
+  assert.equal(body.buildMode, undefined);
+  assert.equal(body.fasterThinkingLevel, undefined);
 });
 
 test('Build UI Carbon escalation banner renders via textContent only in Auto generating mode without leaking model names', () => {

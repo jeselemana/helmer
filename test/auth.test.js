@@ -889,6 +889,7 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   let abortedAsk = false;
 
   const sandbox = {
+    BUILD_ASTRA_MODE: "astra",
     crypto: { randomUUID: () => "uuid_fresh_after_clear" },
     currentAbortController: { abort: () => { abortedBuild = true; } },
     currentAskAbortController: { abort: () => { abortedAsk = true; } },

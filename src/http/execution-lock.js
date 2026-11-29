@@ -5,6 +5,38 @@ import { TenantLockManager } from "../repositories/tenant-lock.js";
 import { writeJsonAtomically } from "../repositories/atomic-json-store.js";
 import { isR2Configured, readTenantObject, writeTenantObject } from "./r2-storage.js";
 
+export async function readExecutionStatus({ ownerId, idempotencyKey, operation, redis, locksDir, storage }) {
+  const identifier = `${ownerId}:${operation}:${idempotencyKey}`;
+  const safeId = createHash("sha256").update(identifier).digest("hex");
+  if (redis?.isReady) {
+    const [encoded, token] = await Promise.all([
+      redis.get(`marketify:result:strat:${safeId}`),
+      redis.get(`marketify:lock:strat:${identifier}`),
+    ]);
+    const result = encoded ? JSON.parse(encoded) : null;
+    return { result: result?.expiresAt > Date.now() ? result : null, running: Boolean(token) };
+  }
+  const cloud = storage || (isR2Configured() ? { read: readTenantObject } : null);
+  if (cloud) {
+    const { record } = await cloud.read(`strategy-locks-v1/${safeId}.json`, { force: true });
+    return {
+      result: record?.result?.expiresAt > Date.now() ? record.result : null,
+      running: Boolean(record?.token && record.expiresAt > Date.now()),
+    };
+  }
+  const baseDir = locksDir || path.join(process.cwd(), "data", ".strategy-locks");
+  const optional = promise => promise.catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  const [encoded, markers] = await Promise.all([
+    optional(fs.readFile(path.join(baseDir, `${safeId}.result.json`), "utf8")),
+    optional(fs.readdir(path.join(baseDir, ".tenant-locks", `${safeId}.lock`))),
+  ]);
+  const result = encoded ? JSON.parse(encoded) : null;
+  return { result: result?.expiresAt > Date.now() ? result : null, running: Boolean(markers?.length) };
+}
+
 // A lease must renew while work is running, and cancellation must propagate if it is lost.
 export async function acquireIdempotencyLock({ ownerId, idempotencyKey, operation, redis, locksDir, timeoutMs = 120000, storage }) {
   const token = randomUUID();

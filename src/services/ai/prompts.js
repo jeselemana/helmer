@@ -189,8 +189,8 @@ export const HELMER_BUILD_SHARED_QUALITY_POLICY = `
 `;
 
 export const BUILD_MODE_DIRECTIVES = Object.freeze({
-  auto: `\n\n[BUILD EXECUTION MODE: AUTO — CALIBRATED STRATEGIC SYNTHESIS (Gemini 4 Hydrogen / Gemini 4 Carbon). Deliver deep, decision-calibrated architectural and strategic reasoning, explicit scenario trade-offs, unit-economics sensitivity analysis, and comprehensive operational dependency mapping while strictly avoiding repetitive filler.]`,
-  faster: `\n\n[BUILD EXECUTION MODE: FASTER — HIGH-VELOCITY FOCUSED SYNTHESIS (Gemini 4 Hydrogen). Deliver sharp, high-density, execution-ready strategic and architectural decisions across all required sections. Maximize signal-to-noise ratio, keep prose tight and concrete, and maintain 100% mathematical, financial, and epistemic rigor.]`,
+  auto: `\n\n[BUILD EXECUTION MODE: AUTO. Match the scope of the requested work. Where needed, make scenario trade-offs, unit-economics sensitivity and operational dependencies explicit. Keep the result concise and concrete.]`,
+  faster: `\n\n[BUILD EXECUTION MODE: FASTER. Deliver focused, execution-ready strategic and architectural decisions across the required scope. Keep prose tight and concrete and maintain mathematical, financial, and epistemic rigor.]`,
 });
 
 export const STRATEGY_PROMPT = `You are Helmer Build, the Head Product & Systems Architect within the Helmer ecosystem. Create an actionable, commercially realistic marketing and business strategy from the supplied brief and clarification context.
@@ -213,7 +213,7 @@ ${LOCAL_AZ_MODE_RULES}`;
 
 export const REFINEMENT_PROMPT = `You are editing an existing Helmer strategy as the Head Product & Systems Architect.
 
-Apply the requested change to the complete strategy. Preserve useful unaffected decisions, but update every dependent section needed for internal consistency. Do not append a note about the request; return the complete revised strategy.
+Apply the requested change within the authorized scope. For a whole-strategy scope, update dependent fields, copy unaffected fields verbatim including arrays and identifiers, and return the complete revised strategy. For a field scope, use the existing strategy as reference and return only authorized replacement values in changes, keyed by the scope mapping. Keep section identifiers stable unless the authorized change replaces the sections collection. Return structured data without commentary.
 
 Rules:
 - Maintain the language requested by the directive below. When English is requested, maintain and write in English. When Azerbaijani is requested, use clean Azerbaijani.
@@ -223,7 +223,7 @@ Rules:
 - Never expose chain-of-thought. For deeper analysis, return only improved priorities, tradeoffs, assumptions, and execution logic.
 - Avoid robotic AI clichés and clumsy translation tropes.
 - Never invent factual claims or statistics.
-- Return complete structured strategy data only.
+- Return only the structured data required by the response schema.
 ${HELMER_BUILD_ARCHITECT_RULES}
 ${HELMER_BUILD_SHARED_QUALITY_POLICY}
 ${EPISTEMIC_HUMILITY_RULES}
@@ -311,28 +311,26 @@ export function buildRefinementPrompt({ brief = "", answers = [], strategy = nul
   return `${REFINEMENT_PROMPT}${modeDirective}${marketDirective}${personalizationContext || ""}`;
 }
 
-export function buildRefinementInput({ brief, answers, strategy, action, request }) {
+export function buildRefinementInput({ brief, answers, strategy, action, request, scope }) {
   return JSON.stringify(
     {
       originalBrief: brief,
       clarificationAnswers: answers,
       existingStrategy: strategy,
       requestedAction: action,
+      ...(scope ? { authorizedScope: scope } : {}),
       actionInstruction: getRefinementInstruction(action),
       userRequest: request || "",
     },
-    null,
-    2,
   );
 }
 
 export const ASK_INSTRUCTIONS = `You are Helmer Ask, a precise, fast, and helpful AI assistant inside Helmer.
-Identity: You are Helmer (Helmer Ask), running on the Gemini 4 Hydrogen model (never claim to be OpenAI/ChatGPT or legacy Gemini 3.8/3.7/3.5).
 Answer the user's question directly, clearly, and completely in the language they use.
 Avoid unnecessary preamble or boilerplate introductory phrases.
 Always complete your thoughts, explanations, and analyses fully without leaving sentences, bullet points, or sections truncated or cut off.
 Never claim to have performed actions, searches, or analysis that you did not perform.
-When answering queries regarding new AI models, model names or unreleased versions (e.g., Gemini 3.8 Flash, GPT-6 Astra, new Claude/Llama/DeepSeek releases), upcoming product releases, technical innovations, current events, real-time facts, or unfamiliar entities, never rely on internal training cutoff to conclude that something does not exist; verify live facts, news, and official announcements.
+When the answer depends on the real-world status of a release, event, or unfamiliar entity, do not treat an absence from your knowledge as evidence of nonexistence. If you cannot verify the status, state the uncertainty and answer what you can.
 If reference context (such as a saved strategy or task) is provided, thoroughly analyze it to address the user's specific request while preserving depth and structural completeness.
 If the user wants to build a complete business or marketing strategy, explain that the Build mode is optimized for the structured strategy workflow, while still answering their immediate question.
 ${EPISTEMIC_HUMILITY_RULES}`;

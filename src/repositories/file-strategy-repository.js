@@ -2,6 +2,7 @@ import { guestVisible, guestQuota } from "../services/security/guest-retention.j
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   isR2Configured,
   loadJSONFromR2,
@@ -182,11 +183,11 @@ export class FileStrategyRepository {
 
     console.log(`[FileStrategyRepository] Discovered ${legacyRecords.length} legacy strategies. Migrating to per-tenant shards...`);
 
-    // Group by ownerId (excluding expired grounded records)
+    // Backups cannot extend either the guest or grounded retention window.
     const byOwner = new Map();
     for (const record of legacyRecords) {
       if (!record || !record.ownerId) continue;
-      if (isExpiredGroundedStrategyRecord(record)) continue;
+      if (!guestVisible(record, record.ownerId) || isExpiredGroundedStrategyRecord(record)) continue;
       if (!byOwner.has(record.ownerId)) {
         byOwner.set(record.ownerId, []);
       }
@@ -200,7 +201,12 @@ export class FileStrategyRepository {
     const isCloud = this.cloud ?? isR2Configured();
     for (const [ownerId, records] of byOwner.entries()) {
       const tenantKey = this.tenantKey(ownerId);
-      const { records: existing, etag, tombstone } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false }).catch(() => ({ records: [], etag: null, tombstone: false }));
+      const snapshot = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false }).catch(() => null);
+      if (!snapshot) {
+        migrationIncomplete = true;
+        continue;
+      }
+      const { records: existing, etag, tombstone } = snapshot;
       if (tombstone) {
         continue;
       }
@@ -223,6 +229,7 @@ export class FileStrategyRepository {
       };
 
       let { mergedList: merged, added: finalAdded } = mergeWithSnapshot(existing);
+      if (finalAdded === 0 && merged.length === existing.length) continue;
       let committed = !isCloud;
       let tombstoned = false;
 
@@ -250,6 +257,7 @@ export class FileStrategyRepository {
             tombstoned = Boolean(fresh?.tombstone || freshRecord?._tombstone);
             break;
           }
+          if (Array.isArray(freshRecord) && freshRecord.some(record => record?.ownerId !== ownerId)) break;
           currentEtag = fresh.etag || null;
           const nextMerge = mergeWithSnapshot(Array.isArray(freshRecord) ? freshRecord : []);
           currentMerged = nextMerge.mergedList;
@@ -362,6 +370,7 @@ export class FileStrategyRepository {
           return { records: [], etag, tombstone: true, deletedAt: record?.deletedAt };
         }
         if (record && Array.isArray(record)) {
+          if (record.some(item => item?.ownerId !== ownerId)) throw storageCorruption("Strategy shard ownership mismatch.");
           const tagKey = etag
             ? `${etag}:${record.length}:${record[0]?.id || ""}:${record[0]?.updatedAt || ""}:${record.at(-1)?.id || ""}:${record.at(-1)?.updatedAt || ""}`
             : createHash("sha256").update(JSON.stringify(record)).digest("hex");
@@ -399,6 +408,7 @@ export class FileStrategyRepository {
         return { records: [], etag: null, tombstone: true, deletedAt: parsed.deletedAt };
       }
       if (!Array.isArray(parsed)) throw storageCorruption("Invalid tenant shard structure.");
+      if (parsed.some(item => item?.ownerId !== ownerId)) throw storageCorruption("Strategy shard ownership mismatch.");
       const records = parsed;
       if (records.length > 0 && this.redis?.isReady) {
         const digest = createHash("sha256").update(raw).digest("hex");
@@ -486,7 +496,7 @@ export class FileStrategyRepository {
           try {
             await this.redis.set(this.tenantRedisKey(ownerId), JSON.stringify(nextRecords));
           } catch (err) {
-            console.error(`Redis strategy write error (${ownerId}):`, err?.message || err);
+            console.error(`Redis strategy write error (${tenantKey}):`, { name: err?.name, code: err?.code });
           }
         }
 
@@ -1073,6 +1083,12 @@ export class FileStrategyRepository {
           throw error;
         }
         return { records, result: record };
+      }
+      // A scoped merge was calculated against one authoritative strategy. A
+      // concurrent version or in-place edit invalidates that merge.
+      if (options.expectedBase && ((record.currentVersionId ?? null) !== options.expectedBase.versionId ||
+          !isDeepStrictEqual(record.strategy, options.expectedBase.strategy))) {
+        throw Object.assign(new Error("Refinement base changed"), { code: "REFINEMENT_BASE_CHANGED", status: 409 });
       }
 
       const provenance = resolveGroundedStrategyProvenance(ownerId, {

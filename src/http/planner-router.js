@@ -1,3 +1,4 @@
+import { markProviderCostMilestone } from "../services/telemetry/provider-cost.js";
 import express from "express";
 import { z } from "zod";
 import { EmptyBodySchema } from "../domain/strategy.js";
@@ -347,6 +348,8 @@ export function createPlannerRouter(plannerRepository, options = {}) {
         count: result.tasks.length,
       };
       req.securityContext?.recordIdempotentResult?.(200, responseBody);
+      markProviderCostMilestone(req.securityContext, "ai_result_committed");
+      markProviderCostMilestone(req.securityContext, "ai_first_user_output");
       return res.json(responseBody);
     } catch (error) {
       if (abortController.signal.aborted && !error?.code) {
@@ -464,6 +467,7 @@ export function createPlannerRouter(plannerRepository, options = {}) {
         count: priorityCount,
       };
       req.securityContext?.recordIdempotentResult?.(200, responseBody);
+      markProviderCostMilestone(req.securityContext, "ai_result_committed");
 
       if (telemetryService && typeof telemetryService.trackSummary === "function") {
         const modelImprovement = isModelImprovementEnabled(req);
@@ -479,6 +483,7 @@ export function createPlannerRouter(plannerRepository, options = {}) {
         }).catch(() => {});
       }
 
+      markProviderCostMilestone(req.securityContext, "ai_first_user_output");
       return res.json(responseBody);
     } catch (error) {
       if (abortController.signal.aborted && !error?.code) {

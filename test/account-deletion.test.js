@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { createHash } from "node:crypto";
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
+import { LegacyAccountData } from "../src/repositories/legacy-account-data.js";
 import { FilePlannerRepository } from "../src/repositories/file-planner-repository.js";
 import { FileAuthStore } from "../src/auth/auth-store.js";
 import { hashPassword } from "../src/auth/password.js";
@@ -23,6 +25,7 @@ test("14-day account deletion: schedule, cancel, and auto-purge with cascading c
   const chatRepo = new FileChatRepository(chatsPath);
   const plannerRepo = new FilePlannerRepository(plannerPath);
   const authStore = new FileAuthStore(authStorePath);
+  const legacyAccountData = new LegacyAccountData(tmpDir);
 
   // 1. Create test user
   const passwordHash = await hashPassword("ValidPassword123!");
@@ -39,6 +42,20 @@ test("14-day account deletion: schedule, cancel, and auto-purge with cascading c
     email: "userb@example.com",
     passwordHash,
   });
+
+  await fs.mkdir(legacyAccountData.directory);
+  const writeLegacyRecord = async (ownerId) => {
+    const key = createHash("sha256").update(ownerId).digest("hex");
+    const file = path.join(legacyAccountData.directory, `${key}.json`);
+    const record = JSON.stringify({
+      ownerId, schemaVersion: 1, revision: 2,
+      challenges: [{ answer: "private" }], transactions: [], events: [],
+    });
+    await fs.writeFile(file, record);
+    return { file, record };
+  };
+  const legacyA = await writeLegacyRecord(userA.id);
+  const legacyB = await writeLegacyRecord(userB.id);
 
   // Create strategy, chat, and planner task for userA
   await strategyRepo.create({
@@ -71,9 +88,11 @@ test("14-day account deletion: schedule, cancel, and auto-purge with cascading c
     strategyRepository: strategyRepo,
     chatRepository: chatRepo,
     plannerRepository: plannerRepo,
+    legacyAccountData,
     authStore,
   });
   assert.equal(purgedCount1, 0);
+  assert.equal(await fs.readFile(legacyA.file, "utf8"), legacyA.record);
 
   const stillUserA = await userRepo.findById(userA.id);
   assert.ok(stillUserA);
@@ -98,9 +117,15 @@ test("14-day account deletion: schedule, cancel, and auto-purge with cascading c
     strategyRepository: strategyRepo,
     chatRepository: chatRepo,
     plannerRepository: plannerRepo,
+    legacyAccountData,
     authStore,
   });
   assert.equal(purgedCount2, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(legacyA.file, "utf8")), {
+    ownerId: userA.id, schemaVersion: 1, revision: 3, deleted: true,
+    challenges: [], transactions: [], events: [],
+  });
+  assert.equal(await fs.readFile(legacyB.file, "utf8"), legacyB.record);
 
   // User A should be completely gone from user repository
   const deletedUserA = await userRepo.findById(userA.id);
@@ -129,6 +154,7 @@ test("14-day account deletion: schedule, cancel, and auto-purge with cascading c
     strategyRepository: strategyRepo,
     chatRepository: chatRepo,
     plannerRepository: plannerRepo,
+    legacyAccountData,
     authStore,
   });
   assert.equal(unverifiedPurged, 1);

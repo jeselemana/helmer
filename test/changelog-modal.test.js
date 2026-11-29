@@ -4,13 +4,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { t, TRANSLATIONS } from "../public/i18n.js";
 
-test("index.html: whatsNewNav exists in sidebar with sparkle icon, label, and v4.5 badge", async () => {
+test("index.html: whatsNewNav exists in sidebar with sparkle icon, label, and v5.0 badge", async () => {
   const html = await fs.readFile(path.join(process.cwd(), "public/index.html"), "utf8");
 
   // Navigation item
   assert.ok(html.includes('id="whatsNewNav"'), "whatsNewNav button element exists");
   assert.ok(html.includes('class="whats-new-label">Yeniliklər<'), "whats-new-label exists with default Azerbaijani text");
-  assert.ok(html.includes('class="whats-new-badge">v4.5<'), "v4.5 indicator pill exists");
+  assert.ok(html.includes('class="whats-new-badge">v5.0<'), "v5.0 indicator pill exists");
 
   // Sparkles icon
   assert.ok(
@@ -44,8 +44,8 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   assert.equal(enChangelog.title, "What's new");
 
   // Timeline version count
-  assert.equal(azChangelog.versions.length, 6, "AZ timeline contains 6 versions (v4.5, v4.0, v3.5, v3.0, v2.0, v1.0)");
-  assert.equal(enChangelog.versions.length, 6, "EN timeline contains 6 versions");
+  assert.equal(azChangelog.versions.length, 7, "AZ timeline contains 7 versions (v5.0, v4.5, v4.0, v3.5, v3.0, v2.0, v1.0)");
+  assert.equal(enChangelog.versions.length, 7, "EN timeline contains 7 versions");
 
   const hasHighlightText = (highlights, ...needles) =>
     highlights.some((h) => {
@@ -53,32 +53,47 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
       return needles.every((needle) => text.includes(needle));
     });
 
-  // v4.5 (Current version — product-grade polish & UX)
-  const azV45 = azChangelog.versions[0];
-  const enV45 = enChangelog.versions[0];
+  // v5.0 (Current version — Helmer 5)
+  const azV50 = azChangelog.versions[0];
+  const enV50 = enChangelog.versions[0];
+  assert.equal(azV50.version, "v5.0");
+  assert.equal(azV50.name, "Helmer 5");
+  assert.equal(azV50.status, "Cari versiya");
+  assert.equal(azV50.isCurrent, true);
+  assert.equal(azV50.highlights.length, 5);
+  assert.ok(hasHighlightText(azV50.highlights, "Split View", "Dual View"));
+  assert.equal(enV50.version, "v5.0");
+  assert.equal(enV50.name, "Helmer 5");
+  assert.equal(enV50.status, "Current Version");
+  assert.equal(enV50.isCurrent, true);
+  assert.equal(enV50.highlights.length, 5);
+  assert.ok(hasHighlightText(enV50.highlights, "Split View", "Dual View"));
+
+  // v4.5 (Previous release)
+  const azV45 = azChangelog.versions[1];
+  const enV45 = enChangelog.versions[1];
   assert.equal(azV45.version, "v4.5");
   assert.equal(azV45.name, "Helmer 4.5");
-  assert.equal(azV45.status, "Cari versiya");
-  assert.equal(azV45.isCurrent, true);
+  assert.equal(azV45.status, "Buraxılış");
+  assert.equal(azV45.isCurrent, false);
   assert.ok(azV45.subtitle.includes("ciddi məhsul səviyyəsinə"));
   assert.equal(azV45.highlights.length, 4);
   assert.equal(enV45.version, "v4.5");
   assert.equal(enV45.name, "Helmer 4.5");
-  assert.equal(enV45.status, "Current Version");
-  assert.equal(enV45.isCurrent, true);
+  assert.equal(enV45.status, "Release");
+  assert.equal(enV45.isCurrent, false);
   assert.ok(enV45.subtitle.includes("serious product standard"));
   assert.equal(enV45.highlights.length, 4);
 
   // v4.0
-  const azV40 = azChangelog.versions[1];
-  const enV40 = enChangelog.versions[1];
+  const azV40 = azChangelog.versions[2];
+  const enV40 = enChangelog.versions[2];
   assert.equal(azV40.version, "v4.0");
   assert.equal(azV40.status, "Buraxılış");
   assert.equal(azV40.isCurrent, false);
   assert.equal(azV40.isUpcoming, false);
   assert.ok(azV40.subtitle.includes("təməl arxitektura"));
   assert.ok(hasHighlightText(azV40.highlights, "Zero-trust", "tenant izolasiyası"));
-  assert.ok(hasHighlightText(azV40.highlights, "HelmerUp", "məşqləri"));
   assert.ok(hasHighlightText(azV40.highlights, "Deep Research"));
   assert.ok(hasHighlightText(azV40.highlights, "Word", "Excel", "PDF", "PowerPoint"));
   assert.ok(hasHighlightText(azV40.highlights, "Search Grounding", "Build"));
@@ -91,7 +106,6 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   assert.equal(enV40.isUpcoming, false);
   assert.ok(enV40.subtitle.includes("Modern foundational architecture"));
   assert.ok(hasHighlightText(enV40.highlights, "Zero-trust", "tenant isolation"));
-  assert.ok(hasHighlightText(enV40.highlights, "HelmerUp", "workouts"));
   assert.ok(hasHighlightText(enV40.highlights, "Deep Research"));
   assert.ok(hasHighlightText(enV40.highlights, "Word", "Excel", "PDF", "PowerPoint"));
   assert.ok(hasHighlightText(enV40.highlights, "Search Grounding", "Build"));
@@ -99,8 +113,8 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   assert.ok(hasHighlightText(enV40.highlights, "Multi-model", "collaborate"));
 
   // v3.5 (Previous Release)
-  const azV35 = azChangelog.versions[2];
-  const enV35 = enChangelog.versions[2];
+  const azV35 = azChangelog.versions[3];
+  const enV35 = enChangelog.versions[3];
   assert.equal(azV35.version, "v3.5");
   assert.equal(azV35.status, "Buraxılış");
   assert.equal(azV35.isCurrent, false);
@@ -116,21 +130,21 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   assert.ok(!hasHighlightText(enV35.highlights, "zero hallucination"), "Overconfident 'zero hallucination' is removed");
 
   // v3.0
-  const azV30 = azChangelog.versions[3];
+  const azV30 = azChangelog.versions[4];
   assert.equal(azV30.version, "v3.0");
   assert.ok(hasHighlightText(azV30.highlights, "Avtonom", "Çoxmərhələli iş axınları"));
 
   // v2.0
-  const azV20 = azChangelog.versions[4];
-  const enV20 = enChangelog.versions[4];
+  const azV20 = azChangelog.versions[5];
+  const enV20 = enChangelog.versions[5];
   assert.equal(azV20.version, "v2.0");
   assert.equal(azV20.date, "Noyabr 2025", "v2.0 release date in AZ is Noyabr 2025");
   assert.equal(enV20.date, "November 2025", "v2.0 release date in EN is November 2025");
   assert.ok(hasHighlightText(azV20.highlights, "Avtonom"));
 
   // v1.0
-  const azV10 = azChangelog.versions[5];
-  const enV10 = enChangelog.versions[5];
+  const azV10 = azChangelog.versions[6];
+  const enV10 = enChangelog.versions[6];
   assert.equal(azV10.version, "v1.0");
   assert.equal(azV10.date, "Dekabr 2024", "v1.0 release date in AZ is Dekabr 2024");
   assert.equal(enV10.date, "December 2024", "v1.0 release date in EN is December 2024");
@@ -154,8 +168,10 @@ test("script.js: changelog modal functions comply with Frontend XSS rules (Rule 
     js.indexOf("function isPersonalIntelligenceActive(")
   );
   assert.ok(!changelogBlock.includes(".innerHTML ="), "Changelog rendering strictly avoids innerHTML (Rule 4)");
-  assert.ok(changelogBlock.includes("changelog-split-layout"), "Builds 2-column split layout safely via element()");
-  assert.ok(changelogBlock.includes("changelog-version-rail"), "Builds version rail tablist safely");
+  assert.ok(changelogBlock.includes("changelog-editorial-layout"), "Builds minimalist editorial layout safely via element()");
+  assert.ok(changelogBlock.includes("changelog-version-nav"), "Builds top horizontal version navigation tablist safely");
+  assert.ok(changelogBlock.includes("changelog-editorial-grid"), "Renders 2-column borderless editorial highlights grid");
+  assert.ok(changelogBlock.includes("/helmer-5-banner.jpg"), "Uses original Helmer 5 banner in v5.0 editorial view");
   assert.ok(changelogBlock.includes('document.createElementNS("http://www.w3.org/2000/svg"'), "Creates SVG icons safely via createElementNS");
 
   // Feedback button points to support@helmeros.com

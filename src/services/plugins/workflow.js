@@ -138,9 +138,11 @@ export class CapabilityWorkflow {
           outputs: outputs.filter(output => output.type !== "research" && !output.groundingMetadata && !isGroundedStrategyRecord(output)), signal: controller.signal,
           research: async () => {
             if (!plugin.permissionRequirements.includes("web:search") || !scopes.has("web:search")) throw new Error("Plugin permission denied");
-            report("searching", "Vebdə mənbələri araşdırıram...", "Researching web sources...");
             const streamChunks = plugins.length === 1 && typeof onChunk === "function" ? onChunk : undefined;
-            const research = await bounded(() => this.researchHandler({ messages: modelMessages, instructions: safeSourceContext, signal: controller.signal, onChunk: streamChunks }), controller.signal);
+            const research = await bounded(() => this.researchHandler({
+              messages: modelMessages, instructions: safeSourceContext, signal: controller.signal, onChunk: streamChunks,
+              onSearchStart: () => report("searching", "Vebdə mənbələri araşdırıram...", "Researching web sources..."),
+            }), controller.signal);
             check();
             const sources = research.groundingMetadata?.groundingChunks?.filter(chunk => /^https?:\/\//i.test(chunk.web?.uri || "")) || [];
             if (!research.text?.trim() || (!sources.length && !research.ungroundedFallback)) throw new Error("Veb mənbələri təsdiqlənmədi. Yenidən cəhd edin.");

@@ -1,19 +1,19 @@
-import { createUpView } from "./up.js";
 import { createDocumentExport, createExcelExport, createSpreadsheetExport, exportStrategyToPDF } from "./exporters.js";
 import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import "/artifacts.js";
+import { createSplitWorkspace, isSplitBuildActive, SPLIT_ASK_MODEL, splitStatusQuestion } from "./split-view.js";
 import {
   t,
   getLanguage,
   setLanguage,
   formatDate as i18nFormatDate,
   TRANSLATIONS,
-} from "./i18n.js?v=8.6";
+} from "./i18n.js?v=8.8";
 
-const workspace = document.querySelector("#workspace");
-const renderUpView = createUpView({ request: authRequest, getUser: () => state.currentUser, getLanguage, onLogin: () => window.dispatchEvent(new CustomEvent("helmer:auth-required")) });
+const workspaceRoot = document.querySelector("#workspace");
+let workspace = workspaceRoot;
 const sidebar = document.querySelector("#sidebar");
 const mobileOverlay = document.querySelector("#mobileOverlay");
 const mobileMenuButton = document.querySelector("#mobileMenuButton");
@@ -37,8 +37,6 @@ const strategiesNav = document.querySelector("#strategiesNav");
 const plannerNav = document.querySelector("#plannerNav");
 const deepResearchNav = document.querySelector("#deepResearchNav");
 const railDeepResearchButton = document.querySelector("#railDeepResearchButton");
-const upNav = document.querySelector("#upNav");
-const railUpButton = document.querySelector("#railUpButton");
 const installAppNav = document.querySelector("#installAppNav");
 const whatsNewNav = document.querySelector("#whatsNewNav");
 const railInstallAppButton = document.querySelector("#railInstallAppButton");
@@ -97,16 +95,6 @@ export const NAV_ITEMS = [
     icon: "Telescope",
     svg: `<path d="m10.065 12.493-6.18 1.318a.934.934 0 0 1-1.108-.702l-.537-2.15a1.07 1.07 0 0 1 .691-1.265l13.504-4.44"/><path d="m13.56 11.747 4.332-.924"/><path d="m16 21-3.105-6.21"/><path d="M16.485 5.94a2 2 0 0 1 1.455-2.425l1.09-.272a1 1 0 0 1 1.212.727l1.515 6.06a1 1 0 0 1-.727 1.213l-1.09.272a2 2 0 0 1-2.425-1.455z"/><path d="m6.158 8.633 1.114 4.456"/><path d="m8 21 3.105-6.21"/><circle cx="12" cy="13" r="2"/>`
   },
-  {
-    id: "up",
-    sidebarId: "upNav",
-    railId: "railUpButton",
-    labelKey: "nav.up",
-    defaultLabelAz: "Helmer UP",
-    defaultLabelEn: "Helmer UP",
-    icon: "Brain",
-    svg: `<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/>`
-  },
 ];
 const accountButton = document.querySelector("#accountButton");
 const workspaceAvatar = document.querySelector("#workspaceAvatar");
@@ -122,6 +110,7 @@ const keyboardShortcutsButton = document.querySelector("#keyboardShortcutsBtn");
 const keyboardShortcutsOverlay = document.querySelector("#keyboardShortcutsOverlay");
 const installAppModalOverlay = document.querySelector("#installAppModalOverlay");
 const changelogModalOverlay = document.querySelector("#changelogModalOverlay");
+const releaseIntroOverlay = document.querySelector("#releaseIntroOverlay");
 const mobileBottomSheetOverlay = document.querySelector("#mobileBottomSheetOverlay");
 const mobileModelSheetOverlay = document.querySelector("#mobileModelSheetOverlay");
 const mobileProfileSheetOverlay = document.querySelector("#mobileProfileSheetOverlay");
@@ -847,175 +836,220 @@ function createChangelogSvgIcon(name) {
 }
 
 function buildChangelogFooter(currentLang, dict) {
-  const footer = element("footer", "changelog-modal-footer");
+  const footer = element("footer", "changelog-modal-footer changelog-editorial-footer");
 
-  const footerNote = element(
-    "span",
-    "changelog-footer-note",
-    dict.footerNote || (currentLang === "en" ? "Helmer ships continuous improvements" : "Helmer mütəmadi olaraq yenilənir")
-  );
+  const brandMark = element("span", "changelog-editorial-brand", "Helmer");
 
-  const feedbackLink = element("a", "changelog-feedback-btn");
+  const feedbackLink = element("a", "changelog-feedback-btn changelog-editorial-feedback");
   feedbackLink.href = `mailto:support@helmeros.com?subject=${encodeURIComponent(dict.feedbackSubject || "Helmer Feedback")}`;
   feedbackLink.setAttribute("target", "_blank");
   feedbackLink.setAttribute("rel", "noopener noreferrer");
-  const mailIcon = createChangelogSvgIcon("mail");
-  const feedbackText = element("span", "changelog-feedback-text", dict.feedbackBtn || (currentLang === "en" ? "Send Feedback" : "Rəy bildir"));
-  feedbackLink.append(mailIcon, feedbackText);
+  const feedbackLabel = dict.feedbackBtn || (currentLang === "en" ? "Send feedback" : "Rəy bildir");
+  const feedbackText = element("span", "changelog-feedback-text", `${feedbackLabel} ↗`);
+  feedbackLink.appendChild(feedbackText);
 
-  footer.append(footerNote, feedbackLink);
+  footer.append(brandMark, feedbackLink);
   return footer;
 }
 
-function buildChangelogHighlightItem(highlight, entry) {
-  const li = element("li", "changelog-feature-item");
-  const bulletClasses = ["changelog-feature-bullet"];
-  if (entry.isCurrent) bulletClasses.push("is-current");
-  if (entry.isUpcoming) bulletClasses.push("is-upcoming");
-  const bulletIcon = element("span", bulletClasses.join(" "));
-  bulletIcon.appendChild(createChangelogSvgIcon(entry.isUpcoming ? "sparkles" : "check"));
-
-  const body = element("div", "changelog-feature-body");
+function buildChangelogHighlightItem(highlight) {
+  const li = element("li", "changelog-editorial-item");
 
   if (highlight && typeof highlight === "object") {
-    const topRow = element("div", "changelog-feature-head");
-    if (highlight.tag) {
-      const allowedTypes = new Set(["new", "feature", "security", "improvement"]);
-      const tagType = allowedTypes.has(highlight.tagType) ? highlight.tagType : "improvement";
-      const tagPill = element("span", `changelog-tag-pill is-${tagType}`, highlight.tag);
-      topRow.appendChild(tagPill);
-    }
     if (highlight.title) {
-      const titleSpan = element("span", "changelog-feature-title", highlight.title);
-      topRow.appendChild(titleSpan);
+      li.appendChild(element("h4", "changelog-editorial-item-title", highlight.title));
     }
-    body.appendChild(topRow);
     if (highlight.desc) {
-      const descP = element("p", "changelog-feature-desc", highlight.desc);
-      body.appendChild(descP);
+      li.appendChild(element("p", "changelog-editorial-item-desc", highlight.desc));
     }
   } else {
     const raw = String(highlight || "");
     const colonIdx = raw.indexOf(":");
     if (colonIdx > 0 && colonIdx < 80) {
-      const titleSpan = element("span", "changelog-feature-title", raw.slice(0, colonIdx).trim());
-      const descP = element("p", "changelog-feature-desc", raw.slice(colonIdx + 1).trim());
-      body.append(titleSpan, descP);
+      li.append(
+        element("h4", "changelog-editorial-item-title", raw.slice(0, colonIdx).trim()),
+        element("p", "changelog-editorial-item-desc", raw.slice(colonIdx + 1).trim())
+      );
     } else {
-      const textSpan = element("span", "changelog-feature-text", raw);
-      body.appendChild(textSpan);
+      li.appendChild(element("p", "changelog-editorial-item-desc", raw));
     }
   }
 
-  li.append(bulletIcon, body);
   return li;
 }
 
-function renderChangelogDetail(entry) {
-  const card = element(
-    "div",
-    `changelog-detail-card${entry.isCurrent ? " is-current" : ""}${entry.isUpcoming ? " is-upcoming" : ""}`
-  );
+function formatEditorialVersionNumber(version) {
+  return String(version || "").replace(/^v/i, "").trim() || String(version || "");
+}
 
-  const itemHeader = element("div", "changelog-item-header");
-  const tag = element("span", "changelog-version-tag", entry.version);
-  const pillClasses = ["changelog-status-pill"];
-  if (entry.isCurrent) pillClasses.push("is-current");
-  if (entry.isUpcoming) pillClasses.push("is-upcoming");
-  const statusPill = element("span", pillClasses.join(" "), entry.status);
-  const date = element("span", "changelog-release-date", entry.date);
-  itemHeader.append(tag, statusPill, date);
+function renderChangelogDetail(entry, currentLang, { isMobile = false } = {}) {
+  const panel = element("article", "changelog-editorial-panel");
 
-  const itemTitleText = entry.name && entry.subtitle
-    ? `${entry.name} — ${entry.subtitle}`
-    : (entry.name || entry.subtitle || "");
-  const itemTitle = element("h3", "changelog-item-title", itemTitleText);
-  card.append(itemHeader, itemTitle);
+  const versionPrefix = currentLang === "en" ? "Version" : "Versiya";
+  const versionNum = formatEditorialVersionNumber(entry.version);
+  const metaText = entry.date
+    ? `${versionPrefix} ${versionNum} · ${entry.date}`
+    : `${versionPrefix} ${versionNum}`;
+  const metaEl = element("p", "changelog-editorial-meta", metaText);
 
+  const headlineText = entry.subtitle || entry.name || "";
+  const headlineEl = element("h3", "changelog-editorial-title", headlineText);
+
+  const introGroup = element("div", "changelog-editorial-intro");
+  introGroup.append(metaEl, headlineEl);
   if (entry.summary) {
-    const summaryEl = element("p", "changelog-item-summary", entry.summary);
-    card.appendChild(summaryEl);
+    introGroup.appendChild(element("p", "changelog-editorial-summary", entry.summary));
   }
 
   const highlights = Array.isArray(entry.highlights) ? entry.highlights : [];
+  let grid = null;
   if (highlights.length) {
-    const featureList = element("ul", "changelog-feature-list");
+    grid = element("ul", "changelog-editorial-grid");
     highlights.forEach((h) => {
-      featureList.appendChild(buildChangelogHighlightItem(h, entry));
+      grid.appendChild(buildChangelogHighlightItem(h));
     });
-    card.appendChild(featureList);
   }
 
-  return card;
+  if (entry.version === "v5.0") {
+    const hero = element("div", "changelog-editorial-hero");
+    const mediaWrap = element("div", "changelog-editorial-media");
+    const banner = document.createElement("img");
+    banner.className = "changelog-editorial-banner";
+    banner.src = "/helmer-5-banner.jpg";
+    banner.width = 1024;
+    banner.height = 576;
+    banner.alt = entry.name || "Helmer 5";
+    banner.decoding = "async";
+    mediaWrap.appendChild(banner);
+
+    if (grid && !isMobile) {
+      grid.hidden = true;
+      grid.classList.add("is-collapsed");
+
+      const moreBtn = element(
+        "button",
+        "changelog-editorial-more",
+        currentLang === "en" ? "Continue ↓" : "Davamı ↓"
+      );
+      moreBtn.type = "button";
+      moreBtn.setAttribute("aria-expanded", "false");
+      moreBtn.addEventListener("click", () => {
+        grid.hidden = false;
+        moreBtn.setAttribute("aria-expanded", "true");
+        moreBtn.hidden = true;
+        requestAnimationFrame(() => {
+          grid.classList.remove("is-collapsed");
+          grid.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+        });
+      });
+      introGroup.appendChild(moreBtn);
+    }
+
+    hero.append(mediaWrap, introGroup);
+    panel.appendChild(hero);
+  } else {
+    panel.appendChild(introGroup);
+  }
+
+  if (grid) {
+    panel.appendChild(grid);
+  }
+
+  return panel;
 }
 
-function buildChangelogBodyWrap(extraClass) {
+function buildChangelogBodyWrap(extraClass, { isMobile = false, inlineFooter = null } = {}) {
   const currentLang = getLanguage() === "en" ? "en" : "az";
   const dict = TRANSLATIONS[currentLang]?.changelog || TRANSLATIONS.az.changelog;
   const versionsData = dict.versions || TRANSLATIONS.az.changelog.versions;
 
-  const layout = element("div", extraClass ? `changelog-split-layout ${extraClass}` : "changelog-split-layout");
+  const layout = element(
+    "div",
+    extraClass ? `changelog-editorial-layout ${extraClass}` : "changelog-editorial-layout"
+  );
 
-  const rail = element("nav", "changelog-version-rail");
-  rail.setAttribute("role", "tablist");
-  rail.setAttribute("aria-label", dict.title || "Versions");
+  // Minimalist horizontal version navigation bar
+  const navBar = element("div", "changelog-version-bar");
+  const navScroll = element("nav", "changelog-version-nav");
+  navScroll.setAttribute("role", "tablist");
+  navScroll.setAttribute("aria-label", dict.title || "Versions");
 
-  const detailPane = element("div", "changelog-detail-pane");
-  const detailScroll = element("div", "changelog-detail-scroll");
+  const nextBtn = element("button", "changelog-version-next");
+  nextBtn.type = "button";
+  nextBtn.setAttribute("aria-label", currentLang === "en" ? "More versions" : "Digər versiyalar");
+  const chevronSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  chevronSvg.setAttribute("viewBox", "0 0 24 24");
+  chevronSvg.setAttribute("width", "15");
+  chevronSvg.setAttribute("height", "15");
+  chevronSvg.setAttribute("fill", "none");
+  chevronSvg.setAttribute("stroke", "currentColor");
+  chevronSvg.setAttribute("stroke-width", "1.75");
+  chevronSvg.setAttribute("stroke-linecap", "round");
+  chevronSvg.setAttribute("stroke-linejoin", "round");
+  chevronSvg.setAttribute("aria-hidden", "true");
+  const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  poly.setAttribute("points", "9 18 15 12 9 6");
+  chevronSvg.appendChild(poly);
+  nextBtn.appendChild(chevronSvg);
+
+  const detailScroll = element("div", "changelog-editorial-scroll");
   detailScroll.setAttribute("role", "tabpanel");
 
-  const fade = element("div", "changelog-scroll-fade");
-  fade.setAttribute("aria-hidden", "true");
-
-  const syncFade = () => {
-    const remaining = detailScroll.scrollHeight - detailScroll.scrollTop - detailScroll.clientHeight;
-    fade.classList.toggle("is-hidden", remaining <= 12);
+  const syncNextBtn = () => {
+    const canScrollRight = navScroll.scrollWidth - navScroll.scrollLeft - navScroll.clientWidth > 6;
+    nextBtn.hidden = !canScrollRight;
   };
-  detailScroll.addEventListener("scroll", syncFade, { passive: true });
+  navScroll.addEventListener("scroll", syncNextBtn, { passive: true });
+  nextBtn.addEventListener("click", () => {
+    navScroll.scrollBy({ left: 140, behavior: "smooth" });
+  });
 
   const tabButtons = [];
-  const selectVersion = (index) => {
+  let activeIndex = -1;
+  const selectVersion = (index, animate = true) => {
     const entry = versionsData[index] || versionsData[0];
-    if (!entry) return;
+    if (!entry || index === activeIndex) return;
+    activeIndex = index;
     tabButtons.forEach((btn, idx) => {
       const isSelected = idx === index;
       btn.classList.toggle("is-active", isSelected);
       btn.setAttribute("aria-selected", isSelected ? "true" : "false");
     });
-    detailScroll.replaceChildren(renderChangelogDetail(entry));
+    const panel = renderChangelogDetail(entry, currentLang, { isMobile });
+    if (animate) {
+      panel.classList.add("is-entering");
+    }
+    if (inlineFooter) {
+      detailScroll.replaceChildren(panel, inlineFooter);
+    } else {
+      detailScroll.replaceChildren(panel);
+    }
     detailScroll.scrollTop = 0;
-    requestAnimationFrame(syncFade);
+    if (animate) {
+      requestAnimationFrame(() => {
+        panel.classList.remove("is-entering");
+      });
+    }
   };
 
   versionsData.forEach((entry, index) => {
     const tabBtn = element(
       "button",
-      `changelog-version-tab${entry.isCurrent ? " is-current" : ""}${index === 0 ? " is-active" : ""}`
+      `changelog-version-pill${index === 0 ? " is-active" : ""}`,
+      formatEditorialVersionNumber(entry.version)
     );
     tabBtn.type = "button";
     tabBtn.setAttribute("role", "tab");
     tabBtn.setAttribute("aria-selected", index === 0 ? "true" : "false");
-
-    const topRow = element("div", "changelog-tab-top");
-    const verSpan = element("span", "changelog-tab-version", entry.version);
-    topRow.appendChild(verSpan);
-    if (entry.isCurrent) {
-      const dot = element("span", "changelog-tab-dot");
-      dot.setAttribute("aria-hidden", "true");
-      topRow.appendChild(dot);
-    }
-
-    const dateSpan = element("span", "changelog-tab-date", entry.date);
-    tabBtn.append(topRow, dateSpan);
-
-    tabBtn.addEventListener("click", () => selectVersion(index));
+    tabBtn.addEventListener("click", () => selectVersion(index, true));
     tabButtons.push(tabBtn);
-    rail.appendChild(tabBtn);
+    navScroll.appendChild(tabBtn);
   });
 
-  detailPane.append(detailScroll, fade);
-  layout.append(rail, detailPane);
-  selectVersion(0);
+  navBar.append(navScroll, nextBtn);
+  layout.append(navBar, detailScroll);
+  selectVersion(0, false);
+  requestAnimationFrame(syncNextBtn);
 
   return layout;
 }
@@ -1045,7 +1079,7 @@ export function openChangelogModal() {
     closeMobileModelSheet();
     closeUserProfileMenu();
 
-    const sheet = element("div", "mobile-action-sheet changelog-sheet");
+    const sheet = element("div", "mobile-action-sheet changelog-sheet changelog-editorial-sheet");
     sheet.setAttribute("role", "dialog");
     sheet.setAttribute("aria-modal", "true");
     sheet.setAttribute("aria-label", dict.title);
@@ -1054,31 +1088,26 @@ export function openChangelogModal() {
     const dragArea = element("div", "mobile-sheet-drag-area");
     dragArea.appendChild(element("div", "mobile-sheet-drag-handle"));
 
-    // Header (includes mobile-sheet-header for touch swipe gestures)
-    const header = element("header", "changelog-modal-header changelog-sheet-header mobile-sheet-header");
-    const headerLeft = element("div", "changelog-header-left");
-    const iconBadge = element("div", "changelog-icon-badge");
-    iconBadge.appendChild(createChangelogSvgIcon("sparkles"));
-
-    const titleGroup = element("div", "changelog-title-group");
-    const title = element("h2", "changelog-modal-title", dict.title);
+    // Minimalist Header (includes mobile-sheet-header for touch swipe gestures)
+    const header = element("header", "changelog-modal-header changelog-editorial-header changelog-sheet-header mobile-sheet-header");
+    const title = element("h2", "changelog-modal-title changelog-editorial-heading", dict.title);
     title.id = "changelogModalTitle";
-    const subtitle = element("p", "changelog-modal-subtitle", dict.subtitle);
-    titleGroup.append(title, subtitle);
-    headerLeft.append(iconBadge, titleGroup);
 
     const closeBtn = button("✕", "changelog-modal-close", closeChangelogModal);
     closeBtn.setAttribute("aria-label", dict.closeAria);
-    header.append(headerLeft, closeBtn);
+    header.append(title, closeBtn);
 
-    // Scrollable Body
-    const body = buildChangelogBodyWrap("changelog-sheet-body");
-
-    // Footer
+    // Subtle Footer placed naturally at the end of scrollable content on mobile
     const footer = buildChangelogFooter(currentLang, dict);
-    footer.classList.add("changelog-sheet-footer");
+    footer.classList.add("changelog-sheet-footer", "changelog-editorial-mobile-footer");
 
-    sheet.append(dragArea, header, body, footer);
+    // Native Editorial Sheet Body (full natural vertical scroll, no Continue button)
+    const body = buildChangelogBodyWrap("changelog-sheet-body", {
+      isMobile: true,
+      inlineFooter: footer,
+    });
+
+    sheet.append(dragArea, header, body);
     changelogModalOverlay.appendChild(sheet);
 
     attachSwipeDownToClose(sheet, closeChangelogModal);
@@ -1087,35 +1116,27 @@ export function openChangelogModal() {
       changelogModalOverlay.classList.add("is-open");
     });
   } else {
-    // Desktop Centered Modal
+    // Desktop Centered Editorial Modal
     changelogModalOverlay.classList.remove("is-mobile");
 
-    const card = element("div", "changelog-modal-card");
+    const card = element("div", "changelog-modal-card changelog-editorial-card");
     card.setAttribute("role", "dialog");
     card.setAttribute("aria-modal", "true");
     card.setAttribute("aria-labelledby", "changelogModalTitle");
 
-    // Header
-    const header = element("header", "changelog-modal-header");
-    const headerLeft = element("div", "changelog-header-left");
-    const iconBadge = element("div", "changelog-icon-badge");
-    iconBadge.appendChild(createChangelogSvgIcon("sparkles"));
-
-    const titleGroup = element("div", "changelog-title-group");
-    const title = element("h2", "changelog-modal-title", dict.title);
+    // Minimalist Header
+    const header = element("header", "changelog-modal-header changelog-editorial-header");
+    const title = element("h2", "changelog-modal-title changelog-editorial-heading", dict.title);
     title.id = "changelogModalTitle";
-    const subtitle = element("p", "changelog-modal-subtitle", dict.subtitle);
-    titleGroup.append(title, subtitle);
-    headerLeft.append(iconBadge, titleGroup);
 
     const closeBtn = button("✕", "changelog-modal-close", closeChangelogModal);
     closeBtn.setAttribute("aria-label", dict.closeAria);
-    header.append(headerLeft, closeBtn);
+    header.append(title, closeBtn);
 
-    // Scrollable Body
+    // Editorial Body
     const body = buildChangelogBodyWrap("");
 
-    // Footer with Feedback link and close button
+    // Subtle Hairline Footer
     const footer = buildChangelogFooter(currentLang, dict);
 
     card.append(header, body, footer);
@@ -1461,6 +1482,8 @@ function openMobileContextSheet(handlers = {}) {
 
       // Main Context List
       const list = element("div", "mobile-sheet-list");
+      const splitOption = createSplitMenuOption(closeMobileBottomSheet, true);
+      if (splitOption) list.append(splitOption);
 
       if (!isBuildMode) {
         // Row: Strategies
@@ -1780,26 +1803,105 @@ function closeMobileModelSheet() {
 }
 
 let currentAskThinking = "low";
+const ASK_SOL_MODEL = "gpt-6.2-sol";
+const ASK_DEFAULT_MODEL = "gpt-6.1-terra";
+const BUILD_ASTRA_MODE = "astra";
 
-function createAskThinkingControls(isEn, onToggle = null) {
-  const activeLevel = (!state.askThinkingEnabled || state.askThinkingLevel === "off")
-    ? "low"
-    : (["low", "medium", "high"].includes(state.askThinkingLevel) ? state.askThinkingLevel : "low");
+function askPickerName() {
+  return state.askModel === ASK_SOL_MODEL ? "GPT-6.2 Sol" : "Ask";
+}
 
-  const card = element("div", "ask-thinking-card ask-thinking-effort-card");
-  const pillsContainer = element("div", "ask-thinking-pills is-open");
-  pillsContainer.setAttribute("role", "radiogroup");
-  pillsContainer.setAttribute("aria-label", isEn ? "Thinking effort" : "Düşünmə səviyyəsi");
+const ASK_PERFORMANCE_LEVELS = [
+  { effort: "high", label: "Deep" },
+  { effort: "medium", label: "Balanced" },
+  { effort: "low", label: "Fast" },
+  { effort: "none", label: "Instant" },
+];
+const ASK_PERFORMANCE_LAST_STOP = ASK_PERFORMANCE_LEVELS.length - 1;
 
-  const pillGroup = element("div", "ask-thinking-pill-group");
-  const pillButtons = new Map();
+function getAskPerformanceLevel() {
+  const configuredEffort = state.askThinkingEnabled ? state.askThinkingLevel : "low";
+  const effort = state.askModel === ASK_SOL_MODEL && configuredEffort === "none" ? "low" : configuredEffort;
+  return ASK_PERFORMANCE_LEVELS.find((level) => level.effort === effort) ?? ASK_PERFORMANCE_LEVELS[2];
+}
 
-  const setLevel = (level) => {
-    if (level !== "low" && !state.currentUser) {
-      openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.thinking);
+function syncAskPerformanceSlider(card, selection) {
+  const index = ASK_PERFORMANCE_LEVELS.indexOf(selection);
+  const control = card.querySelector(".ask-performance-control");
+  control.setAttribute("aria-valuenow", String(index));
+  control.setAttribute("aria-valuetext", selection.label);
+  control.style.setProperty("--ask-performance-position", index / Number(control.getAttribute("aria-valuemax")));
+  card.querySelector(".ask-performance-value").textContent = selection.label;
+}
+
+function createAskPerformanceSlider(isEn) {
+  const title = "Effort";
+  const lastStop = state.askModel === ASK_SOL_MODEL ? ASK_PERFORMANCE_LAST_STOP - 1 : ASK_PERFORMANCE_LAST_STOP;
+  const card = element("div", "ask-performance-slider");
+  const header = element("button", "ask-performance-header");
+  header.type = "button";
+  header.setAttribute("aria-expanded", "false");
+  const value = element("span", "ask-performance-value");
+  const headerEnd = element("span", "ask-performance-header-end");
+  const chevron = element("span", "ask-performance-chevron");
+  chevron.setAttribute("aria-hidden", "true");
+  headerEnd.append(value, chevron);
+  header.append(element("span", "", title), headerEnd);
+  const panel = element("div", "ask-performance-panel");
+  const panelContent = element("div", "ask-performance-panel-content");
+  panel.inert = true;
+  header.addEventListener("click", () => {
+    const open = header.getAttribute("aria-expanded") !== "true";
+    header.setAttribute("aria-expanded", String(open));
+    card.classList.toggle("is-open", open);
+    panel.inert = !open;
+  });
+
+  const control = element("div", "ask-performance-control");
+  control.tabIndex = 0;
+  control.setAttribute("role", "slider");
+  control.setAttribute("aria-label", title);
+  control.setAttribute("aria-valuemin", "0");
+  control.setAttribute("aria-valuemax", String(lastStop));
+
+  const track = element("div", "ask-performance-track");
+  track.setAttribute("aria-hidden", "true");
+  const rail = element("div", "ask-performance-rail");
+  rail.append(element("div", "ask-performance-fill"));
+  const thumbMotion = element("div", "ask-performance-thumb-motion");
+  thumbMotion.append(element("span", "ask-performance-thumb"));
+  track.append(rail);
+  control.append(track);
+
+  ASK_PERFORMANCE_LEVELS.forEach((_, index) => {
+    if (index > lastStop) return;
+    const tick = element("span", "ask-performance-tick");
+    tick.style.left = `${index / lastStop * 100}%`;
+    track.append(tick);
+  });
+  track.append(thumbMotion);
+  const hints = element("div", "ask-performance-hints");
+  hints.append(
+    element("span", "", isEn ? "Depth" : "Dərinlik"),
+    element("span", "", isEn ? "Speed" : "Sürət"),
+  );
+  panelContent.append(control, hints);
+  panel.append(panelContent);
+  card.append(header, panel);
+  syncAskPerformanceSlider(card, getAskPerformanceLevel());
+
+  const commitSelection = (index) => {
+    const selection = ASK_PERFORMANCE_LEVELS[index];
+    if (!selection) return;
+    const level = selection.effort;
+    if (level !== "low" && level !== "none" && !state.currentUser) {
+      syncAskPerformanceSlider(card, getAskPerformanceLevel());
+      if (!document.querySelector(".guest-restriction-overlay")) {
+        openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.thinking);
+      }
       return;
     }
-    const isThinking = level !== "low";
+    const isThinking = level !== "low" || Boolean(state.currentUser);
     state.askThinkingEnabled = isThinking;
     state.askThinkingLevel = level;
     currentAskThinking = level;
@@ -1807,38 +1909,90 @@ function createAskThinkingControls(isEn, onToggle = null) {
       localStorage.setItem("helmer_ask_thinking_enabled", String(isThinking));
       localStorage.setItem("helmer_ask_thinking_level", level);
     } catch { }
-    for (const [lvl, btn] of pillButtons.entries()) {
-      const active = lvl === level;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-checked", String(active));
+    for (const slider of document.querySelectorAll(".ask-performance-slider")) {
+      syncAskPerformanceSlider(slider, selection);
     }
-    if (typeof onToggle === "function") {
-      onToggle(isThinking);
+    for (const name of document.querySelectorAll(".ask-performance-model-name")) {
+      name.textContent = `${askPickerName()} · ${selection.label}`;
     }
   };
 
-  ["low", "medium", "high"].forEach((lvl) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    const isSelected = activeLevel === lvl;
-    btn.className = `ask-thinking-pill-btn${isSelected ? " is-active" : ""}`;
-    btn.dataset.thinkingLevel = lvl;
-    btn.setAttribute("role", "radio");
-    btn.setAttribute("aria-checked", String(isSelected));
-    btn.textContent = { low: "Fast", medium: "Balanced", high: "Deep" }[lvl];
+  let drag = null;
+  const positionAt = (clientX) => Math.max(0, Math.min(1, (clientX - drag.left) / drag.width));
+  const updateDragPosition = (clientX) => {
+    const position = positionAt(clientX);
+    control.style.setProperty("--ask-performance-position", position);
+    const index = Math.round(position * lastStop);
+    if (index !== drag.previewIndex) {
+      value.textContent = ASK_PERFORMANCE_LEVELS[index].label;
+      drag.previewIndex = index;
+    }
+  };
 
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setLevel(lvl);
-    });
-
-    pillButtons.set(lvl, btn);
-    pillGroup.appendChild(btn);
+  control.addEventListener("pointerdown", (event) => {
+    if (drag || !event.isPrimary || event.button !== 0) return;
+    const { left, width } = track.getBoundingClientRect();
+    if (width <= 0) return;
+    drag = {
+      pointerId: event.pointerId,
+      left,
+      width,
+      previewIndex: Number(control.getAttribute("aria-valuenow")),
+      epoch: state.identityEpoch,
+      expectedUserId: state.currentUser?.id || null,
+    };
+    control.focus({ preventScroll: true });
+    control.setPointerCapture(event.pointerId);
+    control.classList.add("is-dragging");
+    updateDragPosition(event.clientX);
   });
 
-  pillsContainer.appendChild(pillGroup);
-  card.append(pillsContainer);
+  control.addEventListener("pointermove", (event) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    updateDragPosition(event.clientX);
+  });
+
+  const finishDrag = (event) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const { epoch, expectedUserId } = drag;
+    const index = Math.round(positionAt(event.clientX) * lastStop);
+    drag = null;
+    control.classList.remove("is-dragging");
+    if (event.type === "pointerup" && !isIdentityStale(epoch, expectedUserId)) {
+      commitSelection(index);
+    } else {
+      syncAskPerformanceSlider(card, getAskPerformanceLevel());
+    }
+  };
+  control.addEventListener("pointerup", finishDrag);
+  control.addEventListener("pointercancel", finishDrag);
+  control.addEventListener("lostpointercapture", finishDrag);
+
+  control.addEventListener("keydown", (event) => {
+    if (drag || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const index = Number(control.getAttribute("aria-valuenow"));
+    let next;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowDown":
+        next = Math.max(0, index - 1);
+        break;
+      case "ArrowRight":
+      case "ArrowUp":
+        next = Math.min(lastStop, index + 1);
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = lastStop;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    if (next !== index) commitSelection(next);
+  });
   return card;
 }
 
@@ -1871,27 +2025,38 @@ function createAskGoogleSearchControls(isEn) {
 
   const info = element("div", "ask-thinking-info");
   const title = element("strong", "ask-thinking-title");
-  title.append(element("span", "", "Google Search"));
-  const desc = element("small", "ask-thinking-desc", isEn ? "Auto web search in this chat" : "Bu çatda avtomatik veb axtarış");
+  title.append(element("span", "", "Web Search"));
+  const desc = element("small", "ask-thinking-desc", isEn ? "Search the web when needed" : "Lazım olduqda vebdə axtar");
   info.append(title, desc);
 
   const toggleLabel = element("label", "ask-ios-toggle");
   const toggleInput = document.createElement("input");
   toggleInput.type = "checkbox";
   toggleInput.checked = isEnabled;
-  toggleInput.setAttribute("aria-label", isEn ? "Enable Google Search in this chat" : "Bu çatda Google Search-ü aktiv et");
+  toggleInput.setAttribute("aria-label", isEn ? "Enable Web Search in this chat" : "Bu çatda Web Search-ü aktiv et");
   const toggleTrack = element("span", "ask-ios-toggle-track");
   toggleLabel.append(toggleInput, toggleTrack);
 
   toggleInput.addEventListener("change", () => {
     const next = Boolean(toggleInput.checked);
     setAskGoogleSearchEnabledForCurrentChat(next);
-    card.classList.toggle("is-active", next);
+    for (const otherCard of document.querySelectorAll(".ask-search-toggle-card")) {
+      otherCard.querySelector("input").checked = next;
+      otherCard.classList.toggle("is-active", next);
+    }
+    for (const offer of document.querySelectorAll(".ask-search-verify-wrap")) offer.hidden = !next;
   });
 
   mainRow.append(info, toggleLabel);
   card.append(mainRow);
   return card;
+}
+
+function createAskAdvancedSettings(isEn) {
+  const settings = element("details", "ask-advanced-settings");
+  const trigger = element("summary", "ask-advanced-settings-trigger", isEn ? "Advanced Settings" : "Əlavə parametrlər");
+  settings.append(trigger, createAskGoogleSearchControls(isEn));
+  return settings;
 }
 
 function createAskModelSelector(isEn) {
@@ -1903,18 +2068,15 @@ function createAskModelSelector(isEn) {
   trigger.setAttribute("aria-label", isEn ? "Model and thinking selection" : "Model və düşünmə seçimi");
   trigger.setAttribute("role", "button");
 
-  const getSelectorLabel = () => {
-    if (!state.askThinkingEnabled || state.askThinkingLevel === "low") return "Ask";
-    if (state.askThinkingLevel === "high") return "Ask · Deep";
-    return "Ask · Balanced";
-  };
-  const nameSpan = element("span", "ask-model-name", getSelectorLabel());
+  const splitOpen = state.splitControl?.state.open;
+  const nameSpan = element("span", splitOpen ? "ask-model-name" : "ask-model-name ask-performance-model-name",
+    splitOpen ? "GPT-6 Luna" : `${askPickerName()} · ${getAskPerformanceLevel().label}`);
   const chevron = element("span", "ask-model-chevron-icon");
   chevron.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   trigger.append(nameSpan, chevron);
 
   trigger.addEventListener("click", (event) => {
-    if (window.innerWidth <= 767) {
+    if (window.innerWidth <= 767 && !splitOpen) {
       event.preventDefault();
       event.stopPropagation();
       openMobileModelSheet();
@@ -1923,8 +2085,7 @@ function createAskModelSelector(isEn) {
 
   const popover = element("div", "ask-model-selector-popover");
 
-  // Ask Option (always selected mode, with Fast/Balanced/Deep effort pills below)
-  const autoOption = button("", "ask-model-option is-active", (e) => {
+  const autoOption = button("", `ask-model-option${state.askModel !== ASK_SOL_MODEL ? " is-active" : ""}`, (e) => {
     e.preventDefault();
     state.askModel = "auto";
     try { localStorage.setItem("helmer_ask_model", "auto"); } catch { }
@@ -1939,6 +2100,7 @@ function createAskModelSelector(isEn) {
     render();
   });
   autoOption.type = "button";
+  autoOption.setAttribute("aria-pressed", String(state.askModel !== ASK_SOL_MODEL));
   const autoLeading = element("div", "ask-model-option-leading");
   const autoInfo = element("div", "ask-model-option-info");
   const autoTitleRow = element("div", "ask-model-title-row");
@@ -1954,14 +2116,15 @@ function createAskModelSelector(isEn) {
   check.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
   autoOption.append(autoLeading, check);
 
-  const thinkingControls = createAskThinkingControls(isEn, () => {
-    nameSpan.textContent = getSelectorLabel();
-  });
+  const performanceSlider = createAskPerformanceSlider(isEn);
 
-  const searchDivider = element("div", "ask-model-popover-divider");
-  const searchControls = createAskGoogleSearchControls(isEn);
-  popover.append(autoOption, thinkingControls, searchDivider, searchControls);
+  const advancedSettings = createAskAdvancedSettings(isEn);
+  if (splitOpen) popover.append(element("p", "split-model-description", t("split.luna")), advancedSettings);
+  else popover.append(autoOption, createAskSolOption(), performanceSlider, advancedSettings);
   menu.append(trigger, popover);
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) advancedSettings.open = false;
+  });
 
   const onDocClick = (e) => {
     if (menu.hasAttribute("open") && !menu.contains(e.target)) {
@@ -1973,178 +2136,212 @@ function createAskModelSelector(isEn) {
   return menu;
 }
 
-// Build model selector: Auto (Decision 1 -> Hydrogen/Carbon) and Faster (Hydrogen Direct with Medium/High Thinking).
 function createBuildModelSelector(isEn, { onSelect = null } = {}) {
-  const isFaster = state.buildModel === "faster";
-  const currentFasterThinking = state.buildFasterThinkingLevel === "high" ? "high" : "medium";
-  const getTriggerLabel = () => {
-    if (state.buildModel === "faster") {
-      return state.buildFasterThinkingLevel === "high" ? "Faster · High" : "Faster · Med";
-    }
-    return "Auto";
-  };
-
   const menu = element("details", "ask-model-selector-menu build-model-selector-menu");
-  const trigger = element("summary", "ask-model-selector-trigger");
+  const trigger = element("summary", "ask-model-selector-trigger build-model-selector-trigger");
   trigger.setAttribute("aria-label", isEn ? "Build model selection" : "Build model seçimi");
   trigger.setAttribute("role", "button");
-  const nameSpan = element("span", "ask-model-name", getTriggerLabel());
+  const astraSelected = state.buildModel === BUILD_ASTRA_MODE;
+  const nameSpan = element("span", "ask-model-name", astraSelected ? "GPT-6.2 Astra" : "Auto");
   const chevron = element("span", "ask-model-chevron-icon");
   chevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   trigger.append(nameSpan, chevron);
-  const popover = element("div", "ask-model-selector-popover");
+  const popover = element("div", "ask-model-selector-popover build-model-selector-popover");
 
-  const makeOption = (name, description, iconPath, active, chipText = "", trailingEl = null) => {
+  const createSvgIcon = (paths, size = 15, strokeWidth = 1.9) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [key, value] of Object.entries({
+      viewBox: "0 0 24 24",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": String(strokeWidth),
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })) svg.setAttribute(key, value);
+    for (const d of paths) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  };
+
+  const makeOption = (name, description, active, badgeText = "") => {
     const option = element("button", `ask-model-option${active ? " is-active" : ""}`);
     option.type = "button";
-    option.setAttribute("aria-pressed", String(Boolean(active)));
+    option.setAttribute("aria-pressed", String(active));
     const leading = element("div", "ask-model-option-leading");
-    const badge = element("div", "ask-model-option-badge");
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", width: "16", height: "16", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(key, value);
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", iconPath);
-    svg.append(path);
-    badge.append(svg);
     const info = element("div", "ask-model-option-info");
     const titleRow = element("div", "ask-model-title-row");
     titleRow.append(element("strong", "", name));
-    if (chipText) {
-      titleRow.append(element("span", "ask-model-chip", chipText));
-    }
+    if (badgeText) titleRow.append(element("span", "ask-model-chip", badgeText));
     info.append(titleRow, element("small", "", description));
-    leading.append(badge, info);
-    option.append(leading);
-
-    const trailing = element("div", "ask-model-option-trailing");
-    if (trailingEl) {
-      trailing.append(trailingEl);
-    }
+    leading.append(info);
+    const check = element("span", "ask-model-check");
+    check.setAttribute("aria-hidden", "true");
     if (active) {
-      const check = element("span", "ask-model-check");
-      check.textContent = "✓";
-      trailing.append(check);
+      check.append(createSvgIcon(["M20 6 9 17l-5-5"], 16, 2.4));
+    } else {
+      check.hidden = true;
     }
-    option.append(trailing);
+    option.append(leading, check);
     return option;
   };
 
-  const syncSelectionUi = () => {
-    const isFaster = state.buildModel === "faster";
-    const thinkingLvl = state.buildFasterThinkingLevel === "high" ? "high" : "medium";
-    const isFasterMed = isFaster && thinkingLvl === "medium";
-    const isFasterHigh = isFaster && thinkingLvl === "high";
-    const isAuto = !isFaster;
-
-    nameSpan.textContent = getTriggerLabel();
-
-    const updateRow = (row, active) => {
-      row.classList.toggle("is-active", active);
-      row.setAttribute("aria-pressed", String(active));
-      const check = row.querySelector(".ask-model-check, .mobile-model-card-check");
-      if (active && !check) {
-        const c = element("span", "ask-model-check");
-        c.textContent = "✓";
-        const trailing = row.querySelector(".ask-model-option-trailing") || row;
-        trailing.append(c);
-      } else if (!active && check) {
-        check.remove();
-      }
-    };
-
-    updateRow(auto, isAuto);
-    updateRow(fasterMed, isFasterMed);
-    updateRow(fasterHigh, isFasterHigh);
-
-    thinkingSection.hidden = !isFaster;
-    for (const [lvl, btn] of pillButtons.entries()) {
-      const pillActive = isFaster && lvl === thinkingLvl;
-      btn.classList.toggle("is-active", pillActive);
-      btn.setAttribute("aria-checked", String(pillActive));
-    }
-  };
-
   const triggerEstimateRefresh = () => {
+    cancelBuildEstimate();
     state.buildEstimateBrief = "";
     state.buildPreparationEstimate = null;
     if (typeof scheduleBuildEstimate === "function") scheduleBuildEstimate();
   };
 
-  const auto = makeOption("Auto", isEn ? "Smarter routing" : "Daha ağıllı yönləndirmə", "m12 3-3 6-6 3 6 3 3 6 3-6 6-3-6-3Z", !isFaster);
-  auto.addEventListener("click", () => {
-    state.buildModel = "auto";
-    try { localStorage.setItem("helmer_build_model", "auto"); } catch {}
-    syncSelectionUi();
+  const selectModel = (model) => {
+    state.buildModel = model;
+    try { localStorage.setItem("helmer_build_model", model); } catch {}
     triggerEstimateRefresh();
     menu.open = false;
-    if (typeof onSelect === "function") onSelect("auto");
-  });
-
-  const selectFasterLevel = (lvl) => {
-    state.buildModel = "faster";
-    state.buildFasterThinkingLevel = lvl;
-    try {
-      localStorage.setItem("helmer_build_model", "faster");
-      localStorage.setItem("helmer_build_faster_thinking", lvl);
-    } catch {}
-    syncSelectionUi();
-    triggerEstimateRefresh();
-    menu.open = false;
-    if (typeof onSelect === "function") onSelect("faster", lvl);
+    if (onSelect) onSelect(model);
+    else render();
   };
 
-  const isFasterMedActive = isFaster && currentFasterThinking === "medium";
-  const isFasterHighActive = isFaster && currentFasterThinking === "high";
+  const auto = makeOption("Auto", isEn ? "Automatically adapts to your task" : "Tapşırığınıza avtomatik uyğunlaşır", !astraSelected);
+  auto.dataset.model = "auto";
+  auto.addEventListener("click", () => selectModel("auto"));
+  const astra = makeOption("GPT-6.2 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, isEn ? "New" : "Yeni");
+  astra.dataset.model = "gpt-6.2-astra";
+  astra.addEventListener("click", () => selectModel(BUILD_ASTRA_MODE));
 
-  const fasterMed = makeOption(
-    isEn ? "Faster · Medium" : "Faster · Medium",
-    isEn ? "Your essential assistant for daily workflow" : "Gündəlik iş axını zamanı əsas köməkçiniz",
-    "m13 2-9 12h7l-1 8 10-12h-7Z",
-    isFasterMedActive,
-    isEn ? "~3x faster" : "~3x daha sürətli"
-  );
-  fasterMed.disabled = false;
-  fasterMed.addEventListener("click", () => selectFasterLevel("medium"));
+  const neon = element("button", "ask-model-option is-coming-soon");
+  neon.type = "button";
+  neon.disabled = true;
+  neon.setAttribute("aria-disabled", "true");
+  const neonLeading = element("div", "ask-model-option-leading");
+  const neonInfo = element("div", "ask-model-option-info");
+  const neonTitleRow = element("div", "ask-model-title-row");
+  neonTitleRow.append(element("strong", "", "Gemini 4 Neon"));
+  neonInfo.append(neonTitleRow);
+  neonLeading.append(neonInfo);
+  const neonBadge = element("span", "ask-model-chip", isEn ? "Coming soon" : "Tezliklə");
+  neon.append(neonLeading, neonBadge);
 
-  const fasterHigh = makeOption(
-    isEn ? "Faster · High" : "Faster · High",
-    isEn ? "Faster generation with deeper analytical thinking" : "Daha dərin analitik düşüncə ilə sürətli nəticə",
-    "m13 2-9 12h7l-1 8 10-12h-7Z",
-    isFasterHighActive,
-    isEn ? "Deep analysis" : "Dərin analiz"
-  );
-  fasterHigh.disabled = false;
-  fasterHigh.addEventListener("click", () => selectFasterLevel("high"));
+  const effortControl = element("div", "ask-performance-slider build-effort-control");
+  const effortHeader = element("button", "ask-performance-header");
+  effortHeader.type = "button";
+  effortHeader.setAttribute("aria-expanded", "false");
+  const effortLevels = [
+    ["medium", isEn ? "Medium" : "Orta"],
+    ["high", isEn ? "High" : "Yüksək"],
+    ["xhigh", isEn ? "Extra high" : "Çox yüksək"],
+  ];
+  const currentEffort = effortLevels.some(([v]) => v === state.buildFasterThinkingLevel)
+    ? state.buildFasterThinkingLevel
+    : "medium";
+  const currentEffortLabel = effortLevels.find(([v]) => v === currentEffort)?.[1] || effortLevels[0][1];
+  const effortValue = element("span", "ask-performance-value", currentEffortLabel);
+  const effortHeaderEnd = element("span", "ask-performance-header-end");
+  const effortChevron = element("span", "ask-performance-chevron");
+  effortChevron.setAttribute("aria-hidden", "true");
+  effortHeaderEnd.append(effortValue, effortChevron);
+  effortHeader.append(element("span", "", "Effort"), effortHeaderEnd);
 
-  // Hidden backward-compatibility node for legacy selectors/tests
-  const thinkingSection = element("div", "ask-thinking-card build-faster-thinking-card");
-  thinkingSection.hidden = !isFaster;
-  thinkingSection.style.display = "none";
-
-  const pillButtons = new Map();
-  ["medium", "high"].forEach((lvl) => {
-    const btn = element("button", `ask-thinking-pill-btn${currentFasterThinking === lvl ? " is-active" : ""}`, lvl === "high" ? "High" : "Medium");
-    btn.type = "button";
-    btn.setAttribute("role", "radio");
-    btn.setAttribute("aria-checked", String(currentFasterThinking === lvl));
-    btn.dataset.thinkingLevel = lvl;
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      selectFasterLevel(lvl);
-    });
-    pillButtons.set(lvl, btn);
-    thinkingSection.appendChild(btn);
+  const effortPanel = element("div", "ask-performance-panel");
+  const effortPanelContent = element("div", "ask-performance-panel-content");
+  effortPanel.inert = true;
+  effortHeader.addEventListener("click", () => {
+    const open = effortHeader.getAttribute("aria-expanded") !== "true";
+    effortHeader.setAttribute("aria-expanded", String(open));
+    effortControl.classList.toggle("is-open", open);
+    effortPanel.inert = !open;
   });
 
-  popover.append(
-    auto,
-    element("div", "ask-model-popover-divider"),
-    fasterMed,
-    fasterHigh,
-    thinkingSection
-  );
+  const effortGroup = element("div", "build-effort-segmented");
+  effortGroup.setAttribute("role", "radiogroup");
+  effortGroup.setAttribute("aria-label", isEn ? "Thinking level" : "Düşünmə səviyyəsi");
+  const segmentButtons = [];
+  const setEffortValue = (value) => {
+    state.buildFasterThinkingLevel = value;
+    try { localStorage.setItem("helmer_build_faster_thinking", value); } catch {}
+    const nextLabel = effortLevels.find(([v]) => v === value)?.[1] || effortLevels[0][1];
+    effortValue.textContent = nextLabel;
+    for (const seg of segmentButtons) {
+      const isSelected = seg.dataset.effortValue === value;
+      seg.classList.toggle("is-active", isSelected);
+      seg.setAttribute("aria-checked", String(isSelected));
+      seg.tabIndex = isSelected ? 0 : -1;
+    }
+    triggerEstimateRefresh();
+  };
+  for (const [value, label] of effortLevels) {
+    const isSelected = value === currentEffort;
+    const seg = element("button", `build-effort-segment${isSelected ? " is-active" : ""}`, label);
+    seg.type = "button";
+    seg.setAttribute("role", "radio");
+    seg.setAttribute("aria-checked", String(isSelected));
+    seg.dataset.effortValue = value;
+    seg.tabIndex = isSelected ? 0 : -1;
+    seg.addEventListener("click", () => setEffortValue(value));
+    seg.addEventListener("keydown", (event) => {
+      const idx = segmentButtons.indexOf(seg);
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+        event.preventDefault();
+        const next = segmentButtons[(idx + 1) % segmentButtons.length];
+        setEffortValue(next.dataset.effortValue);
+        next.focus();
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const prev = segmentButtons[(idx - 1 + segmentButtons.length) % segmentButtons.length];
+        setEffortValue(prev.dataset.effortValue);
+        prev.focus();
+      }
+    });
+    segmentButtons.push(seg);
+    effortGroup.append(seg);
+  }
+  effortPanelContent.append(effortGroup);
+  effortPanel.append(effortPanelContent);
+  effortControl.append(effortHeader, effortPanel);
+
+  const buildSearchEnabled = state.buildWebSearchEnabled !== false;
+  const searchCard = element("div", `ask-thinking-card ask-search-toggle-card build-search-control${buildSearchEnabled ? " is-active" : ""}`);
+  const searchMainRow = element("div", "ask-thinking-main-row");
+  const searchInfo = element("div", "ask-thinking-info");
+  const searchTitle = element("strong", "ask-thinking-title");
+  searchTitle.append(element("span", "", "Web Search"));
+  const searchDesc = element("small", "ask-thinking-desc", isEn ? "Search the web when needed" : "Lazım olduqda vebdə axtar");
+  searchInfo.append(searchTitle, searchDesc);
+
+  const searchToggleLabel = element("label", "ask-ios-toggle");
+  const searchInput = document.createElement("input");
+  searchInput.type = "checkbox";
+  searchInput.checked = buildSearchEnabled;
+  searchInput.setAttribute("aria-label", isEn ? "Enable Web Search" : "Veb axtarışı aktiv et");
+  searchInput.addEventListener("change", () => {
+    const next = Boolean(searchInput.checked);
+    state.buildWebSearchEnabled = next;
+    for (const card of document.querySelectorAll(".build-search-control")) {
+      const input = card.querySelector("input");
+      if (input) input.checked = next;
+      card.classList.toggle("is-active", next);
+    }
+  });
+  searchToggleLabel.append(searchInput, element("span", "ask-ios-toggle-track"));
+  searchMainRow.append(searchInfo, searchToggleLabel);
+  searchCard.append(searchMainRow);
+
+  const advancedSettings = element("details", "ask-advanced-settings");
+  const advancedTrigger = element("summary", "ask-advanced-settings-trigger", isEn ? "Advanced Settings" : "Əlavə parametrlər");
+  advancedSettings.append(advancedTrigger, searchCard);
+
+  popover.append(auto, astra, neon);
+  if (astraSelected) popover.append(effortControl);
+  popover.append(advancedSettings);
   menu.append(trigger, popover);
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) advancedSettings.open = false;
+  });
   trigger.addEventListener("click", (event) => {
     if (window.innerWidth <= 767) {
       event.preventDefault();
@@ -2165,6 +2362,42 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
     menu.addEventListener("toggle", () => { controller.abort(); }, { once: true, signal: controller.signal });
   });
   return menu;
+}
+
+function createAskSolOption(mobile = false) {
+  const active = state.askModel === ASK_SOL_MODEL;
+  const option = button("", `${mobile ? "mobile-model-option-card" : "ask-model-option"}${active ? " is-active" : ""}`, () => {
+    state.askModel = ASK_SOL_MODEL;
+    if (state.askThinkingLevel === "none" || currentAskThinking === "none") {
+      state.askThinkingEnabled = Boolean(state.currentUser) && state.askThinkingEnabled;
+      state.askThinkingLevel = "low";
+      currentAskThinking = "low";
+      try {
+        localStorage.setItem("helmer_ask_thinking_enabled", String(state.askThinkingEnabled));
+        localStorage.setItem("helmer_ask_thinking_level", "low");
+      } catch {}
+    }
+    if (mobile) closeMobileModelSheet();
+    render();
+  });
+  option.type = "button";
+  option.dataset.model = ASK_SOL_MODEL;
+  option.setAttribute("aria-pressed", String(active));
+  const isEn = getLanguage() === "en";
+  const leading = element("div", mobile ? "mobile-model-card-leading" : "ask-model-option-leading");
+  const info = element("div", mobile ? "mobile-model-card-copy" : "ask-model-option-info");
+  const titleRow = element("div", "ask-model-title-row");
+  titleRow.append(
+    element("strong", "", "GPT-6.2 Sol"),
+    element("span", "ask-model-chip", isEn ? "New" : "Yeni"),
+  );
+  info.append(
+    titleRow,
+    element("small", "", isEn ? "For complex everyday tasks" : "Gündəlik ağır işlər üçün"),
+  );
+  leading.append(info);
+  option.append(leading);
+  return option;
 }
 
 function openMobileModelSheet(mode = "ask") {
@@ -2226,10 +2459,10 @@ function openMobileModelSheet(mode = "ask") {
       option.querySelector(".ask-model-check")?.classList.replace("ask-model-check", "mobile-model-card-check");
       options.append(option);
     }
-    const thinkingCard = selector.querySelector(".build-faster-thinking-card");
-    if (thinkingCard) {
-      options.append(thinkingCard);
-    }
+    const effortControl = selector.querySelector(".build-effort-control");
+    if (effortControl) options.append(effortControl);
+    const advancedSettings = selector.querySelector(".ask-advanced-settings");
+    if (advancedSettings) options.append(advancedSettings);
     body.append(options);
     sheet.append(dragArea, header, body);
     overlay.append(sheet);
@@ -2239,7 +2472,7 @@ function openMobileModelSheet(mode = "ask") {
   }
 
   // Ask Card
-  const autoCard = button("", "mobile-model-option-card is-active", () => {
+  const autoCard = button("", `mobile-model-option-card${state.askModel !== ASK_SOL_MODEL ? " is-active" : ""}`, () => {
     state.askModel = "auto";
     try { localStorage.setItem("helmer_ask_model", "auto"); } catch { }
     state.askThinkingEnabled = false;
@@ -2254,6 +2487,7 @@ function openMobileModelSheet(mode = "ask") {
     if (state.mode === "ask") render();
   });
   autoCard.type = "button";
+  autoCard.setAttribute("aria-pressed", String(state.askModel !== ASK_SOL_MODEL));
   const autoLeading = element("div", "mobile-model-card-leading");
   const autoCopy = element("div", "mobile-model-card-copy");
   const autoTitleRow = element("div", "ask-model-title-row");
@@ -2272,10 +2506,8 @@ function openMobileModelSheet(mode = "ask") {
 
   options.append(autoCard);
 
-  const thinkingControls = createAskThinkingControls(isEn);
-  const searchDivider = element("div", "ask-model-popover-divider");
-  const searchControls = createAskGoogleSearchControls(isEn);
-  options.append(thinkingControls, searchDivider, searchControls);
+  const performanceSlider = createAskPerformanceSlider(isEn);
+  options.append(createAskSolOption(true), performanceSlider, createAskAdvancedSettings(isEn));
 
   body.appendChild(options);
   sheet.append(dragArea, header, body);
@@ -2660,9 +2892,9 @@ function isComplexAskQuery(lastUserMsg = "", hasStrategyContext = false) {
 
 function getAskMessageModelInfo(model) {
   return {
-    isGemini: true,
-    isTerra: false,
-    displayName: "Auto",
+    isGemini: /^gemini-/i.test(model || ""),
+    isTerra: model === "gpt-6.1-terra",
+    displayName: model === SPLIT_ASK_MODEL ? "GPT-6 Luna" : model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : model === ASK_DEFAULT_MODEL ? "GPT-6.1 Terra" : "Auto",
   };
 }
 
@@ -2902,7 +3134,7 @@ const state = {
   askThinkingLevel: (() => {
     try {
       const saved = localStorage.getItem("helmer_ask_thinking_level");
-      if (["low", "medium", "high"].includes(saved)) return saved;
+      if (["none", "low", "medium", "high"].includes(saved)) return saved;
     } catch { }
     return "medium";
   })(),
@@ -2910,17 +3142,13 @@ const state = {
     try { return localStorage.getItem("helmer_ask_thinking_enabled") === "true"; }
     catch { return false; }
   })(),
-  buildModel: (() => {
-    try {
-      const saved = localStorage.getItem("helmer_build_model");
-      if (saved === "auto" || saved === "faster") return saved;
-    } catch { }
-    return "auto";
-  })(),
+  buildModel: "auto",
+  buildWebSearchEnabled: true,
+  buildGenerationRequest: null,
   buildFasterThinkingLevel: (() => {
     try {
       const saved = localStorage.getItem("helmer_build_faster_thinking");
-      if (saved === "medium" || saved === "high") return saved;
+      if (["medium", "high", "xhigh"].includes(saved)) return saved;
     } catch { }
     return "medium";
   })(),
@@ -3230,6 +3458,52 @@ function askThinkingIcon(isSearching, isDefault = false, message = null) {
     return `<span class="ask-thinking-dots ask-thinking-dots-flow ${variantClass}" aria-hidden="true"><span class="ask-thinking-dot dot-1"></span><span class="ask-thinking-dot dot-2"></span><span class="ask-thinking-dot dot-3"></span></span>`;
   }
   return '<span class="ask-thinking-dots" aria-hidden="true"><span class="ask-thinking-dot dot-1"></span><span class="ask-thinking-dot dot-2"></span><span class="ask-thinking-dot dot-3"></span></span>';
+}
+
+function getAskAcknowledgment(prompt, language) {
+  const words = prompt.slice(0, 2000).replaceAll("İ", "i").toLowerCase().match(/\p{L}+/gu) || [];
+  let balance = 0;
+  for (const word of words) {
+    if (/[əğıöüşç]/u.test(word) || /^(bir|izah|hesabla|tap|salam|et|yaz)$/.test(word)) balance++;
+    else if (/^(the|this|what|how|why|can|would|with|please|explain|calculate|show|compare|if|and|hello|hi)$/.test(word)) balance--;
+  }
+  return balance < 0 || (balance === 0 && language === "en") ? "I got your request" : "Sorğunu aldım";
+}
+
+function createAskThinkingIndicator(message, isEn, className = "") {
+  const acknowledgment = getAskMessageMeta(message).acknowledgment;
+  const isSearching = !acknowledgment && usesAskSearchAnimation(message);
+  const showLabel = Boolean(acknowledgment || isSearching || isAskThinkingActive(message));
+  const thinking = element("div", `ask-thinking${className ? ` ${className}` : ""}${acknowledgment ? " is-acknowledging" : ""}${isSearching ? " is-searching" : ""}${showLabel ? " has-label" : " is-default"}`);
+  thinking.setAttribute("role", "status");
+  thinking.setAttribute("aria-live", "polite");
+  const icon = element("span", "ask-thinking-icon");
+  icon.innerHTML = acknowledgment
+    ? '<span class="ask-breathing-dot" aria-hidden="true"><span></span></span>'
+    : askThinkingIcon(isSearching, !showLabel, message);
+  thinking.append(icon);
+  if (showLabel) thinking.append(element("span", "ask-thinking-label", acknowledgment || askThinkingLabel(message, isEn)));
+  return thinking;
+}
+
+function scheduleAskAcknowledgment(message, signal) {
+  if (!getAskMessageMeta(message).acknowledgment) return;
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  const clear = () => {
+    if (!getAskMessageMeta(message).acknowledgment) return;
+    clearTimeout(timer);
+    signal.removeEventListener("abort", clear);
+    setAskMessageMeta(message, { acknowledgment: "" });
+  };
+  const timer = setTimeout(() => {
+    clear();
+    if (!isIdentityStale(epoch, expectedUserId) && !signal.aborted && state.askMessages.includes(message)) {
+      updateActiveAskThinkingStatus(message);
+    }
+  }, 2000);
+  signal.addEventListener("abort", clear, { once: true });
+  return clear;
 }
 
 function askThinkingLabel(message, isEn) {
@@ -3653,9 +3927,10 @@ function showToast(message, tone = "success") {
 }
 
 
-function setError(error, retry, returnStatus = "draft") {
+function setError(error, retry, returnStatus = "draft", retryLabel = null) {
   state.error = error?.message || (getLanguage() === "en" ? "An unexpected error occurred." : "Gözlənilməz xəta baş verdi.");
   state.retry = retry;
+  state.retryLabel = retryLabel;
   setStatus(returnStatus);
   render();
 }
@@ -3663,6 +3938,7 @@ function setError(error, retry, returnStatus = "draft") {
 function clearError() {
   state.error = null;
   state.retry = null;
+  state.retryLabel = null;
 }
 
 function errorBanner() {
@@ -3674,7 +3950,7 @@ function errorBanner() {
   banner.append(copy);
   if (state.retry) {
     banner.append(
-      button(isEn ? "Try again" : "Yenidən cəhd et", "secondary-button compact", () => {
+      button(state.retryLabel || (isEn ? "Try again" : "Yenidən cəhd et"), "secondary-button compact", () => {
         const retry = state.retry;
         clearError();
         retry();
@@ -3682,6 +3958,19 @@ function errorBanner() {
     );
   }
   return banner;
+}
+
+function offerBuildAuto(error, retry, returnStatus) {
+  // The general owner lease can reject the request before Astra admission.
+  if (!["ASTRA_BUILD_ACTIVE", "EXECUTION_BUSY"].includes(error?.code)) return false;
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  setError(new Error("Hazırda seçdiyin model gözlənilməz yük altındadır. Auto ilə davam edə bilərsən."), () => {
+    if (isIdentityStale(epoch, expectedUserId)) return;
+    state.buildModel = "auto";
+    retry();
+  }, returnStatus, getLanguage() === "en" ? "Continue with Auto" : "Auto ilə davam et");
+  return true;
 }
 
 function openSidebar() {
@@ -3766,13 +4055,11 @@ function syncLanguageControls() {
 function syncNav() {
   const isBuild = state.mode === "build";
   const isEn = getLanguage() === "en";
-  const nonHomeViews = ["list", "settings", "planner", "limits", "up", "deep-research"];
+  const nonHomeViews = ["list", "settings", "planner", "limits", "deep-research"];
   homeNav.classList.toggle("is-active", !nonHomeViews.includes(state.view));
   strategiesNav.classList.toggle("is-active", state.view === "list");
   plannerNav?.classList.toggle("is-active", state.view === "planner");
   deepResearchNav?.classList.toggle("is-active", state.view === "deep-research");
-  for (const id of ["upNav", "railUpButton"]) document.getElementById(id)?.classList.toggle("is-active", state.view === "up");
-  document.getElementById("navMoreToggle")?.classList.toggle("has-active-child", state.view === "up");
   railHomeButton.classList.toggle("is-active", !nonHomeViews.includes(state.view));
   railStrategiesButton.classList.toggle("is-active", state.view === "list");
   railPlannerButton?.classList.toggle("is-active", state.view === "planner");
@@ -3878,10 +4165,9 @@ function syncNav() {
   strategiesNav.classList.toggle("is-guest-locked", isGuest);
   plannerNav?.classList.toggle("is-guest-locked", isGuest);
   deepResearchNav?.classList.toggle("is-guest-locked", isGuest);
-  upNav?.classList.toggle("is-guest-locked", isGuest);
 
   // Ensure rail buttons do not show lock indicators
-  for (const btn of [railStrategiesButton, railPlannerButton, railDeepResearchButton, railUpButton]) {
+  for (const btn of [railStrategiesButton, railPlannerButton, railDeepResearchButton]) {
     btn?.classList.remove("is-guest-locked");
     btn?.querySelector(".guest-lock-indicator")?.remove();
   }
@@ -3901,7 +4187,6 @@ function syncNav() {
   updateNavLock(strategiesNav);
   updateNavLock(plannerNav);
   updateNavLock(deepResearchNav);
-  updateNavLock(upNav);
 
   // Hide count indicators for guest users in sidebar, show for authenticated users
   if (strategyCount) {
@@ -3909,11 +4194,6 @@ function syncNav() {
   }
   if (plannerCount) {
     plannerCount.style.display = isGuest ? "none" : "";
-  }
-
-  const upRetiringChip = upNav?.querySelector(".nav-retiring-chip");
-  if (upRetiringChip) {
-    upRetiringChip.textContent = t("nav.upRetiring");
   }
 
   const installAppLabel = installAppNav?.querySelector("span");
@@ -3930,7 +4210,7 @@ function syncNav() {
   }
   const whatsNewBadge = whatsNewNav?.querySelector(".whats-new-badge");
   if (whatsNewBadge) {
-    whatsNewBadge.textContent = "v4.5";
+    whatsNewBadge.textContent = "v5.0";
   }
   if (whatsNewNav) {
     whatsNewNav.setAttribute("aria-label", t("nav.whatsNew"));
@@ -4391,7 +4671,8 @@ function setMode(mode, { persistDefault = false } = {}) {
       localStorage.removeItem("helmer_default_mode");
     } catch { }
   }
-  if (state.mode === mode && state.view === "home") return;
+  if (state.mode === mode && state.view === "home" && !splitWorkspace.state.open) return;
+  if (splitWorkspace.state.open) splitWorkspace.close();
   state.mode = mode;
   state.view = "home";
   syncWorkspaceRoute("home");
@@ -4406,6 +4687,10 @@ function setMode(mode, { persistDefault = false } = {}) {
 }
 
 function startNewChat() {
+  if (state.splitControl?.state.open && state.askLoading) {
+    showToast(t("split.askBusy"), "info");
+    return;
+  }
   clearInterval(progressTimer);
   stopAskRunPolling();
   activeAskRunMeta = null;
@@ -4414,6 +4699,7 @@ function startNewChat() {
   state.view = "home";
   state.askChatId = null;
   state.askMessages = [];
+  splitFollowInsertAfterCount = null;
   state.askDraft = "";
   state.askPendingFile = null;
   state.askPluginIds = [];
@@ -4432,6 +4718,10 @@ function startNewChat() {
 }
 
 function resetStrategy() {
+  if (state.splitControl?.state.open && ["analyzing", "generating", "refining"].includes(state.status)) {
+    showToast(t("split.buildBusy"), "info");
+    return;
+  }
   clearInterval(progressTimer);
   Object.assign(state, {
     mode: "build",
@@ -4449,6 +4739,7 @@ function resetStrategy() {
     versions: [],
     savedId: null,
     clientSaveId: crypto.randomUUID(),
+    buildGenerationRequest: null,
     updatedAt: null,
     error: null,
     retry: null,
@@ -4463,6 +4754,667 @@ function resetStrategy() {
   closeSidebar();
 }
 
+let splitViewEnabled = false;
+let changingSplitLayout = false;
+let splitAskCollapsed = false;
+let splitFollowInsertAfterCount = null;
+let splitMobileTab = "ask";
+const splitUnread = { ask: false, build: false };
+let splitLastSeenBuildVersion = 0;
+let splitLastSeenAskCount = 0;
+const splitTabScroll = { ask: 0, build: 0 };
+let splitViewportCleanup = null;
+let paintSplitWorkspace = null;
+const isSplitMobileLayout = () => typeof matchMedia === "function" && matchMedia("(max-width: 959px)").matches;
+const splitOpenLabel = (mobile = isSplitMobileLayout()) => t(mobile ? "split.openMenuMobile" : "split.openMenu");
+const splitOpenTitle = (mobile = isSplitMobileLayout()) => t(mobile ? "split.openMobile" : "split.open");
+const splitCloseTitle = (mobile = isSplitMobileLayout()) => t(mobile ? "split.closeMobile" : "split.close");
+let splitHydratingSavedId = null;
+const splitWorkspace = createSplitWorkspace({
+  readEvents: consumeAskEventStream,
+  identity: () => `${state.identityEpoch}:${state.currentUser?.id || ""}`,
+  changed: split => paintSplitWorkspace?.(split),
+});
+if (typeof window !== "undefined" && typeof matchMedia === "function") {
+  const splitBreakpointQuery = matchMedia("(max-width: 959px)");
+  const syncStandaloneSplitEntryLabel = () => {
+    const mobile = splitBreakpointQuery.matches;
+    document.querySelectorAll(".split-entry-control").forEach(btn => {
+      const label = btn.querySelector(".split-entry-control-label");
+      if (label) label.textContent = splitOpenLabel(mobile);
+      btn.ariaLabel = btn.title = splitOpenTitle(mobile);
+    });
+  };
+  splitBreakpointQuery.addEventListener?.("change", syncStandaloneSplitEntryLabel);
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (!splitWorkspace.state.open) return;
+    if (document.hidden) splitWorkspace.pauseBackground?.();
+    else splitWorkspace.resumeForeground?.();
+  });
+}
+state.splitControl = splitWorkspace;
+const splitIcon = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/></svg>';
+
+function getSplitBuildId() {
+  return state.splitOpenedSavedId && state.splitOpenedSavedId === state.savedId ? state.savedId : state.clientSaveId;
+}
+
+function hasSplitActiveBuild(snapshot = splitWorkspace.state.snapshot) {
+  return Boolean(
+    (state.status && state.status !== "draft") ||
+    state.savedId ||
+    state.strategy ||
+    (snapshot?.status && snapshot.status !== "draft")
+  );
+}
+
+function getSplitPair() {
+  const draftStreaming = state.askLoading && splitWorkspace.linkedChatId === null;
+  return { buildId: getSplitBuildId(), savedId: state.savedId || null, chatId: draftStreaming ? null : state.askChatId || null };
+}
+
+function splitBuildHeaders() {
+  return splitViewEnabled && state.currentUser ? splitWorkspace.buildHeaders(getSplitBuildId()) : {};
+}
+
+function createSplitMenuOption(onSelect, mobile = false) {
+  if (!splitViewEnabled || !state.currentUser || splitWorkspace.state.open) return null;
+  const useDualView = mobile || isSplitMobileLayout();
+  const option = button("", mobile ? "mobile-sheet-row split-menu-option" : "ask-context-menu-option group split-menu-option", event => {
+    event.preventDefault();
+    onSelect();
+    changeSplitLayout(true);
+  });
+  option.title = splitOpenTitle(useDualView);
+  const main = element("span", mobile ? "mobile-sheet-row-leading" : "ask-context-menu-option-main");
+  const icon = element("span", mobile ? "mobile-sheet-row-icon" : "ask-context-menu-option-icon");
+  icon.innerHTML = splitIcon;
+  main.append(icon, element("strong", "split-menu-label", splitOpenLabel(useDualView)));
+  option.append(main);
+  return option;
+}
+
+function splitComposerFocus() {
+  const input = document.activeElement;
+  if (!["askInput", "briefInput"].includes(input?.id)) return null;
+  return { id: input.id, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection };
+}
+
+function restoreSplitComposerFocus(selection) {
+  const input = selection && document.getElementById(selection.id);
+  if (!input || input.disabled) return false;
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(selection.start, selection.end, selection.direction);
+  return true;
+}
+
+function changeSplitLayout(open) {
+  if (open && (!splitViewEnabled || !state.currentUser)) return;
+  const inputId = state.mode === "build" ? "briefInput" : "askInput";
+  const selection = splitComposerFocus();
+  const motion = typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const prior = motion ? document.getElementById(inputId)?.closest(".ask-composer")?.getBoundingClientRect() : null;
+  changingSplitLayout = true;
+  try {
+    if (open) {
+      splitMobileTab = state.mode === "build" ? "build" : "ask";
+      splitUnread.ask = false;
+      splitUnread.build = false;
+      splitLastSeenAskCount = state.askMessages?.length || 0;
+      splitLastSeenBuildVersion = splitWorkspace.state.snapshot?.version || 0;
+      splitWorkspace.open();
+    } else {
+      splitAskCollapsed = false;
+      splitFollowInsertAfterCount = null;
+      splitUnread.ask = false;
+      splitUnread.build = false;
+      splitViewportCleanup?.();
+      splitViewportCleanup = null;
+      splitWorkspace.close();
+    }
+    render();
+    if (!restoreSplitComposerFocus(selection)) {
+      const target = open ? workspaceRoot.querySelector(".split-close") : workspaceRoot.querySelector(".ask-context-trigger, .split-entry-control");
+      target?.focus({ preventScroll: true });
+    }
+
+    if (motion) {
+      const duration = 240;
+      const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+      const composer = document.getElementById(inputId)?.closest(".ask-composer");
+      if (composer?.animate && prior?.width && !matchMedia("(max-width: 767px)").matches) {
+        const next = composer.getBoundingClientRect();
+        if (next.width) composer.animate([
+          { transformOrigin: "left top", transform: `translate(${prior.left - next.left}px, ${prior.top - next.top}px) scaleX(${prior.width / next.width})` },
+          { transformOrigin: "left top", transform: "none" },
+        ], { duration, easing });
+      }
+      if (open) {
+        const headerEl = workspaceRoot.querySelector(".split-header");
+        const dividerEl = workspaceRoot.querySelector(".split-divider");
+        const secondary = workspaceRoot.querySelector(state.mode === "build" ? ".split-ask" : ".split-build");
+        headerEl?.animate?.([{ opacity: 0, translate: "0 -4px" }, { opacity: 1, translate: "none" }], { duration: 200, easing });
+        dividerEl?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing });
+        secondary?.animate?.([{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "none" }], { duration, easing });
+      }
+    }
+  } finally {
+    changingSplitLayout = false;
+  }
+}
+
+function renderSplitWorkspace() {
+  splitViewportCleanup?.();
+  splitViewportCleanup = null;
+  workspaceRoot.classList.add("workspace-split");
+  const header = element("header", "split-header");
+  const connection = element("span", "split-connection");
+  const statusDot = element("span", "split-status-dot");
+  statusDot.setAttribute("aria-hidden", "true");
+  const linkIcon = element("span", "split-link-icon");
+  linkIcon.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10 13a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7L12 6"/><path d="M14 11a4 4 0 0 0-6-.4l-3 3a4 4 0 1 0 5.7 5.7L12 18"/></svg>';
+  const connectionText = element("span", "split-connection-text");
+  connectionText.setAttribute("role", "status");
+  connection.append(statusDot, linkIcon, connectionText);
+
+  const mobileTabs = element("div", "split-mobile-tabs");
+  mobileTabs.setAttribute("role", "tablist");
+  mobileTabs.setAttribute("aria-label", t("split.mobileTabsLabel"));
+  mobileTabs.dataset.active = splitMobileTab;
+  const mobileTabThumb = element("span", "split-mobile-tab-thumb");
+  mobileTabThumb.setAttribute("aria-hidden", "true");
+  const createMobileTab = (tabKey, label) => {
+    const tabBtn = button("", "split-mobile-tab", () => selectSplitMobileTab(tabKey));
+    tabBtn.type = "button";
+    tabBtn.setAttribute("role", "tab");
+    tabBtn.dataset.tab = tabKey;
+    tabBtn.setAttribute("aria-selected", String(splitMobileTab === tabKey));
+    const tabLabel = element("span", "split-mobile-tab-label", label);
+    const unreadDot = element("span", "split-tab-unread");
+    unreadDot.setAttribute("aria-label", t("split.unreadUpdate"));
+    unreadDot.hidden = !splitUnread[tabKey];
+    tabBtn.append(tabLabel, unreadDot);
+    return { tabBtn, unreadDot };
+  };
+  const askTabRef = createMobileTab("ask", "Ask");
+  const buildTabRef = createMobileTab("build", "Build");
+  mobileTabs.append(mobileTabThumb, askTabRef.tabBtn, buildTabRef.tabBtn);
+
+  const close = button("", "split-close", () => changeSplitLayout(false));
+  const closeIcon = element("span", "split-close-icon");
+  closeIcon.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+  close.append(closeIcon, element("span", "split-close-text", t("split.closeLabel")));
+  close.ariaLabel = close.title = splitCloseTitle();
+  close.addEventListener("pointerdown", event => {
+    if (splitComposerFocus()) event.preventDefault();
+  });
+  header.append(connection, mobileTabs, close);
+
+  const panels = element("div", "split-panels");
+  panels.dataset.mobileTab = splitMobileTab;
+  const askPane = element("section", "workspace split-pane split-ask");
+  const buildPane = element("section", "workspace split-pane split-build");
+  askPane.id = "splitAskPane";
+  buildPane.id = "splitBuildPane";
+  askPane.setAttribute("aria-label", "Ask");
+  buildPane.setAttribute("aria-label", "Build");
+  askPane.tabIndex = buildPane.tabIndex = 0;
+
+  const syncUnreadDots = () => {
+    askTabRef.unreadDot.hidden = !splitUnread.ask;
+    buildTabRef.unreadDot.hidden = !splitUnread.build;
+  };
+  const syncMobileLayoutState = () => {
+    const mobile = isSplitMobileLayout();
+    workspaceRoot.classList.toggle("is-mobile-split", mobile);
+    close.ariaLabel = close.title = splitCloseTitle(mobile);
+    if (mobile) {
+      splitAskCollapsed = false;
+      panels.classList.remove("is-ask-collapsed");
+      panels.dataset.mobileTab = splitMobileTab;
+      mobileTabs.dataset.active = splitMobileTab;
+      askTabRef.tabBtn.setAttribute("aria-selected", String(splitMobileTab === "ask"));
+      buildTabRef.tabBtn.setAttribute("aria-selected", String(splitMobileTab === "build"));
+      askPane.setAttribute("aria-hidden", String(splitMobileTab !== "ask"));
+      buildPane.setAttribute("aria-hidden", String(splitMobileTab !== "build"));
+    } else {
+      splitUnread.ask = false;
+      splitUnread.build = false;
+      syncUnreadDots();
+      askPane.setAttribute("aria-hidden", String(splitAskCollapsed));
+      buildPane.removeAttribute("aria-hidden");
+    }
+  };
+  function selectSplitMobileTab(nextTab) {
+    if (nextTab !== "ask" && nextTab !== "build") return;
+    const prevPane = splitMobileTab === "ask" ? askPane : buildPane;
+    splitTabScroll[splitMobileTab] = prevPane.scrollTop;
+    splitMobileTab = nextTab;
+    splitUnread[nextTab] = false;
+    syncUnreadDots();
+    syncMobileLayoutState();
+    const targetPane = nextTab === "ask" ? askPane : buildPane;
+    targetPane.scrollTop = splitTabScroll[nextTab] || 0;
+  }
+  const divider = element("div", "split-divider");
+  divider.tabIndex = 0;
+  divider.setAttribute("role", "separator");
+  divider.setAttribute("aria-orientation", "vertical");
+  divider.setAttribute("aria-label", t("split.resize"));
+  divider.setAttribute("aria-controls", askPane.id);
+  divider.setAttribute("aria-valuemin", "30");
+  divider.setAttribute("aria-valuemax", "70");
+  const resize = (value) => {
+    const ratio = Math.min(70, Math.max(30, value));
+    splitWorkspace.state.ratio = ratio;
+    panels.style.setProperty("--split-ask-width", `${ratio}%`);
+    divider.setAttribute("aria-valuenow", String(Math.round(ratio)));
+  };
+  resize(splitWorkspace.state.ratio);
+  divider.addEventListener("keydown", event => {
+    const adjustments = { ArrowLeft: -5, ArrowRight: 5 };
+    if (!(event.key in adjustments) && !["Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    resize(event.key === "Home" ? 30 : event.key === "End" ? 70 : splitWorkspace.state.ratio + adjustments[event.key]);
+  });
+  divider.addEventListener("dblclick", () => resize(50));
+  divider.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    panels.classList.add("is-resizing");
+    divider.setPointerCapture(event.pointerId);
+  });
+  divider.addEventListener("lostpointercapture", () => panels.classList.remove("is-resizing"));
+  divider.addEventListener("pointermove", event => {
+    if (!divider.hasPointerCapture(event.pointerId)) return;
+    const bounds = panels.getBoundingClientRect();
+    if (bounds.width) resize((event.clientX - bounds.left) / bounds.width * 100);
+  });
+  panels.append(askPane, divider, buildPane);
+  workspaceRoot.append(header, panels);
+  try {
+    workspace = askPane;
+    renderAsk();
+    workspace = buildPane;
+    renderBuildWorkspace();
+  } finally {
+    workspace = workspaceRoot;
+  }
+
+  for (const [pane, name] of [[askPane, "Ask"], [buildPane, "Build"]]) {
+    const panelHeader = element("header", "split-pane-header");
+    panelHeader.append(element("h2", "split-pane-title", name));
+    const actions = pane.querySelector(".ask-top-actions");
+    if (actions) panelHeader.append(actions);
+    pane.prepend(panelHeader);
+  }
+
+  const monitor = element("section", "split-monitor");
+  monitor.setAttribute("aria-label", t("split.follow"));
+  const suggestions = element("div", "split-suggestions");
+  monitor.append(suggestions);
+  const askShell = askPane.querySelector(".ask-shell");
+  const askThread = askShell.querySelector(".ask-thread");
+  const askComposerArea = askShell.querySelector(".ask-composer-area");
+  askShell.insertBefore(monitor, askComposerArea);
+
+  // Chat-native Live Follow transcript rendered inside .ask-thread just like Luna messages
+  const followThread = element("div", "split-follow-thread");
+  followThread.hidden = true;
+  const followUserMsg = element("article", "ask-message ask-message-user split-follow-user");
+  const followUserContent = element("div", "ask-message-content");
+  followUserContent.append(element("p", "", t("split.follow")));
+  followUserMsg.append(followUserContent);
+
+  const followAssistantMsg = element("article", "ask-message ask-message-assistant split-follow-assistant");
+  const followAssistantContent = element("div", "ask-message-content");
+  const followIntro = element("p", "split-follow-intro", t("split.followIntro"));
+  const followStages = element("div", "split-follow-stages");
+  followStages.setAttribute("role", "log");
+  followStages.setAttribute("aria-live", "polite");
+  const followHeartbeat = element("p", "split-follow-heartbeat", t("split.heartbeat"));
+  followHeartbeat.hidden = true;
+  const followFooter = element("div", "split-follow-footer");
+  followFooter.hidden = true;
+  const followLiveDot = element("span", "split-live-dot");
+  followLiveDot.setAttribute("aria-hidden", "true");
+  const followLiveState = element("span", "split-follow-live-text", t("split.following"));
+  const stopBtn = button(t("split.stop"), "split-live-stop", () => splitWorkspace.stopFollow());
+  followFooter.append(followLiveDot, followLiveState, stopBtn);
+  followAssistantContent.append(followIntro, followStages, followHeartbeat, followFooter);
+  followAssistantMsg.append(followAssistantContent);
+  followThread.append(followUserMsg, followAssistantMsg);
+  const placeFollowThread = () => {
+    if (!askThread) return;
+    const messageNodes = Array.from(askThread.children).filter((node) => node.classList.contains("ask-message"));
+    const index = splitFollowInsertAfterCount === null ? messageNodes.length : Math.min(splitFollowInsertAfterCount, messageNodes.length);
+    const anchor = messageNodes[index] || null;
+    if (followThread.parentNode !== askThread || followThread.nextElementSibling !== anchor) {
+      askThread.insertBefore(followThread, anchor);
+    }
+  };
+  placeFollowThread();
+
+  // Mobile Live Follow Mini Bar (shown above composer in Ask tab when Build is active)
+  const miniBar = button("", "split-mini-bar", () => selectSplitMobileTab("build"));
+  miniBar.type = "button";
+  miniBar.hidden = true;
+  miniBar.setAttribute("aria-label", t("split.openBuildPane"));
+  const miniDot = element("span", "split-mini-dot");
+  miniDot.setAttribute("aria-hidden", "true");
+  const miniCopy = element("span", "split-mini-copy");
+  const miniTitle = element("span", "split-mini-title");
+  const miniStatus = element("span", "split-mini-status");
+  miniCopy.append(miniTitle, miniStatus);
+  const miniChevron = element("span", "split-mini-chevron");
+  miniChevron.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+  miniBar.append(miniDot, miniCopy, miniChevron);
+  askShell.insertBefore(miniBar, monitor);
+
+  const awaitingGate = element("div", "split-awaiting-build");
+  awaitingGate.hidden = true;
+  const awaitingIcon = element("span", "split-awaiting-icon");
+  awaitingIcon.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1"/></svg>';
+  const awaitingTitle = element("h3", "split-awaiting-title", t("split.awaitingBuildTitle"));
+  const awaitingBody = element("p", "split-awaiting-body", t("split.awaitingBuildBody"));
+  const focusBuildBtn = button("", "split-awaiting-action", () => {
+    if (isSplitMobileLayout()) {
+      selectSplitMobileTab("build");
+    } else {
+      splitAskCollapsed = true;
+      panels.classList.add("is-ask-collapsed");
+      askPane.setAttribute("aria-hidden", "true");
+    }
+    const briefInput = buildPane.querySelector("#briefInput");
+    if (briefInput) {
+      briefInput.focus({ preventScroll: false });
+      briefInput.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    }
+  });
+  focusBuildBtn.append(
+    element("span", "", t("split.focusBuild")),
+    Object.assign(element("span", "split-awaiting-arrow"), { innerHTML: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>' })
+  );
+  awaitingGate.append(awaitingIcon, awaitingTitle, awaitingBody, focusBuildBtn);
+  askShell.insertBefore(awaitingGate, monitor);
+
+  const askInputEl = askPane.querySelector("#askInput");
+  const syncAskTypingState = () => {
+    const typing = Boolean(askInputEl?.value?.trim());
+    suggestions.classList.toggle("is-typing", typing);
+  };
+  if (askInputEl) {
+    askInputEl.addEventListener("input", syncAskTypingState);
+    syncAskTypingState();
+  }
+
+  const shouldExpandAskFromLeft = splitAskCollapsed && hasSplitActiveBuild();
+  if (shouldExpandAskFromLeft) {
+    splitAskCollapsed = false;
+    const allowMotion = typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (allowMotion) {
+      panels.classList.add("is-ask-collapsed");
+      void panels.offsetWidth;
+      requestAnimationFrame(() => {
+        panels.classList.remove("is-ask-collapsed");
+        askPane.removeAttribute("aria-hidden");
+      });
+    }
+  } else if (splitAskCollapsed && !hasSplitActiveBuild()) {
+    panels.classList.add("is-ask-collapsed");
+    askPane.setAttribute("aria-hidden", "true");
+  }
+
+  syncMobileLayoutState();
+  const syncVisualViewport = () => {
+    syncMobileLayoutState();
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!vv || !isSplitMobileLayout()) {
+      workspaceRoot.classList.remove("is-keyboard-open");
+      workspaceRoot.style.removeProperty("--split-vv-height");
+      return;
+    }
+    const keyboardHeight = window.innerHeight - vv.height;
+    const keyboardOpen = keyboardHeight > 140;
+    workspaceRoot.classList.toggle("is-keyboard-open", keyboardOpen);
+    if (keyboardOpen) workspaceRoot.style.setProperty("--split-vv-height", `${Math.round(vv.height)}px`);
+    else workspaceRoot.style.removeProperty("--split-vv-height");
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", syncVisualViewport);
+    window.visualViewport?.addEventListener("resize", syncVisualViewport);
+    splitViewportCleanup = () => {
+      window.removeEventListener("resize", syncVisualViewport);
+      window.visualViewport?.removeEventListener("resize", syncVisualViewport);
+      workspaceRoot.classList.remove("is-keyboard-open", "is-mobile-split");
+      workspaceRoot.style.removeProperty("--split-vv-height");
+    };
+  }
+
+  let lastSuggestions, lastActivity;
+  paintSplitWorkspace = split => {
+    const { snapshot, following, heartbeat, notices, question } = split;
+    const stage = snapshot?.status;
+    const linked = split.connection === "linked";
+    const activeBuild = hasSplitActiveBuild(snapshot);
+    if (activeBuild && splitAskCollapsed) {
+      splitAskCollapsed = false;
+      panels.classList.remove("is-ask-collapsed");
+      askPane.removeAttribute("aria-hidden");
+    }
+
+    // Track unread indicators on inactive mobile tab (never on heartbeats)
+    const currentAskCount = state.askMessages?.length || 0;
+    const currentBuildVersion = Number.isInteger(snapshot?.version) ? snapshot.version : 0;
+    if (isSplitMobileLayout()) {
+      if (currentBuildVersion > splitLastSeenBuildVersion) {
+        if (splitMobileTab !== "build" && splitLastSeenBuildVersion > 0 && !heartbeat) {
+          splitUnread.build = true;
+        }
+        splitLastSeenBuildVersion = currentBuildVersion;
+      }
+      if (currentAskCount > splitLastSeenAskCount) {
+        if (splitMobileTab !== "ask" && splitLastSeenAskCount > 0) {
+          splitUnread.ask = true;
+        }
+        splitLastSeenAskCount = currentAskCount;
+      }
+      syncUnreadDots();
+    } else {
+      splitLastSeenBuildVersion = Math.max(splitLastSeenBuildVersion, currentBuildVersion);
+      splitLastSeenAskCount = Math.max(splitLastSeenAskCount, currentAskCount);
+    }
+
+    // Update Mobile Live Follow Mini Bar strictly from real backend/state data
+    miniBar.hidden = !activeBuild;
+    if (activeBuild) {
+      const taskName = (state.strategy?.title || state.brief || "").trim() || t("split.buildTaskFallback");
+      const effectiveStage = (stage && stage !== "draft")
+        ? stage
+        : (state.status === "analyzing" ? "assessing"
+          : state.status === "generating" ? "generating"
+          : state.status === "refining" ? "refining"
+          : state.status === "needs_clarification" ? "clarification_required"
+          : state.strategy ? "completed" : "unknown");
+      const stageLabel = t(`split.${effectiveStage}`);
+      if (miniTitle.textContent !== taskName) miniTitle.textContent = taskName;
+      if (miniStatus.textContent !== stageLabel) miniStatus.textContent = stageLabel;
+      miniBar.dataset.stage = isSplitBuildActive(effectiveStage) ? "running" : effectiveStage;
+    }
+
+    const hasAskHistory = Boolean(state.askMessages?.length);
+    askPane.classList.toggle("is-awaiting-build", !activeBuild);
+    awaitingGate.classList.toggle("is-banner", !activeBuild && hasAskHistory);
+    awaitingGate.hidden = activeBuild;
+    if (!activeBuild) {
+      awaitingTitle.textContent = hasAskHistory ? t("split.awaitingBuildBanner") : t("split.awaitingBuildTitle");
+      awaitingBody.hidden = hasAskHistory;
+    }
+    if (askInputEl) {
+      askInputEl.disabled = !activeBuild || Boolean(state.askLoading);
+      if (!activeBuild) askInputEl.setAttribute("aria-disabled", "true");
+      else askInputEl.removeAttribute("aria-disabled");
+    }
+    const askSendBtn = askPane.querySelector(".ask-send-btn, button[type='submit']");
+    if (askSendBtn && !activeBuild) askSendBtn.disabled = true;
+
+    const connectionLabel = !activeBuild && linked
+      ? "awaiting"
+      : (split.connection === "connecting" ? "linking" : split.connection);
+    const message = t(`split.${connectionLabel}`);
+    if (connectionText.textContent !== message || connection.dataset.connection !== connectionLabel) {
+      connectionText.textContent = message;
+      connection.dataset.connection = connectionLabel;
+      if (typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        connectionText.animate?.([{ opacity: 0, translate: "0 3px" }, { opacity: 1, translate: "none" }], { duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+      }
+    }
+    let controls = [];
+    const buildActive = isSplitBuildActive(stage) ||
+      (stage === "draft" && ["analyzing", "generating", "refining"].includes(state.status));
+    if (activeBuild && (linked || following)) {
+      controls = stage === "completed" ? ["summary", "risks", "decisions", "improve"]
+        : stage === "clarification_required" ? ["clarifications", "understanding", "status"]
+        : buildActive ? ["follow", "status", "eta"]
+        : ["failed", "cancelled", "assessment_incomplete", "assessment_ready"].includes(stage) ? ["status"] : [];
+      if (following) controls = controls.filter(key => key !== "follow");
+    } else if (activeBuild && split.connection !== "linking") controls = ["retry"];
+
+    if (stage === "completed" && snapshot?.savedId && state.status === "generating" && !state.savedId && splitHydratingSavedId !== snapshot.savedId) {
+      const targetSavedId = snapshot.savedId;
+      const epoch = state.identityEpoch;
+      const expectedUserId = state.currentUser?.id || null;
+      splitHydratingSavedId = targetSavedId;
+      api(`/api/strategy/${encodeURIComponent(targetSavedId)}`)
+        .then(data => {
+          if (isIdentityStale(epoch, expectedUserId) || !data?.strategy) return;
+          const rec = data.strategy;
+          state.savedId = rec.id;
+          state.strategy = rec.strategy;
+          state.versions = Array.isArray(rec.versions) ? rec.versions : [];
+          state.updatedAt = rec.updatedAt || new Date().toISOString();
+          setStatus("saved");
+          render();
+          void loadSavedStrategies();
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (splitHydratingSavedId === targetSavedId) splitHydratingSavedId = null;
+        });
+    }
+
+    if (!following && !notices.length && splitFollowInsertAfterCount !== null) {
+      splitFollowInsertAfterCount = null;
+    }
+    if ((following || notices.length) && splitFollowInsertAfterCount === null) {
+      splitFollowInsertAfterCount = state.askMessages?.length || 0;
+    }
+    const showFollowTranscript = Boolean(activeBuild && (following || notices.length || splitFollowInsertAfterCount !== null));
+    placeFollowThread();
+    followThread.hidden = !showFollowTranscript;
+    if (askShell && !hasAskHistory) {
+      askShell.classList.toggle("is-empty", !showFollowTranscript);
+      askShell.classList.toggle("has-messages", showFollowTranscript);
+      const introEl = askThread?.querySelector(".ask-intro");
+      if (introEl) introEl.hidden = showFollowTranscript;
+    }
+    followFooter.hidden = !following;
+    if (following) {
+      followLiveState.textContent = linked ? t("split.following") : message;
+      followFooter.dataset.state = linked ? "active" : "reconnecting";
+    }
+    followHeartbeat.hidden = !(following && heartbeat);
+
+    const suggestionKey = controls.join(",");
+    if (suggestionKey !== lastSuggestions) {
+      lastSuggestions = suggestionKey;
+      suggestions.replaceChildren(...controls.map((key, index) => {
+        const chip = button(t(`split.${key}`), `example-chip split-suggestion${key === "follow" ? " is-primary" : ""}`, () => {
+          if (key === "retry") splitWorkspace.retry(getSplitPair(), state.status);
+          else if (key === "follow") {
+            if (splitFollowInsertAfterCount === null) splitFollowInsertAfterCount = state.askMessages?.length || 0;
+            splitWorkspace.follow();
+          }
+          else if (key === "stop") splitWorkspace.stopFollow();
+          else if (!state.askLoading) submitAskMessage(t(`split.${key}`), null, { surface: "ask" });
+        });
+        chip.style.setProperty("--chip-index", String(index));
+        return chip;
+      }));
+      syncAskTypingState();
+    }
+    const activityKey = notices.map(event => event.version).join(",");
+    if (activityKey !== lastActivity) {
+      lastActivity = activityKey;
+      const noticeVersions = new Set(notices.map(event => String(event.version)));
+      for (const node of [...followStages.children]) if (!noticeVersions.has(node.dataset.version)) node.remove();
+      const displayed = new Set(Array.from(followStages.children, node => node.dataset.version));
+      for (const event of notices) {
+        if (displayed.has(String(event.version))) continue;
+        const item = element("p", "split-follow-stage-line", t(`split.${event.stage}`));
+        item.dataset.version = String(event.version);
+        followStages.append(item);
+      }
+      if (showFollowTranscript && askPane) {
+        askPane.scrollTop = askPane.scrollHeight;
+      }
+    }
+    monitor.hidden = !activeBuild || !controls.length;
+  };
+  splitWorkspace.sync(getSplitPair(), state.status);
+  paintSplitWorkspace(splitWorkspace.state);
+}
+
+let workspaceEntranceStarted = false;
+const workspaceEntranceAnimations = new Map();
+const workspaceEntranceTargets = [
+  [".ask-title", "heroStaggerIn"],
+  [".ask-hero-subtitle", "heroStaggerIn"],
+  [".hero-mode-switcher", "heroStaggerIn"],
+  [".ask-composer-area", "heroStaggerIn"],
+  [".ask-ambient-glow", "desktop-gradient-bloom"],
+  [".ask-ambient-glow", "mobile-gradient-bloom"],
+];
+
+function syncWorkspaceEntrance() {
+  if (!workspace.matches(".workspace-ask.is-empty") || workspace.closest("[hidden]")) {
+    for (const animation of workspaceEntranceAnimations.values()) animation.cancel();
+    workspaceEntranceAnimations.clear();
+    return;
+  }
+
+  if (workspaceEntranceStarted) {
+    for (const [selector, animation] of workspaceEntranceAnimations) {
+      const target = workspace.querySelector(selector);
+      if (target) {
+        animation.effect.target = target;
+      } else {
+        animation.cancel();
+        workspaceEntranceAnimations.delete(selector);
+      }
+    }
+    return;
+  }
+
+  workspaceEntranceStarted = true;
+  workspace.classList.add("workspace-entering");
+  for (const [selector, name] of workspaceEntranceTargets) {
+    const target = workspace.querySelector(selector);
+    const cssAnimation = target?.getAnimations().find((animation) => animation.animationName === name);
+    if (!cssAnimation) continue;
+    // Keep the CSS keyframes and timing, but let the animation survive replacement of its target.
+    const animation = new Animation(new KeyframeEffect(cssAnimation.effect), document.timeline);
+    animation.onfinish = () => {
+      workspaceEntranceAnimations.delete(selector);
+      animation.cancel();
+    };
+    workspaceEntranceAnimations.set(selector, animation);
+    animation.play();
+  }
+  workspace.classList.remove("workspace-entering");
+}
+
 function render() {
   syncWorkspaceRoute(state.view);
   stopBuildCountdown();
@@ -4471,20 +5423,56 @@ function render() {
   clearInterval(progressTimer);
   clearInterval(loadingAskPlaceholderTimer);
   clearTimeout(refinementPlaceholderTimer);
-  if (state.mode !== "build" || state.view !== "home") cancelBuildEstimate();
+  if (state.view !== "home" && splitWorkspace.state.open) splitWorkspace.close();
+  if (!splitWorkspace.state.open && typeof splitViewportCleanup === "function") {
+    splitViewportCleanup();
+    splitViewportCleanup = null;
+  }
+  if ((!splitWorkspace.state.open && state.mode !== "build") || state.view !== "home") cancelBuildEstimate();
   syncMode();
   syncNav();
   document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn, .loading-ask-floating-wrap, #loadingAskFloatingWrap, .loading-ask-modal-overlay").forEach((btn) => btn.remove());
-  workspace.replaceChildren();
-  workspace.className = "workspace";
+  const focusedComposer = splitWorkspace.state.open && !changingSplitLayout ? splitComposerFocus() : null;
+  const scrollPositions = [workspaceRoot.querySelector(".split-ask")?.scrollTop, workspaceRoot.querySelector(".split-build")?.scrollTop];
+  paintSplitWorkspace = null;
+  workspaceRoot.replaceChildren();
+  workspaceRoot.className = "workspace";
+  if (splitWorkspace.state.open) {
+    renderSplitWorkspace();
+    if (scrollPositions[0]) workspaceRoot.querySelector(".split-ask").scrollTop = scrollPositions[0];
+    if (scrollPositions[1]) workspaceRoot.querySelector(".split-build").scrollTop = scrollPositions[1];
+    restoreSplitComposerFocus(focusedComposer);
+  } else {
+    renderWorkspaceView();
+    if (state.view === "home" && state.mode === "build" && state.status !== "draft" && splitViewEnabled && state.currentUser) {
+      const toggle = button("", "split-entry-control", () => changeSplitLayout(true));
+      const iconWrap = element("span", "split-entry-control-icon");
+      iconWrap.innerHTML = splitIcon;
+      toggle.append(iconWrap, element("span", "split-entry-control-label", splitOpenLabel()));
+      toggle.ariaLabel = toggle.title = splitOpenTitle();
+      const strategyToolbar = workspaceRoot.querySelector(".strategy-toolbar");
+      if (strategyToolbar) {
+        toggle.classList.add("is-inline");
+        strategyToolbar.append(toggle);
+      } else {
+        workspaceRoot.prepend(toggle);
+      }
+    }
+  }
+  syncWorkspaceEntrance();
+}
 
+function renderWorkspaceView() {
   if (state.view === "settings") return renderSettings();
-  if (state.view === "up") return renderUpView(workspace);
   if (state.view === "planner") return renderPlannerView();
   if (state.view === "limits") return renderLimitsView();
   if (state.view === "list") return renderStrategyList();
   if (state.view === "deep-research") return renderDeepResearch();
   if (state.mode === "ask") return renderAsk();
+  return renderBuildWorkspace();
+}
+
+function renderBuildWorkspace() {
   if (["analyzing", "generating"].includes(state.status)) return renderLoading();
   if (state.status === "needs_clarification") return renderClarification();
   if (state.strategy) return renderStrategyWorkspace();
@@ -5705,7 +6693,7 @@ function scheduleBuildEstimate() {
   const sequence = buildEstimateSequence;
   buildEstimateTimer = setTimeout(() => {
     buildEstimateTimer = null;
-    if (sequence !== buildEstimateSequence || state.mode !== "build" || state.status !== "draft") return;
+    if (sequence !== buildEstimateSequence || (state.mode !== "build" && !splitWorkspace.state.open) || state.status !== "draft") return;
     const controller = new AbortController();
     buildEstimateLastStarted = Date.now();
     const request = { brief, controller, promise: null };
@@ -5714,8 +6702,8 @@ function scheduleBuildEstimate() {
       method: "POST", signal: controller.signal,
       headers: { "Idempotency-Key": crypto.randomUUID() },
       body: JSON.stringify(
-        state.buildModel === "faster"
-          ? { brief, buildMode: "faster", fasterThinkingLevel: state.buildFasterThinkingLevel === "high" ? "high" : "medium" }
+        ["faster", BUILD_ASTRA_MODE].includes(state.buildModel)
+          ? { brief, buildMode: state.buildModel, fasterThinkingLevel: state.buildFasterThinkingLevel }
           : { brief }
       ),
     }).then(data => {
@@ -5729,47 +6717,6 @@ function scheduleBuildEstimate() {
   }, Math.max(1200, 10000 - (Date.now() - buildEstimateLastStarted)));
 }
 
-function createInfrastructureNotice() {
-  const storageKey = "helmer_infrastructure_upgrade_notice_dismissed";
-  try {
-    if (localStorage.getItem(storageKey) === "1") return null;
-  } catch (_) {
-    // The notice remains available when browser storage is unavailable.
-  }
-
-  const notice = element("aside", "infrastructure-notice");
-  notice.setAttribute("aria-label", t("infrastructureNotice.title"));
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("class", "infrastructure-notice-icon");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linecap", "round");
-  icon.setAttribute("aria-hidden", "true");
-  const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-  circle.setAttribute("cx", "12");
-  circle.setAttribute("cy", "12");
-  circle.setAttribute("r", "9");
-  const info = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  info.setAttribute("d", "M12 10.5v5M12 7.5h.01");
-  icon.append(circle, info);
-  const content = element("div", "infrastructure-notice-content");
-  content.append(
-    element("strong", "infrastructure-notice-title", t("infrastructureNotice.title")),
-    element("p", "", t("infrastructureNotice.message")),
-  );
-  const close = button("×", "infrastructure-notice-close");
-  close.type = "button";
-  close.setAttribute("aria-label", t("infrastructureNotice.dismiss"));
-  close.addEventListener("click", () => {
-    try { localStorage.setItem(storageKey, "1"); } catch (_) { /* Storage may be unavailable. */ }
-    notice.remove();
-  });
-  notice.append(icon, content, close);
-  return notice;
-}
-
 function renderIntake() {
   const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-ask", "workspace-intake", "is-empty");
@@ -5779,11 +6726,12 @@ function renderIntake() {
 
   const thread = element("div", "ask-thread");
   const intro = element("div", "ask-intro");
-  const title = element("h1", "ask-title", getHeroGreeting());
+  const inSplit = splitWorkspace.state.open;
+  const title = element("h1", "ask-title", inSplit ? t("split.buildEmptyTitle") : getHeroGreeting());
   title.id = "intakeTitle";
-  const subtitle = element("p", "ask-hero-subtitle", getBuildCta());
-  const modeSwitcher = createHeroModeSwitcher("build");
-  intro.append(title, subtitle, modeSwitcher);
+  const subtitle = element("p", "ask-hero-subtitle", inSplit ? t("split.buildEmptyBody") : getBuildCta());
+  intro.append(title, subtitle);
+  if (!inSplit) intro.append(createHeroModeSwitcher("build"));
   thread.appendChild(intro);
 
   const composerArea = element("div", "ask-composer-area");
@@ -5848,12 +6796,12 @@ function renderIntake() {
     }
   });
 
-  const isDesktop = typeof window !== "undefined" && window.innerWidth >= 768;
+  const isDesktop = typeof window !== "undefined" && window.innerWidth >= 768 && !splitWorkspace.state.open;
   const contextPopover = element("div", `ask-context-popover${isDesktop ? " is-downwards" : ""}`);
   let contextPane = "main";
   const drawBuildMenu = () => {
     contextPopover.replaceChildren();
-    if (typeof window !== "undefined" && window.innerWidth >= 768) {
+    if (typeof window !== "undefined" && window.innerWidth >= 768 && !splitWorkspace.state.open) {
       contextPopover.classList.add("is-downwards");
     } else {
       contextPopover.classList.remove("is-downwards");
@@ -5869,6 +6817,8 @@ function renderIntake() {
       });
       return;
     }
+    const splitOption = createSplitMenuOption(() => { contextMenu.open = false; });
+    if (splitOption) contextPopover.append(splitOption);
     const option = button("", "ask-context-menu-option group", () => {
       contextPane = "prompts";
       drawBuildMenu();
@@ -5907,6 +6857,7 @@ function renderIntake() {
   };
   contextMenu.addEventListener("toggle", () => {
     if (contextMenu.open) {
+      drawBuildMenu();
       setTimeout(() => {
         document.addEventListener("pointerdown", closeBuildContextMenuOnPointer);
         document.addEventListener("keydown", closeBuildContextMenuOnKeyDown);
@@ -5926,17 +6877,20 @@ function renderIntake() {
   if (guestLimitCard) {
     composerArea.append(guestLimitCard);
   }
+  if (!inSplit && mobileModeSwitch) {
+    composerArea.append(mobileModeSwitch);
+  }
 
   composerArea.append(form, estimateCard);
 
-  const resizeInput = () => {
+  const resizeInput = (event) => {
     state.brief = textarea.value;
     const isExhausted = !state.currentUser && state.remainingGuestBriefs === 0;
     submit.disabled = isExhausted || textarea.value.trim().length < 8;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
     shell.classList.toggle("has-input", Boolean(textarea.value.trim()));
-    scheduleBuildEstimate();
+    if (event || (!changingSplitLayout && !splitWorkspace.state.open)) scheduleBuildEstimate();
   };
   textarea.addEventListener("input", resizeInput);
   textarea.addEventListener("keydown", (event) => {
@@ -5962,12 +6916,13 @@ function renderIntake() {
   const ambientGlow = element("div", "ask-ambient-glow");
   ambientGlow.setAttribute("aria-hidden", "true");
   workspace.append(ambientGlow, shell);
-  const infrastructureNotice = createInfrastructureNotice();
-  if (infrastructureNotice) workspace.appendChild(infrastructureNotice);
-  const teaserCard = createMainAiHubTeaserCard(isEn);
-  if (teaserCard) workspace.appendChild(teaserCard);
+  if (!inSplit) {
+    const teaserCard = createMainAiHubTeaserCard(isEn);
+    if (teaserCard) workspace.appendChild(teaserCard);
+  }
   resizeInput();
-  if (window.innerWidth > 767) setTimeout(() => textarea.focus(), 0);
+  if (inSplit) refreshBuildEstimateCards();
+  if (!splitWorkspace.state.open && !changingSplitLayout && window.innerWidth > 767) setTimeout(() => textarea.focus(), 0);
 }
 
 function cleanMarkdownFormatting(raw) {
@@ -6568,7 +7523,7 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
   const modelName = element(
     "span",
     "ask-response-model-name",
-    isResearch ? (isEn ? "Deep Research" : "Dərin Araşdırma") : msgModelInfo.displayName
+    isResearch ? (message.model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : (isEn ? "Deep Research" : "Dərin Araşdırma")) : msgModelInfo.displayName
   );
   modelRow.append(modelLabel, modelName);
   morePopover.appendChild(modelRow);
@@ -6778,8 +7733,8 @@ function createDeepResearchModelNoticeCard(isEn) {
     "dr-model-notice-text",
     t("deepResearch.modelUpgradeNotice")
       || (isEn
-        ? "Please note that to further improve research quality, the current Deep Research model will soon be replaced with a new, enhanced model. Thank you for your understanding."
-        : "Diqqətinizə çatdırırıq ki, araşdırmaların keyfiyyətinin artırılması məqsədilə yaxın zamanda cari Deep Research modeli yeni və daha təkmilləşdirmiş model ilə əvəzlənəcək. Anlayışınıza görə təşəkkür edirik."),
+        ? "Deep Research now uses GPT-6.2 Sol."
+        : "Dərin Araşdırma artıq GPT-6.2 Sol ilə işləyir."),
   );
 
   const closeBtn = document.createElement("button");
@@ -7028,10 +7983,11 @@ function renderAsk({ surface = "ask" } = {}) {
       const subtitle = element("p", "deep-research-intro-subtitle", t("deepResearch.welcomeSubtitle"));
       intro.append(introIcon, introBadge, title, subtitle);
     } else {
-      const title = element("h1", "ask-title", getHeroGreeting());
-      const subtitle = element("p", "ask-hero-subtitle", getAskCta());
-      const modeSwitcher = createHeroModeSwitcher("ask");
-      intro.append(title, subtitle, modeSwitcher);
+      const inSplit = splitWorkspace.state.open;
+      const title = element("h1", "ask-title", inSplit ? t("split.askEmptyTitle") : getHeroGreeting());
+      const subtitle = element("p", "ask-hero-subtitle", inSplit ? t("split.askEmptyBody") : getAskCta());
+      intro.append(title, subtitle);
+      if (!inSplit) intro.append(createHeroModeSwitcher("ask"));
     }
     thread.appendChild(intro);
   } else {
@@ -7040,24 +7996,13 @@ function renderAsk({ surface = "ask" } = {}) {
       const isStreamingMsg = Boolean(message.isStreaming);
       const isResearch = message.type === "research";
       const row = element("article", `ask-message ask-message-${message.role}${isFreshResponse ? " is-fresh" : ""}${isStreamingMsg ? " is-streaming" : ""}${isResearch ? " ask-message-research" : ""}`);
+      row.dataset.askMessageIndex = String(messageIndex);
       const content = element("div", "ask-message-content");
       if (message.role === "assistant") {
         if (isResearch) {
           renderAskResearchMessageContent(content, message, messageIndex, isEn, conv.surface);
         } else if (isStreamingMsg && !message.content) {
-          const isSearching = usesAskSearchAnimation(message);
-          const showLabel = isSearching || isAskThinkingActive(message);
-          const thinking = element("div", `ask-thinking${isSearching ? " is-searching" : ""}${showLabel ? " has-label" : " is-default"}`);
-          thinking.setAttribute("role", "status");
-          thinking.setAttribute("aria-live", "polite");
-          const iconWrap = element("span", "ask-thinking-icon");
-          iconWrap.innerHTML = askThinkingIcon(isSearching, !showLabel, message);
-          thinking.appendChild(iconWrap);
-          if (showLabel) {
-            const thinkingLabel = element("span", "ask-thinking-label", askThinkingLabel(message, isEn));
-            thinking.appendChild(thinkingLabel);
-          }
-          content.appendChild(thinking);
+          content.appendChild(createAskThinkingIndicator(message, isEn));
         } else {
           content.appendChild(renderAskRichText(message.content));
           if (
@@ -7072,10 +8017,6 @@ function renderAsk({ surface = "ask" } = {}) {
           }
         }
 
-        if (!isStreamingMsg && message.type !== "research") {
-          const chips = renderAskSourceChips(message.groundingMetadata);
-          if (chips) content.appendChild(chips);
-        }
         if (!isStreamingMsg) appendArtifactCards(content, message);
         if (!isStreamingMsg && message.content) {
           if (shouldShowAskSearchVerifyButton(message, messageIndex, conv.messages)) {
@@ -7087,41 +8028,7 @@ function renderAsk({ surface = "ask" } = {}) {
           }
         }
       } else {
-        if (message.pluginIds?.length) content.appendChild(element("span", "ask-message-context", message.pluginIds.map(id => `@${id}`).join(" · ")));
-        if (message.file) {
-          const fileBadge = element("div", "ask-message-attachment");
-          const iconWrap = element("span", "ask-message-attachment-icon");
-          iconWrap.innerHTML = getFileIconSvg(message.file.mimeType || message.file.type, message.file.name);
-          const meta = element("div", "ask-message-attachment-meta");
-          meta.append(
-            element("span", "ask-message-attachment-name", message.file.name || (isEn ? "File" : "Fayl")),
-            element("span", "ask-message-attachment-size", formatFileSize(message.file.size))
-          );
-          fileBadge.append(iconWrap, meta);
-          content.appendChild(fileBadge);
-        }
-        if (message.content) {
-          const parsedUserMsg = splitQuotedUserMessage(message.content);
-          if (parsedUserMsg.quote) {
-            const quoteBox = element("div", "ask-message-quote");
-            const quoteIcon = element("span", "ask-message-quote-icon");
-            quoteIcon.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
-            quoteBox.append(quoteIcon, element("span", "ask-message-quote-text", parsedUserMsg.quote));
-            content.appendChild(quoteBox);
-          }
-          if (parsedUserMsg.text) {
-            content.appendChild(element("div", "ask-message-text", parsedUserMsg.text));
-          }
-        }
-        if (message.strategyTitle) {
-          content.appendChild(element("span", "ask-message-context", `${isEn ? "Strategy" : "Strategiya"}: ${message.strategyTitle}`));
-        }
-        if (message.briefTitle) {
-          content.appendChild(element("span", "ask-message-context", `${t("ask.contextSheet.briefPrefix") || (isEn ? "Brief" : "Brif")}: ${message.briefTitle}`));
-        }
-        if (message.taskTitle) {
-          content.appendChild(element("span", "ask-message-context", `${isEn ? "Task" : "Tapşırıq"}: ${message.taskTitle}`));
-        }
+        renderAskUserMessage(content, message, isEn);
       }
       row.appendChild(content);
       thread.appendChild(row);
@@ -7201,7 +8108,7 @@ function renderAsk({ surface = "ask" } = {}) {
       const fileData = await readFileAsData(file, { isEn, signal: controller.signal });
       if (!isCurrent()) return;
       state.askPendingFile = fileData;
-      state.askModel = "auto";
+      if (state.askModel !== ASK_SOL_MODEL) state.askModel = "auto";
       state.askError = "";
     } catch (err) {
       if (!isCurrent()) return;
@@ -7284,14 +8191,14 @@ function renderAsk({ surface = "ask" } = {}) {
       });
     }
   });
-  const isDesktop = typeof window !== "undefined" && window.innerWidth >= 768;
+  const isDesktop = typeof window !== "undefined" && window.innerWidth >= 768 && !splitWorkspace.state.open;
   const contextPopover = element("div", `ask-context-popover${!isChatActive && isDesktop ? " is-downwards" : ""}`);
   let contextPane = "main";
   let input;
   let resizeInput = () => { };
   const drawContextMenu = () => {
     contextPopover.replaceChildren();
-    if (!isChatActive && typeof window !== "undefined" && window.innerWidth >= 768) {
+    if (!isChatActive && typeof window !== "undefined" && window.innerWidth >= 768 && !splitWorkspace.state.open) {
       contextPopover.classList.add("is-downwards");
     } else {
       contextPopover.classList.remove("is-downwards");
@@ -7312,6 +8219,8 @@ function renderAsk({ surface = "ask" } = {}) {
       }
 
       if (!isDeepResearch) {
+        const splitOption = createSplitMenuOption(() => { contextMenu.open = false; });
+        if (splitOption) contextPopover.append(splitOption);
         // 1. File Option (Fayl əlavə et) -> Direct action
         const fileOption = button("", "ask-context-menu-option group ask-context-menu-option-file", (event) => {
           event.preventDefault();
@@ -7655,7 +8564,8 @@ function renderAsk({ surface = "ask" } = {}) {
       input.placeholder = isEn ? "Reply to Helmer" : "Helmer-dən soruş";
       return;
     }
-    if (!state.currentUser) {
+    input.setAttribute("aria-label", baseText);
+    if (!state.currentUser || splitWorkspace.state.open) {
       input.placeholder = baseText;
       return;
     }
@@ -7873,6 +8783,9 @@ function renderAsk({ surface = "ask" } = {}) {
   if (guestLimitCard) {
     composerArea.append(guestLimitCard);
   }
+  if (!isChatActive && !isDeepResearch && !splitWorkspace.state.open && mobileModeSwitch) {
+    composerArea.append(mobileModeSwitch);
+  }
 
   if (isChatActive) {
     composerArea.append(form, helper);
@@ -7910,9 +8823,7 @@ function renderAsk({ surface = "ask" } = {}) {
   } else {
     workspace.appendChild(shell);
   }
-  if (!isDeepResearch && !isChatActive) {
-    const infrastructureNotice = createInfrastructureNotice();
-    if (infrastructureNotice) workspace.appendChild(infrastructureNotice);
+  if (!splitWorkspace.state.open && !isDeepResearch && !isChatActive) {
     const teaserCard = createMainAiHubTeaserCard(isEn);
     if (teaserCard) workspace.appendChild(teaserCard);
   }
@@ -8097,52 +9008,18 @@ function extractGroundingSearchSuggestions(groundingMetadata) {
   return suggestions;
 }
 
-const ASK_SEARCH_VERIFICATION_OFFER_AZ_RE = /(?:\*{1,2}|_{1,2})?İstəsəniz,\s*bunu\s+aktual\s+məlumatlarla\s+dəqiqləşdirə\s+bilərəm[.!?]?(?:\*{1,2}|_{1,2})?\s*$/iu;
-const ASK_SEARCH_VERIFICATION_OFFER_EN_RE = /(?:\*{1,2}|_{1,2})?If\s+you(?:'d|\s+would)\s+like,\s*I\s+can\s+verify\s+this\s+with\s+(?:current|latest|live)(?:\s+live)?\s+information[.!?]?(?:\*{1,2}|_{1,2})?\s*$/iu;
-
-function hasAskSearchVerificationOffer(text) {
-  if (typeof text !== "string" || !text.trim()) return false;
-  const trimmed = text.trim();
-  return ASK_SEARCH_VERIFICATION_OFFER_AZ_RE.test(trimmed) || ASK_SEARCH_VERIFICATION_OFFER_EN_RE.test(trimmed);
-}
-
 function shouldShowAskSearchVerifyButton(message, messageIndex, messages) {
   if (!message || message.role !== "assistant" || message.isStreaming || message.type === "research") return false;
-  if (message.searchVerificationResolved || message.searchGrounded || message.groundingMetadata?.groundingChunks?.length) return false;
-  if (!Array.isArray(messages) || messageIndex !== messages.length - 1) return false;
-  return Boolean(message.searchVerificationLoading || message.searchVerificationOffer || hasAskSearchVerificationOffer(message.content));
-}
-
-function createAskSearchVerifyGlobeIcon() {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-  circle.setAttribute("cx", "12");
-  circle.setAttribute("cy", "12");
-  circle.setAttribute("r", "10");
-  const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-  line.setAttribute("x1", "2");
-  line.setAttribute("y1", "12");
-  line.setAttribute("x2", "22");
-  line.setAttribute("y2", "12");
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z");
-  svg.append(circle, line, path);
-  return svg;
+  if (message.searchVerificationResolved || message.groundingMetadata?.groundingChunks?.length) return false;
+  if (!state.askChatId || !Array.isArray(messages) || messages[messageIndex - 1]?.role !== "user") return false;
+  return Boolean(message.searchVerificationLoading || (message.searchVerificationOffer && (message.interactionId || message.id)));
 }
 
 function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask") {
   const wrap = element("div", "ask-search-verify-wrap");
-  const text = typeof message?.content === "string" ? message.content.trim() : "";
-  const matchedEnOnly = isEn && ASK_SEARCH_VERIFICATION_OFFER_EN_RE.test(text) && !ASK_SEARCH_VERIFICATION_OFFER_AZ_RE.test(text);
+  wrap.hidden = !isAskGoogleSearchEnabledForCurrentChat();
+  wrap.classList.toggle("is-ask", surface === "ask");
+  wrap.appendChild(element("p", "ask-search-verify-text", isEn ? "Would you like me to check the latest information?" : "İstəsən, aktual məlumatlara baxım."));
   const btn = element("button", `ask-search-verify-btn${message.searchVerificationLoading ? " is-loading" : ""}`);
   btn.type = "button";
   if (message.searchVerificationLoading) {
@@ -8150,13 +9027,18 @@ function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask
     btn.setAttribute("aria-busy", "true");
     const spinner = element("span", "ask-search-verify-spinner");
     spinner.setAttribute("aria-hidden", "true");
-    const label = element("span", "ask-search-verify-label", matchedEnOnly ? "Verifying…" : "Yoxlanılır…");
+    const label = element("span", "ask-search-verify-label", isEn ? "Verifying…" : "Yoxlanılır…");
     btn.append(spinner, label);
   } else {
     btn.disabled = Boolean(state.askLoading);
     const iconWrap = element("span", "ask-search-verify-icon");
-    iconWrap.appendChild(createAskSearchVerifyGlobeIcon());
-    const label = element("span", "ask-search-verify-label", matchedEnOnly ? "Yes" : "Bəli");
+    iconWrap.setAttribute("aria-hidden", "true");
+    if (surface === "ask") {
+      iconWrap.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 10-4 4 4 4"/><path d="M19 4v7a3 3 0 0 1-3 3H5"/></svg>';
+    } else {
+      iconWrap.textContent = "↵";
+    }
+    const label = element("span", "ask-search-verify-label", isEn ? "Yes" : "Bəli");
     btn.append(iconWrap, label);
     btn.addEventListener("click", () => confirmAskWebSearch(messageIndex, surface));
   }
@@ -8850,18 +9732,7 @@ async function pollResearchJob(message) {
 
 function openGroundingSourcesModal(groundingMetadata) {
   if (!groundingMetadata || typeof groundingMetadata !== "object") return;
-  const chunks = Array.isArray(groundingMetadata.groundingChunks) ? groundingMetadata.groundingChunks : [];
-  const webChunks = chunks
-    .map((c) => c && c.web)
-    .filter((w) => {
-      if (!w || typeof w.uri !== "string") return false;
-      try {
-        const parsed = new URL(w.uri);
-        return ["http:", "https:"].includes(parsed.protocol);
-      } catch {
-        return false;
-      }
-    });
+  const webChunks = extractGroundingWebChunks(groundingMetadata);
 
   const searchSuggestions = extractGroundingSearchSuggestions(groundingMetadata);
 
@@ -8993,12 +9864,16 @@ function openGroundingSourcesModal(groundingMetadata) {
 
 function updateActiveAskThinkingStatus(message) {
   const activeBubbles = document.querySelectorAll(".ask-message.is-streaming .ask-thinking");
-  if (!activeBubbles.length || message.content || !message.isStreaming) return;
+  if (!activeBubbles.length || message.content || !message.isStreaming || getAskMessageMeta(message).acknowledgment) return;
   const isSearching = usesAskSearchAnimation(message);
   const showLabel = isSearching || isAskThinkingActive(message);
   const nextLabel = showLabel ? askThinkingLabel(message, getLanguage() === "en") : "";
 
   activeBubbles.forEach((activeBubble) => {
+    if (activeBubble.classList.contains("is-acknowledging")) {
+      activeBubble.classList.remove("is-acknowledging");
+      activeBubble.classList.add("is-acknowledgment-complete");
+    }
     activeBubble.classList.toggle("is-searching", isSearching);
     activeBubble.classList.toggle("has-label", showLabel);
     activeBubble.classList.toggle("is-default", !showLabel);
@@ -9023,7 +9898,12 @@ function updateActiveAskThinkingStatus(message) {
       const hasSearchSvg = Boolean(iconEl.querySelector(".ask-searching-icon"));
       const hasFlowDots = Boolean(iconEl.querySelector(".ask-thinking-dots-flow"));
       const wantsFlowDots = !isSearching && !showLabel;
-      if (hasSearchSvg !== isSearching || hasFlowDots !== wantsFlowDots) {
+      const breathingDot = iconEl.querySelector(".ask-breathing-dot:not(.is-fading)");
+      if (breathingDot && wantsFlowDots) {
+        breathingDot.classList.add("is-fading");
+        breathingDot.addEventListener("animationend", () => breathingDot.remove(), { once: true });
+        iconEl.insertAdjacentHTML("beforeend", askThinkingIcon(false, true, message));
+      } else if (breathingDot || hasSearchSvg !== isSearching || hasFlowDots !== wantsFlowDots) {
         iconEl.innerHTML = askThinkingIcon(isSearching, wantsFlowDots, message);
       }
     }
@@ -9044,6 +9924,41 @@ function splitQuotedUserMessage(content) {
   const quote = lines.map((line) => line.replace(/^>\s?/, "")).join("\n").trim();
   if (!quote || !body.trim()) return { quote: "", text: raw };
   return { quote, text: body };
+}
+
+function renderAskUserMessage(content, message, isEn) {
+  const { quote, text } = splitQuotedUserMessage(message.content);
+  if (text) content.appendChild(element("div", "ask-message-text", text));
+
+  const chips = element("div", "ask-message-chips");
+  const documentIcon = getFileIconSvg();
+  const addChip = (title, iconSvg) => {
+    if (!title) return;
+    const chip = element("span", "ask-message-chip");
+    const icon = element("span", "ask-message-chip-icon");
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = iconSvg;
+    chip.append(icon, element("span", "ask-message-chip-title", title));
+    chips.appendChild(chip);
+  };
+  const lineIcon = (paths) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+
+  addChip(message.strategyTitle, documentIcon);
+  addChip(message.briefTitle, documentIcon);
+  addChip(message.taskTitle, lineIcon('<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/>'));
+  if (message.file) {
+    addChip(
+      message.file.name || (isEn ? "File" : "Fayl"),
+      getFileIconSvg(message.file.mimeType || message.file.type, message.file.name)
+    );
+  }
+  if (message.pluginIds?.length) {
+    const pluginIcon = lineIcon('<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><path d="M12 8v8m-4-4h8"/>');
+    for (const id of message.pluginIds) addChip(`@${id}`, pluginIcon);
+  }
+  if (quote) addChip(quote, lineIcon('<path d="m9 14-5-5 5-5m11 16v-7a4 4 0 0 0-4-4H4"/>'));
+
+  if (chips.childElementCount) content.appendChild(chips);
 }
 
 let askSelectionQuoteBtn = null;
@@ -9216,6 +10131,11 @@ function scheduleAskScroll() {
       }
       return;
     }
+    const splitAskPane = document.querySelector(".workspace-split .split-ask");
+    if (splitAskPane) {
+      if (splitAskPane.scrollHeight - splitAskPane.scrollTop - splitAskPane.clientHeight < 250) splitAskPane.scrollTop = splitAskPane.scrollHeight;
+      return;
+    }
     const askThread = document.querySelector(".ask-thread");
     if (askThread) {
       const doc = document.documentElement;
@@ -9235,7 +10155,9 @@ function updateActiveAskMessageContent(message, showCaret = true) {
         let streamWrap = activeBubble.querySelector(".ask-stream-wrap");
         if (!streamWrap) {
           const exitingThinking = activeBubble.querySelector(".ask-thinking:not(.is-exiting)");
-          if (exitingThinking) {
+          if (exitingThinking?.classList.contains("is-acknowledging")) {
+            exitingThinking.remove();
+          } else if (exitingThinking) {
             exitingThinking.classList.add("is-exiting");
             exitingThinking.setAttribute("aria-hidden", "true");
             const removeExiting = () => {
@@ -9325,7 +10247,7 @@ function finalizeStreamingAskMessageDom(message, messageIndex) {
     if (!content) return;
     content.querySelector(".ask-thinking")?.remove();
     content.querySelector(".ask-search-verify-wrap")?.remove();
-    if (!content.querySelector(".ask-grounding-container") && message.type !== "research" && message.groundingMetadata) {
+    if (row.classList.contains("strategy-ask-message") && !content.querySelector(".ask-grounding-container") && message.type !== "research" && message.groundingMetadata) {
       const chips = renderAskSourceChips(message.groundingMetadata);
       if (chips) content.appendChild(chips);
     }
@@ -9426,18 +10348,26 @@ async function thinkDeeperWithHigh(messageIndex) {
   }
   if (state.askLoading) return;
   const assistantMsg = state.askMessages[messageIndex];
-  if (!assistantMsg || assistantMsg.role !== "assistant") return;
+  const targetId = assistantMsg?.interactionId || assistantMsg?.id;
+  if (!state.askChatId || !targetId || assistantMsg?.role !== "assistant") return;
 
   const historyMessages = state.askMessages.slice(0, messageIndex);
-  if (!historyMessages.length) return;
+  if (historyMessages.at(-1)?.role !== "user") return;
+  const searchEnabled = isAskGoogleSearchEnabledForCurrentChat();
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  const chatId = state.askChatId;
+  const splitRef = state.splitControl?.state.open ? await state.splitControl.reference(chatId) : undefined;
+  if (isIdentityStale(epoch, expectedUserId) || state.askChatId !== chatId || state.askLoading) return;
 
   recordLearningSignal(assistantMsg.interactionId, { regenerated: true });
 
   const previousContent = assistantMsg.content;
   const previousModel = assistantMsg.model;
+  const chosenModel = previousModel === ASK_SOL_MODEL ? ASK_SOL_MODEL : ASK_DEFAULT_MODEL;
   const previousGrounding = assistantMsg.groundingMetadata;
   assistantMsg.content = "";
-  assistantMsg.model = "gemini-4-hydrogen";
+  assistantMsg.model = chosenModel;
   assistantMsg.isStreaming = true;
   setAskMessageMeta(assistantMsg, {
     thinkingLevel: "high",
@@ -9454,8 +10384,6 @@ async function thinkDeeperWithHigh(messageIndex) {
 
   let typewriter = null;
   let accumulatedFullText = "";
-  const epoch = state.identityEpoch;
-  const expectedUserId = state.currentUser?.id || null;
 
   currentAskAbortController?.abort();
   stopAskRunPolling();
@@ -9482,15 +10410,18 @@ async function thinkDeeperWithHigh(messageIndex) {
         "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
       },
       body: JSON.stringify({
-        messages: historyMessages.map(sanitizeAskMessageForApi),
-        model: "gemini-4-hydrogen",
+        messages: [sanitizeAskMessageForApi(historyMessages.at(-1))],
+        model: chosenModel,
+        googleSearchEnabled: searchEnabled,
         thinkingLevel: "high",
+        replaceAssistantIndex: messageIndex,
+        replaceAssistantId: targetId,
         strategyId: state.askStrategyId || undefined,
         briefId: state.askBriefId || undefined,
         taskId: state.askTaskId || undefined,
         chatId: state.askChatId || undefined,
         chatRevision: state.askChatId ? (window.helmerSecurity?.getRevision(state.askChatId) || 1) : undefined,
-        stream: true,
+        stream: true, splitView: splitRef,
       }),
     });
 
@@ -9512,15 +10443,18 @@ async function thinkDeeperWithHigh(messageIndex) {
               "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
             },
             body: JSON.stringify({
-              messages: historyMessages.map(sanitizeAskMessageForApi),
-              model: "gemini-4-hydrogen",
+              messages: [sanitizeAskMessageForApi(historyMessages.at(-1))],
+              model: chosenModel,
+              googleSearchEnabled: searchEnabled,
               thinkingLevel: "high",
+              replaceAssistantIndex: messageIndex,
+              replaceAssistantId: targetId,
               strategyId: state.askStrategyId || undefined,
               briefId: state.askBriefId || undefined,
               taskId: state.askTaskId || undefined,
               chatId: state.askChatId || undefined,
               chatRevision: state.askChatId ? (window.helmerSecurity?.getRevision(state.askChatId) || 1) : undefined,
-              stream: true,
+              stream: true, splitView: splitRef,
             }),
           });
           if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
@@ -9543,15 +10477,18 @@ async function thinkDeeperWithHigh(messageIndex) {
               "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
             },
             body: JSON.stringify({
-              messages: historyMessages.map(sanitizeAskMessageForApi),
-              model: "gemini-4-hydrogen",
+              messages: [sanitizeAskMessageForApi(historyMessages.at(-1))],
+              model: chosenModel,
+              googleSearchEnabled: searchEnabled,
               thinkingLevel: "high",
+              replaceAssistantIndex: messageIndex,
+              replaceAssistantId: targetId,
               strategyId: state.askStrategyId || undefined,
               briefId: state.askBriefId || undefined,
               taskId: state.askTaskId || undefined,
               chatId: state.askChatId || undefined,
               chatRevision: conflictData.revision,
-              stream: true,
+              stream: true, splitView: splitRef,
             }),
           });
           if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
@@ -9743,7 +10680,13 @@ async function thinkDeeperWithHigh(messageIndex) {
 async function confirmAskWebSearch(messageIndex, surface = getActiveConversationSurface()) {
   if (state.askLoading) return;
   const assistantMsg = state.askMessages[messageIndex];
-  if (!assistantMsg || assistantMsg.role !== "assistant") return;
+  const targetId = assistantMsg?.interactionId || assistantMsg?.id;
+  if (!assistantMsg || assistantMsg.role !== "assistant" || !targetId || !state.askChatId) return;
+  if (!isAskGoogleSearchEnabledForCurrentChat()) {
+    state.askError = getLanguage() === "en" ? "Web Search is off." : "Veb axtarışı deaktivdir.";
+    render();
+    return;
+  }
 
   const historyMessages = state.askMessages.slice(0, messageIndex);
   if (!historyMessages.length || historyMessages.at(-1)?.role !== "user") return;
@@ -9751,14 +10694,16 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const isEn = getLanguage() === "en";
+  const chatId = state.askChatId;
+  const splitRef = state.splitControl?.state.open ? await state.splitControl.reference(chatId || null) : undefined;
+  if (isIdentityStale(epoch, expectedUserId) || state.askChatId !== chatId || state.askLoading) return;
 
   const previousContent = assistantMsg.content;
   const previousModel = assistantMsg.model;
   const previousGrounding = assistantMsg.groundingMetadata;
   const previousOffer = assistantMsg.searchVerificationOffer;
   const previousGrounded = assistantMsg.searchGrounded;
-  const verifyText = typeof previousContent === "string" ? previousContent.trim() : "";
-  const matchedEnOnly = isEn && ASK_SEARCH_VERIFICATION_OFFER_EN_RE.test(verifyText) && !ASK_SEARCH_VERIFICATION_OFFER_AZ_RE.test(verifyText);
+
 
   assistantMsg.searchVerificationLoading = true;
   state.askLoading = true;
@@ -9770,7 +10715,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
     btn.setAttribute("aria-busy", "true");
     const spinner = element("span", "ask-search-verify-spinner");
     spinner.setAttribute("aria-hidden", "true");
-    const label = element("span", "ask-search-verify-label", matchedEnOnly ? "Verifying…" : "Yoxlanılır…");
+    const label = element("span", "ask-search-verify-label", isEn ? "Verifying…" : "Yoxlanılır…");
     btn.replaceChildren(spinner, label);
   });
   document.querySelectorAll("#askInput, #strategyAskInput, .ask-composer .ask-submit, .strategy-ask-composer .strategy-ask-send, .ask-plugin-token-remove, .strategy-ask-deeper").forEach((el) => {
@@ -9788,7 +10733,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
   currentAskAbortController = controller;
   activeAskReader = null;
   activeAskTypewriter = null;
-  let verifyIdemKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID();
+  const verifyIdemKey = `verify_${targetId}`;
   activeAskRunMeta = {
     runId: null,
     chatId: state.askChatId || null,
@@ -9796,18 +10741,22 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
     surface: surface === "strategy" ? "strategy" : "ask",
   };
 
+  const chosenModel = assistantMsg.model === ASK_SOL_MODEL ? ASK_SOL_MODEL : ASK_DEFAULT_MODEL;
+  const supportedEffort = chosenModel === ASK_SOL_MODEL ? ["low", "medium", "high"] : ["none", "low", "medium", "high", "off"];
   const buildVerifyBody = (rev) => JSON.stringify({
-    messages: historyMessages.map(sanitizeAskMessageForApi),
-    model: "gemini-4-hydrogen",
-    thinkingLevel: (state.askThinkingEnabled && ["low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
+    messages: [sanitizeAskMessageForApi(historyMessages.at(-1))],
+    model: chosenModel,
+    thinkingLevel: state.askThinkingEnabled && supportedEffort.includes(currentAskThinking) ? currentAskThinking : undefined,
     forceWebSearch: true,
-    replaceAssistantIndex: state.askChatId && messageIndex === state.askMessages.length - 1 ? messageIndex : undefined,
+    googleSearchEnabled: isAskGoogleSearchEnabledForCurrentChat(),
+    replaceAssistantIndex: messageIndex,
+    replaceAssistantId: targetId,
     strategyId: state.askStrategyId || undefined,
     briefId: state.askBriefId || undefined,
     taskId: state.askTaskId || undefined,
     chatId: state.askChatId || undefined,
     chatRevision: rev !== undefined ? rev : (state.askChatId ? (window.helmerSecurity?.getRevision(state.askChatId) || 1) : undefined),
-    stream: true,
+    stream: true, splitView: splitRef,
   });
 
   const sendVerifyFetch = (idemKey, rev) => fetch("/api/ask", {
@@ -9824,11 +10773,10 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
 
   const activateStreamingRows = () => {
     document.querySelectorAll(".ask-thread, .strategy-ask-body").forEach((container) => {
-      const rows = container.querySelectorAll(".ask-message-assistant");
-      const lastRow = rows[rows.length - 1];
-      if (!lastRow) return;
-      lastRow.classList.add("is-streaming");
-      const content = lastRow.querySelector(".ask-message-content");
+      const row = container.querySelector(`.ask-message-assistant[data-ask-message-index="${messageIndex}"]`);
+      if (!row) return;
+      row.classList.add("is-streaming");
+      const content = row.querySelector(".ask-message-content");
       if (!content) return;
       content.querySelector(".ask-search-verify-wrap")?.remove();
       content.querySelector(".ask-grounding-container")?.remove();
@@ -9858,10 +10806,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
         if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
         if (conflictData.code === "REVISION_CONFLICT" && state.askChatId && conflictData.revision) {
           window.helmerSecurity?.revisions.set(state.askChatId, conflictData.revision);
-          verifyIdemKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID();
-          if (activeAskRunMeta) activeAskRunMeta.idempotencyKey = verifyIdemKey;
-          response = await sendVerifyFetch(verifyIdemKey, conflictData.revision);
-          if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+
         }
       }
     }
@@ -9926,7 +10871,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
 
         if (data.status === "searching" && !hasReceivedChunk) {
           document.querySelectorAll(".ask-search-verify-btn .ask-search-verify-label").forEach((labelEl) => {
-            labelEl.textContent = matchedEnOnly ? "Searching…" : "Vebdə axtarılır…";
+            labelEl.textContent = isEn ? "Searching…" : "Vebdə axtarılır…";
           });
         }
 
@@ -9994,7 +10939,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
       const data = await response.json();
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
       assistantMsg.content = data.reply;
-      assistantMsg.model = data.model || "gemini-4-hydrogen";
+      assistantMsg.model = data.model || chosenModel;
       assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
       if (data.groundingMetadata) {
         assistantMsg.groundingMetadata = data.groundingMetadata;
@@ -10020,7 +10965,9 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
       if (!isAborted) {
         state.askError = error.message;
       }
-      if (!hasReceivedChunk || !finalEventReceived) {
+      if (!finalEventReceived) {
+        accumulatedFullText = "";
+        typewriter?.finish(previousContent || "");
         assistantMsg.content = previousContent;
         assistantMsg.model = previousModel;
         assistantMsg.groundingMetadata = previousGrounding;
@@ -10064,6 +11011,17 @@ function createAskRequestOperation(payload) {
   const key = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID();
   return {
     idempotencyKey: key,
+    thinkingLevel: payload.thinkingLevel,
+    model: payload.model,
+    withSplitView(ref) {
+      if (payload.splitView?.linkId === ref?.linkId) return this;
+      return createAskRequestOperation({ ...payload, splitView: ref });
+    },
+    withSearchEnabled(enabled) {
+      return enabled === (payload.googleSearchEnabled !== false)
+        ? this
+        : createAskRequestOperation({ ...payload, googleSearchEnabled: enabled });
+    },
     send(signal) {
       return fetch('/api/ask', {
         method: 'POST', signal,
@@ -10153,6 +11111,8 @@ async function consumeAskEventStream(reader, onEvent, { maxFrameChars = 8 * 1024
 }
 
 async function submitAskMessage(message, attachedFile = null, { preserveWhitespace = false, retryOperation = null, idempotencyKey = null, surface = getActiveConversationSurface(), forceResearch = false } = {}) {
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
   const conv = getConversationState(surface);
   const isDeepResearch = Boolean(conv.isDeepResearch || forceResearch);
   const selectedStrategy = state.savedStrategies.find((strategy) => strategy.id === conv.strategyId) || null;
@@ -10160,6 +11120,21 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   const selectedBrief = selectedBriefCandidate && getSavedStrategyBriefText(selectedBriefCandidate) ? selectedBriefCandidate : null;
   const selectedTask = state.plannerTasks.find((task) => task.id === conv.taskId) || null;
   const fileToAttach = isDeepResearch ? null : (attachedFile || conv.pendingFile || null);
+  if (!isDeepResearch && state.splitControl?.state.open && !hasSplitActiveBuild()) {
+    document.getElementById("briefInput")?.focus?.();
+    return;
+  }
+  if (!isDeepResearch && state.splitControl?.state.open && !fileToAttach && !conv.quotedText && !state.askPluginIds?.length) {
+    const normalized = String(message || "").trim().toLocaleLowerCase().replace(/[?!.]+$/u, "");
+    if (/^(?:mərhələləri izlə|follow stages)$/u.test(normalized)) {
+      if (splitFollowInsertAfterCount === null) splitFollowInsertAfterCount = conv.messages?.length || 0;
+      splitWorkspace.follow();
+      conv.draft = "";
+      const askInput = document.getElementById("askInput");
+      if (askInput) { askInput.value = ""; askInput.dispatchEvent(new Event("input")); }
+      return;
+    }
+  }
   conv.pendingFile = null;
 
   if (!state.currentUser) {
@@ -10187,12 +11162,19 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
 
   if (!retryOperation && !hasAcceptedFirstQueryDisclaimer()) {
     const accepted = await openFirstQueryDisclaimerModal();
+    if (isIdentityStale(epoch, expectedUserId)) return;
     if (!accepted) {
       if (fileToAttach && !attachedFile && !isDeepResearch) conv.pendingFile = fileToAttach;
       if (message && !conv.draft) conv.draft = String(message);
       return;
     }
   }
+
+  const originalChat = conv.chatId;
+  const originalMessages = conv.messages;
+  const splitRef = !isDeepResearch && state.splitControl?.state.open
+    ? await state.splitControl.reference(originalChat || null) : undefined;
+  if (isIdentityStale(epoch, expectedUserId) || conv.loading || conv.chatId !== originalChat || conv.messages !== originalMessages) return;
 
   const pluginIds = isDeepResearch ? ["deep-research"] : [...(state.askPluginIds || [])].filter((id) => id !== "deep-research" && id !== "research" && id !== "web");
   const artifactId = isDeepResearch ? undefined : (state.askArtifactId || undefined);
@@ -10214,6 +11196,48 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
 
   const cleanResearchPrompt = contentText;
 
+  // Deterministic zero-LLM status/ETA replies in Split/Dual View using verified backend snapshot
+  const splitStatusKind = !isDeepResearch && state.splitControl?.state.open && !fileToAttach && !pluginIds.length && !artifactId && hasSplitActiveBuild()
+    ? splitStatusQuestion(contentText)
+    : null;
+  if (splitStatusKind) {
+    const formatElapsed = (ms) => {
+      if (!Number.isFinite(ms) || ms < 0) return "";
+      const sec = Math.max(1, Math.round(ms / 1000));
+      const min = Math.floor(sec / 60);
+      const rem = sec % 60;
+      const isEn = getLanguage() === "en";
+      return min > 0 ? (isEn ? `${min}m ${rem}s` : `${min} dəq ${rem} san`) : (isEn ? `${rem}s` : `${rem} san`);
+    };
+    const snap = state.splitControl.state.snapshot;
+    const effectiveStage = (snap?.status && snap.status !== "draft")
+      ? snap.status
+      : (state.status === "analyzing" ? "assessing"
+        : state.status === "generating" ? "generating"
+        : state.status === "refining" ? "refining"
+        : state.status === "needs_clarification" ? "clarification_required"
+        : state.strategy ? "completed" : "unknown");
+    const lines = [t(`split.${effectiveStage}`)];
+    if (Number.isFinite(snap?.elapsedMs) && snap.elapsedMs >= 0) {
+      lines.push(t("split.elapsed").replace("{time}", formatElapsed(snap.elapsedMs)));
+    }
+    if (splitStatusKind === "eta") {
+      if (effectiveStage === "completed") {
+        // Already stated completed in lines[0]
+      } else {
+        lines.push(t("split.etaUnknown"));
+      }
+    }
+    conv.messages.push(
+      { role: "user", content: contentText },
+      { role: "assistant", content: lines.join("\n"), model: SPLIT_ASK_MODEL, createdAt: new Date().toISOString(), localStatusReply: true },
+    );
+    state.splitControl.askStatus?.(splitStatusKind);
+    render();
+    scrollToLatestAskTurn();
+    return;
+  }
+
   conv.messages.push({
     role: "user",
     content: contentText,
@@ -10224,9 +11248,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     taskTitle: selectedTask?.text || "",
   });
 
-  const epoch = state.identityEpoch;
-  const expectedUserId = state.currentUser?.id || null;
-
   if (isDeepResearch) {
     const isEn = getLanguage() === "en";
     const googleSearchEnabled = state.deepResearchGoogleSearchEnabled !== false;
@@ -10234,7 +11255,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       role: "assistant",
       type: "research",
       status: "pending",
-      model: "gemini-3.8-flash",
+      model: ASK_SOL_MODEL,
       query: cleanResearchPrompt,
       steps: googleSearchEnabled
         ? [
@@ -10369,20 +11390,22 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     return;
   }
 
-  const chosenModel = "gemini-4-hydrogen";
-  const initialPlaceholderModel = "gemini-4-hydrogen";
+  const chosenModel = retryOperation?.model || (state.askModel === ASK_SOL_MODEL ? ASK_SOL_MODEL : ASK_DEFAULT_MODEL);
   const assistantMsg = {
     role: "assistant",
     content: "",
-    model: initialPlaceholderModel,
+    model: splitRef ? SPLIT_ASK_MODEL : chosenModel,
     isStreaming: true,
   };
+  const effort = retryOperation ? retryOperation.thinkingLevel : (state.askThinkingEnabled ? currentAskThinking : "low");
+  const acknowledge = ["none", "off", "low", "auto"].includes(effort || "low");
   setAskMessageMeta(assistantMsg, {
-    thinkingLevel: state.askThinkingEnabled ? (currentAskThinking || "low") : "auto",
+    thinkingLevel: effort || "auto",
     thinkingEnabled: Boolean(state.askThinkingEnabled),
     briefContextWait: Boolean(state.askBriefId),
     strategyContextWait: Boolean(!state.askBriefId && state.askStrategyId),
     userPrompt: contentText,
+    ...(acknowledge ? { acknowledgment: getAskAcknowledgment(message ? rawPromptText : "", getLanguage()) } : {}),
   });
   state.askMessages.push(assistantMsg);
   state.askLoading = true;
@@ -10401,14 +11424,15 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   currentAskAbortController?.abort();
   const controller = new AbortController();
   currentAskAbortController = controller;
+  const clearAcknowledgment = scheduleAskAcknowledgment(assistantMsg, controller.signal);
   activeAskReader = null;
   activeAskTypewriter = null;
 
-  const apiThinkingLevel = (state.askThinkingEnabled && ["low", "medium", "high", "off"].includes(currentAskThinking))
+  const apiThinkingLevel = (state.askThinkingEnabled && ["none", "low", "medium", "high", "off"].includes(currentAskThinking))
     ? currentAskThinking
     : undefined;
 
-  let askOperation = retryOperation || createAskRequestOperation({
+  let askOperation = retryOperation?.withSearchEnabled(isAskGoogleSearchEnabledForCurrentChat()).withSplitView(splitRef) || createAskRequestOperation({
     messages: state.askMessages.slice(0, -1).map(sanitizeAskMessageForApi),
     model: chosenModel,
     thinkingLevel: apiThinkingLevel,
@@ -10419,6 +11443,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     chatRevision: state.askChatId ? (window.helmerSecurity?.getRevision(state.askChatId) || 1) : undefined,
     pluginIds,
     artifactId,
+    splitView: splitRef,
     ...(isAskGoogleSearchEnabledForCurrentChat() ? {} : { googleSearchEnabled: false }),
     stream: true,
   });
@@ -10537,6 +11562,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
         }
 
         if (data.status) {
+          clearAcknowledgment?.();
           (askWaitTimers.get(assistantMsg) || []).forEach(clearTimeout);
           askWaitTimers.delete(assistantMsg);
           assistantMsg.status = data.status;
@@ -10559,6 +11585,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
         if (data.groundingMetadata) assistantMsg.groundingMetadata = data.groundingMetadata;
 
         if (data.chunk) {
+          clearAcknowledgment?.();
           clearAskWaitStages(assistantMsg);
           assistantMsg.status = "";
           assistantMsg.statusText = "";
@@ -10567,6 +11594,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
         }
 
         if (data.done) {
+          clearAcknowledgment?.();
           finalEventReceived = true;
           askResponseSaved = true;
           assistantMsg.artifacts = data.artifacts || [];
@@ -10654,6 +11682,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       if (idx !== -1) state.askMessages.splice(idx, 1);
     }
   } finally {
+    clearAcknowledgment?.();
     clearAskWaitStages(assistantMsg);
     typewriter?.flush();
     if (activeAskTypewriter === typewriter) activeAskTypewriter = null;
@@ -11056,8 +12085,18 @@ function renderLoading() {
 
 function cancelCurrentAnalysis() {
   const isEn = getLanguage() === "en";
+  const wasGenerating = state.status === "generating";
+  const cancelKey = state.clientSaveId;
   clearInterval(progressTimer);
   clearInterval(loadingAskPlaceholderTimer);
+  if (wasGenerating && state.currentUser && cancelKey) {
+    void fetch("/api/strategy/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idempotencyKey: cancelKey }),
+      keepalive: true,
+    }).catch(() => {});
+  }
   if (currentAbortController) {
     currentAbortController.abort();
     currentAbortController = null;
@@ -11080,6 +12119,7 @@ function minimizeToBackground() {
     answers: [...state.answers],
     assumptions: [...state.assumptions],
     idempotencyKey: state.clientSaveId,
+    generationRequest: state.buildGenerationRequest,
     status: "generating",
     strategy: null,
     versions: [],
@@ -11166,13 +12206,73 @@ async function autoSaveBackgroundJob(job) {
   }
 }
 
+async function waitForBuildGeneration(idempotencyKey, signal, epoch, expectedUserId) {
+  let status;
+  // A fetch can fail before admission on the other replica. Give its lease
+  // a short window to appear, then poll only while an existing job is running.
+  for (let poll = 0; poll < 120; poll++) {
+    signal.throwIfAborted();
+    if (isIdentityStale(epoch, expectedUserId)) return null;
+    status = await api("/api/strategy/generation-status", {
+      headers: { "Idempotency-Key": idempotencyKey },
+      signal,
+    });
+    if (isIdentityStale(epoch, expectedUserId) || signal.aborted) return null;
+    if (status.status === "completed") return status;
+    if (status.status !== "running" && poll >= 2) break;
+    await new Promise(resolve => setTimeout(resolve, status.status === "running" ? 5000 : 300));
+  }
+  return null;
+}
+
+function interruptedBuildError() {
+  const error = new Error(getLanguage() === "en"
+    ? "The connection ended before the strategy was ready. Please try again."
+    : "Strategiya hazır olmadan bağlantı kəsildi. Yenidən cəhd edin.");
+  error.code = "BUILD_STREAM_INCOMPLETE";
+  return error;
+}
+
 async function resumeBackgroundJobs() {
   backgroundJobs = loadBackgroundJobs();
-  if (!backgroundJobs.length) return;
   const isEn = getLanguage() === "en";
   const activeOwner = currentOwnerId();
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+
+  // Discover active or recently-completed Build jobs from backend (survives reload, tab close & re-login)
+  if (expectedUserId) {
+    try {
+      const serverData = await api("/api/strategy/jobs/active");
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      const serverJobs = Array.isArray(serverData?.jobs) ? serverData.jobs : [];
+      for (const sJob of serverJobs) {
+        if (!sJob?.idempotencyKey) continue;
+        if (sJob.status === "running" && !backgroundJobs.some(j => j.idempotencyKey === sJob.idempotencyKey)) {
+          backgroundJobs.unshift({
+            id: crypto.randomUUID(),
+            ownerId: activeOwner,
+            brief: sJob.title || "",
+            answers: [],
+            assumptions: [],
+            idempotencyKey: sJob.idempotencyKey,
+            generationRequest: { autoSave: isAutoSaveStrategiesEnabled() },
+            status: "generating",
+            strategy: null,
+            versions: [],
+            startedAt: sJob.startedAt ? new Date(sJob.startedAt).toISOString() : new Date().toISOString(),
+            completedAt: null,
+            error: null,
+            savedId: sJob.savedId || null,
+          });
+        } else if (sJob.status === "completed" && sJob.savedId) {
+          void loadSavedStrategies();
+        }
+      }
+    } catch {}
+  }
+
+  if (!backgroundJobs.length) return;
 
   // Ensure saved strategies are loaded
   if (!state.savedStrategies || !state.savedStrategies.length) {
@@ -11195,7 +12295,7 @@ async function resumeBackgroundJobs() {
     }
     // Check if the strategy was already saved on server by idempotencyKey or brief
     const alreadySaved = state.savedStrategies.find(
-      (s) => (s.clientSaveId && s.clientSaveId === job.idempotencyKey) || (s.brief && s.brief === job.brief)
+      (s) => s.clientSaveId && s.clientSaveId === job.idempotencyKey
     );
     if (alreadySaved) {
       removeBackgroundJob(job.id);
@@ -11216,20 +12316,10 @@ async function resumeBackgroundJobs() {
     const resumeController = new AbortController();
     backgroundResumeAbortControllers.add(resumeController);
     try {
-      const autoSaveActive = isAutoSaveStrategiesEnabled();
-      const data = await api("/api/strategy/generate", {
-        method: "POST",
-        signal: resumeController.signal,
-        headers: job.idempotencyKey ? { "Idempotency-Key": job.idempotencyKey } : {},
-        body: JSON.stringify({
-          brief: job.brief,
-          answers: job.answers,
-          assumptions: job.assumptions,
-          idempotencyKey: job.idempotencyKey,
-          autoSave: autoSaveActive,
-        }),
-      });
+      const autoSaveActive = job.generationRequest?.autoSave ?? isAutoSaveStrategiesEnabled();
+      const data = await waitForBuildGeneration(job.idempotencyKey, resumeController.signal, epoch, expectedUserId);
       if (isIdentityStale(epoch, expectedUserId) || resumeController.signal.aborted) return;
+      if (!data) throw interruptedBuildError();
 
       // Check if user restored this job to foreground while in flight
       if (state.clientSaveId === job.idempotencyKey && state.status === "generating") {
@@ -11266,7 +12356,7 @@ async function resumeBackgroundJobs() {
         await loadSavedStrategies();
         if (isIdentityStale(epoch, expectedUserId)) return;
         const savedNow = state.savedStrategies.find(
-          (s) => (s.clientSaveId && s.clientSaveId === job.idempotencyKey) || (s.brief && s.brief === job.brief)
+          (s) => s.clientSaveId && s.clientSaveId === job.idempotencyKey
         );
         if (savedNow) {
           removeBackgroundJob(job.id);
@@ -11277,7 +12367,7 @@ async function resumeBackgroundJobs() {
 
       if (isIdentityStale(epoch, expectedUserId)) return;
       if (state.clientSaveId === job.idempotencyKey && state.status === "generating") {
-        setError(err, startGeneration, state.questions?.length ? "needs_clarification" : "draft");
+        setError(err, () => startGeneration(job.generationRequest || null), state.questions?.length ? "needs_clarification" : "draft");
         continue;
       }
 
@@ -11319,6 +12409,7 @@ function openBackgroundJob(jobId) {
       versions: job.versions || [],
       savedId: job.savedId || null,
       clientSaveId: job.idempotencyKey,
+      buildGenerationRequest: job.generationRequest || null,
       updatedAt: job.completedAt,
       error: null,
       retry: null,
@@ -11335,6 +12426,7 @@ function openBackgroundJob(jobId) {
       answers: job.answers || [],
       assumptions: job.assumptions || [],
       clientSaveId: job.idempotencyKey,
+      buildGenerationRequest: job.generationRequest || null,
     });
     render();
     closeSidebar();
@@ -11620,8 +12712,9 @@ function showLoadingAskModal(initialQuery) {
         },
         body: JSON.stringify({
           messages: thread.map(sanitizeAskMessageForApi),
-          model: "gemini-4-hydrogen",
-          thinkingLevel: (state.askThinkingEnabled && ["low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
+          model: "gpt-6.1-terra",
+          googleSearchEnabled: isAskGoogleSearchEnabledForCurrentChat(),
+          thinkingLevel: (state.askThinkingEnabled && ["none", "low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
           strategyId: state.askStrategyId || undefined,
           briefId: state.askBriefId || undefined,
           taskId: state.askTaskId || undefined,
@@ -11647,8 +12740,9 @@ function showLoadingAskModal(initialQuery) {
             },
             body: JSON.stringify({
               messages: thread.map(sanitizeAskMessageForApi),
-              model: "gemini-4-hydrogen",
-              thinkingLevel: (state.askThinkingEnabled && ["low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
+              model: "gpt-6.1-terra",
+              googleSearchEnabled: isAskGoogleSearchEnabledForCurrentChat(),
+              thinkingLevel: (state.askThinkingEnabled && ["none", "low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
               strategyId: state.askStrategyId || undefined,
               briefId: state.askBriefId || undefined,
               taskId: state.askTaskId || undefined,
@@ -11789,6 +12883,7 @@ async function startAssessment() {
   }
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  const selectedBuildMode = state.buildModel;
   if (!hasAcceptedFirstQueryDisclaimer()) {
     const accepted = await openFirstQueryDisclaimerModal();
     if (!accepted || isIdentityStale(epoch, expectedUserId)) return;
@@ -11809,14 +12904,16 @@ async function startAssessment() {
     const data = await api("/api/strategy/assess", {
       method: "POST",
       signal: controller.signal,
+      headers: state.splitControl ? splitBuildHeaders() : {},
       body: JSON.stringify({
         brief: state.brief,
         answers: state.answers,
         round: state.round,
+        ...(selectedBuildMode === BUILD_ASTRA_MODE ? { buildOperationId: state.clientSaveId } : {}),
         language: getLanguage(),
-        ...(state.buildModel === "faster" ? {
-          buildMode: "faster",
-          fasterThinkingLevel: state.buildFasterThinkingLevel === "high" ? "high" : "medium",
+        ...(["faster", BUILD_ASTRA_MODE].includes(state.buildModel) ? {
+          buildMode: state.buildModel,
+          fasterThinkingLevel: state.buildFasterThinkingLevel,
         } : {}),
       }),
     });
@@ -11851,7 +12948,12 @@ async function startAssessment() {
       render();
       return;
     }
-    setError(error, startAssessment, state.answers.length ? "needs_clarification" : "draft");
+    const returnStatus = state.answers.length ? "needs_clarification" : "draft";
+    if (selectedBuildMode === BUILD_ASTRA_MODE && offerBuildAuto(error, () => {
+      state.clientSaveId = crypto.randomUUID();
+      startAssessment();
+    }, returnStatus)) return;
+    setError(error, startAssessment, returnStatus);
   }
 }
 
@@ -11980,7 +13082,7 @@ function renderClarification() {
   setTimeout(() => textInput?.focus(), 0);
 }
 
-async function startGeneration() {
+async function startGeneration(retryRequest = null) {
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   clearError();
@@ -11988,6 +13090,21 @@ async function startGeneration() {
   const controller = new AbortController();
   currentAbortController = controller;
   const generationKey = state.clientSaveId;
+  const autoSaveActive = retryRequest?.autoSave ?? isAutoSaveStrategiesEnabled();
+  const generationRequest = retryRequest || {
+    brief: state.brief,
+    answers: state.answers,
+    assumptions: state.assumptions,
+    idempotencyKey: generationKey,
+    language: getLanguage(),
+    autoSave: autoSaveActive,
+    ...(state.buildWebSearchEnabled === false ? { webSearch: false } : {}),
+    ...(["faster", BUILD_ASTRA_MODE].includes(state.buildModel) ? {
+      buildMode: state.buildModel,
+      fasterThinkingLevel: state.buildFasterThinkingLevel,
+    } : {}),
+  };
+  state.buildGenerationRequest = generationRequest;
   state.buildStreamingText = "";
   state.buildStreamingFinishReason = null;
   state.buildCarbonEscalated = false;
@@ -11995,12 +13112,15 @@ async function startGeneration() {
   render();
 
   try {
-    const autoSaveActive = isAutoSaveStrategiesEnabled();
     let finalStrategy = null;
     let savedStrategy = null;
     let savedId = null;
     try {
-      const response = await fetch("/api/strategy/generate-stream", {
+      const recovered = retryRequest ? await waitForBuildGeneration(generationKey, controller.signal, epoch, expectedUserId) : null;
+      if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      const response = recovered ? new Response(JSON.stringify(recovered), {
+        headers: { "Content-Type": "application/json" },
+      }) : await fetch("/api/strategy/generate-stream", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -12009,19 +13129,9 @@ async function startGeneration() {
           "X-Helmer-Language": getLanguage(),
           "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
           "Idempotency-Key": generationKey,
+          ...(state.splitControl ? splitBuildHeaders() : {}),
         },
-        body: JSON.stringify({
-          brief: state.brief,
-          answers: state.answers,
-          assumptions: state.assumptions,
-          idempotencyKey: state.clientSaveId,
-          language: getLanguage(),
-          autoSave: autoSaveActive,
-          ...(state.buildModel === "faster" ? {
-            buildMode: "faster",
-            fasterThinkingLevel: state.buildFasterThinkingLevel === "high" ? "high" : "medium",
-          } : {}),
-        }),
+        body: JSON.stringify(generationRequest),
         signal: controller.signal,
       });
 
@@ -12105,11 +13215,7 @@ async function startGeneration() {
         if (!isIdentityStale(epoch, expectedUserId) && !controller.signal.aborted && !finalStrategy) {
           // A proxy can close an HTTP 200 stream before the terminal result.
           // Do not start another model execution while the original may still hold its lease.
-          const interrupted = new Error(getLanguage() === "en"
-            ? "The connection ended before the strategy was ready. Please try again."
-            : "Strategiya hazır olmadan bağlantı kəsildi. Yenidən cəhd edin.");
-          interrupted.code = "BUILD_STREAM_INCOMPLETE";
-          throw interrupted;
+          throw interruptedBuildError();
         }
       } else {
         const data = await response.json();
@@ -12127,27 +13233,12 @@ async function startGeneration() {
       }
     } catch (streamFetchErr) {
       if (streamFetchErr.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) throw streamFetchErr;
-      if (streamFetchErr.code && streamFetchErr.code !== "AI_PROVIDER_ERROR") throw streamFetchErr;
+      if (generationRequest.buildMode === BUILD_ASTRA_MODE && streamFetchErr.code === "EXECUTION_BUSY") throw streamFetchErr;
+      if (streamFetchErr.code && !["AI_PROVIDER_ERROR", "BUILD_STREAM_INCOMPLETE", "EXECUTION_BUSY", "REQUEST_ALREADY_SUBMITTED"].includes(streamFetchErr.code)) throw streamFetchErr;
 
-      // Direct fallback to non-streaming generate endpoint
-      const data = await api("/api/strategy/generate", {
-        method: "POST",
-        signal: controller.signal,
-        headers: { "Idempotency-Key": generationKey },
-        body: JSON.stringify({
-          brief: state.brief,
-          answers: state.answers,
-          assumptions: state.assumptions,
-          idempotencyKey: state.clientSaveId,
-          language: getLanguage(),
-          autoSave: autoSaveActive,
-          ...(state.buildModel === "faster" ? {
-            buildMode: "faster",
-            fasterThinkingLevel: state.buildFasterThinkingLevel === "high" ? "high" : "medium",
-          } : {}),
-        }),
-      });
+      const data = await waitForBuildGeneration(generationKey, controller.signal, epoch, expectedUserId);
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      if (!data) throw streamFetchErr;
       if (data.escalatedToFlagship === true && state.buildModel !== "faster") {
         state.buildCarbonEscalated = true;
         syncBuildEscalationBanner();
@@ -12192,9 +13283,11 @@ async function startGeneration() {
         createdAt: state.updatedAt,
       },
     ];
-    const trackedBuildTier = state.buildModel === "faster"
-      ? `faster_${state.buildFasterThinkingLevel === "high" ? "high" : "medium"}`
-      : ((finalStrategy?.orchestration?.escalatedToFlagship || state.buildCarbonEscalated) ? "auto_flagship" : "auto_standard");
+    const executionMode = finalStrategy?.orchestration?.buildMode || state.buildModel;
+    const trackedBuildTier = executionMode === BUILD_ASTRA_MODE
+      ? "astra"
+      : executionMode === "faster" ? `faster_${state.buildFasterThinkingLevel}`
+        : ((finalStrategy?.orchestration?.escalatedToFlagship || state.buildCarbonEscalated) ? "auto_flagship" : "auto_standard");
     state.buildCarbonEscalated = false;
     trackEvent("strategy_generated", { clarificationRounds: state.round, model: trackedBuildTier });
 
@@ -12273,7 +13366,12 @@ async function startGeneration() {
       return;
     }
     state.buildCarbonEscalated = false;
-    setError(error, startGeneration, state.questions.length ? "needs_clarification" : "draft");
+    const returnStatus = state.questions.length ? "needs_clarification" : "draft";
+    if (generationRequest.buildMode === BUILD_ASTRA_MODE && offerBuildAuto(error, () => {
+      state.clientSaveId = crypto.randomUUID();
+      startGeneration();
+    }, returnStatus)) return;
+    setError(error, () => startGeneration(generationRequest), returnStatus);
   } finally {
     if (typeof detachedBuildAbortControllers !== "undefined") {
       detachedBuildAbortControllers.delete(controller);
@@ -13864,7 +14962,6 @@ function isActiveStrategyCopilotGrounded() {
 }
 
 async function ensureStrategyAskContext() {
-  state.askModel = "gemini-4-hydrogen";
   const isGrounded = isActiveStrategyCopilotGrounded();
   if (state.savedId) {
     if (isGrounded) {
@@ -13915,42 +15012,17 @@ function buildStrategyAskMessage(message, messageIndex) {
   const isAssistant = message.role === "assistant";
   const isStreaming = Boolean(message.isStreaming);
   const row = element("article", `strategy-ask-message ask-message ask-message-${message.role}${isStreaming ? " is-streaming" : ""}`);
+  row.dataset.askMessageIndex = String(messageIndex);
   const content = element("div", "ask-message-content");
 
   if (!isAssistant) {
-    if (message.file) {
-      const fileBadge = element("div", "ask-message-attachment");
-      const iconWrap = element("span", "ask-message-attachment-icon");
-      iconWrap.innerHTML = getFileIconSvg(message.file.mimeType || message.file.type, message.file.name);
-      const meta = element("div", "ask-message-attachment-meta");
-      meta.append(
-        element("span", "ask-message-attachment-name", message.file.name || (isEn ? "File" : "Fayl")),
-        element("span", "ask-message-attachment-size", formatFileSize(message.file.size))
-      );
-      fileBadge.append(iconWrap, meta);
-      content.appendChild(fileBadge);
-    }
-    if (message.content) {
-      content.appendChild(element("div", "ask-message-text", message.content));
-    }
+    renderAskUserMessage(content, message, isEn);
     row.appendChild(content);
     return row;
   }
 
   if (isStreaming && !message.content) {
-    const isSearching = usesAskSearchAnimation(message);
-    const showLabel = isSearching || isAskThinkingActive(message);
-    const thinking = element("div", `ask-thinking strategy-ask-thinking${isSearching ? " is-searching" : ""}${showLabel ? " has-label" : " is-default"}`);
-    thinking.setAttribute("role", "status");
-    thinking.setAttribute("aria-live", "polite");
-    const iconWrap = element("span", "ask-thinking-icon");
-    iconWrap.innerHTML = askThinkingIcon(isSearching, !showLabel, message);
-    thinking.appendChild(iconWrap);
-    if (showLabel) {
-      const label = element("span", "ask-thinking-label", askThinkingLabel(message, isEn));
-      thinking.appendChild(label);
-    }
-    content.appendChild(thinking);
+    content.appendChild(createAskThinkingIndicator(message, isEn, "strategy-ask-thinking"));
   } else {
     content.appendChild(renderAskRichText(message.content));
   }
@@ -14203,11 +15275,22 @@ function buildStrategyAskAssistant() {
   return root;
 }
 
+function buildAstraUsageNotice(strategy) {
+  const astraUsage = strategy.orchestration?.astraUsage;
+  if (astraUsage?.reason !== "rolling_limit" || astraUsage.effectiveMode !== "auto") return null;
+  const notice = element("div", "build-astra-usage-notice");
+  notice.setAttribute("role", "status");
+  notice.append(element("p", "", "Astra modeli üçün son 30 dəqiqəlik istifadə limitinə çatdığın üçün bu Build Auto rejimində tamamlandı."));
+  const actualModel = strategy.orchestration.generatorModel;
+  if (actualModel) notice.append(element("small", "", `Auto · ${actualModel}`));
+  return notice;
+}
+
 function renderStrategyWorkspace() {
   const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-document");
   const strategy = state.strategy;
-  const view = element("div", `strategy-view${state.status === "refining" ? " is-refining" : ""}${state.strategyAskOpen ? " is-ask-open" : ""}`);
+  const view = element("div", `strategy-view${state.status === "refining" ? " is-refining" : ""}${state.strategyAskOpen && !splitWorkspace.state.open ? " is-ask-open" : ""}`);
 
   // Toolbar - Clean Top Navigation with Breadcrumb and Format Switcher
   const toolbar = element("div", "strategy-toolbar");
@@ -14229,6 +15312,8 @@ function renderStrategyWorkspace() {
   // Canvas
   const documentCanvas = element("main", "strategy-document-canvas");
   documentCanvas.appendChild(header);
+  const astraNotice = buildAstraUsageNotice(strategy);
+  if (astraNotice) documentCanvas.appendChild(astraNotice);
 
   if (!state.currentUser) {
     const guestLimitCard = createBuildGuestLimitCard(isEn);
@@ -14312,7 +15397,8 @@ function renderStrategyWorkspace() {
 
   const shell = element("div", "strategy-local-shell");
   shell.append(toc, documentCanvas);
-  view.append(toolbar, shell, buildRefinementPanel(), buildStrategyAskAssistant());
+  view.append(toolbar, shell, buildRefinementPanel());
+  if (!splitWorkspace.state.open) view.append(buildStrategyAskAssistant());
 
   if (state.status === "refining") {
     const working = element("div", "refining-banner");
@@ -14374,7 +15460,7 @@ function buildRefinementPanel() {
     if (state.refinementOpen) {
       if (!popover) {
         popover = element("div", "refinement-popover");
-        popover.append(form);
+        popover.append(scopePicker, form);
         panel.appendChild(popover);
       }
       popover.hidden = false;
@@ -14460,7 +15546,6 @@ function buildRefinementPanel() {
       openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.strategy);
       return;
     }
-    state.askModel = "gemini-4-hydrogen";
     if (isActiveStrategyCopilotGrounded()) {
       if (state.savedId) resetAskForBrief(state.savedId);
       else resetAskForBrief("", true);
@@ -14506,6 +15591,45 @@ function buildRefinementPanel() {
   input.placeholder = isEn ? "Shorten" : "Qısalt";
   input.disabled = state.status === "refining";
 
+  const scopePicker = element("select", "refinement-scope-picker");
+  scopePicker.setAttribute("aria-label", isEn ? "Refinement scope" : "Dəyişiklik sahəsi");
+  scopePicker.disabled = input.disabled;
+  const placeholder = element("option", "", isEn ? "Choose what to change" : "Dəyişəcək sahəni seç");
+  placeholder.value = "";
+  scopePicker.append(placeholder);
+  const scopes = [];
+  const addScope = (parent, title, scope) => {
+    const option = element("option", "", title);
+    scopes.push(scope);
+    option.value = String(scopes.length);
+    parent.append(option);
+  };
+  const addField = (parent, title, target) => addScope(parent, title, { mode: "fields", fields: [target] });
+  addScope(scopePicker, isEn ? "Entire strategy" : "Bütün strategiya", { mode: "strategy" });
+  for (const [field, en, az] of [
+    ["title", "Title", "Başlıq"], ["summary", "Summary", "Xülasə"],
+    ["sections", "All sections", "Bütün bölmələr"], ["priorities", "Priorities", "Prioritetlər"],
+    ["actionPlan", "Action plan", "Fəaliyyət planı"], ["kpis", "Metrics", "Göstəricilər"],
+    ["risks", "Risks", "Risklər"], ["assumptions", "Assumptions", "Fərziyyələr"],
+    ["nextSteps", "Next steps", "Növbəti addımlar"],
+  ]) addField(scopePicker, isEn ? en : az, { field });
+  const contextGroup = element("optgroup");
+  contextGroup.label = isEn ? "Context" : "Kontekst";
+  for (const [key, en, az] of [
+    ["business", "Business", "Biznes"], ["objective", "Objective", "Məqsəd"],
+    ["market", "Market", "Bazar"], ["targetAudience", "Audience", "Auditoriya"],
+  ]) addField(contextGroup, isEn ? en : az, { field: "context", key });
+  scopePicker.append(contextGroup);
+  for (const section of state.strategy?.sections || []) {
+    const group = element("optgroup");
+    group.label = section.title;
+    for (const [key, en, az] of [
+      ["title", "Title", "Başlıq"], ["summary", "Summary", "Xülasə"],
+      ["content", "Content", "Məzmun"], ["bullets", "Bullet points", "Bəndlər"],
+    ]) addField(group, isEn ? en : az, { field: "section", id: section.id, key });
+    scopePicker.append(group);
+  }
+
   const submit = button("", "refine-submit");
   submit.type = "submit";
   submit.disabled = true;
@@ -14517,10 +15641,11 @@ function buildRefinementPanel() {
   const resizeInput = () => {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
-    submit.disabled = input.value.trim().length < 3 || state.status === "refining";
+    submit.disabled = !scopePicker.value || input.value.trim().length < 3 || state.status === "refining";
   };
 
   input.addEventListener("input", resizeInput);
+  scopePicker.addEventListener("change", resizeInput);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && window.innerWidth > 700) {
       event.preventDefault();
@@ -14530,13 +15655,14 @@ function buildRefinementPanel() {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const request = input.value.trim();
-    if (request.length >= 3) requestRefinement("custom", request);
+    const scope = scopes[Number(scopePicker.value) - 1];
+    if (request.length >= 3 && scope) requestRefinement("custom", request, null, state.buildWebSearchEnabled, scope);
   });
 
   panel.append(actionsStrip);
   if (state.refinementOpen) {
     const popover = element("div", "refinement-popover");
-    popover.append(form);
+    popover.append(scopePicker, form);
     panel.appendChild(popover);
     requestAnimationFrame(() => {
       if (!input.disabled) {
@@ -14581,7 +15707,7 @@ function startRefinementPlaceholderTyping(input) {
   tick();
 }
 
-async function requestRefinement(action, request, retryIdempotencyKey = null) {
+async function requestRefinement(action, request, retryIdempotencyKey = null, webSearch = state.buildWebSearchEnabled, scope = undefined, forceAuto = false) {
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const previousStatus = state.savedId ? "saved" : "ready";
@@ -14597,13 +15723,16 @@ async function requestRefinement(action, request, retryIdempotencyKey = null) {
   setStatus("refining");
   render();
   const path = state.savedId ? `/api/strategy/${state.savedId}/refine` : "/api/strategy/refine";
-  const activeBuildMode = state.strategy?.orchestration?.buildMode || (state.buildModel === "faster" ? "faster" : "auto");
-  const activeFasterThinking = state.strategy?.orchestration?.fasterThinkingLevel || (state.buildFasterThinkingLevel === "high" ? "high" : "medium");
+  const savedBuildMode = state.strategy?.orchestration?.buildMode;
+  const activeBuildMode = forceAuto ? "auto" : state.buildModel === BUILD_ASTRA_MODE ? BUILD_ASTRA_MODE :
+    (savedBuildMode === "faster" ? "faster" : state.buildModel);
+  const activeFasterThinking = (activeBuildMode === "faster" && state.strategy?.orchestration?.fasterThinkingLevel) ||
+    state.buildFasterThinkingLevel;
   try {
     const data = await api(path, {
       method: "POST",
       signal: controller.signal,
-      headers: { "Idempotency-Key": refinementKey },
+      headers: { "Idempotency-Key": refinementKey, ...(state.splitControl ? splitBuildHeaders() : {}) },
       body: JSON.stringify({
         ...(state.savedId ? {} : {
           brief: state.brief,
@@ -14612,12 +15741,14 @@ async function requestRefinement(action, request, retryIdempotencyKey = null) {
         }),
         action,
         request,
+        ...(scope ? { scope } : {}),
+        ...(webSearch === false ? { webSearch: false } : {}),
         idempotencyKey: refinementKey,
         language: getLanguage(),
-        ...(activeBuildMode === "faster" ? {
-          buildMode: "faster",
+        ...(["faster", BUILD_ASTRA_MODE].includes(activeBuildMode) ? {
+          buildMode: activeBuildMode,
           fasterThinkingLevel: activeFasterThinking,
-        } : {}),
+        } : forceAuto ? { buildMode: "auto" } : {}),
       }),
     });
     if (currentAbortController === controller) currentAbortController = null;
@@ -14647,7 +15778,8 @@ async function requestRefinement(action, request, retryIdempotencyKey = null) {
   } catch (error) {
     if (currentAbortController === controller) currentAbortController = null;
     if (error?.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) return;
-    setError(error, () => requestRefinement(action, request, refinementKey), previousStatus);
+    if (activeBuildMode === BUILD_ASTRA_MODE && offerBuildAuto(error, () => requestRefinement(action, request, null, webSearch, scope, true), previousStatus)) return;
+    setError(error, () => requestRefinement(action, request, refinementKey, webSearch, scope, forceAuto), previousStatus);
   }
 }
 
@@ -14922,6 +16054,10 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
 }
 
 async function openSavedChat(chatId) {
+  if (state.splitControl?.state.open && state.askLoading && chatId !== state.askChatId) {
+    showToast(t("split.askBusy"), "info");
+    return;
+  }
   const isEn = getLanguage() === "en";
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
@@ -14969,7 +16105,7 @@ async function openSavedChat(chatId) {
         const pendingAssistant = {
           role: "assistant",
           content: "",
-          model: activeRun.model || "gemini-4-hydrogen",
+          model: activeRun.model || "gpt-6.1-terra",
           isStreaming: true,
           status: "thinking",
           statusText: isEn ? "Generating response..." : "Cavab hazırlanır...",
@@ -15133,10 +16269,35 @@ function renderRecentList() {
 
 function clearUserScopedWorkspaceState() {
   state.identityEpoch = (state.identityEpoch || 0) + 1;
+  if (typeof splitViewportCleanup === "function") {
+    splitViewportCleanup();
+    splitViewportCleanup = null;
+  }
+  if (typeof releaseIntroDismissAbortController !== "undefined" && releaseIntroDismissAbortController) {
+    releaseIntroDismissAbortController.abort();
+    releaseIntroDismissAbortController = null;
+  }
+  state.splitControl?.reset();
+  state.splitOpenedSavedId = null;
+  if (typeof splitAskCollapsed !== "undefined") splitAskCollapsed = false;
+  if (typeof splitFollowInsertAfterCount !== "undefined") splitFollowInsertAfterCount = null;
+  if (typeof splitMobileTab !== "undefined") splitMobileTab = "ask";
+  if (typeof splitUnread !== "undefined") {
+    splitUnread.ask = false;
+    splitUnread.build = false;
+  }
+  if (typeof splitLastSeenBuildVersion !== "undefined") splitLastSeenBuildVersion = 0;
+  if (typeof splitLastSeenAskCount !== "undefined") splitLastSeenAskCount = 0;
+  if (typeof splitTabScroll !== "undefined") {
+    splitTabScroll.ask = 0;
+    splitTabScroll.build = 0;
+  }
+  if (typeof splitHydratingSavedId !== "undefined") splitHydratingSavedId = null;
   state.askFileReadController?.abort();
   state.askFileReadController = null;
   window.HelmerArtifacts?.closePreviews?.();
   closeSearchModal();
+  if (typeof closeReleaseIntro === "function") closeReleaseIntro({ immediate: true });
   if (typeof closeLegalModal === "function") closeLegalModal();
   if (typeof closeUserProfileMenu === "function") closeUserProfileMenu();
   if (typeof closePlannerNotificationSheet === "function") closePlannerNotificationSheet();
@@ -15232,6 +16393,8 @@ function clearUserScopedWorkspaceState() {
   state.strategyAskOpen = false;
   state.refinementOpen = false;
   state.buildModel = "auto";
+  state.buildWebSearchEnabled = true;
+  state.buildGenerationRequest = null;
   state.buildFasterThinkingLevel = "medium";
   try {
     localStorage.removeItem("helmer_build_model");
@@ -15239,10 +16402,12 @@ function clearUserScopedWorkspaceState() {
   } catch {}
 
   // Clear Ask state
+  state.askModel = "auto";
   state.askChatId = null;
   state.currentChatId = null;
   state.savedChats = [];
   state.askMessages = [];
+  splitFollowInsertAfterCount = null;
   state.askDraft = "";
   state.askPluginIds = [];
   state.askArtifactId = null;
@@ -17543,94 +18708,6 @@ function renderArchiveBackgroundCta() {
   return banner;
 }
 
-export function goToAskDeepResearch() {
-  navigateToDeepResearch();
-}
-
-export function renderArchiveResearchCard(isEn) {
-  try {
-    if (localStorage.getItem("helmer_archive_research_card_dismissed") === "1") {
-      return null;
-    }
-  } catch { }
-
-  const card = element("div", "archive-research-card");
-  card.setAttribute("role", "region");
-  const cardTitle = t("archive.researchTipTitle") || (isEn ? "Want to wait less next time?" : "Növbəti dəfə daha az gözləmək istəyirsən?");
-  card.setAttribute("aria-label", cardTitle);
-
-  const left = element("div", "archive-research-card-left");
-
-  const iconWrap = element("span", "archive-research-card-icon");
-  iconWrap.setAttribute("aria-hidden", "true");
-  iconWrap.innerHTML = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m21 21-4.35-4.35"/><path d="M11 7.5a3.5 3.5 0 0 0-3.5 3.5" stroke-width="1.8" stroke-linecap="round"/></svg>`;
-
-  const body = element("div", "archive-research-card-body");
-
-  const header = element("div", "archive-research-card-header");
-  const title = element("strong", "archive-research-card-title", cardTitle);
-  header.append(title);
-
-  const desc = element(
-    "p",
-    "archive-research-card-desc",
-    t("archive.researchTipDesc") || (isEn
-      ? "Try the new Deep Research feature in Ask mode! Get the synthesis of speed with comparable performance."
-      : "Ask rejimində yeni Deep Research funksiyasını yoxla! Oxşar performansla sürətin sintezini əldə et.")
-  );
-
-  body.append(header, desc);
-  left.append(iconWrap, body);
-
-  const actions = element("div", "archive-research-card-actions");
-
-  const actionBtn = button(
-    "",
-    "archive-research-card-btn",
-    (e) => {
-      e.stopPropagation();
-      try {
-        localStorage.setItem("helmer_archive_research_card_dismissed", "1");
-      } catch { }
-      goToAskDeepResearch();
-    }
-  );
-  actionBtn.type = "button";
-  const btnText = element("span", "", t("archive.researchTipAction") || (isEn ? "Try it" : "Yoxla"));
-  actionBtn.append(btnText);
-
-  const dismissBtn = document.createElement("button");
-  dismissBtn.type = "button";
-  dismissBtn.className = "archive-research-card-close";
-  const dismissTitle = t("archive.researchTipDismiss") || (isEn ? "Dismiss" : "Bağla");
-  dismissBtn.setAttribute("aria-label", dismissTitle);
-  dismissBtn.title = dismissTitle;
-  dismissBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
-  dismissBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    try {
-      localStorage.setItem("helmer_archive_research_card_dismissed", "1");
-    } catch { }
-    card.classList.add("is-dismissing");
-    setTimeout(() => {
-      card.remove();
-    }, 180);
-  });
-
-  actions.append(actionBtn, dismissBtn);
-  card.append(left, actions);
-
-  card.addEventListener("click", (e) => {
-    if (e.target.closest(".archive-research-card-close")) return;
-    try {
-      localStorage.setItem("helmer_archive_research_card_dismissed", "1");
-    } catch { }
-    goToAskDeepResearch();
-  });
-
-  return card;
-}
-
 let railArchiveHoverTimeout = null;
 
 function renderRailArchivePopover() {
@@ -17888,11 +18965,6 @@ function renderStrategyList() {
     view.appendChild(locked);
     workspace.appendChild(view);
     return;
-  }
-
-  const researchCard = renderArchiveResearchCard(isEn);
-  if (researchCard) {
-    view.appendChild(researchCard);
   }
 
   const activeBgJobs = backgroundJobs.filter((j) => j.status === "generating" || j.status === "ready" || j.status === "error");
@@ -18191,6 +19263,11 @@ async function openSavedStrategy(id) {
     const data = await api(`/api/strategy/${id}`);
     if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
     const record = data.strategy;
+    if (state.splitControl?.state.open && ["analyzing", "generating", "refining"].includes(state.status)) {
+      showToast(t("split.buildBusy"), "info");
+      return;
+    }
+    state.splitOpenedSavedId = record.id;
     state.mode = "build";
     Object.assign(state, {
       view: "home",
@@ -21729,12 +22806,6 @@ railStrategiesButton.addEventListener("click", () => {
   render();
   closeSidebar();
 });
-for (const id of ["upNav", "railUpButton"]) document.getElementById(id)?.addEventListener("click", () => {
-  state.view = "up";
-  render();
-  closeSidebar();
-  workspace.focus();
-});
 railPlannerButton?.addEventListener("click", () => {
   if (!state.currentUser) {
     closeSidebar();
@@ -21975,6 +23046,10 @@ function handleKeyboardShortcut(event) {
       closeSearchModal();
       return;
     }
+    if (releaseIntroOverlay && !releaseIntroOverlay.hidden) {
+      closeReleaseIntro({ persist: true });
+      return;
+    }
     if (changelogModalOverlay && !changelogModalOverlay.hidden) {
       closeChangelogModal();
       return;
@@ -22182,6 +23257,254 @@ export function showV35ReleaseToast() {
   window.addEventListener("helmer:language-change", updateToastLanguage);
 }
 
+// ── Reusable Versioned Launch Intro (Helmer 5+) ──────────────────────────────
+export const CURRENT_RELEASE_INTRO_ID = "helmer-5";
+export const RELEASE_INTRO_CONFIG = Object.freeze({
+  id: CURRENT_RELEASE_INTRO_ID,
+  bannerSrc: "/helmer-5-banner.jpg",
+  bannerWidth: 1024,
+  bannerHeight: 576,
+});
+
+const releaseIntroDismissedInMemory = new Set();
+let activeReleaseIntroContext = null;
+let releaseIntroCloseTimer = null;
+let releaseIntroDismissAbortController = null;
+
+function getReleaseIntroStorageKey(releaseId, userId = null) {
+  return userId
+    ? `helmer_release_dismissed:${releaseId}:u:${userId}`
+    : `helmer_release_dismissed:${releaseId}:guest`;
+}
+
+export function hasDismissedReleaseIntro(releaseId = CURRENT_RELEASE_INTRO_ID, user = state.currentUser) {
+  if (!releaseId) return true;
+  const userId = user?.id || null;
+  const memKey = `${releaseId}:${userId || "guest"}`;
+  if (releaseIntroDismissedInMemory.has(memKey)) return true;
+
+  if (userId) {
+    const serverDismissed = Array.isArray(user?.settings?.dismissedReleases)
+      ? user.settings.dismissedReleases
+      : [];
+    if (serverDismissed.includes(releaseId)) {
+      releaseIntroDismissedInMemory.add(memKey);
+      return true;
+    }
+  }
+
+  try {
+    if (localStorage.getItem(getReleaseIntroStorageKey(releaseId, userId)) === "1") {
+      return true;
+    }
+  } catch { }
+
+  return false;
+}
+
+export async function persistReleaseIntroDismissal(releaseId = CURRENT_RELEASE_INTRO_ID, user = state.currentUser) {
+  if (!releaseId) return;
+  const userId = user?.id || null;
+  const epoch = state.identityEpoch;
+  const memKey = `${releaseId}:${userId || "guest"}`;
+  releaseIntroDismissedInMemory.add(memKey);
+
+  try {
+    localStorage.setItem(getReleaseIntroStorageKey(releaseId, userId), "1");
+  } catch { }
+
+  if (userId) {
+    if (state.currentUser && state.currentUser.id === userId) {
+      if (!state.currentUser.settings || typeof state.currentUser.settings !== "object") {
+        state.currentUser.settings = {};
+      }
+      const existing = Array.isArray(state.currentUser.settings.dismissedReleases)
+        ? state.currentUser.settings.dismissedReleases
+        : [];
+      if (!existing.includes(releaseId)) {
+        state.currentUser.settings.dismissedReleases = [...existing, releaseId];
+      }
+    }
+
+    const headers = { "Content-Type": "application/json" };
+    const csrfToken = window.helmerSecurity?.getCsrfToken?.();
+    if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+
+    releaseIntroDismissAbortController?.abort();
+    const controller = new AbortController();
+    releaseIntroDismissAbortController = controller;
+
+    const sendDismiss = () =>
+      fetch("/api/auth/releases/dismiss", {
+        method: "POST",
+        credentials: "same-origin",
+        keepalive: true,
+        signal: controller.signal,
+        headers,
+        body: JSON.stringify({ releaseId }),
+      });
+
+    try {
+      const response = await sendDismiss();
+      if (!response.ok && response.status >= 500 && !controller.signal.aborted && !isIdentityStale(epoch, userId)) {
+        await sendDismiss().catch(() => { });
+      }
+    } catch {
+      if (!controller.signal.aborted && !isIdentityStale(epoch, userId)) {
+        await sendDismiss().catch(() => { });
+      }
+    } finally {
+      if (releaseIntroDismissAbortController === controller) {
+        releaseIntroDismissAbortController = null;
+      }
+    }
+  }
+}
+
+export function closeReleaseIntro({ immediate = false, persist = false, releaseId = null, user = null, focusWorkspace = false } = {}) {
+  const ctx = activeReleaseIntroContext;
+  const targetReleaseId = releaseId || ctx?.releaseId || CURRENT_RELEASE_INTRO_ID;
+  const targetUser = user !== null ? user : (ctx?.user ?? state.currentUser);
+
+  if (persist) {
+    void persistReleaseIntroDismissal(targetReleaseId, targetUser);
+  }
+
+  clearTimeout(releaseIntroCloseTimer);
+  releaseIntroCloseTimer = null;
+
+  if (!releaseIntroOverlay || releaseIntroOverlay.hidden) {
+    activeReleaseIntroContext = null;
+    return;
+  }
+
+  const finishClose = () => {
+    releaseIntroOverlay.classList.remove("is-visible", "is-closing");
+    releaseIntroOverlay.hidden = true;
+    releaseIntroOverlay.setAttribute("aria-hidden", "true");
+    releaseIntroOverlay.replaceChildren();
+    document.body.classList.remove("release-intro-open");
+    activeReleaseIntroContext = null;
+    if (focusWorkspace) {
+      const targetInput =
+        document.querySelector("#askInput") ||
+        document.querySelector("#intakeQueryInput");
+      targetInput?.focus?.();
+    }
+  };
+
+  if (immediate || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    finishClose();
+    return;
+  }
+
+  releaseIntroOverlay.classList.remove("is-visible");
+  releaseIntroOverlay.classList.add("is-closing");
+  releaseIntroCloseTimer = setTimeout(finishClose, 220);
+}
+
+export function openReleaseIntro(config = RELEASE_INTRO_CONFIG, user = state.currentUser) {
+  if (!releaseIntroOverlay || !config?.id) return false;
+  clearTimeout(releaseIntroCloseTimer);
+  releaseIntroCloseTimer = null;
+
+  const releaseId = config.id;
+  activeReleaseIntroContext = { releaseId, user: user || null };
+
+  const stage = element("section", "release-intro-stage");
+  stage.setAttribute("role", "dialog");
+  stage.setAttribute("aria-modal", "true");
+  stage.setAttribute("aria-labelledby", "releaseIntroTitle");
+  stage.setAttribute("aria-describedby", "releaseIntroSubtitle");
+
+  const closeBtn = element("button", "release-intro-close");
+  closeBtn.type = "button";
+  closeBtn.id = "releaseIntroCloseBtn";
+  closeBtn.setAttribute("aria-label", t("releaseIntro.closeAria"));
+  const closeSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  closeSvg.setAttribute("viewBox", "0 0 24 24");
+  closeSvg.setAttribute("width", "18");
+  closeSvg.setAttribute("height", "18");
+  closeSvg.setAttribute("fill", "none");
+  closeSvg.setAttribute("stroke", "currentColor");
+  closeSvg.setAttribute("stroke-width", "1.75");
+  closeSvg.setAttribute("stroke-linecap", "round");
+  closeSvg.setAttribute("aria-hidden", "true");
+  const line1 = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  line1.setAttribute("x1", "18");
+  line1.setAttribute("y1", "6");
+  line1.setAttribute("x2", "6");
+  line1.setAttribute("y2", "18");
+  const line2 = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  line2.setAttribute("x1", "6");
+  line2.setAttribute("y1", "6");
+  line2.setAttribute("x2", "18");
+  line2.setAttribute("y2", "18");
+  closeSvg.append(line1, line2);
+  closeBtn.appendChild(closeSvg);
+  closeBtn.addEventListener("click", () => {
+    closeReleaseIntro({ persist: true, releaseId, user });
+  });
+
+  const mediaWrap = element("div", "release-intro-media");
+  const banner = document.createElement("img");
+  banner.className = "release-intro-banner";
+  banner.src = config.bannerSrc;
+  banner.width = config.bannerWidth || 1024;
+  banner.height = config.bannerHeight || 576;
+  banner.alt = t("releaseIntro.bannerAlt");
+  banner.decoding = "async";
+  banner.setAttribute("fetchpriority", "high");
+  mediaWrap.appendChild(banner);
+
+  const content = element("div", "release-intro-content");
+  const title = element("h1", "release-intro-title", t("releaseIntro.title"));
+  title.id = "releaseIntroTitle";
+
+  const subtitle = element("p", "release-intro-subtitle", t("releaseIntro.subtitle"));
+  subtitle.id = "releaseIntroSubtitle";
+
+  const actions = element("div", "release-intro-actions");
+  const ctaBtn = element("button", "release-intro-cta", t("releaseIntro.cta"));
+  ctaBtn.type = "button";
+  ctaBtn.id = "releaseIntroCtaBtn";
+  ctaBtn.addEventListener("click", () => {
+    closeReleaseIntro({ persist: true, releaseId, user, focusWorkspace: true });
+  });
+
+  actions.appendChild(ctaBtn);
+  content.append(title, subtitle, actions);
+  stage.append(closeBtn, mediaWrap, content);
+
+  releaseIntroOverlay.replaceChildren(stage);
+  releaseIntroOverlay.hidden = false;
+  releaseIntroOverlay.setAttribute("aria-hidden", "false");
+  releaseIntroOverlay.classList.remove("is-closing");
+  document.body.classList.add("release-intro-open");
+
+  releaseIntroOverlay.onclick = (event) => {
+    if (event.target === releaseIntroOverlay) {
+      closeReleaseIntro({ persist: true, releaseId, user });
+    }
+  };
+
+  requestAnimationFrame(() => {
+    if (!releaseIntroOverlay.hidden) {
+      releaseIntroOverlay.classList.add("is-visible");
+      ctaBtn.focus?.();
+    }
+  });
+
+  return true;
+}
+
+export function maybeShowReleaseIntro(user = state.currentUser, epoch = state.identityEpoch, expectedUserId = user?.id || null) {
+  if (isIdentityStale(epoch, expectedUserId)) return false;
+  if (hasDismissedReleaseIntro(CURRENT_RELEASE_INTRO_ID, user)) return false;
+  if (releaseIntroOverlay && !releaseIntroOverlay.hidden) return false;
+  return openReleaseIntro(RELEASE_INTRO_CONFIG, user);
+}
+
 // Global helmer:language-change handler to re-render components on language switch
 window.addEventListener("helmer:language-change", () => {
   syncMode();
@@ -22248,7 +23571,7 @@ initializeAuthentication(async (user) => {
   const requestedMode = params.get("mode");
   if (["ask", "build"].includes(requestedMode)) setMode(requestedMode);
   const requestedView = params.get("view");
-  if (["limits", "up", "settings", "deep-research"].includes(requestedView)) {
+  if (["limits", "settings", "deep-research"].includes(requestedView)) {
     state.view = requestedView;
   } else if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
     state.view = "deep-research";
@@ -22258,7 +23581,13 @@ initializeAuthentication(async (user) => {
     state.settingsTab = ["account", "experience", "security", "legal"].includes(requestedTab) ? requestedTab : "account";
   }
   render();
-  await Promise.allSettled([loadSavedStrategies(), loadSavedChats(), loadPlannerTasks(), loadUsageStats()]);
+  const splitConfig = fetch("/api/split-view/config").then(response => response.ok ? response.json() : null).then(config => {
+    if (!isIdentityStale(epoch, expectedUserId) && config?.enabled === true) {
+      splitViewEnabled = true;
+      render();
+    }
+  }).catch(() => {});
+  await Promise.allSettled([loadSavedStrategies(), loadSavedChats(), loadPlannerTasks(), loadUsageStats(), splitConfig]);
   if (isIdentityStale(epoch, expectedUserId)) return;
   if (expectedUserId && previousAskChat?.ownerId === expectedUserId &&
       /^[0-9a-f-]{36}$/i.test(previousAskChat.chatId) && state.mode === "ask" && state.view === "home" && !state.askMessages.length) {
@@ -22277,7 +23606,7 @@ initializeAuthentication(async (user) => {
     checkAndShowPlannerVisitNotification();
   }
   setupRailArchiveHover();
-  showV35ReleaseToast();
+  maybeShowReleaseIntro(user, epoch, expectedUserId);
 });
 
 // The existing rail is the compact workspace navigation; never show two panels.

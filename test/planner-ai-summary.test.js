@@ -28,8 +28,8 @@ test("1. aiConfig defines plannerSummaryModel as gpt-6-luna", () => {
 
 test("2. pricing and telemetry support gpt-6-luna pricing calculations", () => {
   const pricing = getPricingForModel("gpt-6-luna");
-  assert.equal(pricing.inputPerMillion, 0.25);
-  assert.equal(pricing.outputPerMillion, 1.00);
+  assert.equal(pricing.inputPerMillion, 0.10);
+  assert.equal(pricing.outputPerMillion, 0.50);
 
   const cost = calculateEstimatedCost("gpt-6-luna", 1000, 500);
   assert.ok(cost.costUsd > 0);

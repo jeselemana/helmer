@@ -36,18 +36,8 @@ test("script.js: Ask & Build starter guide cards are permanently dismissed acros
   );
 });
 
-test("script.js: Archive research card and background CTA permanently store dismissal in localStorage", async () => {
+test("script.js: Archive background CTA permanently store dismissal in localStorage", async () => {
   const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-
-  // Archive research card
-  assert.ok(
-    scriptContent.includes('localStorage.getItem("helmer_archive_research_card_dismissed") === "1"'),
-    "renderArchiveResearchCard checks localStorage for dismissal"
-  );
-  assert.ok(
-    scriptContent.includes('localStorage.setItem("helmer_archive_research_card_dismissed", "1")'),
-    "renderArchiveResearchCard persists dismissal on close, action, and card click"
-  );
 
   // Archive background CTA
   assert.ok(

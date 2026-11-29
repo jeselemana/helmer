@@ -493,7 +493,7 @@ export class FilePlannerRepository {
           try {
             await this.redis.set(this.tenantRedisKey(ownerId), JSON.stringify(nextRecords));
           } catch (err) {
-            console.error(`Redis planner write error (${ownerId}):`, err?.message || err);
+            console.error(`Redis planner write error (${tenantKey}):`, { name: err?.name, code: err?.code });
           }
         }
 

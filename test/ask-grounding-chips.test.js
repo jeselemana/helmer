@@ -1,112 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rootDir = path.resolve(__dirname, "..");
+const read = (name) => fs.readFile(new URL(`../${name}`, import.meta.url), "utf8");
 
-test("1. Security: extractGroundingWebChunks logic strictly admits only http/https URLs and rejects unsafe schemes", () => {
-  // Pure logic replica matching extractGroundingWebChunks in script.js
-  function extractChunks(groundingMetadata) {
-    if (!groundingMetadata || typeof groundingMetadata !== "object") return [];
-    const chunks = Array.isArray(groundingMetadata.groundingChunks) ? groundingMetadata.groundingChunks : [];
-    const webChunks = [];
-    const seen = new Set();
+test("standalone Ask offers source details without rendering a source section under answers", async () => {
+  const script = await read("public/script.js");
+  const section = (start, end) => script.slice(script.indexOf(start), script.indexOf(end, script.indexOf(start)));
 
-    for (const c of chunks) {
-      const web = c && c.web;
-      if (!web || typeof web.uri !== "string") continue;
-      const uri = web.uri.trim();
-      if (!/^https?:\/\//i.test(uri)) continue; // XSS protection
-      if (seen.has(uri)) continue;
-      seen.add(uri);
-
-      let hostname = "";
-      try {
-        hostname = new URL(uri).hostname.replace(/^www\./, "");
-      } catch {
-        hostname = uri;
-      }
-      const title = typeof web.title === "string" && web.title.trim() ? web.title.trim() : hostname;
-      webChunks.push({ uri, title, hostname });
-    }
-    return webChunks;
-  }
-
-  const maliciousPayload = {
-    groundingChunks: [
-      { web: { uri: "javascript:alert(1)", title: "Malicious Script" } },
-      { web: { uri: "data:text/html,<script>alert(1)</script>", title: "Malicious Data" } },
-      { web: { uri: "file:///etc/passwd", title: "Local File" } },
-      { web: { uri: "https://openai.com/index/gpt-4-5/", title: "GPT-4.5 Launch" } },
-      { web: { uri: "https://openai.com/index/gpt-4-5/", title: "Duplicate URL" } },
-      { web: { uri: "https://blog.google/technology/ai/gemini-flash/", title: "" } },
-    ],
-  };
-
-  const safeChunks = extractChunks(maliciousPayload);
-
-  // Assert unsafe schemes are purged
-  assert.equal(safeChunks.length, 2, "Only valid http/https URLs should be extracted without duplicates");
-  assert.equal(safeChunks[0].uri, "https://openai.com/index/gpt-4-5/");
-  assert.equal(safeChunks[0].hostname, "openai.com");
-  assert.equal(safeChunks[0].title, "GPT-4.5 Launch");
-
-  // Fallback to hostname when title is empty
-  assert.equal(safeChunks[1].uri, "https://blog.google/technology/ai/gemini-flash/");
-  assert.equal(safeChunks[1].hostname, "blog.google");
-  assert.equal(safeChunks[1].title, "blog.google");
+  const askRender = section("function renderAsk(", "class LiveTypewriter");
+  assert.doesNotMatch(askRender, /renderAskSourceChips|ask-grounding-container/);
+  const finalize = section("function finalizeStreamingAskMessageDom(", "function createAskRequestOperation(");
+  assert.match(finalize, /if \(row\.classList\.contains\("strategy-ask-message"\)[^\n]*\{\s*const chips = renderAskSourceChips/);
+  const chipCalls = script.match(/renderAskSourceChips\(message\.groundingMetadata\)/g);
+  assert.equal(chipCalls.length, 2);
+  const strategyRender = section("function buildStrategyAskMessage(", "function buildStrategyAskAssistant(");
+  assert.match(strategyRender, /renderAskSourceChips\(message\.groundingMetadata\)/);
+  assert.match(script, /ask-sources-btn[\s\S]*?openGroundingSourcesModal\(message\.groundingMetadata\)/);
+  assert.match(script, /ask-inline-link/);
 });
 
-test("2. Frontend script.js: implements renderAskSourceChips and wires it to Ask mode responses", async () => {
-  const scriptContent = await fs.readFile(path.join(rootDir, "public/script.js"), "utf8");
+test("Architecture rules require Ask source details and retain strict URL sanitization", async () => {
+  const [agents, cursorRules, antigravityRules] = await Promise.all([
+    read("AGENTS.md"), read(".cursorrules"), read(".antigravity/rules.md"),
+  ]);
 
-  // Must declare extractGroundingWebChunks & renderAskSourceChips
-  assert.match(scriptContent, /function extractGroundingWebChunks\(/, "extractGroundingWebChunks helper must exist");
-  assert.match(scriptContent, /function renderAskSourceChips\(/, "renderAskSourceChips must exist");
-
-  // Must construct safe grounding container and chips
-  assert.match(scriptContent, /ask-grounding-container/, "Must generate .ask-grounding-container element");
-  assert.match(scriptContent, /ask-grounding-chip/, "Must generate .ask-grounding-chip elements");
-  assert.match(scriptContent, /ask-grounding-chip-domain/, "Must display hostname in .ask-grounding-chip-domain");
-  assert.match(scriptContent, /ask-grounding-chip-favicon/, "Must include favicon in .ask-grounding-chip-favicon");
-  assert.match(scriptContent, /ask-grounding-chip-ext/, "Must include external link indicator in .ask-grounding-chip-ext");
-  assert.match(scriptContent, /target = "_blank"/, "Must open links in new tab");
-  assert.match(scriptContent, /rel = "noopener noreferrer"/, "Must have rel=noopener noreferrer for security");
-
-  // Must wire openGroundingSourcesModal in message details/actions
-  const modalCalls = scriptContent.match(/openGroundingSourcesModal\(message\.groundingMetadata\)/g) || [];
-  assert.ok(modalCalls.length >= 3, `Expected openGroundingSourcesModal(message.groundingMetadata) in Ask message actions (found ${modalCalls.length})`);
-
-  // Must support inline markdown links safely
-  assert.match(scriptContent, /ask-inline-link/, "Must support safe inline links");
-});
-
-test("3. Frontend style.css: defines compact chip styling and full dark mode support", async () => {
-  const styleContent = await fs.readFile(path.join(rootDir, "public/style.css"), "utf8");
-
-  assert.match(styleContent, /\.ask-grounding-container/, "style.css must define .ask-grounding-container");
-  assert.match(styleContent, /\.ask-grounding-chip/, "style.css must define .ask-grounding-chip");
-  assert.match(styleContent, /\.ask-grounding-chip-favicon/, "style.css must define .ask-grounding-chip-favicon");
-  assert.match(styleContent, /\.ask-grounding-chip-domain/, "style.css must define .ask-grounding-chip-domain");
-  assert.match(styleContent, /\.ask-grounding-chip-title/, "style.css must define .ask-grounding-chip-title");
-  assert.match(styleContent, /\.ask-grounding-chip-ext/, "style.css must define .ask-grounding-chip-ext");
-  assert.match(styleContent, /\.ask-grounding-chip-more/, "style.css must define .ask-grounding-chip-more");
-
-  // Dark mode parity
-  assert.match(styleContent, /:root\[data-theme="dark"\]\s+\.ask-grounding-chip/, "style.css must have dark mode rules for chips");
-});
-
-test("4. Architecture Rules: AGENTS.md documents Rule 8 and rule pointers reference AGENTS.md", async () => {
-  const agentsMd = await fs.readFile(path.join(rootDir, "AGENTS.md"), "utf8");
-  const cursorrules = await fs.readFile(path.join(rootDir, ".cursorrules"), "utf8");
-  const antigravityRules = await fs.readFile(path.join(rootDir, ".antigravity/rules.md"), "utf8");
-
-  assert.match(agentsMd, /### 8\. Ask Mode Web Search Grounding & Source Chips/, "AGENTS.md must contain Rule 8");
-  assert.match(agentsMd, /compact chip format/, "AGENTS.md must require compact chip format");
-  assert.match(agentsMd, /https\?:\/\//, "AGENTS.md must enforce strict URL sanitization");
-  assert.match(cursorrules, /AGENTS\.md/, ".cursorrules must reference canonical AGENTS.md");
-  assert.match(antigravityRules, /AGENTS\.md/, ".antigravity/rules.md must reference canonical AGENTS.md");
+  assert.match(agents, /### 8\. Ask Mode Web Search Grounding & Source Details/);
+  assert.match(agents, /Never append a standalone Sources section under an Ask answer/);
+  assert.match(agents, /https\?:\/\//);
+  assert.match(cursorRules, /AGENTS\.md/);
+  assert.match(antigravityRules, /AGENTS\.md/);
 });

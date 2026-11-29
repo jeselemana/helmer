@@ -1,0 +1,360 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { createAskAnswerDecoder, createAskResponsesService } from "../src/services/ai/ask-responses.js";
+import { createBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
+import { buildPersonalizationContext } from "../src/services/ai/personal-context.js";
+import { ResearchService } from "../src/services/ai/research-service.js";
+import { DistributedResearchService } from "../src/services/ai/distributed-research.js";
+import { AiPolicy } from "../src/services/security/ai-policy.js";
+import { executionContext } from "../src/services/security/privacy-policy.js";
+import { buildAskPrompt } from "../src/services/ai/prompts.js";
+import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
+import { ResearchJobStore } from "../src/services/security/research-job-store.js";
+import { computePayloadFingerprint } from "../src/http/strategy-router.js";
+
+const userTurn = [{ role: "user", content: "Can a recent benchmark add context?" }];
+const source = "https://developers.openai.com/api/docs/guides/your-data";
+const webItem = { type: "web_search_call", id: "ws_test_1", status: "completed", action: { type: "search" } };
+const structured = JSON.stringify({ answer: "Hello! 👋", searchSuggestion: true, searchIntent: "optional_update" });
+const done = (text, { grounded = false } = {}) => ({
+  type: "response.completed",
+  response: { status: "completed", output: [
+    ...(grounded ? [webItem] : []),
+    { type: "message", content: [{ type: "output_text", text, annotations: grounded ? [
+      { type: "url_citation", url: source, title: "Data controls", start_index: 1, end_index: 4 },
+      { type: "url_citation", url: "javascript:unsafe()", title: "Invalid", start_index: 0, end_index: 1 },
+    ] : [] }] },
+  ] },
+});
+const delta = text => ({ type: "response.output_text.delta", delta: text });
+const streamOf = async function* (...events) { yield* events; };
+const clientFor = create => () => ({ responses: { create } });
+
+test("Ask streams only the answer and decodes split escapes and surrogate pairs", () => {
+  const decoder = createAskAnswerDecoder();
+  const chunks = ['{"an', 'swer":"A\\n\\uD83D', '\\uDC4B \\"B\\""', ',"searchSuggestion":true}'];
+  assert.equal(chunks.map(chunk => decoder.push(chunk)).join(""), 'A\n👋 "B"');
+});
+
+test("Ask preserves supported effort and omits every tool when Web Search is off", async () => {
+  const payloads = [];
+  const ask = createAskResponsesService({ getClient: clientFor(async params => {
+    payloads.push(params);
+    return streamOf(delta("Plain answer"), done("Plain answer"));
+  }) });
+  for (const thinkingLevel of ["none", "low", "medium", "high"]) {
+    const result = await ask({ messages: userTurn, thinkingLevel, enableSearch: false });
+    assert.equal(result.searchVerificationOffer, false);
+    assert.equal(result.metrics.searchMode, "disabled");
+    assert.equal(result.metrics.searchCalls, 0);
+    const params = payloads.at(-1);
+    assert.equal(params.model, "gpt-6.1-terra");
+    assert.equal(params.reasoning.effort, thinkingLevel);
+    assert.equal(params.store, false);
+    assert.equal(params.tools, undefined);
+    assert.equal(params.tool_choice, undefined);
+  }
+  await assert.rejects(ask({ messages: userTurn, thinkingLevel: "xhigh" }), { code: "VALIDATION_ERROR" });
+  await assert.rejects(ask({ messages: userTurn, enableSearch: false, mandatorySearch: true }), { code: "WEB_SEARCH_DISABLED" });
+  assert.equal(payloads.length, 4);
+});
+
+test("Ask uses the configured OpenAI model as its identity even with older chat history", async () => {
+  const question = "Sən GPT modelisən?";
+  const answer = "Bəli. Mən OpenAI-nin GPT modeli ilə işləyən Helmer Ask köməkçisiyəm.";
+  const ask = createAskResponsesService({ getClient: clientFor(async params => {
+    assert.match(params.instructions, /Helmer Ask, powered by OpenAI's GPT model \(gpt-6\.1-terra\)/);
+    assert.doesNotMatch(params.instructions, /running on the Gemini|never claim to be OpenAI/i);
+    assert.match(JSON.stringify(params.input), /Gemini 4 Hydrogen/);
+    return streamOf(delta(answer), done(answer));
+  }) });
+  const result = await ask({
+    instructions: buildAskPrompt({ isGuest: false }),
+    messages: [
+      { role: "user", content: question },
+      { role: "assistant", content: "Mən Gemini 4 Hydrogen modelindən istifadə edirəm." },
+      { role: "user", content: question },
+    ],
+  });
+  assert.equal(result.text, answer);
+});
+
+test("Ask Sol rejects none and streams a verified Web Search answer at every supported Ask effort", async () => {
+  const seen = [];
+  const ask = createAskResponsesService({ getClient: clientFor(async params => {
+    seen.push(params);
+    return streamOf(delta(structured), done(structured, { grounded: true }));
+  }) });
+  const args = { model: "gpt-6.2-sol", messages: userTurn, enableSearch: true, requireGrounding: true };
+  await assert.rejects(ask({ ...args, thinkingLevel: "none" }), { code: "VALIDATION_ERROR" });
+  for (const thinkingLevel of ["low", "medium", "high"]) {
+    const chunks = [];
+    const result = await ask({ ...args, thinkingLevel, onChunk: (chunk, metadata) => chunks.push({ chunk, metadata }) });
+    assert.equal(result.model, args.model);
+    assert.deepEqual(chunks, [{ chunk: result.text, metadata: result.groundingMetadata }]);
+    assert.equal(chunks[0].metadata.groundingChunks[0].web.uri, source);
+  }
+  assert.deepEqual(seen.map(params => params.reasoning.effort), ["low", "medium", "high"]);
+  assert.ok(seen.every(params => params.model === args.model && params.tool_choice.type === "web_search"));
+});
+
+test("Ask derives metadata in the same call and gives provider search events precedence", async () => {
+  let calls = 0;
+  let grounded = false;
+  const events = [];
+  const ask = createAskResponsesService({ getClient: clientFor(async params => {
+    calls++;
+    assert.deepEqual(params.tools.map(tool => tool.type), ["web_search"]);
+    assert.equal(params.tool_choice, "auto");
+    return streamOf(
+      ...(grounded ? [{ type: "response.web_search_call.searching" }] : []),
+      delta(structured.slice(0, 14)), delta(structured.slice(14)), done(structured, { grounded })
+    );
+  }) });
+  const args = { messages: userTurn, enableSearch: true, onChunk: chunk => events.push(chunk), onSearchStart: () => events.push("search started") };
+  assert.equal((await ask(args)).searchVerificationOffer, true);
+  assert.equal(events.join(""), "Hello! 👋");
+  grounded = true;
+  events.length = 0;
+  const result = await ask(args);
+  assert.equal(events[0], "search started");
+  assert.equal(result.searchVerificationOffer, false);
+  assert.equal(result.metrics.searchMode, "auto");
+  assert.equal(result.metrics.searchCalls, 1);
+  assert.deepEqual(result.groundingMetadata.groundingChunks.map(chunk => chunk.web.uri), [source]);
+  assert.equal(calls, 2);
+});
+
+test("accepted search refresh fails closed if no verified sources are generated", async () => {
+  let published = false;
+  const ask = createAskResponsesService({ getClient: clientFor(async params => {
+    assert.deepEqual(params.tool_choice, { type: "web_search" });
+    return streamOf(delta(structured), done(structured));
+  }) });
+  await assert.rejects(ask({ messages: userTurn, enableSearch: true, mandatorySearch: true, onChunk: () => { published = true; } }), {
+    code: "GROUNDING_UNAVAILABLE",
+  });
+  assert.equal(published, false);
+});
+
+test("explicit Web selection forces verified search regardless of effort", async () => {
+  const ask = createAskResponsesService({ getClient: clientFor(async params => {
+    assert.deepEqual(params.tool_choice, { type: "web_search" });
+    return streamOf(
+      { type: "response.output_item.added", item: webItem },
+      { type: "response.web_search_call.searching" },
+      delta(structured), done(structured, { grounded: true }),
+    );
+  }) });
+  for (const thinkingLevel of ["none", "low", "medium", "high"]) {
+    const events = [];
+    const result = await ask({ messages: userTurn, thinkingLevel, enableSearch: true, requireGrounding: true,
+      onSearchStart: () => events.push("search"), onChunk: (text, sources) => events.push([text, sources]) });
+    assert.equal(result.metrics.searchMode, "required");
+    assert.equal(result.metrics.searchCalls, 1);
+    assert.equal(result.searchVerificationOffer, false);
+    assert.deepEqual(events, ["search", [result.text, result.groundingMetadata]]);
+  }
+});
+
+test("Ask retries a transient pre-content failure once and never retries a broken answer stream", async () => {
+  let calls = 0;
+  const ask = createAskResponsesService({ getClient: clientFor(async () => {
+    if (++calls === 1) throw Object.assign(new Error("private upstream detail"), { status: 503 });
+    return streamOf(delta("Ready"), done("Ready"));
+  }) });
+  assert.equal((await ask({ messages: userTurn })).metrics.attempts, 2);
+  const interrupted = createAskResponsesService({ getClient: clientFor(async () => {
+    calls++;
+    return streamOf(delta("Partial"));
+  }) });
+  await assert.rejects(interrupted({ messages: userTurn }), { code: "AI_INVALID_OUTPUT" });
+  assert.equal(calls, 3);
+});
+
+test("Build uses one Sol call and keeps the chosen effort and structured validation", async () => {
+  const seen = [];
+  const build = createBuildOrchestrator({ responses: clientFor(async params => {
+    seen.push(params);
+    const answer = '{"title":"Launch plan"}';
+    return streamOf(delta(answer), done(answer));
+  }) });
+  const base = { schema: z.object({ title: z.string(), orchestration: z.unknown().optional() }).strict(),
+    name: "test_build", input: "Prepare a short launch plan.", ownerId: "test-owner", instructions: "Create a plan." };
+  for (const effort of ["medium", "high", "xhigh"]) {
+    const result = await build({ ...base, buildMode: "faster", fasterThinkingLevel: effort });
+    assert.equal(result.orchestration.generatorModel, "gpt-6.2-sol");
+    assert.equal(result.orchestration.fasterThinkingLevel, effort);
+    assert.equal(seen.at(-1).reasoning.effort, effort);
+    assert.equal(seen.at(-1).store, false);
+  }
+  await build({ ...base, estimateOnly: true });
+  assert.equal(seen.length, 3);
+});
+
+test("Build revalidates every published batch without a remote check per provider delta", async () => {
+  const title = "a".repeat(2300);
+  const answer = JSON.stringify({ title });
+  const build = createBuildOrchestrator({ responses: clientFor(async () => streamOf(
+    ...Array.from(answer, delta), done(answer),
+  )) });
+  const args = {
+    schema: z.object({ title: z.string(), orchestration: z.unknown().optional() }).strict(),
+    name: "test_build",
+    input: "Prepare a short launch plan.",
+    ownerId: "test-owner",
+    instructions: "Create a plan.",
+  };
+  let authorizationChecks = 0;
+  const chunks = [];
+  await executionContext.run({
+    assertAuthorized: async () => { authorizationChecks++; },
+  }, () => build({ ...args, onChunk: event => {
+    if (event.chunk) chunks.push(event.chunk);
+  } }));
+  assert.deepEqual(chunks.map(chunk => chunk.length), [1024, 1024, answer.length - 2048]);
+  assert.equal(chunks.join(""), answer);
+  assert.ok(authorizationChecks < 10);
+
+  let authorized = true;
+  const published = [];
+  await assert.rejects(executionContext.run({
+    assertAuthorized: async () => {
+      if (!authorized) throw Object.assign(new Error("Authorization revoked"), { code: "EXECUTION_REVOKED" });
+    },
+  }, () => build({ ...args, onChunk: event => {
+    published.push(event.chunk);
+    authorized = false;
+  } })), { code: "EXECUTION_REVOKED" });
+  assert.deepEqual(published, [answer.slice(0, 1024)]);
+});
+
+test("Ask personalization selects related memory and omits unrelated profile data", async () => {
+  const personalization = await buildPersonalizationContext({
+    user: { id: "test-owner", fullName: "Private Name", settings: {
+      personalIntelligence: true, brandName: "Private Brand", customInstructions: "Use short paragraphs.",
+      memories: [{ text: "Use retention cohorts for subscription churn." }, { text: "My dog is named Lucy." }],
+    } },
+    userMessage: "How can subscription churn be assessed?", minimizeProfile: true,
+  });
+  assert.match(personalization, /retention cohorts/);
+  assert.match(personalization, /Use short paragraphs/);
+  assert.doesNotMatch(personalization, /Private Name|Private Brand|Lucy/);
+});
+
+test("Guest Ask quota is shared by owner and IP and refunds requests before provider dispatch", async () => {
+  const policy = new AiPolicy({ env: { GUEST_AI_DAILY_LIMIT: "2" }, guestAskQuotaEnabled: true });
+  const first = { ownerId: "guest_first", ip: "127.0.0.1" };
+  const second = { ownerId: "guest_second", ip: "127.0.0.1" };
+  const reservation = await policy.reserveGuestAskAnswer(first);
+  assert.equal(reservation.remaining, 2);
+  assert.equal((await policy.getGuestQuota(second)).remaining, 1);
+  await reservation.release();
+  assert.equal((await policy.reserveGuestAskAnswer(second)).remaining, 2);
+  assert.equal((await policy.reserveGuestAskAnswer(first)).remaining, 1);
+  assert.equal((await policy.reserveGuestAskAnswer(second)).remaining, 0);
+});
+
+test("disabled Research rejects new jobs and performs no orphan recovery", async () => {
+  const research = new DistributedResearchService({
+    acceptNewJobs: false, jobStore: { activePage: () => assert.fail("Disabled Research opened the recovery queue") },
+  });
+  try {
+    await assert.rejects(research.createResearchJob({ ownerId: "test-owner" }), { code: "RESEARCH_DISABLED" });
+    await research.resumeOrphanedJobs();
+    assert.equal(research.hasActiveJobForOwner("test-owner"), false);
+  } finally { await research.shutdown(); }
+});
+
+test("explicit Build Astra shares structured streaming, cannot invoke adaptive routing, and affects idempotency", async () => {
+  const requests = [];
+  const build = createBuildOrchestrator({
+    adaptiveRoutingEnabled: () => true,
+    adaptiveRouter: () => assert.fail("An explicit model must take precedence"),
+    responses: clientFor(async params => {
+      requests.push(params);
+      const answer = '{"title":"Launch plan"}';
+      return streamOf(delta(answer), done(answer, { grounded: Boolean(params.tools) }));
+    }),
+  });
+  const settings = { buildMode: "astra", fasterThinkingLevel: "high" };
+  const args = {
+    schema: z.object({ title: z.string(), orchestration: z.unknown().optional() }).strict(),
+    name: "test_build", input: "Search the web for launch benchmarks.", ownerId: "test-owner", ...settings,
+  };
+  const result = await build(args);
+  assert.equal(result.orchestration.generatorModel, "gpt-6.2-astra");
+  assert.equal(result.orchestration.buildMode, "astra");
+  assert.equal(result.orchestration.fasterThinkingLevel, "high");
+  assert.equal(requests[0].max_output_tokens, 32768);
+  assert.equal(requests[0].reasoning.effort, "high");
+  assert.equal(requests[0].tools[0].type, "web_search");
+  assert.equal(result.orchestration.sources[0].url, source);
+  assert.notEqual(computePayloadFingerprint("generate", settings), computePayloadFingerprint("generate", { buildMode: "auto" }));
+});
+
+test("Deep Research Sol makes one guarded Responses request and archives only verified output", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "helmer-sol-research-"));
+  const jobs = new ResearchJobStore(join(directory, "jobs"));
+  const chats = new FileChatRepository(join(directory, "chats.json"));
+  const requests = [];
+  const model = "gpt-6.2-sol";
+  const research = new DistributedResearchService({
+    jobStore: jobs, chatRepository: chats,
+    geminiClient: { models: { generateContent: () => assert.fail("Sol must not dispatch to Gemini") } },
+    openAIClient: clientFor(async (params, options) => {
+      assert.equal(options.signal.aborted, false);
+      requests.push(params);
+      const answer = "[Verified](https://developers.openai.com/api/docs/guides/your-data)";
+      return streamOf(delta(answer), done(answer, { grounded: requests.length === 1 }));
+    })(),
+  });
+  t.after(async () => {
+    await research.shutdown();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const ownerId = "test-owner";
+  const first = await research.createResearchJob({ ownerId, prompt: "Verify current data controls", language: "en" });
+  await research.waitForAllJobs();
+  const saved = await jobs.readJob(first.jobId, ownerId);
+  assert.equal(saved.status, "completed");
+  assert.equal(saved.model, model);
+  assert.equal(saved.sources.length, 1);
+  assert.equal(saved.sources[0].url, source);
+  assert.equal((await chats.getById(first.chatId, ownerId)).messages.at(-1).model, model);
+  assert.equal(await research.getJob(first.jobId, "different-owner"), null);
+  assert.equal(requests[0].reasoning.effort, "low");
+  assert.deepEqual(requests[0].tool_choice, { type: "web_search" });
+  assert.equal(requests[0].store, false);
+  const failed = await research.createResearchJob({ ownerId, prompt: "Verify more current data controls", language: "en" });
+  await research.waitForAllJobs();
+  assert.equal((await research.getJob(failed.jobId, ownerId)).status, "failed");
+  assert.equal((await research.getJob(failed.jobId, ownerId)).content, "");
+  const direct = await research.createResearchJob({ ownerId, prompt: "Summarize local notes", googleSearchEnabled: false, language: "en" });
+  await research.waitForAllJobs();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].tools, undefined);
+  assert.equal((await research.getJob(direct.jobId, ownerId)).status, "completed");
+});
+
+test("an uncheckpointed dispatched Research job does not issue another provider request on recovery", async () => {
+  let requests = 0;
+  const service = new ResearchService({
+    openAIClient: clientFor(async () => { requests++; throw new Error("Unexpected duplicate"); })(),
+  });
+  const job = {
+    id: "interrupted-fixture", ownerId: "fixture-owner", prompt: "Synthesize the supplied notes", language: "en",
+    provider: "openai", model: "gpt-6.2-sol", googleSearchEnabled: false,
+    deadlineAt: Date.now() + 20_000, checkpoint: { synthesisDispatch: true },
+    steps: service.createInitialSteps("en"), abortController: new AbortController(), subscribers: new Set(),
+  };
+  service.persistJobMessage = async () => {};
+  service.activeJobs.set(job.id, job);
+  await service.executeJob(job.id);
+  assert.equal(job.status, "failed");
+  assert.equal(requests, 0);
+});

@@ -29,7 +29,6 @@ import { FileUserRepository } from "../src/repositories/file-user-repository.js"
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 import { FilePlannerRepository } from "../src/repositories/file-planner-repository.js";
-import { FileUpRepository } from "../src/repositories/file-up-repository.js";
 import { FileAuthStore, RedisAuthStore } from "../src/auth/auth-store.js";
 import { signGuestId, verifyGuestCookie, isValidGuestId, guestSession } from "../src/http/session.js";
 
@@ -342,17 +341,10 @@ test("Tier 1 - Feature 8: URL sanitization (https?:// only) and citation resilie
 test("Tier 1 - Feature 9: Sharded storage repositories and tenant isolation", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tier1-tenant-"));
 
-  // 1. Verify FileUpRepository per-tenant hashing
-  const upRepo = new FileUpRepository(path.join(tmpDir, "up"));
   const ownerA = `usr_${randomUUID()}`;
   const ownerB = `usr_${randomUUID()}`;
 
-  const keyA = upRepo.key(ownerA);
-  const keyB = upRepo.key(ownerB);
-  assert.notEqual(keyA, keyB, "Tenant keys must be distinct sha256 digests");
-  assert.equal(keyA.length, 64, "Key is 64-char sha256 hex");
-
-  // 2. Verify FileChatRepository tenant isolation
+  // Verify FileChatRepository tenant isolation
   const chatRepo = new FileChatRepository(path.join(tmpDir, "chats.json"));
   const chatA = await chatRepo.saveChat({
     ownerId: ownerA,
@@ -365,7 +357,7 @@ test("Tier 1 - Feature 9: Sharded storage repositories and tenant isolation", as
   const listB = await chatRepo.list(ownerB);
   assert.equal(listB.length, 0);
 
-  // 3. Verify FileStrategyRepository tenant isolation
+  // Verify FileStrategyRepository tenant isolation
   const stratRepo = new FileStrategyRepository(path.join(tmpDir, "strats.json"));
   const stratData = {
     title: "Strat A",

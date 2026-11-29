@@ -8,9 +8,9 @@ const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', '
 const revoked = () => Object.assign(new Error('Execution authorization revoked'), { code: 'EXECUTION_REVOKED', status: 403 });
 
 export class DistributedResearchService extends ResearchService {
-  constructor({ jobStore, redis, userRepository, authStore, recoveryIntervalMs = 60000, ...options }) {
+  constructor({ jobStore, redis, userRepository, authStore, recoveryIntervalMs = 60000, acceptNewJobs = true, ...options }) {
     super(options);
-    Object.assign(this, { jobStore, redis, userRepository });
+    Object.assign(this, { jobStore, redis, userRepository, acceptNewJobs });
     this.privacyPolicy = userRepository ? new PrivacyPolicy(userRepository, authStore) : null;
     this.pendingOwners = new Set();
     this.subClients = new Set();
@@ -123,6 +123,7 @@ export class DistributedResearchService extends ResearchService {
   }
 
   async createResearchJob(args) {
+    if (!this.acceptNewJobs) throw Object.assign(new Error("Research is disabled"), { code: "RESEARCH_DISABLED", status: 503 });
     if (this.stopping || this.pendingOwners.has(args.ownerId) || this.hasActiveJobForOwner(args.ownerId)) throw Object.assign(new Error('Execution busy'), { code: 'EXECUTION_BUSY', status: 429 });
     this.pendingOwners.add(args.ownerId);
     const controller = new AbortController();
@@ -286,7 +287,7 @@ export class DistributedResearchService extends ResearchService {
   }
 
   async resumeOrphanedJobs() {
-    if (this.stopping || this.recovering || !this.jobStore) return;
+    if (!this.acceptNewJobs || this.stopping || this.recovering || !this.jobStore) return;
     this.recovering = true;
     try {
       const page = this.jobStore.activePage
@@ -298,6 +299,8 @@ export class DistributedResearchService extends ResearchService {
         const saved = entry.value;
         if (!saved || !isWithinGroundedRetention(saved.createdAt) ||
             (terminal(saved.status) && !saved.completionPending) || this.activeJobs.has(saved.id)) continue;
+        if (this.openAIClient && saved.provider !== 'openai' && !saved.completionPending) continue;
+        if (!this.openAIClient && saved.provider === 'openai' && !saved.completionPending) continue;
         if (this.redis?.isReady && await this.redis.get(`helmer:research:lease:${saved.id}`)) continue;
         if (this.pendingOwners.has(saved.ownerId) || this.hasActiveJobForOwner(saved.ownerId)) continue;
         this.pendingOwners.add(saved.ownerId);

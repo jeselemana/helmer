@@ -1366,7 +1366,6 @@ test("createAuthRouter forwards cleanupQueue and researchJobStore to purgeExpire
     chatRepository: {},
     plannerRepository: {},
     aiLearningRepository: {},
-    upRepository: {},
     appUrl: "http://127.0.0.1",
     cleanupQueue: cleanupQueueSentinel,
     researchJobStore: researchJobStoreSentinel,

@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import { installBuildRoutingFixture } from "./helpers/build-routing-fixture.js";
 installBuildRoutingFixture();
 import test from "node:test";
@@ -339,8 +341,8 @@ test("5. Idempotency: Separate router instances with same idempotencyKey produce
   await repoA.ensure();
   await repoB.ensure();
 
-  const routerA = createStrategyRouter(repoA);
-  const routerB = createStrategyRouter(repoB);
+  const routerA = createStrategyRouter(repoA, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const routerB = createStrategyRouter(repoB, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   const OWNER_ID = `usr_idem_${randomUUID()}`;
   const IDEMPOTENCY_KEY = `idem_key_${randomUUID()}`;
@@ -396,7 +398,7 @@ test("5. Idempotency: Separate router instances with same idempotencyKey produce
     // Replay after restart: instantiate a fresh router
     const repoC = new FileStrategyRepository(tmpDir);
     await repoC.ensure();
-    const routerC = createStrategyRouter(repoC);
+    const routerC = createStrategyRouter(repoC, null, { buildOrchestrator: legacyBuildOrchestrator });
 
     const replayRes = await runRequest(routerC);
     assert.equal(replayRes.status, 200, "Replay request after restart must succeed with HTTP 200");
@@ -477,11 +479,11 @@ test("6. Error Recovery: Storage write failure rejects without committing unveri
 // ----------------------------------------------------------------------------
 // TEST 7: Listener Hygiene on Invalid Body & Grounding Scheme Allowlist
 // ----------------------------------------------------------------------------
-test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE disconnect does not abort peers; unsafe URLs strictly purged", async () => {
+test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE disconnect does not abort peers; unsafe URLs strictly purged", async t => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-test-hygiene-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   try {
     // Part A: Listener hygiene on validation errors
@@ -520,10 +522,17 @@ test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE di
     const modelFinishPromise = new Promise((resolve) => {
       modelFinishResolve = resolve;
     });
+    let markModelStarted;
+    const modelStarted = new Promise(resolve => { markModelStarted = resolve; });
 
     const originalGenerateContent = geminiClient.models.generateContent;
+    t.after(() => {
+      modelFinishResolve();
+      geminiClient.models.generateContent = originalGenerateContent;
+    });
     geminiClient.models.generateContent = async (_params, options) => {
       modelAbortSignal = options?.signal || _params?.config?.abortSignal;
+      markModelStarted();
       await modelFinishPromise;
       return {
         candidates: [{ finishReason: "STOP" }], text: JSON.stringify(createSampleStrategy("Multi-Caller Strategy")),
@@ -548,11 +557,14 @@ test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE di
 
     // Start caller 1
     router.handle(caller1Req, caller1Res, () => {});
-    await new Promise((r) => setTimeout(r, 20));
+    const startupTimer = AbortSignal.timeout(5000);
+    await Promise.race([modelStarted, new Promise((_resolve, reject) => {
+      startupTimer.addEventListener("abort", () => reject(startupTimer.reason), { once: true });
+    })]);
 
     // Start caller 2
     router.handle(caller2Req, caller2Res, () => {});
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 100));
 
     assert.ok(modelAbortSignal, "Model must have received abort signal");
     assert.equal(modelAbortSignal.aborted, false);

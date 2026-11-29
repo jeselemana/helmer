@@ -1,6 +1,8 @@
+import { estimateProviderCostMicros } from "../telemetry/provider-cost.js";
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import net from 'node:net';
 import { BUILD_OUTPUT_RESERVATIONS, isValidBuildOutputReservation } from '../ai/build-config.js';
+import { BUILD_DECISIONS_PRICING, resolveResponsesOutputLimit, BUILD_ROUTER_MODEL, OPENAI_STANDARD_PRICING } from '../ai/responses-config.js';
 import {
   guestAskPerMinuteLimit,
   guestAskIpPerMinuteLimit,
@@ -11,6 +13,7 @@ import { GUEST_RESTRICTION_NOTICES, detectGuestFunctionalRestriction } from '../
 import { resolveAskThinkingLevel } from '../ai/ask-routing.js';
 import {
   ASK_BARRIER,
+  BUILD_LEASE_PREFIX,
   LEASE_MS,
   acquireLocalOwnerExecutionLease,
   acquireSharedAskLease,
@@ -67,7 +70,7 @@ function reserveAskRate(redis, actor, ip, token) {
  * reserves rolling per-owner and per-IP minute rate limits, and acquires a shared Ask execution lease
  * in a single Redis RTT without mutating rate or lease keys on any rejection path.
  */
-function admitSharedAskAtomic(redis, { requestKey, candidate, actor, ip, token }) {
+function admitSharedAskAtomic(redis, { requestKey, candidate, actor, ip, token, allowBuildOverlap = false }) {
   const ownerKey = `security:owner-execution:${actor}`;
   return redis.eval(`
     if redis.call('get', KEYS[1]) == '1' then return {'PAUSED'} end
@@ -88,7 +91,9 @@ function admitSharedAskAtomic(redis, { requestKey, candidate, actor, ip, token }
     end
     if retry > 0 then return {'RATE_LIMITED', tostring(math.ceil(retry / 1000))} end
     local owner = redis.call('get', KEYS[5])
-    if owner and owner ~= ARGV[6] then return {'BUSY'} end
+    local buildPrefix = ARGV[8]
+    local isBuildOwner = owner and buildPrefix ~= '' and string.sub(owner, 1, #buildPrefix) == buildPrefix
+    if owner and owner ~= ARGV[6] and not isBuildOwner then return {'BUSY'} end
     redis.call('set', KEYS[2], ARGV[1], 'EX', 900)
     for idx = 3, 4 do
       redis.call('zadd', KEYS[idx], now, ARGV[2])
@@ -98,7 +103,7 @@ function admitSharedAskAtomic(redis, { requestKey, candidate, actor, ip, token }
     redis.call('zremrangebyscore', KEYS[6], '-inf', now)
     redis.call('zadd', KEYS[6], now + leaseMs, ARGV[2])
     redis.call('pexpire', KEYS[6], leaseMs)
-    redis.call('set', KEYS[5], ARGV[6], 'PX', leaseMs)
+    if not isBuildOwner then redis.call('set', KEYS[5], ARGV[6], 'PX', leaseMs) end
     return {'OK'}
   `, {
     keys: [
@@ -117,6 +122,7 @@ function admitSharedAskAtomic(redis, { requestKey, candidate, actor, ip, token }
       String(ASK_IP_REQUESTS_PER_MINUTE),
       ASK_BARRIER,
       LEASE_MS,
+      allowBuildOverlap ? BUILD_LEASE_PREFIX : '',
     ],
   });
 }
@@ -131,10 +137,9 @@ export const DEFAULT_MODEL_PRICING = Object.freeze({
   'gemini-3.5-flash-lite': { input: 0.30, output: 2.50, search: 0.035 },
   'gemini-decision-1': { input: 0.10, output: 0.00, search: 0 },
   'gpt-5.6-luna': { input: 0.25, output: 1.00, search: 0.030 },
-  'gpt-6-luna': { input: 0.25, output: 1.00, search: 0.030 },
   'gpt-5.6-terra': { input: 1.25, output: 5.00, search: 0.035 },
   'gpt-6-sol': { input: 2.00, output: 10.00, search: 0.050 },
-  'gpt-6.1-sol': { input: 2.00, output: 10.00, search: 0.050 },
+  ...OPENAI_STANDARD_PRICING,
   'gpt-4o': { input: 2.50, output: 10.00, search: 0.035 },
   'default': { input: 2.50, output: 10.00, search: 0.035 },
 });
@@ -163,6 +168,9 @@ export function resolveEffectiveModelPricing(model, env = process.env) {
     output: Number(price.output),
     search,
     searchMicros: Math.round(search * 1_000_000),
+    ...(OPENAI_STANDARD_PRICING[modelKey] ? {
+      cachedInput: OPENAI_STANDARD_PRICING[modelKey].cachedInput, cacheWrite30m: OPENAI_STANDARD_PRICING[modelKey].cacheWrite30m,
+    } : {}),
   };
 }
 
@@ -175,8 +183,7 @@ export function isAiRequest(req) {
   return req.method === 'POST' && (
     /^\/api\/ask(?:\/research)?\/?$/i.test(reqPath) ||
     /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream|refine|[^/]+\/refine)\/?$/i.test(reqPath) ||
-    /^\/api\/planner\/(?:summarize|prioritize)\/?$/i.test(reqPath) ||
-    /^\/api\/up\/challenges(?:\/[0-9a-f-]{36}\/(?:submit|retry))?\/?$/i.test(reqPath)
+    /^\/api\/planner\/(?:summarize|prioritize)\/?$/i.test(reqPath)
   );
 }
 
@@ -217,10 +224,48 @@ export function createReplayResourceCheck({ chatRepository, strategyRepository, 
 }
 
 export class AiPolicy {
-  constructor({ redis, env = process.env, fetcher = fetch, allowParallelAskChats = false, canReplay = null }) {
-    Object.assign(this, { redis, env, fetcher, allowParallelAskChats, canReplay });
+  constructor({ redis, env = process.env, fetcher = fetch, allowParallelAskChats = false, canReplay = null, guestAskQuotaEnabled = false }) {
+    Object.assign(this, { redis, env, fetcher, allowParallelAskChats, canReplay, guestAskQuotaEnabled });
     this.localAskRequests = new Map();
     this.releasingOwnerLocks = new Map();
+    this.localGuestAskQuota = new Map();
+  }
+  guestAskQuotaKeys(req) {
+    const limit = Number(this.env.GUEST_AI_DAILY_LIMIT ?? 5);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw fail('BUDGET_CONFIGURATION_INVALID');
+    const day = new Date().toISOString().slice(0, 10);
+    return { day, limit, keys: [`security:ask-guest-day:${day}:${req.ownerId}`, `security:ask-guest-day-ip:${day}:${this.ipKey(req)}`] };
+  }
+  async reserveGuestAskAnswer(req) {
+    this.ready();
+    const { day, limit, keys } = this.guestAskQuotaKeys(req);
+    let remaining;
+    if (this.redis?.isReady) {
+      remaining = Number(await this.redis.eval(
+        "local used=0; for _,k in ipairs(KEYS) do used=math.max(used,tonumber(redis.call('get',k) or '0')) end; local left=tonumber(ARGV[1])-used; if left<=0 then return 0 end; for _,k in ipairs(KEYS) do if redis.call('incr',k)==1 then redis.call('expire',k,172800) end end; return left",
+        { keys, arguments: [String(limit)] }
+      ));
+    } else {
+      if (this.localGuestAskQuotaDay !== day) {
+        this.localGuestAskQuota.clear();
+        this.localGuestAskQuotaDay = day;
+      }
+      const counts = keys.map(key => this.localGuestAskQuota.get(key) || 0);
+      remaining = Math.max(0, limit - Math.max(...counts));
+      if (remaining > 0) keys.forEach((key, index) => this.localGuestAskQuota.set(key, counts[index] + 1));
+    }
+    if (!Number.isSafeInteger(remaining) || remaining < 0 || remaining > limit) throw fail('EXECUTION_UNAVAILABLE');
+    return { remaining, release: async () => {
+      if (!remaining) return;
+      if (this.redis?.isReady) {
+        await this.redis.eval("for _,k in ipairs(KEYS) do if tonumber(redis.call('get',k) or '0')>0 then redis.call('decr',k) end end; return 1", { keys, arguments: [] });
+      } else {
+        for (const key of keys) {
+          const count = this.localGuestAskQuota.get(key) || 0;
+          if (count > 0) this.localGuestAskQuota.set(key, count - 1);
+        }
+      }
+    } };
   }
   async sendReplay(req, res, result) {
     try {
@@ -228,6 +273,13 @@ export class AiPolicy {
       await req.securityContext?.assertAuthorized?.();
       res.setHeader?.('Cache-Control', 'private, no-store');
       if (visible === false) return res.status(409).json({ code: 'RESULT_UNAVAILABLE', error: 'Əvvəlki nəticə artıq əlçatan deyil.' });
+      if (canonicalRequestRoute(req.path) === '/api/strategy/generate-stream') {
+        res.status(result.status);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'private, no-store, no-transform');
+        res.setHeader('X-Accel-Buffering', 'no');
+        return res.end(`data: ${JSON.stringify({ ...result.body, done: true, ...(!req.user && { isGuest: true }) })}\n\ndata: [DONE]\n\n`);
+      }
       return res.status(result.status).json(result.body);
     } catch {
       return res.status(503).json({ code: 'EXECUTION_UNAVAILABLE', error: 'Əvvəlki nəticəni yoxlamaq mümkün olmadı.' });
@@ -354,7 +406,7 @@ export class AiPolicy {
   middleware() {
     return async (req, res, next) => {
       const reqPath = normalizeRequestPath(req.path);
-      if (!/^\/api\/(?:ask|strategy|planner|up|user|artifacts)(?:\/|$)/i.test(reqPath)) return next();
+      if (!/^\/api\/(?:ask|strategy|planner|user|artifacts)(?:\/|$)/i.test(reqPath)) return next();
       if (req.user?.status && req.user.status !== 'active') return res.status(403).json({ code: 'ACCOUNT_UNAVAILABLE', error: 'Hesab aktiv deyil.' });
       if (req.user && !hasVerifiedWorkspaceIdentity(req.user)) return res.status(403).json({ code: 'EMAIL_VERIFICATION_REQUIRED', error: 'E-poçtunu təsdiqlə.' });
       const previousAuthorization = req.securityContext?.assertAuthorized;
@@ -366,14 +418,16 @@ export class AiPolicy {
           await Promise.all([this.assertEnabled(options), req.securityContext.assertLease?.(options), previousAuthorization?.(options)]);
         };
       }
-      if (guest && (/^\/api\/(?:up|user|artifacts)(?:\/|$)/i.test(reqPath) || /^\/api\/ask\/research(?:\/|$)/i.test(reqPath))) return res.status(401).json({ code: 'AUTH_REQUIRED' });
+      if (guest && (/^\/api\/(?:user|artifacts)(?:\/|$)/i.test(reqPath) || /^\/api\/ask\/research(?:\/|$)/i.test(reqPath))) return res.status(401).json({ code: 'AUTH_REQUIRED' });
       if (guest) {
         let notice;
         if (/^\/api\/planner(?:\/|$)/i.test(reqPath)) notice = GUEST_RESTRICTION_NOTICES.planner;
-        if (/^\/api\/strategy(?:\/|$)/i.test(reqPath) && !(req.method === 'POST' && /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream)\/?$/i.test(reqPath))) notice = GUEST_RESTRICTION_NOTICES.strategy;
+        if (/^\/api\/strategy(?:\/|$)/i.test(reqPath) &&
+            !(req.method === 'POST' && /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream)\/?$/i.test(reqPath)) &&
+            !(req.method === 'GET' && /^\/api\/strategy\/generation-status\/?$/i.test(reqPath))) notice = GUEST_RESTRICTION_NOTICES.strategy;
         if (req.method === 'POST' && /^\/api\/ask\/?$/i.test(reqPath)) {
           const body = req.body || {};
-          if (body.thinkingLevel !== undefined && (typeof body.thinkingLevel !== 'string' || !['low', 'medium', 'high', 'off', 'auto'].includes(body.thinkingLevel))) {
+          if (body.thinkingLevel !== undefined && (typeof body.thinkingLevel !== 'string' || !['none', 'low', 'medium', 'high', 'off', 'auto'].includes(body.thinkingLevel))) {
             return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Düşünmə səviyyəsi düzgün deyil.' });
           }
           const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -391,7 +445,18 @@ export class AiPolicy {
       if (!isAiRequest(req)) return next();
       const isAsk = /^\/api\/ask\/?$/i.test(reqPath);
       const isResearch = /^\/api\/ask\/research\/?$/i.test(reqPath);
+      const route = canonicalRequestRoute(reqPath);
+      const isBuildGeneration = route === '/api/strategy/generate' || route === '/api/strategy/generate-stream';
+      const requestKeyFor = async id => {
+        const keyFor = operation => `security:request:${createHash('sha256').update(`${req.ownerId}:${operation}:${id}`).digest('hex')}`;
+        if (!isBuildGeneration) return keyFor(route);
+        // Old revisions may still hold an SSE claim during a traffic split.
+        const legacyKey = keyFor('/api/strategy/generate-stream');
+        return await this.redis.get(legacyKey) ? legacyKey : keyFor('/api/strategy/generate');
+      };
       const sharedAsk = this.allowParallelAskChats && isAsk && !guest && req.body?.mode !== 'research';
+      const allowBuildOverlap = Boolean(sharedAsk && req.splitViewAuthorized);
+      const isBuildStrategy = !guest && /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream|refine|[^/]+\/refine)\/?$/i.test(reqPath);
       const endTimedOutRequest = () => {
         if (res.destroyed || res.writableEnded) return;
         if (!res.headersSent) return res.status(504).json({ code: 'EXECUTION_TIMEOUT' });
@@ -402,6 +467,7 @@ export class AiPolicy {
         res.end();
       };
       const token = randomUUID();
+      const lockToken = isBuildStrategy ? `${BUILD_LEASE_PREFIX}${token}` : token;
       let preClaimedRequest = null;
       let preAdmittedSharedAsk = null;
       const preId = (!guest && this.redis?.isReady && typeof req.get === 'function') ? req.get('Idempotency-Key') : '';
@@ -424,11 +490,11 @@ export class AiPolicy {
         const actor = req.ownerId;
         const ip = this.ipKey(req);
         try {
-          let outcome = await admitSharedAskAtomic(this.redis, { requestKey: key, candidate, actor, ip, token });
+          let outcome = await admitSharedAskAtomic(this.redis, { requestKey: key, candidate, actor, ip, token, allowBuildOverlap });
           if (outcome?.[0] === 'BUSY' && !req.aborted && !res.destroyed) {
             await new Promise((resolve) => setTimeout(resolve, 150));
             if (!req.aborted && !res.destroyed) {
-              outcome = await admitSharedAskAtomic(this.redis, { requestKey: key, candidate, actor, ip, token });
+              outcome = await admitSharedAskAtomic(this.redis, { requestKey: key, candidate, actor, ip, token, allowBuildOverlap });
             }
           }
           const tag = outcome?.[0];
@@ -447,7 +513,7 @@ export class AiPolicy {
             preClaimedRequest = { key, fp, candidate, nxResult: { ok: true, value: null }, existingValue: outcome?.[1] ?? null };
           } else if (tag === 'OK') {
             preClaimedRequest = { key, fp, candidate, nxResult: { ok: true, value: 'OK' } };
-            preAdmittedSharedAsk = { sharedAskLease: createSharedAskLeaseHandle(this.redis, actor, token) };
+            preAdmittedSharedAsk = { sharedAskLease: createSharedAskLeaseHandle(this.redis, actor, token, { allowBuildOverlap }) };
           } else {
             return res.status(503).json({ code: 'EXECUTION_UNAVAILABLE', error: 'Sorğu icra edilə bilmədi.' });
           }
@@ -455,7 +521,8 @@ export class AiPolicy {
           return res.status(503).json({ code: 'EXECUTION_UNAVAILABLE', error: 'Sorğu icra edilə bilmədi.' });
         }
       } else if (canOverlapEnableAndIdempotency) {
-        const key = `security:request:${createHash('sha256').update(`${req.ownerId}:${canonicalRequestRoute(reqPath)}:${preId}`).digest('hex')}`;
+        const key = await requestKeyFor(preId).catch(() => null);
+        if (!key) return res.status(503).json({ code: 'EXECUTION_UNAVAILABLE', error: 'Sorğu icra edilə bilmədi.' });
         const fp = requestFingerprint(req.body);
         const candidate = JSON.stringify({ state: 'reserved', fingerprint: fp, token });
         const [enabledError, nxResult] = await Promise.all([
@@ -501,7 +568,6 @@ export class AiPolicy {
           req.remainingGuestMessages = null;
           req.remainingGuestBriefs = null;
         }
-        const route = canonicalRequestRoute(reqPath);
         const refineKey = /^\/api\/strategy\/(?:[0-9a-f-]{36}\/)?refine$/.test(route) && req.get?.('Idempotency-Key')?.trim();
         const shareKey = /^[A-Za-z0-9_-]{16,100}$/.test(refineKey || '') ? `${route}:${refineKey}` : null;
         let lease;
@@ -567,10 +633,9 @@ export class AiPolicy {
         if (req.aborted || res.destroyed || res.writableEnded) return finishRequest();
         return next();
       }
-      let requestKey, requestRecord, previousRequest, lock, sharedAskLease, fingerprint;
+      let requestKey, requestRecord, previousRequest, lock, guestIpLock, sharedAskLease, fingerprint;
       let replayResult;
-      const isUpRequest = /^\/api\/up\/challenges(?:\/|$)/i.test(reqPath);
-      const isDurableStrategyRequest = /^\/api\/strategy\/(?:generate|[0-9a-f-]{36}\/refine)\/?$/i.test(reqPath);
+      const isDurableStrategyRequest = /^\/api\/strategy\/(?:generate(?:-stream)?|[0-9a-f-]{36}\/refine)\/?$/i.test(reqPath);
       let finished = false, handlerEntered = false, idempotentPersisted = false;
       if (req.securityContext) {
         req.securityContext.markMutationPending = () => {
@@ -618,7 +683,27 @@ export class AiPolicy {
               : 'started';
         if (requestKey && requestRecord && !(idempotentPersisted && replayResult)) await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; redis.call('set',KEYS[1],ARGV[2],'EX',900); return 1", { keys: [requestKey], arguments: [requestRecord, JSON.stringify({ state: finalState, fingerprint, result: replayResult })] }).catch(() => {});
         const releaseOps = [];
-        if (lock) releaseOps.push(this.redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0", { keys: [lock], arguments: [token] }).catch(() => {}));
+        if (lock) {
+          const useAtomicBuildRelease = isBuildStrategy && supportsAtomicLua;
+          const releaseLockScript = useAtomicBuildRelease
+            ? `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+               local t = redis.call('TIME')
+               local now = t[1] * 1000 + math.floor(t[2] / 1000)
+               redis.call('zremrangebyscore', KEYS[2], '-inf', now)
+               if redis.call('zcard', KEYS[2]) > 0 then
+                 redis.call('set', KEYS[1], ARGV[2], 'PX', ARGV[3])
+                 return 1
+               end
+               return redis.call('del', KEYS[1])`
+            : "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0";
+          const releaseLockOpts = useAtomicBuildRelease
+            ? { keys: [lock, `${lock}:ask-leases`], arguments: [lockToken, ASK_BARRIER, LEASE_MS] }
+            : { keys: [lock], arguments: [lockToken] };
+          releaseOps.push(this.redis.eval(releaseLockScript, releaseLockOpts).catch(() => {}));
+        }
+        if (guestIpLock) {
+          releaseOps.push(this.redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0", { keys: [guestIpLock], arguments: [lockToken] }).catch(() => {}));
+        }
         if (sharedAskLease) releaseOps.push(sharedAskLease.release().catch(() => {}));
         if (releaseOps.length) {
           const ownerKey = req.ownerId;
@@ -648,7 +733,7 @@ export class AiPolicy {
           if (!id || !/^[A-Za-z0-9_-]{16,100}$/.test(id)) throw fail('IDEMPOTENCY_KEY_REQUIRED', 400);
           const bodyId = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
           if (bodyId && bodyId !== id) throw fail('IDEMPOTENCY_CONFLICT', 409);
-          requestKey = `security:request:${createHash('sha256').update(`${req.ownerId}:${canonicalRequestRoute(reqPath)}:${id}`).digest('hex')}`;
+          requestKey = await requestKeyFor(id);
           fingerprint = requestFingerprint(req.body);
           candidate = JSON.stringify({ state: 'reserved', fingerprint, token });
           nxClaimed = await this.redis.set(requestKey, candidate, { NX: true, EX: 900 });
@@ -659,10 +744,10 @@ export class AiPolicy {
           const existing = JSON.parse(previousRequest || 'null');
           if (!existing || existing.fingerprint !== fingerprint) { requestKey = null; throw fail('IDEMPOTENCY_CONFLICT', 409); }
           if (existing.state === 'completed' && existing.result) { requestKey = null; return this.sendReplay(req, res, existing.result); }
-          // UP and durable strategy routes can reconcile ambiguous 'started' state against durable repository state.
+          // Durable strategy routes can reconcile ambiguous 'started' state against durable repository state.
           // Pre-commit failures ('rejected' or 'retryable') may be retried safely once the owner lock is acquired.
           // Generic operations with ambiguous in-flight or post-mutation 'started' state remain blocked.
-          const canProceed = existing.state === 'rejected' || existing.state === 'retryable' || (existing.state === 'started' && (isUpRequest || isDurableStrategyRequest));
+          const canProceed = existing.state === 'rejected' || existing.state === 'retryable' || (existing.state === 'started' && isDurableStrategyRequest);
           if (!canProceed) { requestKey = null; throw fail('REQUEST_ALREADY_SUBMITTED', 409); }
         }
         req.securityContext.operationKey = requestKey;
@@ -683,7 +768,7 @@ export class AiPolicy {
           if (sharedAsk) {
             const [rateResult, leaseResult] = await Promise.allSettled([
               reserveAskRate(this.redis, actor, ip, token),
-              acquireSharedAskLease(this.redis, actor, token),
+              acquireSharedAskLease(this.redis, actor, token, { allowBuildOverlap }),
             ]);
             if (leaseResult.status === 'fulfilled') sharedAskLease = leaseResult.value;
             if (rateResult.status === 'rejected') throw rateResult.reason;
@@ -695,7 +780,7 @@ export class AiPolicy {
             if (!sharedAskLease && !req.aborted && !res.destroyed) {
               await new Promise((resolve) => setTimeout(resolve, 150));
               if (!req.aborted && !res.destroyed) {
-                sharedAskLease = await acquireSharedAskLease(this.redis, actor, token);
+                sharedAskLease = await acquireSharedAskLease(this.redis, actor, token, { allowBuildOverlap });
               }
             }
             if (!sharedAskLease) throw fail('EXECUTION_BUSY', 429);
@@ -715,14 +800,25 @@ export class AiPolicy {
           }
           if (!sharedAsk) {
             lock = `security:owner-execution:${actor}`;
-            let locked = await this.redis.set(lock, token, { NX: true, PX: 180000 });
+            let locked = await this.redis.set(lock, lockToken, { NX: true, PX: 180000 });
             if (!locked && !req.aborted && !res.destroyed) {
               await new Promise((resolve) => setTimeout(resolve, 150));
               if (!req.aborted && !res.destroyed) {
-                locked = await this.redis.set(lock, token, { NX: true, PX: 180000 });
+                locked = await this.redis.set(lock, lockToken, { NX: true, PX: 180000 });
               }
             }
             if (!locked) { lock = null; throw fail('EXECUTION_BUSY', 429); }
+            if (guest) {
+              guestIpLock = `security:guest-ip-execution:${ip}`;
+              let ipLocked = await this.redis.set(guestIpLock, lockToken, { NX: true, PX: 180000 });
+              if (!ipLocked && !req.aborted && !res.destroyed) {
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                if (!req.aborted && !res.destroyed) {
+                  ipLocked = await this.redis.set(guestIpLock, lockToken, { NX: true, PX: 180000 });
+                }
+              }
+              if (!ipLocked) { guestIpLock = null; throw fail('EXECUTION_BUSY', 429); }
+            }
           }
         }
         if (previousRequest) {
@@ -738,7 +834,7 @@ export class AiPolicy {
           const now = Date.now();
           const checkOwned = () => sharedAskLease
             ? sharedAskLease.isOwned()
-            : (this.redis.isReady ? Promise.resolve(this.redis.get(lock)).then(v => v === token) : Promise.resolve(false));
+            : (this.redis.isReady ? Promise.resolve(this.redis.get(lock)).then(v => v === lockToken) : Promise.resolve(false));
           if (maxStaleMs > 0 && lastLeaseOkAt && (now - lastLeaseOkAt < maxStaleMs)) {
             if (now - lastLeaseOkAt >= 250 && !inFlightLeaseCheck) {
               inFlightLeaseCheck = checkOwned()
@@ -772,8 +868,9 @@ export class AiPolicy {
         req.securityContext.controller = controller; req.securityContext.signal = controller.signal;
         const renewal = setInterval(async () => {
           try {
-            const ok = sharedAskLease ? await sharedAskLease.renew() : await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; return redis.call('pexpire',KEYS[1],180000)", { keys: [lock], arguments: [token] });
-            if (!ok) controller.abort(fail('EXECUTION_LOCK_LOST'));
+            const ok = sharedAskLease ? await sharedAskLease.renew() : await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; return redis.call('pexpire',KEYS[1],180000)", { keys: [lock], arguments: [lockToken] });
+            const ipOk = !guestIpLock || await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; return redis.call('pexpire',KEYS[1],180000)", { keys: [guestIpLock], arguments: [lockToken] });
+            if (!ok || !ipOk) controller.abort(fail('EXECUTION_LOCK_LOST'));
           } catch { controller.abort(fail('EXECUTION_UNAVAILABLE')); }
         }, 30000); renewal.unref();
         const requestTimeout = aiRequestTimeoutMs(req);
@@ -795,8 +892,9 @@ export class AiPolicy {
             await finish();
           };
         };
-        req.securityContext.transferToBackground = () => {
+        req.securityContext.transferToBackground = ({ detachedBackground = false } = {}) => {
           req.securityContext.isBackgroundJob = true;
+          if (detachedBackground) req.securityContext.detachedBackground = true;
           clearTimeout(timer);
           timer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), 10 * 60 * 1000);
           timer.unref();
@@ -823,7 +921,9 @@ export class AiPolicy {
     if (!reservation?.[CONCURRENT_PAUSE_CHECK_SYMBOL]) await this.assertEnabled();
     this.ready();
     const modelKey = params?.model || 'default';
-    const price = resolveEffectiveModelPricing(modelKey, this.env);
+    const openAIDecisions = reservation.openAIDecisions === true;
+    if (openAIDecisions && modelKey !== BUILD_ROUTER_MODEL) throw fail('BUDGET_CONFIGURATION_INVALID');
+    const price = openAIDecisions ? BUILD_DECISIONS_PRICING : resolveEffectiveModelPricing(modelKey, this.env);
     if (!price) throw fail('MODEL_PRICING_UNAVAILABLE');
     const tools = params?.tools || params?.config?.tools || [];
     const searching = tools.some(tool => tool.googleSearch || /web_search/.test(tool.type || ''));
@@ -831,7 +931,9 @@ export class AiPolicy {
     if (searching && (!Number.isFinite(searchPrice) || searchPrice < 0)) throw fail('TOOL_PRICING_UNAVAILABLE');
     let inlineBase64Chars = 0;
     const serialized = JSON.stringify(params, (key, value) => {
-      if (key === 'data' && typeof value === 'string' && value.length > 4096) {
+      if (typeof value === 'string' && value.length > 4096 &&
+          (key === 'data' || (key === 'image_url' && value.startsWith('data:image/')) ||
+            (key === 'file_data' && value.startsWith('data:application/pdf;base64,')))) {
         inlineBase64Chars += value.length;
         return `[inlineData:${value.length}]`;
       }
@@ -839,9 +941,22 @@ export class AiPolicy {
     });
     if (reservation?.outputTokenReservation !== undefined && !isValidBuildOutputReservation(modelKey, reservation.outputTokenReservation)) throw fail('BUDGET_CONFIGURATION_INVALID');
     const input = Buffer.byteLength(serialized || '') + Math.ceil(inlineBase64Chars / 750);
-    const output = reservation?.outputTokenReservation ?? Math.min(params?.max_output_tokens || params?.max_completion_tokens || params?.max_tokens || params?.config?.maxOutputTokens || 16384, 16384);
+    const outputLimit = resolveResponsesOutputLimit(modelKey);
+    const output = reservation?.outputTokenReservation ?? Math.min(params?.max_output_tokens || params?.max_completion_tokens || params?.max_tokens || params?.config?.maxOutputTokens || outputLimit, outputLimit);
     const searchCalls = searching ? (Number.isSafeInteger(params?.max_tool_calls) && params.max_tool_calls > 0 ? params.max_tool_calls : 1) : 0;
-    const micros = Math.ceil(input * price.input + output * price.output + searchCalls * searchPrice * 1000000);
+    const micros = Math.ceil(input * Math.max(price.input, price.cacheWrite30m ?? 0) + output * price.output + searchCalls * searchPrice * 1000000);
+    const observedCost = usage => {
+      if (openAIDecisions) {
+        const cached = usage.cachedInputTokens;
+        const written = usage.cacheWriteTokens;
+        if (![cached, written].every(count => Number.isSafeInteger(count) && count >= 0) || cached + written > usage.inputTokens) {
+          return Math.ceil(usage.inputTokens * price.cacheWrite30m);
+        }
+        return Math.ceil((usage.inputTokens - cached - written) * price.input + cached * price.cachedInput + written * price.cacheWrite30m);
+      }
+      const observedSearchCalls = usage.searchUsageKnown === false ? Math.max(searchCalls, usage.searchCalls) : usage.searchCalls;
+      return estimateProviderCostMicros(price, { ...usage, searchCalls: observedSearchCalls });
+    };
     const day = new Date().toISOString().slice(0, 10), keys = [`security:budget:${day}:${context?.ownerId}`, `security:budget:${day}:global`];
     const userLimit = Number(this.env.AI_USER_DAILY_USD || 5), globalLimit = Number(this.env.AI_PLATFORM_DAILY_USD || 100);
     const guestIpLimit = Number(this.env.AI_GUEST_IP_DAILY_USD || userLimit);
@@ -878,7 +993,7 @@ export class AiPolicy {
       release.recordUsage = async usage => {
         if (recorded) return;
         recorded = true;
-        const observedMicros = Math.ceil(usage.inputTokens * price.input + usage.outputTokens * price.output + (usage.searchUsageKnown === false ? Math.max(searchCalls, usage.searchCalls) : usage.searchCalls) * searchPrice * 1000000);
+        const observedMicros = observedCost(usage);
         const delta = observedMicros - micros;
         const floor = Math.max(0, observedMicros);
         for (const key of budgetKeys) {
@@ -938,7 +1053,7 @@ export class AiPolicy {
     release.recordUsage = async usage => {
       if (recorded) return;
       recorded = true;
-      const observedMicros = Math.ceil(usage.inputTokens * price.input + usage.outputTokens * price.output + (usage.searchUsageKnown === false ? Math.max(searchCalls, usage.searchCalls) : usage.searchCalls) * searchPrice * 1000000);
+      const observedMicros = observedCost(usage);
       const modelHash = createHash('sha256').update(modelKey).digest('hex');
       const usageKeys = keys.map(key => `${key}:usage:${modelHash}`);
       // Settle reported usage once; retain reserved search spend when the provider does not report billable search units.
@@ -1036,11 +1151,20 @@ export class AiPolicy {
       };
     }
     this.ready();
+    let limit = null, used = 0;
+    if (this.guestAskQuotaEnabled) {
+      const quota = this.guestAskQuotaKeys(req);
+      limit = quota.limit;
+      const counts = this.redis?.isReady
+        ? await Promise.all(quota.keys.map(key => this.redis.get(key)))
+        : quota.keys.map(key => this.localGuestAskQuota.get(key));
+      used = Math.max(0, ...counts.map(count => Number(count) || 0));
+    }
     return {
       isGuest: true,
-      limit: null,
-      used: 0,
-      remaining: null,
+      limit,
+      used,
+      remaining: limit === null ? null : Math.max(0, limit - used),
       buildLimit: null,
       buildUsed: 0,
       buildRemaining: null,

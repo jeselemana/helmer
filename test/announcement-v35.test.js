@@ -25,9 +25,9 @@ test("script.js: technical support card is removed and replaced with clean v3.5 
   assert.ok(!scriptContent.includes("supportNoticeToast"), "supportNoticeToast is removed");
   assert.ok(!scriptContent.includes("Texniki çətinliklə qarşılaşdığınız halda"), "Support notice text is removed");
 
-  // New v3.5 release toast card is defined and called
+  // New v3.5 release toast card is defined, and Helmer 5 launch intro runs at initialization
   assert.ok(scriptContent.includes("export function showV35ReleaseToast()"), "showV35ReleaseToast function is exported");
-  assert.ok(scriptContent.includes("showV35ReleaseToast();"), "showV35ReleaseToast is called at initialization");
+  assert.ok(scriptContent.includes("maybeShowReleaseIntro(user, epoch, expectedUserId);"), "maybeShowReleaseIntro is called at initialization");
   assert.ok(scriptContent.includes('"helmer_v3_5_release_toast_dismissed"'), "Storage key for v3.5 toast is present");
   assert.ok(scriptContent.includes("v35-release-toast"), "v35-release-toast class is used for the toast element");
   assert.ok(!scriptContent.includes("v35-toast-tags"), "Tag pills are removed from card");

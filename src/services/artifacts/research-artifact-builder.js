@@ -524,6 +524,9 @@ export async function generateSelectiveResearchArtifacts({ job, text, artifactRe
             status: "completed",
             startedAt: new Date().toISOString(),
             completedAt: new Date().toISOString(),
+            groundingActive: true,
+            searchGrounded: true,
+            intent: "web_research",
             steps: [],
           },
         });

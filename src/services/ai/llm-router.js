@@ -1,6 +1,7 @@
 import { assertExecutionActive } from '../security/execution-control.js';
 import { createHash } from "node:crypto";
-import { zodTextFormat, zodResponseFormat } from "openai/helpers/zod";
+import { zodTextFormat } from "openai/helpers/zod";
+import { z } from "zod";
 import { getGeminiClient, getOpenAIClient } from "./client.js";
 import { aiConfig, hasGeminiConfiguration, hasOpenAIConfiguration } from "./config.js";
 
@@ -16,7 +17,7 @@ export class LLMProviderError extends Error {
   }
 }
 
-function privacySafeIdentifier(ownerId) {
+export function privacySafeIdentifier(ownerId) {
   return ownerId ? createHash("sha256").update(String(ownerId)).digest("hex").slice(0, 32) : undefined;
 }
 
@@ -262,10 +263,12 @@ export function normalizeStructuredOutput(parsed, name) {
           ? parsed.orchestration.sources
               .slice(0, 20)
               .filter((s) => {
-                if (!s || typeof s.url !== "string") return false;
+                if (!s || typeof s.url !== "string" || s.url.length > 2000) return false;
                 try {
                   const u = new URL(s.url);
-                  return u.protocol === "http:" || u.protocol === "https:";
+                  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+                  if (u.username || u.password) return false;
+                  return true;
                 } catch {
                   return false;
                 }
@@ -281,9 +284,6 @@ export function normalizeStructuredOutput(parsed, name) {
               .filter(Boolean)
               .slice(0, 10)
           : undefined,
-        searchEntryPoint: parsed.orchestration.searchEntryPoint && typeof parsed.orchestration.searchEntryPoint.renderedContent === "string"
-          ? { renderedContent: parsed.orchestration.searchEntryPoint.renderedContent.slice(0, 50000) }
-          : undefined,
       };
     }
 
@@ -293,10 +293,9 @@ export function normalizeStructuredOutput(parsed, name) {
   return parsed;
 }
 
-export function formatGeminiResponseSchema(schema, name) {
-  const jsonFormat = zodResponseFormat(schema, name);
-  const rawSchema = jsonFormat.json_schema?.schema || jsonFormat;
-  const definitions = rawSchema.definitions || {};
+export function formatGeminiResponseSchema(schema) {
+  const rawSchema = z.toJSONSchema(schema, { target: "draft-07", io: "input" });
+  const definitions = rawSchema.definitions || rawSchema.$defs || {};
 
   function resolve(obj) {
     if (!obj || typeof obj !== "object") return obj;
@@ -308,7 +307,7 @@ export function formatGeminiResponseSchema(schema, name) {
     }
     if (Array.isArray(obj.type) && obj.type.includes("null") && obj.type.length === 2) return { ...resolve({ ...obj, type: obj.type.find(type => type !== "null") }), nullable: true };
     if ("$ref" in obj) {
-      const refKey = String(obj["$ref"]).replace("#/definitions/", "");
+      const refKey = String(obj["$ref"]).replace(/^#\/(?:definitions|\$defs)\//, "");
       if (definitions[refKey]) {
         return resolve(JSON.parse(JSON.stringify(definitions[refKey])));
       }
@@ -465,7 +464,7 @@ export async function routeStructuredGeneration({ schema, name, instructions, in
         // Ask mode must never fall back to GPT models.
         throw geminiError;
       }
-      console.warn(`[Build Route] ${primaryModel} xətası baş verdi, fallback modelinə (${fallbackModel}) yönləndirilir:`, geminiError.message || geminiError);
+      console.warn(`[Build Route] ${primaryModel} xətası baş verdi, fallback modelinə (${fallbackModel}) yönləndirilir:`, { name: geminiError?.name, code: geminiError?.code, status: geminiError?.status });
       if (attachments.length) throw geminiError;
     }
   }
@@ -501,6 +500,7 @@ export async function routeStructuredGeneration({ schema, name, instructions, in
         reasoning: { effort: reasoning || "medium" },
         max_output_tokens: maxOutputTokens || aiConfig.strategyMaxOutputTokens,
         safety_identifier: privacySafeIdentifier(ownerId),
+        store: false,
       },
       signal ? { signal } : undefined,
     );

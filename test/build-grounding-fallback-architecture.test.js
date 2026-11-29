@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
@@ -534,7 +536,7 @@ test('Req 2 SSE & HTTP Endpoints (/generate-stream, /generate, /refine, /:id/ref
   app.use((req, _res, next) => { req.ownerId = ownerId; req.user = userRecord; req.auth = { user: userRecord }; next(); });
   app.use(new PrivacyPolicy({ findById: async id => (id === ownerId ? userRecord : null) }).middleware());
   app.use(policy.middleware());
-  app.use('/api/strategy', createStrategyRouter(repository, null, { decisionRouter: mockDecisionRouter }));
+  app.use('/api/strategy', createStrategyRouter(repository, null, { decisionRouter: mockDecisionRouter, buildOrchestrator: legacyBuildOrchestrator }));
   app.use(strategyErrorHandler);
 
   const server = app.listen(0, '127.0.0.1');

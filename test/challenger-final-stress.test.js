@@ -1,3 +1,5 @@
+import { createBuildOrchestrator as createLegacyBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
+const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
 import { installBuildRoutingFixture } from "./helpers/build-routing-fixture.js";
 installBuildRoutingFixture();
 import test from "node:test";
@@ -102,7 +104,7 @@ test("SUITE 1.1: Concurrent rapid POST /refine requests with same idempotencyKey
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   let modelCallCount = 0;
   const originalGenerateContent = geminiClient.models.generateContent;
@@ -192,7 +194,7 @@ test("SUITE 1.2: Multi-tenant isolation on POST /refine: Identical idempotencyKe
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-tenant-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   let modelCallCount = 0;
   const originalGenerateContent = geminiClient.models.generateContent;
@@ -249,7 +251,7 @@ test("SUITE 2.1: Concurrent rapid POST /:id/refine requests execute model call o
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-id-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   const OWNER_ID = "usr_id_refine_owner";
   const baseStrategy = await repo.create(
@@ -356,7 +358,7 @@ test("SUITE 2.2: POST /:id/refine strictly rejects cross-tenant modification (ID
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-idor-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   const OWNER_A = "tenant_legitimate_owner";
   const ATTACKER = "tenant_malicious_attacker";
@@ -400,7 +402,7 @@ test("SUITE 3.1: Client socket disconnect during POST /refine triggers AbortCont
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-abort-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   let abortObservedOnSignal = false;
   let signalPassedToModel = null;
@@ -528,7 +530,7 @@ test("SUITE 3.2: Client socket disconnect during POST /:id/refine aborts model c
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-abort-id-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
 
   const OWNER_ID = "usr_abort_id_owner";
   const baseStrategy = await repo.create(
@@ -643,7 +645,7 @@ test("SUITE 4.1: Real HTTP server under concurrent fetch() load deduplicates /re
     next();
   });
 
-  const router = createStrategyRouter(repo);
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
   app.use("/api/strategy", router);
   app.use(strategyErrorHandler);
 

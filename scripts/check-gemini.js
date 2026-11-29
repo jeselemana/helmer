@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createClient } from 'redis';
 import { getGeminiClient } from '../src/services/ai/client.js';
+import { startPaidApiTest } from '../src/services/security/paid-api-tests.js';
 import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { configureProviderPolicy } from '../src/services/security/provider-policy.js';
 import { executionContext } from '../src/services/security/privacy-policy.js';
@@ -10,7 +11,7 @@ import { executionContext } from '../src/services/security/privacy-policy.js';
 function safeFailure(error) {
   const status = Number(error?.status);
   const codes = { 401: 'GEMINI_AUTH_FAILED', 403: 'GEMINI_PERMISSION_DENIED', 404: 'GEMINI_MODEL_UNAVAILABLE', 429: 'GEMINI_RATE_LIMITED' };
-  return { ok: false, code: error?.name === 'TimeoutError' || error?.name === 'AbortError'
+  return { ok: false, code: /^PAID_API_TEST/.test(error?.code || '') ? error.code : error?.name === 'TimeoutError' || error?.name === 'AbortError'
     ? 'GEMINI_TIMEOUT' : codes[status] || 'GEMINI_CHECK_FAILED',
     ...(Number.isInteger(status) && status >= 400 && status <= 599 ? { status } : {}) };
 }
@@ -40,8 +41,9 @@ async function main() {
   dotenv.config({ quiet: true });
   let redis;
   try {
-    if (process.env.REDIS_URL) {
-      redis = createClient({ url: process.env.REDIS_URL, socket: { connectTimeout: 5000, reconnectStrategy: false } });
+    startPaidApiTest();
+    if (process.env.PAID_API_TEST_REDIS_URL) {
+      redis = createClient({ url: process.env.PAID_API_TEST_REDIS_URL, socket: { connectTimeout: 5000, reconnectStrategy: false } });
       redis.on('error', () => {});
       await redis.connect();
     }

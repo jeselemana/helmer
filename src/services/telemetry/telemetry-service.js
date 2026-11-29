@@ -39,6 +39,7 @@ function resolveTelemetryTokens(usage) {
   } else if (
     completionRaw !== null &&
     thoughtsRaw > 0 &&
+    src.output_tokens === undefined && src.output_tokens_details === undefined && src.completion_tokens_details === undefined &&
     src.total_tokens !== undefined &&
     Number(src.total_tokens) >= (Number(promptRaw) || 0) + Number(completionRaw) + thoughtsRaw
   ) {
@@ -65,16 +66,6 @@ export class TelemetryService {
     } });
   }
 
-  async trackUp(ownerId, event) {
-    const id = `evt_${event.id}`;
-    await this.repository.recordEventOnce({
-      id, eventType: `up_${event.type}`, mode: "up", maskedUserId: maskIdentifier(ownerId),
-      model: null, status: event.type === "evaluation_failed" ? "error" : "success",
-      tokens: null, costUsd: 0, costAzn: 0, marketMode: null, category: "Business practice",
-      summary: `Helmer UP: ${event.type}`, metadata: { eventType: event.type }, timestamp: event.timestamp,
-    }, { ownerId });
-  }
-
   async trackBuildStrategy({
     ownerId = null,
     sessionId = null,
@@ -98,7 +89,7 @@ export class TelemetryService {
     const marketMode = rawMarket === "azerbaijan" ? "LOCAL_AZ_MODE" : "GLOBAL_MODE";
     const category = isRestricted ? "Zəruri Əməliyyat" : categorizeBrief(brief || strategy?.title || "");
     const resolvedTokens = resolveTelemetryTokens(usage);
-    const cost = calculateEstimatedCost(model, resolvedTokens.promptTokens, resolvedTokens.completionTokens);
+    const cost = calculateEstimatedCost(model, resolvedTokens.promptTokens, resolvedTokens.completionTokens, usage ?? {});
     const summary = isRestricted
       ? "[Zəruri məlumat] Model inkişafına töhfə deaktivdir - Məzmun ötürülmür"
       : redactSensitiveText(brief || strategy?.title || "Strategiya generasiyası", 80);
@@ -118,8 +109,8 @@ export class TelemetryService {
         completion: cost.outputTokens,
         total: cost.totalTokens,
       },
-      costUsd: cost.costUsd,
-      costAzn: cost.costAzn,
+      costUsd: usage == null ? null : cost.costUsd,
+      costAzn: usage == null ? null : cost.costAzn,
       status: status === "error" ? "error" : "success",
       qualityScore: isRestricted ? null : (Number.isFinite(Number(qualityScore)) ? Number(Number(qualityScore).toFixed(2)) : null),
       summary,
@@ -162,6 +153,7 @@ export class TelemetryService {
     latencyMs = null,
     usage = null,
     providerUsage = null,
+    searchCalls = 0,
     groundingActive = false,
     status = "success",
     querySnippet = "",
@@ -171,7 +163,8 @@ export class TelemetryService {
   } = {}) {
     const isRestricted = Boolean(groundingActive) || onlyNecessaryData === true || modelImprovement === false || (this.privacyPolicy && !await this.privacyPolicy.allows(ownerId));
     const resolvedAskTokens = resolveTelemetryTokens(usage);
-    const cost = providerUsage?.length ? providerUsage.map(item => calculateEstimatedCost(item.model, item.inputTokens, item.outputTokens)).reduce((sum, item) => ({ costUsd: sum.costUsd + item.costUsd, costAzn: sum.costAzn + item.costAzn, inputTokens: sum.inputTokens + item.inputTokens, outputTokens: sum.outputTokens + item.outputTokens, totalTokens: sum.totalTokens + item.totalTokens }), { costUsd: 0, costAzn: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }) : calculateEstimatedCost(model, resolvedAskTokens.promptTokens, resolvedAskTokens.completionTokens);
+    searchCalls = Number.isSafeInteger(searchCalls) && searchCalls > 0 ? searchCalls : 0;
+    const cost = providerUsage?.length ? providerUsage.map(item => calculateEstimatedCost(item.model, item.inputTokens, item.outputTokens, item)).reduce((sum, item) => ({ costUsd: sum.costUsd + item.costUsd, costAzn: sum.costAzn + item.costAzn, inputTokens: sum.inputTokens + item.inputTokens, outputTokens: sum.outputTokens + item.outputTokens, totalTokens: sum.totalTokens + item.totalTokens }), { costUsd: 0, costAzn: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }) : calculateEstimatedCost(model, resolvedAskTokens.promptTokens, resolvedAskTokens.completionTokens, { ...usage, searchCalls });
     const rawMarket = isRestricted ? "global" : detectTargetMarket({ brief: querySnippet });
     const marketMode = rawMarket === "azerbaijan" ? "LOCAL_AZ_MODE" : "GLOBAL_MODE";
     const summary = isRestricted
@@ -187,14 +180,15 @@ export class TelemetryService {
       category: isRestricted ? "Zəruri Əməliyyat" : "İnteraktiv Məsləhət",
       model,
       groundingActive: Boolean(groundingActive),
+      searchCalls,
       latencyMs: Number.isFinite(Number(latencyMs)) ? Math.round(Number(latencyMs)) : null,
       tokens: {
         prompt: cost.inputTokens,
         completion: cost.outputTokens,
         total: cost.totalTokens,
       },
-      costUsd: cost.costUsd,
-      costAzn: cost.costAzn,
+      costUsd: usage == null && !providerUsage?.length ? null : cost.costUsd,
+      costAzn: usage == null && !providerUsage?.length ? null : cost.costAzn,
       status: status === "error" ? "error" : "success",
       summary,
       error: error ? String(error.code || "OPERATION_FAILED").slice(0, 80) : null,
@@ -238,7 +232,7 @@ export class TelemetryService {
   } = {}) {
     const isRestricted = onlyNecessaryData === true || modelImprovement === false || (this.privacyPolicy && !await this.privacyPolicy.allows(ownerId));
     const resolvedSummaryTokens = resolveTelemetryTokens(usage);
-    const cost = calculateEstimatedCost(model, resolvedSummaryTokens.promptTokens, resolvedSummaryTokens.completionTokens);
+    const cost = calculateEstimatedCost(model, resolvedSummaryTokens.promptTokens, resolvedSummaryTokens.completionTokens, usage?.usage ?? usage ?? {});
 
     const event = {
       id: `evt_sum_${randomUUID()}`,
@@ -254,8 +248,8 @@ export class TelemetryService {
         completion: cost.outputTokens,
         total: cost.totalTokens,
       },
-      costUsd: cost.costUsd,
-      costAzn: cost.costAzn,
+      costUsd: usage == null ? null : cost.costUsd,
+      costAzn: usage == null ? null : cost.costAzn,
       status: status === "error" ? "error" : "success",
       summary: isRestricted
         ? "[Zəruri məlumat] Model inkişafına töhfə deaktivdir - Məzmun ötürülmür"
