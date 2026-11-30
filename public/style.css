@@ -7674,13 +7674,10 @@ html.dark .deep-research-history-status.is-failed {
 .ask-quote-preview-text {
   flex: 1 1 auto;
   min-width: 0;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-height: min(6lh, 20dvh);
+  overflow-y: auto;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .ask-quote-preview-remove {
@@ -7726,8 +7723,6 @@ html.dark .ask-selection-quote-icon {
   color: #93c5fd;
 }
 
-:root[data-theme="dark"] .ask-quote-preview,
-html.dark .ask-quote-preview,
 .ask-thread .ask-message-user ~ .ask-message-user ~ .ask-message-assistant:last-child {
   min-height: calc(100dvh - 240px);
 }

@@ -87,7 +87,7 @@ test("Redis fences Astra across replicas, counts three dispatches and retains am
   await restarted.beforeDispatch();
   const crashed = JSON.parse(await primary.get(key));
   crashed.operations[crashed.active].untilAt = now - 1;
-  await primary.set(key, JSON.stringify(crashed));
+  await primary.set(key, JSON.stringify(crashed), { KEEPTTL: true });
   const pendingTtl = await primary.pTTL(key);
   assert.ok(pendingTtl > 0 && pendingTtl <= 3_600_000, `Expected bounded Redis TTL for pending Astra op, got ${pendingTtl}`);
   await restarted.finish(false);
