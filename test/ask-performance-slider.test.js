@@ -7,7 +7,7 @@ const source = await readFile(new URL("../public/script.js", import.meta.url), "
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 
 function harness(t, { guest = false } = {}) {
-  const { window } = new JSDOM('<main></main><div id="mobileModelSheetOverlay" hidden></div>', {
+  const { window } = new JSDOM('<main></main><button id="mobileChatModelButton"></button><div id="mobileModelSheetOverlay" hidden></div>', {
     url: "https://helmer.local", runScripts: "outside-only", pretendToBeVisual: true,
   });
   t.after(() => window.close());
@@ -16,6 +16,7 @@ function harness(t, { guest = false } = {}) {
     ${section("let currentAskThinking", "let activeProfileDocClickCleanup")}
     ${section("function isIdentityStale(", "function connectToResearchJobStream(")}
     ${section("function createAskRequestOperation(", "// Shared by Ask send")}
+    const mobileChatModelButton = document.querySelector("#mobileChatModelButton");
     const GUEST_RESTRICTION_NOTICES = { thinking: "Thinking requires registration" };
     const requests = [];
     const notices = [];
@@ -44,7 +45,9 @@ function harness(t, { guest = false } = {}) {
     function draw() {
       const picker = createAskModelSelector(true);
       const buildPicker = createBuildModelSelector(true);
-      document.querySelector("main").replaceChildren(picker, buildPicker);
+      document.querySelector("main").replaceChildren(
+        picker, buildPicker, createMobileEffortTrigger("ask", true), createMobileEffortTrigger("build", true),
+      );
       return { picker, buildPicker };
     }
     function submit() {
@@ -115,10 +118,14 @@ test("mobile Ask keeps effort in sync and both explicit models are selectable on
   const window = harness(t);
   const { mount, draw, openMobileModelSheet, submit, requests } = window.sliderTest;
   const { picker, buildPicker } = mount();
-  openMobileModelSheet();
+  const effortLabel = (mode) => window.document.querySelector(`.mobile-effort-trigger[data-effort-mode="${mode}"]`);
+  assert.equal(effortLabel("ask").textContent, "Low");
+  assert.equal(effortLabel("build").textContent, "Auto");
+  effortLabel("ask").click();
   const overlay = window.document.querySelector("#mobileModelSheetOverlay");
   const slider = overlay.querySelector('[role="slider"]');
   press(window, slider, "ArrowLeft");
+  assert.equal(effortLabel("ask").textContent, "Medium");
   assert.equal(picker.querySelector('[role="slider"]').getAttribute("aria-valuenow"), "1");
   assert.equal(picker.querySelector(".ask-model-name").textContent, "Ask · Balanced");
   assert.ok(overlay.querySelector(".ask-search-toggle-card"));
@@ -152,7 +159,7 @@ test("mobile Ask keeps effort in sync and both explicit models are selectable on
   submit();
   assert.equal(requests.pop().model, "gpt-6.2-sol");
 
-  openMobileModelSheet("build");
+  effortLabel("build").click();
   assert.equal(overlay.querySelector('[role="slider"]'), null);
   assert.equal(overlay.querySelectorAll(".ask-thinking-pill-btn").length, 0);
   for (const buildMenu of [buildPicker, overlay]) {
@@ -164,6 +171,13 @@ test("mobile Ask keeps effort in sync and both explicit models are selectable on
   const selectedBuild = draw().buildPicker;
   assert.equal(selectedBuild.querySelector(".ask-model-name").textContent, "GPT-6.2 Astra");
   assert.equal(selectedBuild.querySelector('.build-effort-control [aria-checked="true"]').dataset.effortValue, "medium");
+  assert.equal(effortLabel("build").textContent, "Medium");
+  effortLabel("build").click();
+  overlay.querySelector('[data-effort-value="high"]').click();
+  assert.equal(effortLabel("build").textContent, "High");
+  overlay.querySelector('[data-effort-value="xhigh"]').click();
+  assert.equal(effortLabel("build").textContent, "High");
+  assert.equal(window.localStorage.getItem("helmer_build_faster_thinking"), "xhigh");
   assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), "low");
   assert.equal(buildPicker.querySelector('[role="slider"]'), null);
 });

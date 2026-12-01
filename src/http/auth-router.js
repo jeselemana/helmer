@@ -18,6 +18,7 @@ import {
   MicrosoftReauthChallengeSchema,
   ImportMemoryPayloadSchema,
   LoginSchema,
+  MemorySummaryRequestSchema,
   OnboardingSchema,
   ResetPasswordSchema,
   SignupSchema,
@@ -32,6 +33,8 @@ import { isDisposableEmail } from "../auth/disposable-emails.js";
 import { verifyTurnstileToken } from "../auth/turnstile.js";
 import { createMicrosoftOidc } from "../auth/microsoft-oidc.js";
 import { invalidateUserContextCache } from "../services/ai/personal-context.js";
+import { computeMemoriesSourceHash, synthesizeMemorySummary } from "../services/ai/memory-summary-service.js";
+import { assertExecutionAuthorized, createExecutionController } from "../services/security/execution-control.js";
 import {
   SESSION_TTL_SECONDS,
   clearGuestCookie,
@@ -177,6 +180,7 @@ export function publicUser(user) {
       tone: typeof settings.tone === "string" ? settings.tone : "professional",
       customInstructions: typeof settings.customInstructions === "string" ? settings.customInstructions : "",
       memories: Array.isArray(settings.memories) ? settings.memories : [],
+      memorySummary: settings.memorySummary && typeof settings.memorySummary === "object" ? settings.memorySummary : null,
       autoContext: settings.autoContext !== false,
       strategyPersonalization: settings.strategyPersonalization !== false,
       autoSaveStrategies: settings.autoSaveStrategies !== false,
@@ -275,7 +279,7 @@ async function startSession(req, res, authStore, user) {
   return sessionId;
 }
 
-export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, microsoftEnv = process.env, microsoftFetcher = undefined, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined }) {
+export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, microsoftEnv = process.env, microsoftFetcher = undefined, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary }) {
   const telemetryRepository = telemetryService?.repository;
   const purgeExpired = () => userRepository.purgeExpiredAccounts({
     strategyRepository,
@@ -1701,6 +1705,70 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       user: publicUser(updated),
     });
   }));
+
+  router.post(
+    "/settings/memory-summary",
+    limit(authStore, "settings-memory-summary", 30, 15 * 60),
+    limit(authStore, "settings-memory-summary", 30, 15 * 60, (req) => req.user?.id, { perAccount: true }),
+    asyncRoute(async (req, res) => {
+      if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
+      res.set("Cache-Control", "private, no-store");
+      const payload = parseBody(MemorySummaryRequestSchema, req.body ?? {});
+      await assertExecutionAuthorized();
+      const latestUser = await userRepository.findById(req.user.id, { force: true });
+      if (!latestUser || latestUser.status !== "active" || latestUser.scheduledDeletionAt) {
+        return res.status(403).json({ code: "ACCOUNT_UNAVAILABLE", error: "Hesab aktiv deyil." });
+      }
+      const currentSettings = latestUser.settings && typeof latestUser.settings === "object" ? latestUser.settings : {};
+      const currentMemories = Array.isArray(currentSettings.memories) ? currentSettings.memories : [];
+      const sourceHash = computeMemoriesSourceHash(currentMemories);
+      const existingSummary = currentSettings.memorySummary && typeof currentSettings.memorySummary === "object"
+        ? currentSettings.memorySummary
+        : null;
+
+      if (!payload.force && existingSummary && existingSummary.sourceHash === sourceHash) {
+        return res.status(200).json({
+          summary: existingSummary,
+          cached: true,
+          user: publicUser(latestUser),
+        });
+      }
+
+      const controller = createExecutionController();
+      const onRequestClose = () => { if (!req.complete) controller.abort(); };
+      const onResponseClose = () => { if (!res.writableEnded) controller.abort(); };
+      req.on("close", onRequestClose);
+      res.on("close", onResponseClose);
+      try {
+        const summary = await synthesizeMemorySummaryFn({
+          memories: currentMemories,
+          language: payload.language || (currentSettings.language === "en" ? "en" : "az"),
+          ownerId: req.user.id,
+          signal: controller.signal,
+        });
+        if (res.destroyed || res.writableEnded) return;
+        await assertExecutionAuthorized(controller.signal);
+        req.securityContext?.markMutationPending?.();
+        const { user, result } = await userRepository.updateSettingsAtomically(req.user.id, (settings, currentUser) => {
+          if (currentUser.status !== "active" || currentUser.scheduledDeletionAt ||
+              currentUser.authVersion !== latestUser.authVersion ||
+              currentUser.privacyEpoch !== latestUser.privacyEpoch ||
+              computeMemoriesSourceHash(settings.memories) !== sourceHash) {
+            return { modified: false };
+          }
+          return { settings: { memorySummary: summary }, result: true };
+        });
+        if (res.destroyed || res.writableEnded) return;
+        if (!user || result !== true) {
+          return res.status(409).json({ code: "MEMORIES_CHANGED", error: "Yaddaş dəyişib. Yenidən cəhd edin." });
+        }
+        return res.status(200).json({ summary, cached: false, user: publicUser(user) });
+      } finally {
+        req.off("close", onRequestClose);
+        res.off("close", onResponseClose);
+      }
+    })
+  );
 
   router.post("/onboarding", limit(authStore, "onboarding", 20, 15 * 60, (req) => req.user?.id), asyncRoute(async (req, res) => {
     if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });

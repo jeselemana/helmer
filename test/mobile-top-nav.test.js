@@ -13,11 +13,13 @@ test("index.html: mobile top navigation bar isolates intake/home view and active
   assert.ok(html.includes('class="mobile-header-intake" id="mobileHeaderIntake"'), "mobileHeaderIntake container is present");
   assert.ok(html.includes('id="mobileMenuButton"'), "mobileMenuButton is present in intake view");
   assert.ok(html.includes('>☰<'), "hamburger icon is present in intake menu button");
-  assert.ok(html.includes('class="mobile-mode-switch" id="mobileModeSwitch"'), "mobileModeSwitch is present in intake view");
-  assert.ok(html.includes('id="buildModeButton"'), "buildModeButton is present in intake view");
-  assert.ok(html.includes('id="askModeButton"'), "askModeButton is present in intake view");
-  assert.ok(html.includes('class="mobile-mode-chevron"'), "mobile-mode-chevron is present in askModeButton");
-  assert.ok(html.includes('class="mobile-header-spacer"'), "mobile-header-spacer is present to balance intake grid");
+  assert.ok(!html.includes('id="mobileModeSwitch"'), "The legacy mobile selector is removed");
+  assert.ok(!html.includes('id="mobileHomeModelButton"'), "Home uses the composer model trigger");
+  const dock = html.match(/<nav class="mobile-workspace-nav"[\s\S]*?<\/nav>/)?.[0];
+  assert.ok(dock, "The new workspace navigation is a navigation landmark");
+  assert.deepEqual([...dock.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(([, label]) => label), ["Ask", "Build"]);
+  assert.doesNotMatch(dock, /<svg|chevron/);
+  assert.ok(html.indexOf("</main>", html.indexOf('id="workspace"')) < html.indexOf(dock), "The navigation lives outside workspace renders");
 
   // Active Chat Bar (Chat Mode ONLY)
   assert.ok(html.includes('class="mobile-header-chat" id="mobileHeaderChat"'), "mobileHeaderChat container is present");
@@ -59,7 +61,7 @@ test("style.css: isolates intake vs active chat views, defines fading dark gradi
 
   // Intake view styling
   assert.ok(css.includes(".mobile-header-intake {"), "mobile-header-intake is defined");
-  assert.ok(css.includes("grid-template-columns: 44px minmax(0, 1fr) 44px;"), "mobile-header-intake uses 3-column grid");
+  assert.match(css, /\.mobile-header-intake\s*\{[^}]*grid-template-columns: 44px minmax\(0, 1fr\);/, "The home header has columns for the menu and brand");
   assert.ok(css.includes(".mobile-header-intake #mobileMenuButton"), "mobileMenuButton in intake view is styled");
 
   // Chat bar styling - edge alignment and full width
@@ -113,7 +115,7 @@ test("script.js: applies is-chat-active ONLY during active chat, wires model/pro
   assert.ok(js.includes('openUserProfileMenu(document.querySelector("#mobileMoreButton"))'), "mobileMoreButton opens user profile menu");
 
   // Event handler for chat model button
-  assert.ok(js.includes('document.querySelector("#mobileChatModelButton")?.addEventListener("click"'), "mobileChatModelButton click listener is attached");
+  assert.ok(js.includes('mobileChatModelButton?.addEventListener("click"'), "mobileChatModelButton click listener is attached");
 
   // Event handler for chat menu button
   assert.ok(js.includes('document.querySelector("#mobileChatMenuButton")?.addEventListener("click"'), "mobileChatMenuButton click listener is attached");
@@ -124,8 +126,8 @@ test("script.js: applies is-chat-active ONLY during active chat, wires model/pro
   assert.ok(!js.includes("mobileActiveModelName.innerHTML ="), "Raw innerHTML is never used for model name");
 
   // Open / close state toggling on chat model button
-  assert.ok(js.includes('chatModelBtn.classList.add("is-open")'), "chatModelBtn adds is-open class when sheet opens");
-  assert.ok(js.includes('chatModelBtn.classList.remove("is-open")'), "chatModelBtn removes is-open class when sheet closes");
+  assert.ok(js.includes('mobileChatModelButton?.classList.add("is-open")'), "chatModelBtn adds is-open class when sheet opens");
+  assert.ok(js.includes('mobileChatModelButton?.classList.remove("is-open")'), "chatModelBtn removes is-open class when sheet closes");
 
   // Localization sync
   assert.ok(js.includes('document.querySelector("#mobileMoreButton")'), "syncLanguageControls handles mobileMoreButton");

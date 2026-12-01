@@ -101,9 +101,8 @@ const workspaceAvatar = document.querySelector("#workspaceAvatar");
 const railWorkspaceAvatar = document.querySelector("#railWorkspaceAvatar");
 const workspaceName = document.querySelector("#workspaceName");
 const workspaceMeta = document.querySelector("#workspaceMeta");
-const buildModeButton = document.querySelector("#buildModeButton");
-const askModeButton = document.querySelector("#askModeButton");
-const mobileModeSwitch = document.querySelector(".mobile-mode-switch");
+const mobileWorkspaceNav = document.querySelector("#mobileWorkspaceNav");
+const mobileChatModelButton = document.querySelector("#mobileChatModelButton");
 const sidebarBuildModeButton = document.querySelector("#sidebarBuildModeButton");
 const sidebarAskModeButton = document.querySelector("#sidebarAskModeButton");
 const keyboardShortcutsButton = document.querySelector("#keyboardShortcutsBtn");
@@ -1778,18 +1777,8 @@ function closeMobileModelSheet() {
     overlay.replaceChildren();
   };
 
-  buildModeButton?.classList.remove("is-open");
-  buildModeButton?.setAttribute("aria-expanded", "false");
-  const askBtn = document.querySelector("#askModeButton");
-  if (askBtn) {
-    askBtn.classList.remove("is-open");
-    askBtn.setAttribute("aria-expanded", "false");
-  }
-  const chatModelBtn = document.querySelector("#mobileChatModelButton");
-  if (chatModelBtn) {
-    chatModelBtn.classList.remove("is-open");
-    chatModelBtn.setAttribute("aria-expanded", "false");
-  }
+  mobileChatModelButton?.classList.remove("is-open");
+  mobileChatModelButton?.setAttribute("aria-expanded", "false");
 
   const sheet = overlay.querySelector(".mobile-model-sheet");
   if (sheet) {
@@ -1823,6 +1812,30 @@ function getAskPerformanceLevel() {
   const configuredEffort = state.askThinkingEnabled ? state.askThinkingLevel : "low";
   const effort = state.askModel === ASK_SOL_MODEL && configuredEffort === "none" ? "low" : configuredEffort;
   return ASK_PERFORMANCE_LEVELS.find((level) => level.effort === effort) ?? ASK_PERFORMANCE_LEVELS[2];
+}
+
+const MOBILE_EFFORT_LABELS = { none: "Instant", low: "Low", medium: "Medium", high: "High", xhigh: "High" };
+
+function getMobileEffortLabel(mode) {
+  if (mode === "ask") return MOBILE_EFFORT_LABELS[getAskPerformanceLevel().effort];
+  if (state.buildModel !== BUILD_ASTRA_MODE) return "Auto";
+  return MOBILE_EFFORT_LABELS[state.buildFasterThinkingLevel] ?? "Medium";
+}
+
+function syncMobileEffortLabel(mode) {
+  const label = getMobileEffortLabel(mode);
+  for (const trigger of document.querySelectorAll(`.mobile-effort-trigger[data-effort-mode="${mode}"]`)) {
+    trigger.textContent = label;
+  }
+}
+
+function createMobileEffortTrigger(mode, isEn) {
+  const trigger = button(getMobileEffortLabel(mode), "mobile-effort-trigger", () => openMobileModelSheet(mode));
+  trigger.dataset.effortMode = mode;
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.setAttribute("aria-controls", "mobileModelSheetOverlay");
+  trigger.setAttribute("aria-description", isEn ? "Choose model and effort" : "Modeli və düşünmə səviyyəsini seç");
+  return trigger;
 }
 
 function syncAskPerformanceSlider(card, selection) {
@@ -1909,12 +1922,13 @@ function createAskPerformanceSlider(isEn) {
       localStorage.setItem("helmer_ask_thinking_enabled", String(isThinking));
       localStorage.setItem("helmer_ask_thinking_level", level);
     } catch { }
-    for (const slider of document.querySelectorAll(".ask-performance-slider")) {
+    for (const slider of document.querySelectorAll(".ask-performance-slider:not(.build-effort-control)")) {
       syncAskPerformanceSlider(slider, selection);
     }
     for (const name of document.querySelectorAll(".ask-performance-model-name")) {
       name.textContent = `${askPickerName()} · ${selection.label}`;
     }
+    syncMobileEffortLabel("ask");
   };
 
   let drag = null;
@@ -2272,6 +2286,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
       seg.setAttribute("aria-checked", String(isSelected));
       seg.tabIndex = isSelected ? 0 : -1;
     }
+    syncMobileEffortLabel("build");
     triggerEstimateRefresh();
   };
   for (const [value, label] of effortLevels) {
@@ -2412,15 +2427,9 @@ function openMobileModelSheet(mode = "ask") {
   overlay.classList.remove("is-closing");
   document.body.style.overflow = "hidden";
 
-  const askBtn = document.querySelector(mode === "build" ? "#buildModeButton" : "#askModeButton");
-  if (askBtn) {
-    askBtn.classList.add("is-open");
-    askBtn.setAttribute("aria-expanded", "true");
-  }
-  const chatModelBtn = document.querySelector("#mobileChatModelButton");
-  if (chatModelBtn) {
-    chatModelBtn.classList.add("is-open");
-    chatModelBtn.setAttribute("aria-expanded", "true");
+  if (document.body.classList.contains("is-chat-active")) {
+    mobileChatModelButton?.classList.add("is-open");
+    mobileChatModelButton?.setAttribute("aria-expanded", "true");
   }
 
   const sheet = element("div", "mobile-model-sheet");
@@ -4042,14 +4051,8 @@ function syncLanguageControls() {
     mobileMoreBtn.setAttribute("aria-label", moreLabel);
     mobileMoreBtn.setAttribute("title", moreLabel);
   }
-  const askModeBtn = document.querySelector("#askModeButton");
-  if (askModeBtn) {
-    askModeBtn.setAttribute("aria-label", isEn ? "Ask mode" : "Ask rejimi");
-  }
-  const chatModelBtn = document.querySelector("#mobileChatModelButton");
-  if (chatModelBtn) {
-    chatModelBtn.setAttribute("aria-label", isEn ? "Model selection" : "Model seçimi");
-  }
+  mobileWorkspaceNav?.setAttribute("aria-label", isEn ? "Workspace" : "İş mühiti");
+  mobileChatModelButton?.setAttribute("aria-label", isEn ? "Model selection" : "Model seçimi");
 }
 
 function syncNav() {
@@ -4303,18 +4306,18 @@ function syncMode() {
   document.body.classList.toggle("is-chat-active", isChatActive);
   document.body.dataset.isChatActive = String(isChatActive);
 
-  if (mobileModeSwitch) {
-    mobileModeSwitch.hidden = !isHome;
+  if (mobileWorkspaceNav) {
+    mobileWorkspaceNav.hidden = state.view !== "home" || splitWorkspace.state.open;
+    mobileWorkspaceNav.dataset.mode = state.mode;
+    for (const item of mobileWorkspaceNav.querySelectorAll("[data-workspace-mode]")) {
+      if (item.dataset.workspaceMode === state.mode) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    }
   }
 
   if (mobileNewButton) {
     mobileNewButton.hidden = !(isAskChatActive || isDeepResearchActive);
   }
-
-  buildModeButton?.classList.toggle("is-active", isBuild);
-  askModeButton?.classList.toggle("is-active", !isBuild);
-  buildModeButton?.setAttribute("aria-selected", String(isBuild));
-  askModeButton?.setAttribute("aria-selected", String(!isBuild));
 
   sidebarBuildModeButton?.classList.toggle("is-active", isBuild);
   sidebarAskModeButton?.classList.toggle("is-active", !isBuild);
@@ -5460,6 +5463,7 @@ function render() {
     }
   }
   syncWorkspaceEntrance();
+  syncMobileKeyboard();
 }
 
 function renderWorkspaceView() {
@@ -6772,7 +6776,7 @@ function renderIntake() {
   submit.appendChild(createAskSendIcon());
 
   const composerActions = element("div", "ask-composer-actions");
-  composerActions.append(createBuildModelSelector(isEn), submit);
+  composerActions.append(createBuildModelSelector(isEn), createMobileEffortTrigger("build", isEn), submit);
 
   const contextMenu = document.createElement("details");
   contextMenu.className = "ask-context-menu";
@@ -6877,10 +6881,6 @@ function renderIntake() {
   if (guestLimitCard) {
     composerArea.append(guestLimitCard);
   }
-  if (!inSplit && mobileModeSwitch) {
-    composerArea.append(mobileModeSwitch);
-  }
-
   composerArea.append(form, estimateCard);
 
   const resizeInput = (event) => {
@@ -8731,7 +8731,9 @@ function renderAsk({ surface = "ask" } = {}) {
     composerActions.append(submit);
   } else {
     const modelSelector = createAskModelSelector(isEn);
-    composerActions.append(modelSelector, submit);
+    composerActions.append(modelSelector);
+    if (!state.splitControl?.state.open) composerActions.appendChild(createMobileEffortTrigger("ask", isEn));
+    composerActions.appendChild(submit);
   }
 
   form.append(composerLeading, composerBody, composerActions);
@@ -8783,10 +8785,6 @@ function renderAsk({ surface = "ask" } = {}) {
   if (guestLimitCard) {
     composerArea.append(guestLimitCard);
   }
-  if (!isChatActive && !isDeepResearch && !splitWorkspace.state.open && mobileModeSwitch) {
-    composerArea.append(mobileModeSwitch);
-  }
-
   if (isChatActive) {
     composerArea.append(form, helper);
   } else {
@@ -16267,8 +16265,65 @@ function renderRecentList() {
   });
 }
 
+const memorySummarySessionCache = {
+  userId: null,
+  fingerprint: null,
+  summary: null,
+  loaded: false,
+  abortController: null,
+};
+
+function computeClientMemoriesFingerprint(memories) {
+  if (!Array.isArray(memories) || !memories.length) return "empty";
+  return memories
+    .filter((m) => m && typeof m.text === "string" && m.text.trim())
+    .map((m) => `${String(m.id || "")}:${String(m.category || "general")}:${m.text.trim()}`)
+    .sort()
+    .join("|");
+}
+
+function appendFormattedMemoryBullet(container, rawText) {
+  const text = String(rawText || "");
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  parts.forEach((part) => {
+    if (!part) return;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      const strong = document.createElement("strong");
+      strong.textContent = part.slice(2, -2);
+      container.appendChild(strong);
+    } else {
+      container.appendChild(document.createTextNode(part));
+    }
+  });
+}
+
+function formatRelativeMemoryTime(isoString, isEn) {
+  if (!isoString) return isEn ? "Updated just now" : "İndicə yeniləndi";
+  const ts = Date.parse(isoString);
+  if (!Number.isFinite(ts)) return isEn ? "Updated just now" : "İndicə yeniləndi";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return isEn ? "Updated just now" : "İndicə yeniləndi";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return isEn ? `Updated ${diffMin}m ago` : `${diffMin} dəq əvvəl yeniləndi`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return isEn ? `Updated ${diffHr}h ago` : `${diffHr} saat əvvəl yeniləndi`;
+  const diffDays = Math.floor(diffHr / 24);
+  return isEn ? `Updated ${diffDays}d ago` : `${diffDays} gün əvvəl yeniləndi`;
+}
+
 function clearUserScopedWorkspaceState() {
   state.identityEpoch = (state.identityEpoch || 0) + 1;
+  if (typeof memorySummarySessionCache !== "undefined" && memorySummarySessionCache) {
+    if (memorySummarySessionCache.abortController) {
+      memorySummarySessionCache.abortController.abort();
+      memorySummarySessionCache.abortController = null;
+    }
+    memorySummarySessionCache.userId = null;
+    memorySummarySessionCache.fingerprint = null;
+    memorySummarySessionCache.summary = null;
+    memorySummarySessionCache.loaded = false;
+  }
+  if (typeof closeSettingsPasswordDialog === "function") closeSettingsPasswordDialog();
   if (typeof splitViewportCleanup === "function") {
     splitViewportCleanup();
     splitViewportCleanup = null;
@@ -16506,6 +16561,8 @@ function updateWorkspaceIdentity(user) {
     clearUserScopedWorkspaceState();
   }
   state.currentUser = user;
+  const settingsProfile = workspaceRoot.querySelector(".settings-profile");
+  if (settingsProfile) updateSettingsProfile(settingsProfile);
   backgroundJobs = loadBackgroundJobs();
   const isEn = getLanguage() === "en";
   const supportTooltip = document.querySelector(".support-chat-tooltip-text");
@@ -16831,34 +16888,9 @@ function renderExperienceHubPanel(view, isEn) {
     return head;
   };
 
-  // --- A. Top Profile Header (User Profile + Master Switch + Save) ---
-  const hubHeader = element("div", "experience-hub-header");
-
-  const profileLeft = element("div", "experience-hub-profile");
-  const avatarInitials = state.currentUser
-    ? (state.currentUser.fullName || state.currentUser.username || "U")
-        .split(/\s+/)
-        .filter(Boolean)
-        .slice(0, 2)
-        .map((part) => part[0]?.toLocaleUpperCase("az"))
-        .join("") || "H"
-    : "G";
-  const profileAvatar = element("div", "experience-hub-avatar", avatarInitials);
-  profileAvatar.setAttribute("aria-hidden", "true");
-
-  const profileMeta = element("div", "experience-hub-profile-meta");
-  const profileNameRow = element("div", "experience-hub-name-row");
-  const displayName = state.currentUser
-    ? (state.currentUser.fullName || state.currentUser.username)
-    : (isEn ? "Guest Workspace" : "Qonaq İş Mühiti");
-  const handleOrEmail = state.currentUser
-    ? (state.currentUser.email || state.currentUser.microsoftProfileEmail || (state.currentUser.username ? `@${state.currentUser.username}` : ""))
-    : (isEn ? "Local browser session" : "Lokal brauzer sessiyası");
-
-  profileNameRow.appendChild(element("strong", "experience-hub-name", displayName));
-  if (handleOrEmail) {
-    profileNameRow.appendChild(element("span", "experience-hub-handle", handleOrEmail));
-  }
+  const hubHeader = element("header", "experience-hub-header");
+  const heading = element("div", "experience-hub-heading");
+  heading.appendChild(element("h2", "", t("settings.tabs.experience")));
 
   const summaryStrip = element("div", "experience-hub-summary");
   const updateSummaryStrip = () => {
@@ -16878,8 +16910,7 @@ function renderExperienceHubPanel(view, isEn) {
     });
   };
   updateSummaryStrip();
-  profileMeta.append(profileNameRow, summaryStrip);
-  profileLeft.append(profileAvatar, profileMeta);
+  heading.appendChild(summaryStrip);
 
   const headerRight = element("div", "experience-hub-controls");
   const masterControlWrap = element("div", "experience-master-control");
@@ -16928,15 +16959,7 @@ function renderExperienceHubPanel(view, isEn) {
 
   let saveBtn = null;
   let dirtyBadge = null;
-  const markDirty = () => {
-    if (!state.currentUser) return;
-    if (dirtyBadge) dirtyBadge.hidden = false;
-    if (saveBtn) saveBtn.classList.add("is-dirty");
-  };
-  const clearDirty = () => {
-    if (dirtyBadge) dirtyBadge.hidden = true;
-    if (saveBtn) saveBtn.classList.remove("is-dirty");
-  };
+  let syncSaveState = () => {};
 
   if (state.currentUser) {
     dirtyBadge = element(
@@ -16950,9 +16973,9 @@ function renderExperienceHubPanel(view, isEn) {
     headerRight.append(dirtyBadge, saveBtn);
   }
 
-  hubHeader.append(profileLeft, headerRight);
+  hubHeader.append(heading, headerRight);
 
-  // --- B. Split Layout (Left Sticky Nav + Right Unified Surface) ---
+  // Personalization section shortcuts and content.
   const splitLayout = element("div", "experience-hub-layout");
   const leftNav = element("nav", "experience-hub-nav");
   leftNav.setAttribute("aria-label", isEn ? "Personalization sections" : "Fərdiləşdirmə bölmələri");
@@ -17021,13 +17044,13 @@ function renderExperienceHubPanel(view, isEn) {
     if (isMasterEnabled) {
       isMasterEnabled = false;
       syncMasterToggle();
-      markDirty();
+      syncSaveState();
       return;
     }
     openPersonalizationConsentModal(() => {
       isMasterEnabled = true;
       syncMasterToggle();
-      markDirty();
+      syncSaveState();
     });
   });
 
@@ -17077,7 +17100,7 @@ function renderExperienceHubPanel(view, isEn) {
       modeGrid.querySelectorAll(".experience-mode-card").forEach((c) => c.classList.remove("is-selected"));
       card.classList.add("is-selected");
       updateSummaryStrip();
-      markDirty();
+      syncSaveState();
       showToast(isEn ? `Default mode set to ${opt.name}.` : `İlkin rejim ${opt.name} olaraq təyin edildi.`);
     });
     modeGrid.appendChild(card);
@@ -17163,7 +17186,7 @@ function renderExperienceHubPanel(view, isEn) {
       toneGrid.querySelectorAll(".experience-tone-card").forEach((c) => c.classList.remove("is-selected"));
       card.classList.add("is-selected");
       updateSummaryStrip();
-      markDirty();
+      syncSaveState();
     });
     toneGrid.appendChild(card);
   });
@@ -17181,84 +17204,355 @@ function renderExperienceHubPanel(view, isEn) {
       )
     );
 
-    // Elevated Memory Hub (Open & Primary)
-    const memoryHubBlock = element("div", "experience-subsection experience-memory-hub");
-    const memorySubHead = element("div", "experience-subsection-head");
-    memorySubHead.append(
-      element("strong", "experience-setting-title", "Memory Hub"),
-      element("p", "experience-setting-desc", t("settings.experience.memoryDesc"))
+    // Memory Summary (Synthesized from raw memories with zero data loss; collapsed by default)
+    const memoryHubBlock = element("div", "experience-subsection experience-memory-hub memory-summary-card is-collapsed");
+    let isMemorySummaryOpen = false;
+    const memoryHeader = element("div", "memory-summary-header");
+    const memoryHeaderLeft = element("div", "memory-summary-header-left");
+    const memoryTitleEl = element("strong", "experience-setting-title memory-summary-title", "Memory Summary");
+    const memoryUpdatedEl = element(
+      "span",
+      "memory-summary-updated",
+      formatRelativeMemoryTime(
+        (memorySummarySessionCache.userId === state.currentUser?.id && memorySummarySessionCache.summary?.updatedAt)
+          || state.currentUser?.settings?.memorySummary?.updatedAt,
+        isEn
+      )
     );
+    memoryHeaderLeft.append(memoryTitleEl, memoryUpdatedEl);
 
+    const memoryHeaderActions = element("div", "memory-summary-header-actions");
+    const refreshSummaryBtn = button("", "memory-summary-icon-btn", (event) => {
+      event.stopPropagation();
+      if (!isMemorySummaryOpen) {
+        setMemorySummaryOpen(true);
+      }
+      loadMemorySummary({ force: true, animate: true });
+    });
+    refreshSummaryBtn.type = "button";
+    refreshSummaryBtn.setAttribute("aria-label", isEn ? "Refresh memory summary" : "Yaddaş icmalını yenilə");
+    refreshSummaryBtn.title = isEn ? "Refresh summary" : "İcmalı yenilə";
+    refreshSummaryBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+
+    const importMemoryHeaderBtn = button(isEn ? "Import from other AI" : "Başqa AI-dan köçür", "memory-summary-ghost-btn", (event) => {
+      event.stopPropagation();
+      openImportMemoryModal({
+        userSettings: state.currentUser?.settings || {},
+        onImportSuccess: (updatedUser) => {
+          updateWorkspaceIdentity(updatedUser);
+          memorySummarySessionCache.loaded = false;
+          memorySummarySessionCache.fingerprint = null;
+          renderSettings();
+        },
+      });
+    });
+    importMemoryHeaderBtn.type = "button";
+
+    const memoryPanel = element("div", "memory-summary-panel is-collapsed");
+    const toggleSummaryBtn = button("", "memory-summary-icon-btn memory-summary-toggle-btn", (event) => {
+      event.stopPropagation();
+      setMemorySummaryOpen(!isMemorySummaryOpen);
+    });
+    toggleSummaryBtn.type = "button";
+    toggleSummaryBtn.setAttribute("aria-expanded", "false");
+    toggleSummaryBtn.setAttribute("aria-label", isEn ? "Toggle Memory Summary" : "Memory Summary pəncərəsini aç/bağla");
+    toggleSummaryBtn.title = isEn ? "Expand Memory Summary" : "Memory Summary-ni aç";
+    toggleSummaryBtn.innerHTML = '<svg class="experience-chevron memory-summary-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+
+    const setMemorySummaryOpen = (open) => {
+      isMemorySummaryOpen = Boolean(open);
+      memoryHubBlock.classList.toggle("is-expanded", isMemorySummaryOpen);
+      memoryHubBlock.classList.toggle("is-collapsed", !isMemorySummaryOpen);
+      memoryPanel.classList.toggle("is-collapsed", !isMemorySummaryOpen);
+      toggleSummaryBtn.setAttribute("aria-expanded", String(isMemorySummaryOpen));
+      toggleSummaryBtn.title = isMemorySummaryOpen
+        ? (isEn ? "Collapse Memory Summary" : "Memory Summary-ni bağla")
+        : (isEn ? "Expand Memory Summary" : "Memory Summary-ni aç");
+      if (isMemorySummaryOpen) {
+        loadMemorySummary({ force: false, animate: true });
+      }
+    };
+
+    memoryHeaderLeft.addEventListener("click", () => {
+      setMemorySummaryOpen(!isMemorySummaryOpen);
+    });
+    memoryHeaderActions.append(refreshSummaryBtn, importMemoryHeaderBtn, toggleSummaryBtn);
+    memoryHeader.append(memoryHeaderLeft, memoryHeaderActions);
+
+    const memorySummaryBody = element("div", "memory-summary-body");
+
+    const renderSummarySections = (summary, { animateReveal = false } = {}) => {
+      memorySummaryBody.replaceChildren();
+      memoryUpdatedEl.textContent = formatRelativeMemoryTime(summary?.updatedAt, isEn);
+
+      const sections = Array.isArray(summary?.sections)
+        ? summary.sections.filter((sec) => sec && Array.isArray(sec.bullets) && sec.bullets.length > 0)
+        : [];
+
+      if (!sections.length) {
+        const emptyState = element("div", "memory-summary-empty");
+        emptyState.appendChild(
+          element(
+            "p",
+            "memory-summary-empty-text",
+            isEn
+              ? "No context stored yet. Add details below to build your Memory Summary."
+              : "Hələ yaddaş qeydi yoxdur. Memory Summary yaratmaq üçün aşağıdan detal əlavə edin."
+          )
+        );
+        memorySummaryBody.appendChild(emptyState);
+        return;
+      }
+
+      const sectionsList = element("div", "memory-summary-sections");
+      sections.forEach((sec, index) => {
+        const sectionEl = element("section", "memory-summary-section");
+        if (animateReveal) {
+          sectionEl.classList.add("is-revealing");
+          sectionEl.style.animationDelay = `${index * 70}ms`;
+        }
+        const headingEl = element("h4", "memory-summary-section-title", sec.title);
+        const leadEl = element("p", "memory-summary-section-lead", sec.lead);
+        const ul = element("ul", "memory-summary-bullets");
+        sec.bullets.forEach((bulletText) => {
+          const li = element("li", "memory-summary-bullet");
+          appendFormattedMemoryBullet(li, bulletText);
+          ul.appendChild(li);
+        });
+        sectionEl.append(headingEl, leadEl, ul);
+        sectionsList.appendChild(sectionEl);
+      });
+      memorySummaryBody.appendChild(sectionsList);
+    };
+
+    const renderSummaryLoading = () => {
+      memorySummaryBody.replaceChildren();
+      const loadingWrap = element("div", "memory-summary-loading");
+      loadingWrap.setAttribute("role", "status");
+      loadingWrap.setAttribute("aria-live", "polite");
+      const dots = element("span", "memory-loading-dots");
+      dots.setAttribute("aria-hidden", "true");
+      dots.append(
+        element("span", "memory-loading-dot"),
+        element("span", "memory-loading-dot"),
+        element("span", "memory-loading-dot")
+      );
+      const statusText = element(
+        "span",
+        "memory-loading-status",
+        isEn ? "Synthesizing context..." : "Yaddaş icmalı hazırlanır..."
+      );
+      loadingWrap.append(dots, statusText);
+      memorySummaryBody.appendChild(loadingWrap);
+      return loadingWrap;
+    };
+
+    const loadMemorySummary = async ({ force = false, animate = true } = {}) => {
+      const epoch = state.identityEpoch || 0;
+      const expectedUserId = state.currentUser?.id || null;
+      if (!expectedUserId) return;
+
+      const currentFingerprint = computeClientMemoriesFingerprint(memoriesList);
+      if (
+        !force
+        && memorySummarySessionCache.loaded
+        && memorySummarySessionCache.userId === expectedUserId
+        && memorySummarySessionCache.fingerprint === currentFingerprint
+        && memorySummarySessionCache.summary
+      ) {
+        renderSummarySections(memorySummarySessionCache.summary, { animateReveal: false });
+        return;
+      }
+
+      if (memorySummarySessionCache.abortController) {
+        memorySummarySessionCache.abortController.abort();
+      }
+      const controller = new AbortController();
+      memorySummarySessionCache.abortController = controller;
+
+      const loadingEl = animate ? renderSummaryLoading() : null;
+      const minDelayMs = animate ? 1500 : 0;
+      const delayPromise = minDelayMs > 0
+        ? new Promise((resolve) => setTimeout(resolve, minDelayMs))
+        : Promise.resolve();
+
+      const fetchPromise = api("/api/auth/settings/memory-summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({
+          force: Boolean(force),
+          language: isEn ? "en" : "az",
+        }),
+        signal: controller.signal,
+      }).catch((err) => {
+        if (err?.name === "AbortError") return { aborted: true };
+        return { error: err };
+      });
+
+      const [result] = await Promise.all([fetchPromise, delayPromise]);
+      if (result?.aborted || isIdentityStale(epoch, expectedUserId) || !memorySummaryBody.isConnected) {
+        return;
+      }
+
+      const summary = result?.summary || state.currentUser?.settings?.memorySummary || { sections: [], updatedAt: new Date().toISOString() };
+      if (result?.user) {
+        updateWorkspaceIdentity(result.user);
+      }
+
+      memorySummarySessionCache.userId = expectedUserId;
+      memorySummarySessionCache.fingerprint = currentFingerprint;
+      memorySummarySessionCache.summary = summary;
+      memorySummarySessionCache.loaded = true;
+
+      if (loadingEl && loadingEl.isConnected) {
+        loadingEl.classList.add("is-fading-out");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        if (isIdentityStale(epoch, expectedUserId) || !memorySummaryBody.isConnected) return;
+      }
+
+      renderSummarySections(summary, { animateReveal: animate });
+    };
+
+    const syncMemoriesAndResynthesize = async (nextMemories) => {
+      const epoch = state.identityEpoch || 0;
+      const expectedUserId = state.currentUser?.id || null;
+      memoriesList = nextMemories;
+      renderMemories();
+      try {
+        const res = await api("/api/auth/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ memories: memoriesList }),
+        });
+        if (isIdentityStale(epoch, expectedUserId)) return;
+        if (res?.user) updateWorkspaceIdentity(res.user);
+      } catch (err) {
+        if (!isIdentityStale(epoch, expectedUserId)) {
+          showToast(err?.message || (isEn ? "Failed to save memory." : "Yaddaş saxlanılmadı."), "error");
+        }
+        return;
+      }
+      await loadMemorySummary({ force: true, animate: true });
+    };
+
+    // Bottom Inline Action Bar
+    const inlineActionBar = element("div", "memory-summary-action-bar");
+    const inlineInputRow = element("div", "memory-summary-inline-form");
+    const inlineDetailInput = element("input", "settings-input memory-summary-inline-input");
+    inlineDetailInput.type = "text";
+    inlineDetailInput.maxLength = 500;
+    inlineDetailInput.placeholder = isEn ? "Add or remove details..." : "Detal əlavə et və ya sil...";
+    inlineDetailInput.setAttribute("aria-label", isEn ? "Add or remove details" : "Detal əlavə et və ya sil");
+
+    const submitInlineDetail = async () => {
+      const raw = inlineDetailInput.value.trim();
+      if (!raw) return;
+      const sensitiveWarning = checkSensitiveData(raw);
+      if (sensitiveWarning) {
+        showToast(sensitiveWarning, "error");
+        return;
+      }
+
+      const removeMatch = raw.match(/^(?:remove|delete|forget|sil|çıxar)\s*[:\-]?\s*(.+)$/i);
+      if (removeMatch && removeMatch[1]) {
+        const needle = removeMatch[1].trim().toLocaleLowerCase("az");
+        const remaining = memoriesList.filter((m) => !String(m.text || "").toLocaleLowerCase("az").includes(needle));
+        if (remaining.length === memoriesList.length) {
+          showToast(isEn ? "No matching memory found to remove." : "Silinəcək uyğun yaddaş qeydi tapılmadı.", "info");
+          return;
+        }
+        inlineDetailInput.value = "";
+        await syncMemoriesAndResynthesize(remaining);
+        return;
+      }
+
+      if (memoriesList.length >= 50) {
+        showToast(isEn ? "Maximum 50 memory entries allowed." : "Maksimum 50 yaddaş qeydi saxlanıla bilər.", "error");
+        return;
+      }
+
+      const epoch = state.identityEpoch || 0;
+      const expectedUserId = state.currentUser?.id || null;
+      inlineDetailInput.disabled = true;
+      inlineSubmitBtn.disabled = true;
+      try {
+        const res = await api("/api/auth/settings/memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: raw, category: "general" }),
+        });
+        if (isIdentityStale(epoch, expectedUserId)) return;
+        inlineDetailInput.value = "";
+        if (res?.user) {
+          updateWorkspaceIdentity(res.user);
+          memoriesList = Array.isArray(res.user.settings?.memories) ? [...res.user.settings.memories] : memoriesList;
+        } else if (res?.memory) {
+          memoriesList = [res.memory, ...memoriesList];
+        }
+        renderMemories();
+        await loadMemorySummary({ force: true, animate: true });
+      } catch (err) {
+        if (!isIdentityStale(epoch, expectedUserId)) {
+          showToast(err?.message || (isEn ? "Could not update memory." : "Yaddaş yenilənmədi."), "error");
+        }
+      } finally {
+        inlineDetailInput.disabled = false;
+        inlineSubmitBtn.disabled = false;
+      }
+    };
+
+    const inlineSubmitBtn = button("", "memory-summary-submit-btn", () => {
+      submitInlineDetail();
+    });
+    inlineSubmitBtn.type = "button";
+    inlineSubmitBtn.setAttribute("aria-label", isEn ? "Submit memory detail" : "Detalı göndər");
+    inlineSubmitBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+
+    inlineDetailInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitInlineDetail();
+      }
+    });
+
+    inlineInputRow.append(inlineDetailInput, inlineSubmitBtn);
+
+    let isRawMemoriesOpen = false;
+    const rawMemoriesDrawer = element("div", "memory-raw-drawer is-collapsed");
+    const manageRawBtn = button(
+      isEn ? "Manage raw memories" : "Xam yaddaşları idarə et",
+      "memory-manage-raw-btn",
+      () => {
+        isRawMemoriesOpen = !isRawMemoriesOpen;
+        rawMemoriesDrawer.classList.toggle("is-collapsed", !isRawMemoriesOpen);
+        manageRawBtn.setAttribute("aria-expanded", String(isRawMemoriesOpen));
+      }
+    );
+    manageRawBtn.type = "button";
+    manageRawBtn.setAttribute("aria-expanded", "false");
+
+    const inlineFooterMeta = element("div", "memory-summary-action-meta");
+    inlineFooterMeta.append(manageRawBtn);
+    inlineActionBar.append(inlineInputRow, inlineFooterMeta);
+
+    // Raw Memories Drawer (Source of Truth management — neutral monochrome UI)
     const memoryWrapper = element("div", "experience-memory-wrapper");
     const memoryListContainer = element("div", "experience-memory-list");
-    const categoryNames = {
-      business: isEn ? "Business Fact" : "Biznes faktı",
-      audience: isEn ? "Audience" : "Auditoriya",
-      preference: isEn ? "Preference" : "Üstünlük",
-      constraint: isEn ? "Constraint" : "Məhdudiyyət",
-      general: isEn ? "General Note" : "Qeyd",
-    };
-    const memoryFilters = [
-      { id: "all", label: t("common.all") },
-      { id: "preference", label: isEn ? "Preferences" : "Üstünlüklər" },
-      { id: "constraint", label: isEn ? "Constraints" : "Məhdudiyyətlər" },
-      { id: "business", label: isEn ? "Business Facts" : "Biznes faktları" },
-    ];
-    let activeMemoryFilter = "all";
     let editingMemoryId = null;
-
-    const memoryFilterBar = element("div", "experience-memory-filters");
-    memoryFilterBar.setAttribute("role", "tablist");
-    memoryFilterBar.setAttribute("aria-label", isEn ? "Memory category" : "Yaddaş kateqoriyası");
-
-    const updateMemoryFilterState = () => {
-      const counts = memoriesList.reduce((result, memory) => {
-        result[memory.category || "general"] = (result[memory.category || "general"] || 0) + 1;
-        return result;
-      }, {});
-      memoryFilterBar.querySelectorAll(".memory-filter-btn").forEach((filterButton) => {
-        const filter = filterButton.dataset.filter;
-        const count = filter === "all" ? memoriesList.length : (counts[filter] || 0);
-        const countNode = filterButton.querySelector(".memory-filter-count");
-        if (countNode) countNode.textContent = count;
-        const selected = activeMemoryFilter === filter;
-        filterButton.classList.toggle("is-active", selected);
-        filterButton.setAttribute("aria-selected", String(selected));
-      });
-    };
-
-    memoryFilters.forEach(({ id, label }) => {
-      const filterButton = button("", "memory-filter-btn", () => {
-        activeMemoryFilter = id;
-        updateMemoryFilterState();
-        renderMemories();
-      });
-      filterButton.type = "button";
-      filterButton.dataset.filter = id;
-      filterButton.setAttribute("role", "tab");
-      filterButton.setAttribute("aria-selected", String(id === "all"));
-      filterButton.append(element("span", "memory-filter-label", label), element("span", "memory-filter-count", "0"));
-      memoryFilterBar.appendChild(filterButton);
-    });
 
     const renderMemories = () => {
       memoryListContainer.replaceChildren();
       memoryCountBadge.textContent = isEn ? `${memoriesList.length} memories` : `${memoriesList.length} qeyd`;
-      updateMemoryFilterState();
       updateSummaryStrip();
 
-      const visibleMemories = activeMemoryFilter === "all"
-        ? memoriesList
-        : memoriesList.filter((memory) => memory.category === activeMemoryFilter);
-      if (!visibleMemories.length) {
-        const emptyText = memoriesList.length
-          ? (isEn ? "No memories found in this category." : "Bu kateqoriyada yaddaş qeydi yoxdur.")
-          : (isEn ? "No memory entries stored yet." : "Hələ heç bir yaddaş qeydi saxlanılmayıb.");
-        memoryListContainer.appendChild(element("p", "experience-memory-empty", emptyText));
+      if (!memoriesList.length) {
+        memoryListContainer.appendChild(
+          element("p", "experience-memory-empty", isEn ? "No raw memory entries stored yet." : "Hələ heç bir xam yaddaş qeydi saxlanılmayıb.")
+        );
         return;
       }
 
-      visibleMemories.forEach((mem) => {
+      memoriesList.forEach((mem) => {
         const item = element("div", "experience-memory-item");
 
         if (editingMemoryId === mem.id) {
@@ -17270,20 +17564,7 @@ function renderExperienceHubPanel(view, isEn) {
           editInput.value = mem.text || "";
           editInput.setAttribute("aria-label", t("settings.experience.editMemory") || (isEn ? "Edit memory entry" : "Yaddaş qeydinə düzəliş et"));
 
-          const editCat = element("select", "settings-input settings-select memory-inline-edit-select");
-          [
-            { val: "business", label: categoryNames.business },
-            { val: "preference", label: categoryNames.preference },
-            { val: "constraint", label: categoryNames.constraint },
-            { val: "general", label: categoryNames.general },
-          ].forEach((c) => {
-            const opt = element("option", "", c.label);
-            opt.value = c.val;
-            if ((mem.category || "general") === c.val) opt.selected = true;
-            editCat.appendChild(opt);
-          });
-
-          const saveEditBtn = button(t("settings.experience.saveEdit") || (isEn ? "Save" : "Saxla"), "primary-button memory-inline-save-btn", () => {
+          const saveEditBtn = button(t("settings.experience.saveEdit") || (isEn ? "Save" : "Saxla"), "memory-summary-ghost-btn memory-inline-save-btn", () => {
             const updatedText = editInput.value.trim();
             if (!updatedText) return;
             const sensitiveWarning = checkSensitiveData(updatedText);
@@ -17291,31 +17572,28 @@ function renderExperienceHubPanel(view, isEn) {
               showToast(sensitiveWarning, "error");
               return;
             }
-            memoriesList = memoriesList.map((m) => (m.id === mem.id ? { ...m, text: updatedText, category: editCat.value } : m));
+            const nextList = memoriesList.map((m) => (m.id === mem.id ? { ...m, text: updatedText } : m));
             editingMemoryId = null;
-            markDirty();
-            renderMemories();
+            syncMemoriesAndResynthesize(nextList);
           });
           saveEditBtn.type = "button";
 
-          const cancelEditBtn = button(t("settings.experience.cancelEdit") || (isEn ? "Cancel" : "Ləğv et"), "secondary-button memory-inline-cancel-btn", () => {
+          const cancelEditBtn = button(t("settings.experience.cancelEdit") || (isEn ? "Cancel" : "Ləğv et"), "memory-summary-ghost-btn memory-inline-cancel-btn", () => {
             editingMemoryId = null;
             renderMemories();
           });
           cancelEditBtn.type = "button";
 
-          editRow.append(editInput, editCat, saveEditBtn, cancelEditBtn);
+          editRow.append(editInput, saveEditBtn, cancelEditBtn);
           item.appendChild(editRow);
           memoryListContainer.appendChild(item);
           window.requestAnimationFrame(() => editInput.focus());
           return;
         }
 
-        const catLabel = categoryNames[mem.category] || (isEn ? "General Note" : "Qeyd");
         const contentWrap = element("div", "memory-item-content");
-        const tagSpan = element("span", `memory-category-tag tag-${mem.category || "general"}`, catLabel);
         const textSpan = element("span", "memory-text", mem.text);
-        contentWrap.append(tagSpan, textSpan);
+        contentWrap.append(textSpan);
 
         const rowActions = element("div", "memory-item-actions");
         const editBtn = button("", "memory-action-btn memory-edit-btn", () => {
@@ -17328,9 +17606,8 @@ function renderExperienceHubPanel(view, isEn) {
         editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
 
         const delBtn = button("", "memory-action-btn memory-delete-btn", () => {
-          memoriesList = memoriesList.filter((m) => m.id !== mem.id);
-          markDirty();
-          renderMemories();
+          const nextList = memoriesList.filter((m) => m.id !== mem.id);
+          syncMemoriesAndResynthesize(nextList);
         });
         delBtn.type = "button";
         delBtn.setAttribute("aria-label", isEn ? "Delete memory entry" : "Yaddaş qeydini sil");
@@ -17354,39 +17631,23 @@ function renderExperienceHubPanel(view, isEn) {
     const setMemoryComposerOpen = (isOpen) => {
       memoryComposer.classList.toggle("is-open", isOpen);
       memoryComposer.classList.toggle("is-collapsed", !isOpen);
-      memoryFilterBar.classList.toggle("is-collapsed", isOpen);
-      memoryListContainer.classList.toggle("is-collapsed", isOpen);
       composerToggle.setAttribute("aria-expanded", String(isOpen));
-      composerToggle.title = isOpen ? (isEn ? "Close composer" : "Yaddaş qeydini bağla") : (isEn ? "Add new memory" : "Yeni yaddaş qeydi əlavə et");
     };
     const composerToggle = button("", "memory-composer-toggle", () => setMemoryComposerOpen(false));
     composerToggle.type = "button";
     composerToggle.setAttribute("aria-label", isEn ? "Close composer" : "Yaddaş qeydini bağla");
     composerToggle.setAttribute("aria-expanded", "false");
-    composerToggle.title = isEn ? "Close composer" : "Yaddaş qeydini bağla";
     composerToggle.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
     composerHeading.append(composerHeadingCopy, composerToggle);
 
     const addMemoryRow = element("div", "experience-add-memory-row");
     const memoryInput = element("input", "settings-input");
     memoryInput.type = "text";
-    memoryInput.placeholder = isEn ? "Add new business fact... e.g. We only work with B2B SaaS companies" : "Yeni fakt əlavə et... məs. Biz yalnız B2B şirkətlərlə işləyirik";
+    memoryInput.placeholder = isEn ? "Add new fact... e.g. We only work with B2B SaaS companies" : "Yeni fakt əlavə et... məs. Biz yalnız B2B şirkətlərlə işləyirik";
     memoryInput.maxLength = 500;
     memoryInput.setAttribute("aria-label", isEn ? "New memory fact" : "Yeni yaddaş qeydi");
 
-    const memoryCategorySelect = element("select", "settings-input settings-select");
-    memoryCategorySelect.setAttribute("aria-label", isEn ? "Memory category" : "Yaddaş qeydi kateqoriyası");
-    [
-      { val: "business", label: isEn ? "Business Fact" : "Biznes Faktı" },
-      { val: "preference", label: isEn ? "Preference" : "Üstünlük" },
-      { val: "constraint", label: isEn ? "Constraint" : "Məhdudiyyət" },
-    ].forEach((c) => {
-      const opt = element("option", "", c.label);
-      opt.value = c.val;
-      memoryCategorySelect.appendChild(opt);
-    });
-
-    const addMemoryBtn = button(isEn ? "Save memory" : "Yaddaşı saxla", "primary-button experience-add-btn", () => {
+    const addMemoryBtn = button(isEn ? "Save memory" : "Yaddaşı saxla", "memory-summary-ghost-btn experience-add-btn", () => {
       const text = memoryInput.value.trim();
       if (!text) return;
       const sensitiveWarning = checkSensitiveData(text);
@@ -17398,54 +17659,47 @@ function renderExperienceHubPanel(view, isEn) {
         showToast(isEn ? "Maximum 50 memory entries allowed." : "Maksimum 50 yaddaş qeydi saxlanıla bilər.", "error");
         return;
       }
-      memoriesList.unshift({
-        id: `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        text,
-        category: memoryCategorySelect.value,
-        createdAt: new Date().toISOString(),
-      });
+      const nextList = [
+        {
+          id: `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          category: "general",
+          createdAt: new Date().toISOString(),
+        },
+        ...memoriesList,
+      ];
       memoryInput.value = "";
       setMemoryComposerOpen(false);
-      markDirty();
-      renderMemories();
+      syncMemoriesAndResynthesize(nextList);
     });
     addMemoryBtn.type = "button";
 
-    addMemoryRow.append(memoryInput, memoryCategorySelect, addMemoryBtn);
+    addMemoryRow.append(memoryInput, addMemoryBtn);
     memoryComposer.append(composerHeading, addMemoryRow);
 
     const memoryActionArea = element("div", "experience-memory-action-area");
     const memoryPrimaryActions = element("div", "experience-memory-primary-actions");
-    const addMemoryActionBtn = button(isEn ? "+ Add memory" : "+ Yaddaş əlavə et", "primary-button memory-add-action-btn", () => {
+    const addMemoryActionBtn = button(isEn ? "+ Add memory" : "+ Yaddaş əlavə et", "memory-summary-ghost-btn memory-add-action-btn", () => {
       setMemoryComposerOpen(true);
       window.requestAnimationFrame(() => memoryInput.focus());
     });
     addMemoryActionBtn.type = "button";
-    const importMemoryInlineBtn = button(isEn ? "Import from other AI" : "Başqa AI-dan köçür", "secondary-button experience-import-inline-btn", () => {
-      openImportMemoryModal({
-        userSettings: state.currentUser?.settings || {},
-        onImportSuccess: (updatedUser) => {
-          updateWorkspaceIdentity(updatedUser);
-          renderSettings();
-        },
-      });
-    });
-    importMemoryInlineBtn.type = "button";
-    memoryPrimaryActions.append(addMemoryActionBtn, importMemoryInlineBtn);
+    memoryPrimaryActions.append(addMemoryActionBtn);
 
     const clearMemoriesBtn = button(isEn ? "Clear all memories" : "Bütün yaddaşı təmizlə", "danger-text-button", () => {
       if (confirm(isEn ? "Are you sure you want to delete all stored memories?" : "Bütün yaddaş qeydlərini silmək istədiyinizdən əminsiniz?")) {
-        memoriesList = [];
         editingMemoryId = null;
-        markDirty();
-        renderMemories();
+        syncMemoriesAndResynthesize([]);
       }
     });
     clearMemoriesBtn.type = "button";
     memoryActionArea.append(memoryPrimaryActions, clearMemoriesBtn);
 
-    memoryWrapper.append(memoryFilterBar, memoryListContainer, memoryComposer, memoryActionArea);
-    memoryHubBlock.append(memorySubHead, memoryWrapper);
+    memoryWrapper.append(memoryListContainer, memoryComposer, memoryActionArea);
+    rawMemoriesDrawer.append(memoryWrapper);
+
+    memoryPanel.append(memorySummaryBody, inlineActionBar, rawMemoriesDrawer);
+    memoryHubBlock.append(memoryHeader, memoryPanel);
 
     // Strategy Auto-Save Row
     let syncScopesAutoSave = null;
@@ -17464,7 +17718,7 @@ function renderExperienceHubPanel(view, isEn) {
       isAutoSave = !isAutoSave;
       syncAutoSaveToggle();
       setAutoSaveStrategies(isAutoSave);
-      markDirty();
+      syncSaveState();
       showToast(
         isAutoSave
           ? (t("settings.experience.autoSaveToastActive") || (isEn ? "Strategy auto-save enabled." : "Build rejimində avtomatik arxivləmə aktiv edildi."))
@@ -17503,7 +17757,7 @@ function renderExperienceHubPanel(view, isEn) {
         active = !active;
         sync();
         onToggle(active);
-        markDirty();
+        syncSaveState();
       });
       const row = createSettingRow(title, desc, toggle, "experience-scope-row");
       return {
@@ -17559,7 +17813,7 @@ function renderExperienceHubPanel(view, isEn) {
     plannerNotifToggle.addEventListener("click", async () => {
       isPlannerNotif = !isPlannerNotif;
       syncPlannerNotifToggle();
-      markDirty();
+      syncSaveState();
       await setPlannerNotificationsEnabled(isPlannerNotif);
     });
     const plannerNotifRow = createSettingRow(
@@ -17592,7 +17846,7 @@ function renderExperienceHubPanel(view, isEn) {
       settingsField(t("settings.experience.targetAudience"), "targetAudience", userSettings.targetAudience || "", "text", "off", isEn ? "e.g. Tech founders, Growth marketers" : "Məs: 20-35 yaş gənclər, startaplar")
     );
     profileGrid.querySelectorAll("input").forEach((inputEl) => {
-      inputEl.addEventListener("input", markDirty);
+      inputEl.addEventListener("input", () => syncSaveState());
     });
     profileBlock.append(profileSubHead, profileGrid);
     brandSection.append(profileBlock, toneBlock);
@@ -17602,14 +17856,9 @@ function renderExperienceHubPanel(view, isEn) {
     splitLayout.append(leftNav, rightContent);
     form.append(hubHeader, splitLayout);
 
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (saveBtn) {
-        saveBtn.disabled = true;
-        saveBtn.textContent = isEn ? "Saving…" : "Saxlanılır…";
-      }
+    const readSettings = () => {
       const formData = new FormData(form);
-      const payload = {
+      return {
         personalIntelligence: isMasterEnabled,
         brandName: String(formData.get("brandName") || "").trim(),
         industry: String(formData.get("industry") || "").trim(),
@@ -17617,19 +17866,40 @@ function renderExperienceHubPanel(view, isEn) {
         targetAudience: String(formData.get("targetAudience") || "").trim(),
         tone: currentTone,
         customInstructions: String(formData.get("customInstructions") || userSettings.customInstructions || "").trim(),
-        memories: memoriesList,
         autoContext: isAutoContext,
         strategyPersonalization: isStrategyPersonalization,
         autoSaveStrategies: isAutoSave,
         plannerNotifications: isPlannerNotif,
         defaultMode: currentDefaultMode,
       };
+    };
+
+    let savedSettings = JSON.stringify(readSettings());
+    let saving = false;
+    syncSaveState = () => {
+      const hasChanges = JSON.stringify(readSettings()) !== savedSettings;
+      dirtyBadge.hidden = !hasChanges;
+      saveBtn.hidden = !hasChanges && !saving;
+      saveBtn.disabled = !hasChanges || saving;
+      saveBtn.classList.toggle("is-dirty", hasChanges);
+      saveBtn.textContent = saving ? (isEn ? "Saving…" : "Saxlanılır…") : t("settings.experience.saveBtn");
+    };
+    syncSaveState();
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const settings = readSettings();
+      const submittedSettings = JSON.stringify(settings);
+      if (saving || submittedSettings === savedSettings) return;
+      saving = true;
+      syncSaveState();
+
       const epoch = state.identityEpoch;
       const expectedUserId = state.currentUser?.id || null;
       try {
         const data = await authRequest("/api/auth/settings", {
           method: "PATCH",
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...settings, memories: memoriesList }),
         });
         if (isIdentityStale(epoch, expectedUserId)) return;
         updateWorkspaceIdentity(data.user);
@@ -17642,15 +17912,15 @@ function renderExperienceHubPanel(view, isEn) {
         state.mode = currentDefaultMode;
         syncMode();
         syncNav();
-        clearDirty();
+        savedSettings = submittedSettings;
         showToast(isEn ? "Settings saved." : "Parametrlər yadda saxlanıldı.", "success");
       } catch (error) {
         if (isIdentityStale(epoch, expectedUserId)) return;
         showToast(error.message, "error");
       } finally {
-        if (!isIdentityStale(epoch, expectedUserId) && saveBtn) {
-          saveBtn.disabled = false;
-          saveBtn.textContent = t("settings.experience.saveBtn");
+        if (!isIdentityStale(epoch, expectedUserId)) {
+          saving = false;
+          syncSaveState();
         }
       }
     });
@@ -17735,81 +18005,226 @@ function renderExperienceHubPanel(view, isEn) {
   view.appendChild(panel);
 }
 
+const SETTINGS_ICONS = {
+  back: '<path d="m12 19-7-7 7-7m-7 7h14"/>',
+  sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  legal: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1ZM2 16l3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1ZM7 21h10M12 3v18M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+  key: '<path d="M2 18v3h3l4-4h3l2-2v-2l.7-.7a5.5 5.5 0 1 0-3-3L2 18Z"/><path d="M16.5 7.5h.01"/>',
+  monitor: '<path d="M12 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4"/><path d="M10 17v4m-3 0h5"/><rect x="16" y="13" width="6" height="8" rx="1"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.68-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  sliders: '<path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M2 14h4m4-6h4m4 8h4"/>',
+  logout: '<path d="M10 17l5-5-5-5m5 5H3m9-8h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>',
+  trash: '<path d="M3 6h18m-2 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m-6 4v7m4-7v7"/>',
+  warning: '<path d="m21.73 18-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4m0 4h.01"/>',
+  chevron: '<path d="m9 18 6-6-6-6"/>',
+  close: '<path d="m18 6-12 12M6 6l12 12"/>',
+};
+
+function settingsIcon(name, className = "settings-security-icon") {
+  const icon = element("span", className);
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${SETTINGS_ICONS[name]}</svg>`;
+  return icon;
+}
+
+function securitySettingRow(icon, title, description, action, tag = "div") {
+  const row = element(tag, "settings-security-row");
+  const copy = element("span", "settings-security-copy");
+  copy.append(element("strong", "", title), element("span", "settings-security-description", description));
+  row.append(settingsIcon(icon), copy, action);
+  return row;
+}
+
+function closeSettingsPasswordDialog(dialog = document.querySelector(".settings-password-dialog[open]")) {
+  if (!dialog?.open) return;
+  dialog.querySelector("form").reset();
+  dialog.querySelector(".settings-password-message").replaceChildren();
+  dialog.close();
+}
+
+function createSettingsPasswordDialog(isEn) {
+  const dialog = element("dialog", "legal-modal-card settings-password-dialog");
+  const title = element("h2", "", t("settings.security.openPasswordBtn"));
+  title.id = "settings-password-title";
+  dialog.setAttribute("aria-labelledby", title.id);
+
+  const header = element("header", "legal-modal-header");
+  const heading = element("div", "legal-modal-title-group");
+  heading.appendChild(title);
+  const dismiss = () => closeSettingsPasswordDialog(dialog);
+  const close = button("", "legal-modal-close", dismiss);
+  close.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  close.appendChild(settingsIcon("close"));
+  header.append(heading, close);
+
+  const form = element("form", "settings-form legal-modal-body");
+  const currentPassword = settingsField(t("settings.security.currentPassword"), "currentPassword", "", "password", "current-password");
+  currentPassword.querySelector("input").setAttribute("autofocus", "");
+  const message = element("div", "settings-password-message");
+  message.setAttribute("aria-live", "polite");
+  const actions = element("div", "settings-security-actions");
+  const save = button(t("settings.security.changePasswordBtn"), "primary-button");
+  save.type = "submit";
+  actions.append(button(isEn ? "Cancel" : "İmtina et", "secondary-button", dismiss), save);
+  form.append(
+    message,
+    currentPassword,
+    settingsField(t("settings.security.newPassword"), "newPassword", "", "password", "new-password"),
+    settingsField(t("settings.security.confirmPassword"), "confirmPassword", "", "password", "new-password"),
+    actions
+  );
+  dialog.append(header, form);
+
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    dismiss();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    if (form.newPassword.value !== form.confirmPassword.value) {
+      settingsMessage(message, isEn ? "New passwords do not match." : "Yeni şifrələr eyni deyil.");
+      return;
+    }
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    save.disabled = true;
+    save.textContent = t("settings.security.updatingPassword");
+    try {
+      await authRequest("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          currentPassword: form.currentPassword.value,
+          newPassword: form.newPassword.value,
+        }),
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      form.reset();
+      const success = isEn ? "Password updated. Other sessions terminated." : "Şifrə yeniləndi. Digər sessiyalar bağlandı.";
+      if (dialog.open) settingsMessage(message, success, "success");
+      else showToast(success, "success");
+    } catch (error) {
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      if (dialog.open) settingsMessage(message, error.message);
+      else showToast(error.message, "error");
+    } finally {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        save.disabled = false;
+        save.textContent = t("settings.security.changePasswordBtn");
+      }
+    }
+  });
+  return dialog;
+}
+
+function updateSettingsProfile(profile) {
+  const user = state.currentUser;
+  const name = (user?.fullName || user?.username || "").trim() || t("settings.navigation.guestName");
+  const initials = user
+    ? name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toLocaleUpperCase(getLanguage())
+    : "G";
+  profile.querySelector(".workspace-avatar").textContent = initials;
+  profile.querySelector(".settings-profile-name").textContent = name;
+  profile.querySelector(".settings-profile-type").textContent = t(user ? "settings.navigation.personalAccount" : "settings.navigation.guestAccount");
+}
+
+let mobileViewportWidth = 0;
+let mobileViewportHeight = 0;
+
+function syncMobileKeyboard() {
+  const { innerWidth, innerHeight, visualViewport } = window;
+  const settingsView = innerWidth <= 860 ? workspaceRoot.querySelector(".settings-view") : null;
+  const hasWorkspaceNav = Boolean(innerWidth <= 767 && mobileWorkspaceNav && !mobileWorkspaceNav.hidden);
+  if (!settingsView && !hasWorkspaceNav) {
+    document.body.classList.remove("has-workspace-keyboard");
+    return;
+  }
+  const editing = document.activeElement?.matches(
+    'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type]), input:is([type="text"], [type="search"], [type="email"], [type="password"], [type="tel"], [type="url"], [type="number"])'
+  );
+  if (!editing || mobileViewportWidth !== innerWidth) {
+    mobileViewportWidth = innerWidth;
+    mobileViewportHeight = innerHeight;
+  }
+
+  // A keyboard can resize just the visual viewport, or both viewports in a WebView.
+  const keyboardOpen = visualViewport
+    ? visualViewport.scale === 1 && Math.max(mobileViewportHeight, innerHeight) - visualViewport.height > 140
+    : editing;
+  settingsView?.classList.toggle("is-settings-keyboard-open", keyboardOpen);
+  document.body.classList.toggle("has-workspace-keyboard", hasWorkspaceNav && keyboardOpen);
+}
+
+window.addEventListener("resize", syncMobileKeyboard);
+window.visualViewport?.addEventListener("resize", syncMobileKeyboard);
+workspaceRoot.addEventListener("focusin", syncMobileKeyboard);
+workspaceRoot.addEventListener("focusout", () => queueMicrotask(syncMobileKeyboard));
+
 function renderSettings() {
   const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-settings");
   workspace.replaceChildren();
   const view = element("section", "settings-view");
+  const sidebar = element("nav", "settings-sidebar");
+  sidebar.setAttribute("aria-label", t("settings.navigation.label"));
+  const content = element("div", "settings-content");
+  content.id = "accountSettingsContent";
+  view.append(sidebar, content);
 
-  const topNav = element("div", "settings-top-nav");
-  const backBtn = button("", "settings-back-btn", () => {
+  if (!state.settingsTab) state.settingsTab = "account";
+
+  const selectPage = (page) => {
+    if (state.settingsTab === page) return;
+    state.settingsTab = page;
+    renderSettings();
+    const nextView = workspace.querySelector(".settings-view");
+    nextView.scrollIntoView({ block: "start", behavior: "instant" });
+    nextView.querySelector('.settings-sidebar [aria-current="page"]').focus({ preventScroll: true });
+  };
+
+  const profile = button("", "settings-profile", () => selectPage("account"));
+  profile.setAttribute("aria-controls", content.id);
+  const profileLabel = t("profileMenu.profile");
+  profile.title = profileLabel;
+  const avatar = element("span", "workspace-avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  const profileCopy = element("span", "settings-profile-copy");
+  profileCopy.append(
+    element("span", "settings-profile-name"),
+    element("span", "settings-profile-type"),
+    element("span", "sr-only", profileLabel)
+  );
+  profile.append(avatar, profileCopy, settingsIcon("chevron", "settings-nav-icon"));
+  if (state.settingsTab === "account") profile.setAttribute("aria-current", "page");
+  updateSettingsProfile(profile);
+
+  const back = button("", "nav-item settings-back", () => {
     state.view = state.previousView || "home";
     syncNav();
     render();
   });
-  backBtn.type = "button";
-  backBtn.id = "settingsBackBtn";
-  backBtn.setAttribute("aria-label", t("common.back") || (isEn ? "Back" : "Geri"));
-  backBtn.title = t("common.back") || (isEn ? "Back" : "Geri");
-  backBtn.innerHTML = `
-    <svg class="settings-back-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M19 12H5M12 19l-7-7 7-7"/>
-    </svg>
-    <span class="settings-back-label">${escapeHtml(t("common.back") || (isEn ? "Back" : "Geri"))}</span>
-  `;
-  topNav.appendChild(backBtn);
-  view.appendChild(topNav);
-
-  const header = element("header", "settings-header");
-  header.append(
-    element("span", "section-kicker settings-kicker", isEn ? "SETTINGS" : "PARAMETRLƏR"),
-    element("h1", "", isEn ? "Settings" : "Parametrlər"),
-    element("p", "", state.currentUser
-      ? (isEn ? "Manage your account preferences, intelligence, and security." : "Hesab məlumatlarını, fərdiləşdirilmiş təcrübəni və giriş təhlükəsizliyini idarə edin.")
-      : (isEn ? "Configure workspace preferences, interface language, and cloud synchronization." : "İş mühiti parametrlərini, interfeys dilini və bulud sinxronizasiyasını tənzimləyin."))
+  back.id = "settingsBackBtn";
+  back.setAttribute("aria-label", t("settings.navigation.back"));
+  back.append(
+    settingsIcon("back", "settings-nav-icon"),
+    element("span", "settings-back-full", t("settings.navigation.back")),
+    element("span", "settings-back-short", t("settings.navigation.workspace"))
   );
 
-  if (!state.settingsTab) state.settingsTab = "account";
-  if (state.settingsTab === "experience") view.classList.add("is-experience-hub");
-
-  const tabs = element("div", "settings-tabs");
-  tabs.setAttribute("role", "tablist");
-  tabs.setAttribute("aria-label", isEn ? "Settings navigation" : "Parametrlər menyusu");
-
-  const tabDefs = [
-    {
-      id: "account",
-      label: t("settings.tabs.account"),
-      icon: `<svg class="settings-tab-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
-    },
-    {
-      id: "experience",
-      label: t("settings.tabs.experience"),
-      icon: `<svg class="settings-tab-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3z"/></svg>`,
-    },
-    {
-      id: "security",
-      label: t("settings.tabs.security"),
-      icon: `<svg class="settings-tab-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
-    },
-    {
-      id: "legal",
-      label: t("settings.tabs.legal"),
-      icon: `<svg class="settings-tab-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`,
-    },
-  ];
-
-  tabDefs.forEach((tabItem) => {
-    const tabBtn = button("", `settings-tab${state.settingsTab === tabItem.id ? " is-active" : ""}`, () => {
-      state.settingsTab = tabItem.id;
-      renderSettings();
-    });
-    tabBtn.type = "button";
-    tabBtn.setAttribute("role", "tab");
-    tabBtn.setAttribute("aria-selected", String(state.settingsTab === tabItem.id));
-    tabBtn.innerHTML = `${tabItem.icon}<span>${escapeHtml(tabItem.label)}</span>`;
-    tabs.appendChild(tabBtn);
-  });
+  const destinations = element("div", "settings-destinations");
+  for (const [page, label, icon] of [
+    ["experience", t("settings.tabs.experience"), "sparkles"],
+    ["security", t("settings.tabs.security"), "shield"],
+    ["legal", t("profileMenu.legal"), "legal"],
+  ]) {
+    const current = state.settingsTab === page;
+    const item = button("", `nav-item${current ? " is-active" : ""}`, () => selectPage(page));
+    item.setAttribute("aria-controls", content.id);
+    if (current) item.setAttribute("aria-current", "page");
+    item.append(settingsIcon(icon, "settings-nav-icon"), element("span", "", label));
+    destinations.appendChild(item);
+  }
+  sidebar.append(profile, back, destinations);
 
   function createExperienceAccordion({ title, desc, badgeNode = null, isOpen = false, contentNode }) {
     const details = document.createElement("details");
@@ -18078,10 +18493,10 @@ function renderSettings() {
     // Language Selector Card
     panel.appendChild(buildLanguageSelectorSection());
 
-    view.appendChild(panel);
+    content.appendChild(panel);
 
   } else if (state.settingsTab === "experience") {
-    renderExperienceHubPanel(view, isEn);
+    renderExperienceHubPanel(content, isEn);
   } else if (state.settingsTab === "security") {
     const panel = element("section", "settings-panel settings-security-panel");
     panel.append(
@@ -18089,46 +18504,26 @@ function renderSettings() {
       element("p", "settings-panel-intro", t("settings.security.intro"))
     );
 
-    // Security & Data Protection Health Card
-    const healthCard = element("div", "settings-security-card security-health-card");
-    healthCard.innerHTML = `
-      <div class="security-card-header">
-        <div class="security-badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            <path d="m9 12 2 2 4-4"/>
-          </svg>
-        </div>
-        <div class="security-card-text">
-          <strong>${escapeHtml(isEn ? "Security & Data Protection" : "Təhlükəsizlik və Məlumatların Qorunması")}</strong>
-          <p>${escapeHtml(isEn ? "Helmer employs industry-standard practices to protect your workspace, active sessions, and preferences." : "Helmer iş mühitinizi, aktiv sessiyalarınızı və parametrlərinizi qorumaq üçün standart təhlükəsizlik qaydalarından istifadə edir.")}</p>
-        </div>
-      </div>
-      <div class="security-badges-grid">
-        <div class="security-badge-tile">
-          <span class="tile-icon">🔒</span>
-          <strong>${escapeHtml(isEn ? "Encrypted Connection" : "Şifrələnmiş Əlaqə")}</strong>
-          <p>${escapeHtml(isEn ? "Data transmitted between your browser and the workspace is protected via secure HTTPS." : "Brauzer və sistem arasındakı məlumat mübadiləsi təhlükəsiz HTTPS protokolu ilə qorunur.")}</p>
-        </div>
-        <div class="security-badge-tile">
-          <span class="tile-icon">🛡️</span>
-          <strong>${escapeHtml(isEn ? "Session & Account Safety" : "Sessiya və Giriş Təhlükəsizliyi")}</strong>
-          <p>${escapeHtml(isEn ? "Sessions are managed with secure browser cookies to keep your account safe." : "Hesabınızın təhlükəsizliyini təmin etmək üçün qorunan sessiya kukilərindən istifadə edilir.")}</p>
-        </div>
-        <div class="security-badge-tile">
-          <span class="tile-icon">📄</span>
-          <strong>${escapeHtml(isEn ? "Data Control" : "Məlumatlara Nəzarət")}</strong>
-          <p>${escapeHtml(isEn ? "You have full control over your saved strategies, account data, and workspace memory." : "Saxlanılan strategiyalarınız, yaddaş və hesab məlumatlarınız üzərində tam nəzarətə maliksiniz.")}</p>
-        </div>
-      </div>
-    `;
-    panel.appendChild(healthCard);
+    const securityDetails = element("details", "settings-security-details");
+    const securitySummary = securitySettingRow(
+      "shield",
+      t("settings.security.protectionTitle"),
+      t("settings.security.protectionDesc"),
+      settingsIcon("chevron", "settings-security-chevron"),
+      "summary"
+    );
+    const protectionList = element("dl", "settings-security-protection");
+    for (const key of ["connection", "sessionSafety", "dataControl"]) {
+      protectionList.append(
+        element("dt", "", t(`settings.security.${key}Title`)),
+        element("dd", "", t(`settings.security.${key}Desc`))
+      );
+    }
+    securityDetails.append(securitySummary, protectionList);
 
-    // Model Improvement Contribution Card (Settings Security Tab)
     const isModelActive = isModelImprovementActive();
-    const modelCard = element("div", "settings-security-card model-improvement-card");
-    const modelRow = element("div", "settings-toggle-row");
-    const modelCopy = element("div", "settings-toggle-copy");
+    const modelRow = element("div", "settings-security-row model-improvement-row");
+    const modelCopy = element("div", "settings-security-copy");
 
     const modelHeaderRow = element("div", "model-improvement-header-row");
     const modelTitle = element("strong", "", t("settings.security.modelImprovementTitle"));
@@ -18196,31 +18591,28 @@ function renderSettings() {
 
     modelToggle.addEventListener("click", async () => {
       const nextState = !isModelImprovementActive();
+      const epoch = state.identityEpoch;
+      const expectedUserId = state.currentUser?.id || null;
       modelToggle.disabled = true;
       await toggleModelImprovement(nextState);
+      if (isIdentityStale(epoch, expectedUserId)) return;
       modelToggle.classList.toggle("is-active", isModelImprovementActive());
       modelToggle.setAttribute("aria-checked", String(isModelImprovementActive()));
       modelToggle.disabled = !isPersonalIntelligenceActive();
     });
 
-    modelRow.append(modelCopy, modelToggle);
-    modelCard.appendChild(modelRow);
-    panel.appendChild(modelCard);
+    modelRow.append(settingsIcon("sliders"), modelCopy, modelToggle);
 
     if (!state.currentUser) {
-      const guestSandboxCard = element("div", "settings-diagnostic-card");
-      guestSandboxCard.innerHTML = `
-        <div class="diagnostic-info">
-          <strong>${escapeHtml(isEn ? "Guest Local Sandbox Controls" : "Qonaq Mühiti İdarəetməsi")}</strong>
-          <p>${escapeHtml(isEn ? "Reset this browser's isolated local memory and purge session cookies immediately." : "Bu brauzerdəki lokal yaddaşı və sessiya kukilərini dərhal sıfırlayın.")}</p>
-        </div>
-      `;
       const resetBtn = button(isEn ? "Reset Local Session" : "Lokal sessiyanı sıfırla", "secondary-button", async () => {
         if (confirm(isEn ? "Reset local guest data and refresh workspace?" : "Lokal məlumatları sıfırlamaq və səhifəni yeniləmək istəyirsiniz?")) {
+          const epoch = state.identityEpoch;
+          const expectedUserId = state.currentUser?.id || null;
           resetBtn.disabled = true;
           try {
             await authRequest("/api/auth/guest/reset", { method: "POST", body: "{}" });
           } catch {}
+          if (isIdentityStale(epoch, expectedUserId)) return;
           clearUserScopedWorkspaceState();
           document.cookie.split(";").forEach((c) => {
             document.cookie = c.replace(/^ +/, "").replace(/=.*/, "=;expires=" + new Date().toUTCString() + ";path=/");
@@ -18228,108 +18620,75 @@ function renderSettings() {
           window.location.reload();
         }
       });
-      resetBtn.type = "button";
-      guestSandboxCard.appendChild(resetBtn);
-      panel.appendChild(guestSandboxCard);
-
-      const guestSecCard = element("div", "guest-sync-banner");
-      const guestSecLeft = element("div", "guest-sync-left");
-      guestSecLeft.innerHTML = `
-        <div class="guest-sync-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          </svg>
-        </div>
-        <div class="guest-sync-text">
-          <strong>${escapeHtml(isEn ? "Elevate to Encrypted Cloud Security" : "Şifrələnmiş Bulud Hesabına Keçin")}</strong>
-          <p>${escapeHtml(isEn ? "Your guest session is securely isolated on this device. Create an account to enable Argon2id password protection and multi-device session security." : "Qonaq sessiyanız bu cihazda təcrid olunub. Şifrə mühafizəsi və çoxcihazlı təhlükəsizlik üçün hesab yaradın.")}</p>
-        </div>
-      `;
-      const guestSecActions = element("div", "guest-sync-actions");
-      guestSecActions.append(
+      const guestActions = element("div", "settings-security-actions");
+      guestActions.append(
         button(isEn ? "Create account" : "Hesab yarat", "primary-button", () => { window.location.href = "/signup?returnTo=/workspace"; }),
         button(isEn ? "Log in" : "Daxil ol", "secondary-button", () => { window.location.href = "/login?returnTo=/workspace"; })
       );
-      guestSecCard.append(guestSecLeft, guestSecActions);
-      panel.appendChild(guestSecCard);
-      view.appendChild(panel);
+      panel.append(
+        securitySettingRow(
+          "monitor",
+          isEn ? "Guest Local Sandbox Controls" : "Qonaq Mühiti İdarəetməsi",
+          isEn ? "Reset this browser's isolated local memory and purge session cookies immediately." : "Bu brauzerdəki lokal yaddaşı və sessiya kukilərini dərhal sıfırlayın.",
+          resetBtn
+        ),
+        securityDetails,
+        modelRow,
+        securitySettingRow(
+          "shield",
+          isEn ? "Secure your workspace with an account" : "İş mühitinizi hesabla qoruyun",
+          isEn ? "Create an account to enable Argon2id password protection and multi-device session security." : "Şifrə mühafizəsi və çoxcihazlı təhlükəsizlik üçün hesab yaradın.",
+          guestActions
+        )
+      );
     } else {
-      const form = element("form", "settings-form");
-      form.append(
-        settingsField(t("settings.security.currentPassword"), "currentPassword", "", "password", "current-password"),
-        settingsField(t("settings.security.newPassword"), "newPassword", "", "password", "new-password"),
-        settingsField(t("settings.security.confirmPassword"), "confirmPassword", "", "password", "new-password"),
+      const passwordDialog = createSettingsPasswordDialog(isEn);
+      const changePassword = button(t("settings.security.openPasswordBtn"), "secondary-button", () => passwordDialog.showModal());
+      const passwordRow = securitySettingRow(
+        "key",
+        t("settings.security.passwordTitle"),
+        t("settings.security.passwordDesc"),
+        changePassword
       );
-      const save = button(t("settings.security.changePasswordBtn"), "primary-button");
-      save.type = "submit";
-      form.appendChild(save);
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (form.newPassword.value !== form.confirmPassword.value) {
-          settingsMessage(form, isEn ? "New passwords do not match." : "Yeni şifrələr eyni deyil.");
-          return;
-        }
-        save.disabled = true;
-        save.textContent = isEn ? "Updating…" : "Yenilənir…";
-        try {
-          await authRequest("/api/auth/change-password", {
-            method: "POST",
-            body: JSON.stringify({
-              currentPassword: form.currentPassword.value,
-              newPassword: form.newPassword.value,
-            }),
-          });
-          form.reset();
-          settingsMessage(form, isEn ? "Password updated. Other sessions terminated." : "Şifrə yeniləndi. Digər sessiyalar bağlandı.", "success");
-        } catch (error) {
-          settingsMessage(form, error.message);
-        } finally {
-          save.disabled = false;
-          save.textContent = t("settings.security.changePasswordBtn");
-        }
-      });
-      const signOut = element("div", "settings-signout");
-      const copy = element("div");
-      copy.append(
-        element("strong", "", t("settings.security.signOutTitle")),
-        element("p", "", t("settings.security.signOutDesc"))
-      );
-      const signOutActions = element("div", "settings-signout-actions");
-      signOutActions.style.cssText = "display:flex;gap:10px;flex-wrap:wrap;align-items:center;";
+
       const logoutOtherBtn = button(
         isEn ? "Sign out other devices" : "Digər cihazlardan çıxış",
         "secondary-button",
         async () => {
+          const epoch = state.identityEpoch;
+          const expectedUserId = state.currentUser?.id || null;
           logoutOtherBtn.disabled = true;
           try {
             await authRequest("/api/auth/logout-all", { method: "POST", body: "{}" });
+            if (isIdentityStale(epoch, expectedUserId)) return;
             showToast(isEn ? "Signed out of all other devices." : "Digər bütün cihazlardakı sessiyalar bağlandı.", "success");
           } catch (err) {
+            if (isIdentityStale(epoch, expectedUserId)) return;
             showToast(err.message || (isEn ? "Could not sign out other devices." : "Xəta baş verdi."), "error");
           } finally {
-            logoutOtherBtn.disabled = false;
+            if (!isIdentityStale(epoch, expectedUserId)) logoutOtherBtn.disabled = false;
           }
         }
       );
-      logoutOtherBtn.type = "button";
-      signOutActions.append(logoutOtherBtn, button(t("settings.security.signOutBtn"), "danger-button", logout));
-      signOut.append(copy, signOutActions);
+      const sessionsRow = securitySettingRow(
+        "monitor",
+        t("settings.security.sessionsTitle"),
+        t("settings.security.sessionsDesc"),
+        logoutOtherBtn
+      );
+      const signOutRow = securitySettingRow(
+        "logout",
+        t("settings.security.signOutTitle"),
+        t("settings.security.signOutDesc"),
+        button(t("settings.security.signOutBtn"), "secondary-button", logout)
+      );
 
-      // Danger Zone: Account Deletion (14-day grace period)
       const isPendingDeletion = state.currentUser?.status === "pending_deletion" || Boolean(state.currentUser?.scheduledDeletionAt);
-      const deleteAccountBox = element("div", `settings-signout settings-danger-zone${isPendingDeletion ? " is-pending-deletion" : ""}`);
-      const deleteCopy = element("div");
-
+      let deleteAccountRow;
       if (isPendingDeletion) {
         const schedDate = state.currentUser.scheduledDeletionAt
           ? new Date(state.currentUser.scheduledDeletionAt).toLocaleDateString(isEn ? "en-US" : "az-AZ", { day: "numeric", month: "long", year: "numeric" })
           : (isEn ? "in 14 days" : "14 gün sonra");
-        deleteCopy.append(
-          element("strong", "danger-zone-title text-warning", isEn ? "⚠️ Account deletion pending" : "⚠️ Hesabın silinməsi gözlənilir"),
-          element("p", "", isEn
-            ? `Your account is scheduled for deletion on ${schedDate}. You can cancel deletion anytime before this date.`
-            : `Hesabınız 14 günlük gözləmə rejimindədir. Yekun silinmə tarixi: ${schedDate}. Bu tarixə qədər silinməni istədiyiniz vaxt ləğv edə bilərsiniz.`)
-        );
         const cancelDeletionBtn = button(isEn ? "Cancel deletion" : "Silinməni ləğv et", "secondary-button experience-restore-btn", async () => {
           const epoch = state.identityEpoch;
           const expectedUserId = state.currentUser?.id || null;
@@ -18348,19 +18707,28 @@ function renderSettings() {
             cancelDeletionBtn.textContent = isEn ? "Cancel deletion" : "Silinməni ləğv et";
           }
         });
-        deleteAccountBox.append(deleteCopy, cancelDeletionBtn);
-      } else {
-        deleteCopy.append(
-          element("strong", "danger-zone-title text-danger", t("settings.security.deleteAccountTitle")),
-          element("p", "", t("settings.security.deleteAccountDesc"))
+        deleteAccountRow = securitySettingRow(
+          "warning",
+          isEn ? "Account deletion pending" : "Hesabın silinməsi gözlənilir",
+          isEn
+            ? `Your account is scheduled for deletion on ${schedDate}. You can cancel deletion anytime before this date.`
+            : `Hesabınız 14 günlük gözləmə rejimindədir. Yekun silinmə tarixi: ${schedDate}. Bu tarixə qədər silinməni istədiyiniz vaxt ləğv edə bilərsiniz.`,
+          cancelDeletionBtn
         );
-        const deleteBtn = button(t("settings.security.deleteAccountBtn"), "danger-button", openDeleteAccountModal);
-        deleteAccountBox.append(deleteCopy, deleteBtn);
+        deleteAccountRow.classList.add("is-pending");
+      } else {
+        deleteAccountRow = securitySettingRow(
+          "trash",
+          t("settings.security.deleteAccountTitle"),
+          t("settings.security.deleteAccountDesc"),
+          button(t("settings.security.deleteAccountBtn"), "danger-button", openDeleteAccountModal)
+        );
+        deleteAccountRow.classList.add("is-destructive");
       }
 
-      panel.append(form, signOut, deleteAccountBox);
-      view.appendChild(panel);
+      panel.append(passwordRow, sessionsRow, securityDetails, modelRow, signOutRow, deleteAccountRow, passwordDialog);
     }
+    content.appendChild(panel);
   } else {
     const panel = element("section", "settings-panel settings-legal-panel");
     panel.append(
@@ -18406,11 +18774,11 @@ function renderSettings() {
 
     docsList.append(termsRow, privacyRow, reportRow);
     panel.appendChild(docsList);
-    view.appendChild(panel);
+    content.appendChild(panel);
   }
-  view.appendChild(tabs);
   view.appendChild(buildSupportChatBubble());
   workspace.appendChild(view);
+  syncMobileKeyboard();
 }
 
 function formatArchiveDate(value) {
@@ -21547,7 +21915,7 @@ function openDeleteAccountModal() {
   const body = element("div", "legal-modal-body delete-account-modal-body");
   body.innerHTML = isEn ? `
     <div class="delete-account-callout">
-      <div class="delete-callout-icon">⚠️</div>
+      <div class="delete-callout-icon">${settingsIcon("warning").outerHTML}</div>
       <div class="delete-callout-copy">
         <strong>Your account will not be erased immediately.</strong> A 14-day security grace period applies.
       </div>
@@ -21577,7 +21945,7 @@ function openDeleteAccountModal() {
     </div>
   ` : `
     <div class="delete-account-callout">
-      <div class="delete-callout-icon">⚠️</div>
+      <div class="delete-callout-icon">${settingsIcon("warning").outerHTML}</div>
       <div class="delete-callout-copy">
         <strong>Hesabınız dərhal silinmir.</strong> 14 günlük təhlükəsiz gözləmə müddəti tətbiq olunur.
       </div>
@@ -22963,33 +23331,14 @@ mobileNotifSheetOverlay?.addEventListener("click", (event) => {
 guideModalOverlay?.addEventListener("click", (event) => {
   if (event.target === guideModalOverlay) closeGuideModal();
 });
-buildModeButton?.addEventListener("click", () => {
-  if (state.mode !== "build") setMode("build");
-  else openMobileModelSheet("build");
-});
-buildModeButton?.querySelector(".mobile-mode-chevron")?.addEventListener("click", (event) => {
-  event.stopPropagation();
-  if (state.mode !== "build") setMode("build");
-  openMobileModelSheet("build");
-});
-askModeButton?.addEventListener("click", () => {
-  if (state.mode !== "ask") {
-    setMode("ask");
-  } else {
-    openMobileModelSheet();
+mobileWorkspaceNav?.addEventListener("click", (event) => {
+  const destination = event.target.closest("[data-workspace-mode]");
+  if (destination && destination.dataset.workspaceMode !== state.mode) {
+    setMode(destination.dataset.workspaceMode);
   }
-});
-askModeButton?.querySelector(".mobile-mode-chevron")?.addEventListener("click", (event) => {
-  event.stopPropagation();
-  if (state.mode !== "ask") {
-    setMode("ask");
-  }
-  openMobileModelSheet();
 });
 document.querySelector("#mobileChatMenuButton")?.addEventListener("click", openSidebar);
-document.querySelector("#mobileChatModelButton")?.addEventListener("click", () => {
-  openMobileModelSheet();
-});
+mobileChatModelButton?.addEventListener("click", () => openMobileModelSheet());
 document.querySelector("#mobileMoreButton")?.addEventListener("click", (event) => {
   event.stopPropagation();
   openUserProfileMenu(document.querySelector("#mobileMoreButton"));

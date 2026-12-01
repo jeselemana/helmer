@@ -113,27 +113,19 @@ test("style.css defines desktop popover, mobile sheet, dividers, and dark mode p
   assert.ok(css.includes('[data-theme="dark"] .profile-popover-menu'), "Dark mode styling for popover exists");
   assert.ok(css.includes('[data-theme="dark"] .profile-menu-item:hover'), "Dark mode hover styling for menu item exists");
 
-  // Settings navbar removal
-  assert.ok(css.includes(".settings-tabs {\n  display: none !important;"), "settings navigation bar is removed/hidden");
+  assert.ok(!css.includes(".settings-tabs {"), "The legacy floating settings navigation is removed");
 });
 
-test("Settings: back button is rendered in top-left corner with return icon and restores previous view", async () => {
+test("Settings: back control is in account navigation and restores the previous workspace view", async () => {
   const js = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-  const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
+  const { TRANSLATIONS } = await import("../public/i18n.js");
 
-  // Script renders topNav with back button and SVG return icon
-  assert.ok(js.includes("settings-top-nav"), "settings-top-nav container is present");
-  assert.ok(js.includes("settings-back-btn"), "settings-back-btn is present");
-  assert.ok(js.includes("settingsBackBtn"), "settingsBackBtn id is present");
-  assert.ok(js.includes("settings-back-icon"), "settings-back-icon SVG is rendered");
-  assert.ok(js.includes("settings-back-label"), "settings-back-label is rendered");
-  assert.ok(js.includes("state.view = state.previousView || \"home\";"), "back button restores previous view or home");
-
-  // CSS styling for back button and dark mode parity
-  assert.ok(css.includes(".settings-top-nav {"), ".settings-top-nav styling is defined");
-  assert.ok(css.includes(".settings-back-btn {"), ".settings-back-btn styling is defined");
-  assert.ok(css.includes(".settings-back-btn:hover"), ".settings-back-btn:hover styling is defined");
-  assert.ok(css.includes('[data-theme="dark"] .settings-back-btn'), "Dark mode .settings-back-btn styling is defined");
+  assert.ok(js.includes('back.id = "settingsBackBtn"'), "Back retains its existing ID");
+  assert.ok(js.includes('sidebar.append(profile, back, destinations)'), "Back belongs to the settings navigation");
+  assert.ok(js.includes('state.view = state.previousView || "home";'), "Back restores the previous view or home");
+  for (const language of ["az", "en"]) {
+    assert.ok(TRANSLATIONS[language].settings.navigation.back, "Back to workspace is localized");
+  }
 });
 
 test("Profile icon tooltip and aria-label are localized in English and Azerbaijani", async () => {

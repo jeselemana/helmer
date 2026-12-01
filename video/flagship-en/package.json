@@ -1,0 +1,26 @@
+{
+  "name": "helmer-5-international-film",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "studio": "remotion studio src/index.tsx",
+    "audio": "node tools/score.mjs",
+    "proof": "remotion render src/index.tsx Proof .review/proofs --sequence --image-format=png",
+    "preview": "remotion render src/index.tsx Film deliverables/helmer-5-launch-preview-1080p.mp4 --scale=0.5 --crf=15",
+    "master": "remotion render src/index.tsx Film deliverables/helmer-5-launch-master-4k.mp4 --crf=15"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.8",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "remotion": "4.0.547"
+  },
+  "devDependencies": {
+    "@remotion/cli": "4.0.547",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,6 +1,6 @@
 /* Workspace navigation. Tokens stay local to the shell and its navigation. */
 #appShell { --rail-width: 60px; --sidebar-width: 272px; }
-#sidebar, #appShell > .navigation-rail {
+#sidebar, #appShell > .navigation-rail, .settings-sidebar {
   --nav-surface: var(--bg-sidebar);
   --nav-text: var(--text-primary);
   --nav-muted: var(--text-secondary);
@@ -8,13 +8,16 @@
   --nav-active: var(--accent-soft);
   --nav-accent: var(--accent);
   --nav-border: var(--border-subtle);
+}
+#sidebar, #appShell > .navigation-rail {
   background: var(--nav-surface);
   color: var(--nav-text);
   border-color: var(--nav-border);
   box-shadow: none;
 }
 :where([data-theme="dark"], html.dark) #sidebar,
-:where([data-theme="dark"], html.dark) #appShell > .navigation-rail {
+:where([data-theme="dark"], html.dark) #appShell > .navigation-rail,
+:where([data-theme="dark"], html.dark) .settings-sidebar {
   --nav-surface: #10131b;
   --nav-text: #e8eaf0;
   --nav-muted: #9299ab;
@@ -37,13 +40,13 @@
 #sidebar .nav-more-toggle[aria-expanded="true"] .nav-more-chevron { transform: rotate(180deg); }
 #sidebar .nav-more-menu { display: flex; flex-direction: column; gap: 2px; padding-left: 10px; margin-top: 2px; }
 #sidebar .nav-more-menu[hidden] { display: none !important; }
-#sidebar .nav-item { position: relative; height: 40px; min-height: 40px; padding: 0 12px; border-radius: 8px; color: var(--nav-muted); font-size: 13px; font-weight: 500; box-shadow: none; }
+#sidebar .nav-item, .settings-sidebar .nav-item { position: relative; height: 40px; min-height: 40px; padding: 0 12px; border-radius: 8px; color: var(--nav-muted); font-size: 13px; font-weight: 500; box-shadow: none; }
 #sidebar .nav-item > span:first-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #sidebar .nav-item .nav-svg { color: inherit; width: 19px; height: 19px; flex-shrink: 0; }
-#sidebar .nav-item:hover, #sidebar .recent-item:hover, #sidebar .sidebar-footer:hover,
+#sidebar .nav-item:hover, .settings-sidebar .nav-item:hover, #sidebar .recent-item:hover, #sidebar .sidebar-footer:hover,
 #sidebar .recent-collapse-toggle:hover, #sidebar .sidebar-search-btn:hover, #sidebar .sidebar-close:hover { background: var(--nav-hover); color: var(--nav-text); box-shadow: none; }
-#sidebar .nav-item.is-active, #sidebar .recent-item.is-active { background: var(--nav-active); color: var(--nav-text); box-shadow: none; }
-#sidebar .nav-item.is-active::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: var(--nav-accent); }
+#sidebar .nav-item.is-active, .settings-sidebar .nav-item.is-active, #sidebar .recent-item.is-active { background: var(--nav-active); color: var(--nav-text); box-shadow: none; }
+#sidebar .nav-item.is-active::before, .settings-sidebar .nav-item.is-active::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: var(--nav-accent); }
 #sidebar .nav-count, #sidebar .whats-new-badge { background: transparent; color: var(--nav-muted); font-size: 11px; }
 #sidebar .recent-section { position: relative; margin-top: 24px; min-height: 0; overflow: visible; padding-bottom: 16px; }
 #sidebar .recent-collapse-toggle { width: 100%; max-width: none; padding: 8px 12px; color: var(--nav-muted); font-size: 10px; letter-spacing: .06em; }
@@ -57,7 +60,7 @@
 #sidebar .recent-empty { border: 0; background: transparent; padding: 8px; color: var(--nav-muted); }
 #sidebar .recent-empty strong { color: var(--nav-muted); }
 #sidebar .sidebar-footer { min-height: 56px; padding: 8px; margin-top: auto; border: 0; border-radius: 10px; background: transparent; box-shadow: none; flex-shrink: 0; }
-#sidebar .workspace-avatar { width: 36px; height: 36px; background: var(--nav-active); color: var(--nav-accent); box-shadow: none; }
+#sidebar .workspace-avatar, .settings-sidebar .workspace-avatar { width: 36px; height: 36px; background: var(--nav-active); color: var(--nav-accent); box-shadow: none; }
 #sidebar .sidebar-footer strong { color: var(--nav-text); font-size: 13px; font-weight: 500; }
 #sidebar .sidebar-footer span, #sidebar .account-chevron { color: var(--nav-muted); }
 /* Legal and shortcuts remain available in the existing account menu. */
@@ -209,4 +212,9 @@
 }
 @media (prefers-reduced-motion: reduce) {
   #sidebar, #sidebar *, #appShell > .navigation-rail, #appShell > .app-main { transition: none; animation: none; }
+}
+
+
+@media (max-width: 767px) {
+  #sidebar .sidebar-mode-switch { display: none; }
 }

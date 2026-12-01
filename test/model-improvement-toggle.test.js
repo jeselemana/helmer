@@ -253,7 +253,7 @@ test("8. Mobile styles and close button exist for model improvement popover", as
   const css = await fs.readFile(path.join(process.cwd(), "public", "style.css"), "utf8");
   assert.ok(css.includes(".model-info-popover-close"), "CSS must define .model-info-popover-close");
   assert.ok(css.includes("@media (max-width: 640px)"), "CSS must define mobile media query for 640px");
-  assert.ok(css.includes(".settings-security-card.model-improvement-card"), "CSS must style model improvement card");
+  assert.ok(css.includes(".model-improvement-row"), "CSS must style the model improvement row");
 
   const js = await fs.readFile(path.join(process.cwd(), "public", "script.js"), "utf8");
   assert.ok(js.includes("model-info-popover-close"), "script.js must render close button for popover");

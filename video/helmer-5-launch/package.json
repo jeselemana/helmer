@@ -1,0 +1,23 @@
+{
+  "name": "helmer-5-launch-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "4K 60fps Remotion product launch film for Helmer 5",
+  "scripts": {
+    "dev": "remotion studio",
+    "build": "remotion render Helmer5Launch out/helmer-5-launch-4k60.mp4 --codec=h264 --pixel-format=yuv420p --crf=16",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.2.5",
+    "@remotion/cli": "^4.0.290",
+    "@remotion/renderer": "^4.0.290",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.290"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.8.2"
+  }
+}

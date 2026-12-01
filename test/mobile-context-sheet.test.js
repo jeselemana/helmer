@@ -9,8 +9,8 @@ test("index.html contains dedicated mobile sheet overlays and header chevron ind
 
   assert.ok(html.includes('id="mobileBottomSheetOverlay"'), "mobileBottomSheetOverlay is present in index.html");
   assert.ok(html.includes('id="mobileModelSheetOverlay"'), "mobileModelSheetOverlay is present in index.html");
-  assert.ok(html.includes('id="askModeButton"'), "askModeButton is present in index.html");
-  assert.ok(html.includes('class="mobile-mode-chevron"'), "mobile-mode-chevron is present inside askModeButton");
+  assert.ok(html.includes('id="mobileChatModelButton"'), "Active chat retains its model trigger");
+  assert.match(html, /id="mobileChatModelButton"[^>]*>[\s\S]*?class="mobile-mode-chevron"/);
 });
 
 test("i18n.js contains complete contextSheet and modelSheet translations in both AZ and EN", () => {
@@ -92,7 +92,6 @@ test("style.css defines mobile bottom sheet, drag handle, quick tiles, and compo
   // Mobile composer hiding model selector pill
   assert.ok(css.includes(".ask-composer .ask-model-selector-menu"), "mobile composer hides model selector menu");
   assert.ok(css.includes(".mobile-mode-chevron"), "header chevron is styled");
-  assert.ok(css.includes(".mobile-mode-model"), "header model badge is styled");
 });
 
 test("script.js implements clean lifecycle, swipe gestures, and Rule 4 compliance", async () => {

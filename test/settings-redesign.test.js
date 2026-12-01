@@ -3,18 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-test("Settings: script.js renders modern kicker, segmented tabs, and SVG chevrons", async () => {
+test("Settings: shared account navigation exposes the selected page and retains section content", async () => {
   const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
 
-  // Kicker and modern header
-  assert.ok(script.includes("settings-kicker"), "settings-kicker is rendered");
-  assert.ok(script.includes("settings-view"), "settings-view wrapper is present");
-  assert.ok(script.includes("settings-header"), "settings-header is present");
-
-  // Segmented tabs with icons and accessibility attributes
-  assert.ok(script.includes('tablist'), "tablist role is specified");
-  assert.ok(script.includes('tab'), "tab role is specified");
-  assert.ok(script.includes("settings-tab-icon"), "tab icon container is rendered");
+  assert.ok(script.includes('element("nav", "settings-sidebar")'), "Account settings uses a navigation landmark");
+  assert.ok(script.includes('view.append(sidebar, content)'), "Navigation and content share the same layout");
+  assert.ok(script.includes('renderExperienceHubPanel(content, isEn)'), "Personalization renders in the content column");
+  assert.ok(script.includes('item.setAttribute("aria-current", "page")'), "The active destination is announced");
+  assert.ok(script.includes('profile.setAttribute("aria-controls", content.id)'), "Profile card links to the existing account settings");
+  assert.ok(script.includes('sidebar.append(profile, back, destinations)'), "Profile, back, and destinations share the navigation");
 
   // Guest sync banner and guest security/legal views
   assert.ok(script.includes("guest-sync-banner"), "guest-sync-banner is rendered for non-authenticated users");
@@ -29,14 +26,16 @@ test("Settings: script.js renders modern kicker, segmented tabs, and SVG chevron
   assert.ok(!script.includes("experience-accordion-icon\">+"), "Text plus sign accordion icon has been eliminated");
 });
 
-test("Settings: style.css defines minimalist segmented controls, eliminates top gradient bar, and sets clean surfaces", async () => {
+test("Settings: shared layout uses a desktop grid and compact mobile navigation", async () => {
   const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
+  const html = await fs.readFile(path.join(process.cwd(), "public/index.html"), "utf8");
 
-  // Segmented tabs & kicker
-  assert.ok(css.includes(".settings-kicker {"), ".settings-kicker styling is defined");
-  assert.ok(css.includes(".settings-tabs {"), ".settings-tabs container is defined");
-  assert.ok(css.includes(".settings-tab {"), ".settings-tab is defined");
-  assert.ok(css.includes(".settings-tab-icon {"), ".settings-tab-icon is defined");
+  assert.match(css, /\.settings-view\s*\{[^}]*grid-template-columns:[^}]*minmax/, "Settings has a two-column layout");
+  assert.match(css, /\.settings-sidebar > \.nav-item\.settings-back\s*\{[^}]*grid-row: 1;[^}]*justify-self: start;/, "Mobile puts Back above the profile and aligns it to the start");
+  assert.match(css, /\.settings-sidebar \.settings-destinations\s*\{[^}]*position: fixed;[^}]*repeat\(3,/, "Mobile fixes the three destination controls in a single row");
+  assert.match(css, /--settings-dock-bottom:[^;]*env\(safe-area-inset-bottom/, "The dock sits above the safe area");
+  assert.match(css, /scroll-padding-bottom: var\(--settings-dock-clearance\)/, "Focused controls scroll clear of the dock");
+  assert.match(html, /<meta name="viewport"[^>]*viewport-fit=cover/, "iOS exposes safe-area insets to the workspace");
 
   // Panel without archaic top gradient bar
   assert.ok(css.includes(".settings-panel {"), ".settings-panel is defined");
@@ -47,7 +46,7 @@ test("Settings: style.css defines minimalist segmented controls, eliminates top 
   assert.ok(css.includes(".guest-sync-icon {"), ".guest-sync-icon styling is defined");
   assert.ok(css.includes(".experience-mode-options {"), ".experience-mode-options styling is defined");
   assert.ok(css.includes(".experience-mode-option.is-selected {"), ".experience-mode-option selected state is defined");
-  assert.ok(css.includes(".settings-security-card {"), ".settings-security-card styling is defined");
+  assert.ok(css.includes(".settings-security-row {"), ".settings-security-row styling is defined");
   assert.ok(css.includes(".settings-legal-list {"), ".settings-legal-list styling is defined");
   assert.ok(css.includes(".settings-legal-card {"), ".settings-legal-card styling is defined");
 
@@ -65,14 +64,15 @@ test("Settings: Dark mode parity is fully implemented with high-contrast obsidia
   const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
 
   assert.ok(css.includes('[data-theme="dark"] .settings-panel'), "Dark mode settings panel styling is defined");
-  assert.ok(css.includes('[data-theme="dark"] .settings-tabs'), "Dark mode segmented tabs styling is defined");
-  assert.ok(css.includes('[data-theme="dark"] .settings-tab.is-active'), "Dark mode active tab styling is defined");
+  const navigation = await fs.readFile(path.join(process.cwd(), "public/navigation.css"), "utf8");
+  assert.match(navigation, /\.settings-sidebar\s*\{[^}]*--nav-active:/, "Settings shares the workspace navigation palette");
+  assert.match(navigation, /\.settings-sidebar \.nav-item\.is-active[^}]*var\(--nav-active\)/, "Active destination uses the shared navigation token");
   assert.ok(css.includes('[data-theme="dark"] .guest-sync-banner'), "Dark mode guest banner styling is defined");
   assert.ok(css.includes('[data-theme="dark"] .experience-preview-card'), "Dark mode experience preview is defined");
-  assert.ok(css.includes('[data-theme="dark"] .settings-security-card'), "Dark mode security card is defined");
+  assert.match(css, /\.settings-security-row\s*\{[^}]*var\(--border-subtle\)/, "Security rows use the theme border token");
   assert.ok(css.includes('[data-theme="dark"] .settings-legal-card'), "Dark mode legal card is defined");
   assert.ok(css.includes('[data-theme="dark"] .experience-mode-option'), "Dark mode experience mode option is defined");
-  assert.ok(css.includes('[data-theme="dark"] .settings-danger-zone'), "Dark mode danger zone styling is defined");
+  assert.match(css, /\.settings-security-row\.is-destructive[^}]*var\(--theme-danger-ink/, "Delete account uses the theme danger token");
 });
 
 test("Settings: Profile Card is open by default with arrow on right, Theme is collapsed by default, Default Mode is open by default", async () => {
@@ -108,7 +108,7 @@ test("Settings: Profile Card is open by default with arrow on right, Theme is co
   assert.ok(
     script.includes("form.append(hubHeader, splitLayout);") &&
     script.includes("experience-sync-info-btn"),
-    "Top Profile Header + Master Switch with minimalist info icon and Split Layout are rendered in the Experience Hub form"
+    "Personalization heading, master switch, and section controls remain in the form"
   );
   assert.ok(
     css.includes(".experience-section-block.is-master-disabled {") &&
@@ -136,16 +136,19 @@ test("Settings: Profile Card is open by default with arrow on right, Theme is co
   assert.ok(!script.includes("buildThemeSelectorSection"), "Duplicate theme dropdown card is removed");
 });
 
-test("Settings: Security tab has realistic protection descriptions, Legal has direct contact card, and mobile styles exist", async () => {
+test("Settings: Security uses localized protection details and a password dialog", async () => {
   const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
   const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
+  const { TRANSLATIONS } = await import("../public/i18n.js");
 
-  // Security tab has realistic/general descriptions (not overly ambitious enterprise claims)
-  assert.ok(script.includes("Security & Data Protection"), "Security card uses realistic title");
-  assert.ok(!script.includes("Enterprise Security & Protection Status"), "Eliminated exaggerated enterprise title");
-  assert.ok(script.includes("Encrypted Connection"), "Uses clear Encrypted Connection tile");
-  assert.ok(script.includes("Session & Account Safety"), "Uses clear Session & Account Safety tile");
-  assert.ok(script.includes("Data Control"), "Uses clear Data Control tile");
+  assert.ok(script.includes('element("details", "settings-security-details")'), "Protection details can be expanded");
+  for (const lang of ["az", "en"]) {
+    const { protectionTitle, connectionTitle, sessionSafetyTitle, dataControlTitle } = TRANSLATIONS[lang].settings.security;
+    assert.ok(protectionTitle && connectionTitle && sessionSafetyTitle && dataControlTitle, "Protection copy is localized");
+  }
+
+  assert.ok(script.includes('element("dialog", "legal-modal-card settings-password-dialog")'), "Password form uses a native dialog");
+  assert.ok(script.includes("passwordDialog.showModal()"), "Change password opens the dialog");
 
   // Legal & Policy tab removed redundant contact card in favor of floating support widget
   assert.ok(!script.includes("settings-legal-contact-card"), "Contact card container is removed from Legal tab");

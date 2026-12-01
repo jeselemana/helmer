@@ -263,6 +263,11 @@ export const AddMemoryItemSchema = z.object({
   category: z.enum(["business", "audience", "preference", "constraint", "general"]).optional().default("general"),
 }).strict();
 
+export const MemorySummaryRequestSchema = z.object({
+  force: z.boolean().optional().default(false),
+  language: z.enum(["az", "en"]).optional(),
+}).strict();
+
 const guardSensitiveSettingField = (schema) =>
   schema.superRefine(rejectSensitiveText("Ayarlarda həssas şəxsi məlumatların saxlanılmasına icazə verilmir."));
 
