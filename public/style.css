@@ -18487,12 +18487,10 @@ html.dark .model-info-popover-close:hover {
   html:has(.ask-shell.is-empty),
   body:has(.ask-shell.is-empty),
   .app-shell:has(.ask-shell.is-empty) {
-    min-height: 100dvh;
-    height: auto;
-    max-height: none;
-    overflow-x: clip;
-    overflow-y: visible;
-    overscroll-behavior-y: auto;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
   }
 
   .app-main {
@@ -18501,14 +18499,15 @@ html.dark .model-info-popover-close:hover {
   }
 
   .app-main:has(.ask-shell.is-empty) {
-    height: auto;
-    max-height: none;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
     min-height: 100vh;
     min-height: 100dvh;
     display: flex;
     flex-direction: column;
-    overflow-x: clip;
-    overflow-y: visible;
+    overflow: hidden;
+    overscroll-behavior: none;
     background: var(--bg-canvas);
   }
 
