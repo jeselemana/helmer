@@ -38123,6 +38123,7 @@ html.dark .changelog-editorial-feedback:hover {
     outline-offset: 1px;
   }
 
+  body.is-chat-active .mobile-workspace-nav,
   body.has-workspace-keyboard .mobile-workspace-nav:not([hidden]) {
     display: none;
   }
@@ -38137,8 +38138,7 @@ html.dark .changelog-editorial-feedback:hover {
     --mobile-workspace-composer-space: calc(var(--mobile-workspace-dock-space) + 8px);
   }
 
-  body:has(.mobile-workspace-nav:not([hidden])) .workspace-ask.is-empty,
-  body:has(.mobile-workspace-nav:not([hidden])) .ask-shell.has-messages .ask-composer-area {
+  body:has(.mobile-workspace-nav:not([hidden])) .workspace-ask.is-empty {
     padding-bottom: calc(max(8px, 4px + env(safe-area-inset-bottom, 0px)) + var(--mobile-workspace-composer-space, 0px));
   }
 
