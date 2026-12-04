@@ -120,6 +120,18 @@ test("Astra provider wrapper requires an owner permit and only clears it on term
 
 test("HTTP Astra Build and archive preserve the Auto result and generation replay", { skip: !useRedis }, async t => {
   const [redis] = await clients(t);
+  const duplicate = redis.duplicate.bind(redis);
+  const subscribers = [];
+  redis.duplicate = (...args) => {
+    const subscriber = duplicate(...args);
+    subscribers.push(subscriber);
+    return subscriber;
+  };
+  t.after(() => {
+    for (const subscriber of subscribers) {
+      if (subscriber.isOpen) subscriber.destroy();
+    }
+  });
   const owner = randomUUID();
   const directory = await mkdtemp(join(tmpdir(), "helmer-astra-http-"));
   const repository = new FileStrategyRepository(join(directory, "strategy.json"), null, { cloud: false });

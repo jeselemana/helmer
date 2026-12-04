@@ -902,6 +902,7 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
     document: { querySelector: () => null, querySelectorAll: () => [{ remove() { sandbox.buildActionsRemoved = true; } }] },
     stopBuildCountdown() { sandbox.countdownStopped = true; },
     stopBuildIntelligence() { sandbox.intelligenceStopped = true; },
+    cancelMobileAskScroll() {},
     window: {
       helmerSecurity: {
         revisions: revisionsMap,

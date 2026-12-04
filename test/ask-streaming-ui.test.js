@@ -206,7 +206,8 @@ test('Ask acknowledges Instant and Fast locally and retires the indicator on tim
     ${section('function isAskThinkingActive(', 'function isBackgroundJobGrounded(')}
     ${section('function isIdentityStale(', 'function connectToResearchJobStream(')}
     ${section('function updateActiveAskThinkingStatus(', 'function splitQuotedUserMessage(')}
-    ${section('let askScrollRafId', 'function createStrategyAskMessageActions(')}
+    ${section('function getMobileAskThread(', 'function createStrategyAskMessageActions(')}
+    ${section('function restoreMobileAskScroll(', 'function rememberActiveAskChat(')}
     ${section('class LiveTypewriter {', 'function extractGroundingWebChunks(')}
     ${section('function createAskRequestOperation(', 'let buildIntelligenceCleanup')}
     window.runAsk = (effort, prompt) => {

@@ -310,7 +310,7 @@ test('provider-policy settlement handles partial text error, partial search cuto
 
 test('HTTP idempotency & conflicts: header vs body key mismatch, /estimate & /assess 409 conflicts, and refine retry without extra version', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-sec4-idem-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 3 }));
 
   const ownerId = randomUUID();
   const repo = new FileStrategyRepository(path.join(dir, 'strategies'), null, { cloud: false });

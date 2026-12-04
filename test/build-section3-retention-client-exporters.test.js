@@ -467,6 +467,7 @@ test('Client isolation (script.js): grounded bg job retention, detached Build st
     activeAskReader: null,
     activeAskTypewriter: null,
     activeResearchStreams: new Map(),
+    cancelMobileAskScroll: () => {},
     currentAbortController: new AbortController(),
     detachedBuildAbortControllers: new Set(),
     backgroundResumeAbortControllers: new Set(),

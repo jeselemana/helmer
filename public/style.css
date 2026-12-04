@@ -19112,6 +19112,11 @@ html.dark .model-info-popover-close:hover {
     padding: 0;
   }
 
+  #workspace.workspace-ask > .ask-shell.has-messages:not(.ask-shell-deep-research)
+    .ask-thread .ask-message-user ~ .ask-message-user ~ .ask-message-assistant:last-child {
+    min-height: 0;
+  }
+
   .ask-shell.is-empty .ask-thread {
     flex: 1 1 auto;
     min-height: 0;

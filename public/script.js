@@ -5418,7 +5418,7 @@ function syncWorkspaceEntrance() {
   workspace.classList.remove("workspace-entering");
 }
 
-function render() {
+function render({ scrollToSavedAsk = false } = {}) {
   syncWorkspaceRoute(state.view);
   stopBuildCountdown();
   stopBuildIntelligence();
@@ -5446,7 +5446,7 @@ function render() {
     if (scrollPositions[1]) workspaceRoot.querySelector(".split-build").scrollTop = scrollPositions[1];
     restoreSplitComposerFocus(focusedComposer);
   } else {
-    renderWorkspaceView();
+    renderWorkspaceView({ scrollToSavedAsk });
     if (state.view === "home" && state.mode === "build" && state.status !== "draft" && splitViewEnabled && state.currentUser) {
       const toggle = button("", "split-entry-control", () => changeSplitLayout(true));
       const iconWrap = element("span", "split-entry-control-icon");
@@ -5466,13 +5466,13 @@ function render() {
   syncMobileKeyboard();
 }
 
-function renderWorkspaceView() {
+function renderWorkspaceView({ scrollToSavedAsk = false } = {}) {
   if (state.view === "settings") return renderSettings();
   if (state.view === "planner") return renderPlannerView();
   if (state.view === "limits") return renderLimitsView();
   if (state.view === "list") return renderStrategyList();
   if (state.view === "deep-research") return renderDeepResearch();
-  if (state.mode === "ask") return renderAsk();
+  if (state.mode === "ask") return renderAsk({ scrollToSavedAsk });
   return renderBuildWorkspace();
 }
 
@@ -7844,7 +7844,7 @@ function renderDeepResearchHistorySection(isEn) {
   return section;
 }
 
-function renderAsk({ surface = "ask" } = {}) {
+function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   const conv = getConversationState(surface);
   const isDeepResearch = conv.isDeepResearch;
   const isEn = getLanguage() === "en";
@@ -8878,9 +8878,16 @@ function renderAsk({ surface = "ask" } = {}) {
     }
   });
 
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
   requestAnimationFrame(() => {
+    if (!shell.isConnected || isIdentityStale(epoch, expectedUserId)) return;
     if (conv.draft) resizeInput();
-    if (conv.messages.length) composerArea.scrollIntoView({ block: "end" });
+    if (getMobileAskThread() === thread) {
+      if (scrollToSavedAsk) {
+        scrollMobileAskResponse(thread, thread.querySelector(".ask-message:last-child"));
+      }
+    } else if (conv.messages.length) composerArea.scrollIntoView({ block: "end" });
     if (!conv.loading && window.innerWidth > 767) input.focus();
   });
 }
@@ -10102,6 +10109,16 @@ if (typeof document !== "undefined" && typeof window !== "undefined") {
 }
 
 function scrollToLatestAskTurn() {
+  const mobileThread = getMobileAskThread();
+  if (mobileThread) {
+    const lastUserMessage = [...mobileThread.querySelectorAll(".ask-message-user")].at(-1);
+    if (lastUserMessage) {
+      const top = lastUserMessage.getBoundingClientRect().top - getMobileAskViewport(mobileThread).top;
+      if (Math.abs(top) > 1) window.scrollBy({ top, behavior: "instant" });
+    }
+    return;
+  }
+
   requestAnimationFrame(() => {
     const strategyAskBody = document.querySelector(".strategy-ask-body");
     if (strategyAskBody) {
@@ -10114,6 +10131,64 @@ function scrollToLatestAskTurn() {
       lastUserMessage.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   });
+}
+
+function getMobileAskThread() {
+  if (window.innerWidth > 767 || state.mode !== "ask" || state.view !== "home" || state.splitControl?.state.open) return null;
+  return workspaceRoot.querySelector(":scope > .ask-shell.has-messages:not(.ask-shell-deep-research) > .ask-thread");
+}
+
+function getMobileAskViewport(thread) {
+  const viewport = window.visualViewport;
+  const offset = viewport?.offsetTop ?? 0;
+  const header = document.querySelector(".mobile-header")?.getBoundingClientRect();
+  const composer = thread.parentElement.querySelector(".ask-composer-area")?.getBoundingClientRect();
+  return {
+    top: Math.max(offset, header?.bottom ?? offset),
+    bottom: Math.min(offset + (viewport?.height ?? window.innerHeight), composer?.top ?? Infinity),
+  };
+}
+
+function getMobileAskResponseRow(thread, messageIndex) {
+  return thread.querySelector(`.ask-message-assistant[data-ask-message-index="${messageIndex}"]`);
+}
+
+function scrollMobileAskResponse(thread, row) {
+  const content = row?.querySelector(".ask-message-content");
+  if (!content) return;
+  const top = content.getBoundingClientRect().bottom - getMobileAskViewport(thread).bottom;
+  if (top > 1) window.scrollBy({ top, behavior: "instant" });
+}
+
+let mobileAskScroll = null;
+
+function captureMobileAskScroll(thread, row) {
+  const top = window.scrollY;
+  if (row && mobileAskScroll?.row === row) {
+    return { top, follow: top >= mobileAskScroll.position.top };
+  }
+  const end = row?.querySelector(".ask-message-content")?.getBoundingClientRect().bottom;
+  const viewport = getMobileAskViewport(thread);
+  return { top, follow: end >= viewport.top && end <= viewport.bottom + 1 };
+}
+
+function cancelMobileAskScroll() {
+  if (!mobileAskScroll) return;
+  if (mobileAskScroll.frame !== null) cancelAnimationFrame(mobileAskScroll.frame);
+  mobileAskScroll = null;
+}
+
+function scheduleMobileAskScroll(thread, row, position) {
+  if (!position.follow || mobileAskScroll?.row === row) return;
+  cancelMobileAskScroll();
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  const frame = requestAnimationFrame(() => {
+    mobileAskScroll = null;
+    if (isIdentityStale(epoch, expectedUserId) || getMobileAskThread() !== thread || !thread.contains(row)) return;
+    if (window.scrollY >= position.top) scrollMobileAskResponse(thread, row);
+  });
+  mobileAskScroll = { frame, row, position };
 }
 
 let askScrollRafId = null;
@@ -10145,8 +10220,21 @@ function scheduleAskScroll() {
   });
 }
 
-function updateActiveAskMessageContent(message, showCaret = true) {
-  const activeBubbles = document.querySelectorAll(".ask-message.is-streaming .ask-message-content");
+function updateActiveAskMessageContent(message, showCaret = true, finalRow = null) {
+  const mobileThread = getMobileAskThread();
+  const mobileRow = mobileThread && (finalRow || getMobileAskResponseRow(mobileThread, state.askMessages.indexOf(message)));
+  // On mobile, the final DOM update owns scrolling, including its action and artifact rows.
+  if (mobileThread && !showCaret && !finalRow) {
+    if (mobileRow && mobileAskScroll?.row === mobileRow && mobileAskScroll.frame !== null) {
+      cancelAnimationFrame(mobileAskScroll.frame);
+      mobileAskScroll.frame = null;
+    }
+    return;
+  }
+  const position = mobileRow && showCaret ? captureMobileAskScroll(mobileThread, mobileRow) : null;
+  const activeBubbles = mobileThread
+    ? (mobileRow?.matches(".is-streaming") ? mobileRow.querySelectorAll(".ask-message-content") : [])
+    : document.querySelectorAll(".ask-message.is-streaming .ask-message-content");
   if (activeBubbles.length) {
     activeBubbles.forEach((activeBubble) => {
       if (message.content) {
@@ -10178,6 +10266,10 @@ function updateActiveAskMessageContent(message, showCaret = true) {
         }
       }
     });
+    if (mobileThread) {
+      if (position) scheduleMobileAskScroll(mobileThread, mobileRow, position);
+      return;
+    }
     scheduleAskScroll();
     if (!showCaret) {
       const composerArea = document.querySelector(".ask-composer-area");
@@ -10231,12 +10323,13 @@ function createStrategyAskMessageActions(message, messageIndex, isEn) {
   return actions;
 }
 
-function finalizeStreamingAskMessageDom(message, messageIndex) {
+function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null) {
   if (state.askError || !message || !message.content) return false;
-  const streamingRows = document.querySelectorAll(".ask-message.is-streaming");
+  if (mobileRow && !mobileRow.matches(".is-streaming")) return false;
+  const streamingRows = mobileRow ? [mobileRow] : document.querySelectorAll(".ask-message.is-streaming");
   if (!streamingRows.length) return false;
 
-  updateActiveAskMessageContent(message, false);
+  updateActiveAskMessageContent(message, false, mobileRow);
   const isEn = getLanguage() === "en";
 
   streamingRows.forEach((row) => {
@@ -10305,6 +10398,34 @@ function finalizeStreamingAskMessageDom(message, messageIndex) {
   });
 
   return true;
+}
+
+function restoreMobileAskScroll(position, messageIndex) {
+  const thread = getMobileAskThread();
+  if (!thread) return;
+  const row = getMobileAskResponseRow(thread, messageIndex);
+  if (position.follow && row) {
+    scrollMobileAskResponse(thread, row);
+  } else if (Math.abs(window.scrollY - position.top) > 1) {
+    window.scrollTo({ top: position.top, behavior: "instant" });
+  }
+}
+
+function finishAskResponse(message, messageIndex, patchStreaming = true) {
+  const thread = getMobileAskThread();
+  if (!thread) {
+    if (!(patchStreaming && finalizeStreamingAskMessageDom(message, messageIndex))) render();
+    return;
+  }
+  const row = getMobileAskResponseRow(thread, messageIndex);
+  const position = captureMobileAskScroll(thread, row);
+  cancelMobileAskScroll();
+  if (!(row && patchStreaming && finalizeStreamingAskMessageDom(message, messageIndex, row))) {
+    render();
+    restoreMobileAskScroll(position, messageIndex);
+  } else if (position.follow) {
+    scrollMobileAskResponse(thread, row);
+  }
 }
 
 function rememberActiveAskChat(chatId) {
@@ -10668,9 +10789,7 @@ async function thinkDeeperWithHigh(messageIndex) {
       assistantMsg.isStreaming = false;
       state.askLoading = false;
       const msgIdx = state.askMessages.indexOf(assistantMsg);
-      if (!finalizeStreamingAskMessageDom(assistantMsg, msgIdx >= 0 ? msgIdx : messageIndex)) {
-        render();
-      }
+      finishAskResponse(assistantMsg, msgIdx >= 0 ? msgIdx : messageIndex);
     }
   }
 }
@@ -10995,9 +11114,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
       state.askLoading = false;
       const msgIdx = state.askMessages.indexOf(assistantMsg);
       const resolvedIndex = msgIdx >= 0 ? msgIdx : messageIndex;
-      if (!(hasReceivedChunk && finalizeStreamingAskMessageDom(assistantMsg, resolvedIndex))) {
-        render();
-      }
+      finishAskResponse(assistantMsg, resolvedIndex, hasReceivedChunk);
     }
   }
 }
@@ -11704,9 +11821,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       assistantMsg.isStreaming = false;
       state.askLoading = false;
       const msgIdx = state.askMessages.indexOf(assistantMsg);
-      if (!finalizeStreamingAskMessageDom(assistantMsg, msgIdx >= 0 ? msgIdx : messageIndex + 1)) {
-        render();
-      }
+      finishAskResponse(assistantMsg, msgIdx >= 0 ? msgIdx : messageIndex + 1);
     }
   }
 }
@@ -16022,6 +16137,10 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
         return;
       }
       if (!data?.activeRun || (runId && data.activeRun.runId && data.activeRun.runId !== runId && !data.chat)) {
+        const mobileThread = getMobileAskThread();
+        const pendingRow = mobileThread?.querySelector(".ask-message-assistant:last-child");
+        const position = mobileThread && captureMobileAskScroll(mobileThread, pendingRow);
+        if (position) cancelMobileAskScroll();
         if (activeAskPollController === pollController) activeAskPollController = null;
         if (activeAskRunMeta?.chatId === chatId) activeAskRunMeta = null;
         state.askLoading = false;
@@ -16033,7 +16152,8 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
           state.askMessages = state.askMessages.filter((m) => m && !m.isStreaming);
         }
         render();
-        scrollToLatestAskTurn();
+        if (position) restoreMobileAskScroll(position, state.askMessages.length - 1);
+        else scrollToLatestAskTurn();
         return;
       }
     } catch (error) {
@@ -16122,7 +16242,7 @@ async function openSavedChat(chatId) {
         if (typeof syncWorkspaceRoute === "function") syncWorkspaceRoute("home");
         syncMode();
         syncNav();
-        render();
+        render({ scrollToSavedAsk: true });
         closeSidebar();
         startAskWaitStages(pendingAssistant);
         if (typeof pollActiveAskRun === "function") {
@@ -16136,7 +16256,7 @@ async function openSavedChat(chatId) {
     }
     syncMode();
     syncNav();
-    render();
+    render({ scrollToSavedAsk: true });
     closeSidebar();
 
     // Reconnect to in-flight research background jobs if any
@@ -16313,6 +16433,7 @@ function formatRelativeMemoryTime(isoString, isEn) {
 
 function clearUserScopedWorkspaceState() {
   state.identityEpoch = (state.identityEpoch || 0) + 1;
+  cancelMobileAskScroll();
   if (typeof memorySummarySessionCache !== "undefined" && memorySummarySessionCache) {
     if (memorySummarySessionCache.abortController) {
       memorySummarySessionCache.abortController.abort();
