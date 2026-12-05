@@ -339,6 +339,7 @@ export class FileUserRepository {
         username,
         email,
         passwordHash: payload.passwordHash,
+        ...(payload.registrationAcceptance ? { registrationAcceptance: payload.registrationAcceptance } : {}),
         avatarUrl: payload.avatarUrl || null,
         emailVerifiedAt: payload.emailVerifiedAt || null,
         googleSub: payload.googleSub || null,

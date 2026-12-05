@@ -2,15 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
+import { t as translate } from '../public/i18n.js';
 import { preparationEstimateForRoute, preparationEstimateForFaster, BuildEstimateRequestSchema, buildRoutingInput } from '../src/services/ai/build-estimate.js';
 const source = await readFile(new URL('../public/script.js', import.meta.url), 'utf8');
 const helpers = source.slice(source.indexOf('let buildEstimateTimer ='), source.indexOf('function renderIntake('));
 const selectorSource = source.slice(source.indexOf('function createBuildModelSelector('), source.indexOf('function openMobileModelSheet('));
+const mobileEffortLabels = source.slice(source.indexOf('const MOBILE_EFFORT_LABELS ='), source.indexOf('function createMobileEffortTrigger('));
 function harness(t) {
   const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://helmer.local' });
   t.after(() => dom.window.close());
+  dom.window.t = key => translate(key, {}, 'az');
   dom.window.eval(`
     ${source.match(/^const BUILD_ASTRA_MODE = .*;$/m)[0]}
+    ${source.match(/^const NEON_MANUAL_SELECTION_ENABLED = .*;$/m)[0]}
     const state = {buildFasterThinkingLevel:'medium',brief:'Prepare a secure technical strategy',mode:'build',status:'draft',currentUser:{id:'a'}};
     function element(tag, cls, text) { const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n; }
     function getLanguage() { return 'az'; }
@@ -19,6 +23,7 @@ function harness(t) {
     window.requests=[];
     async function api(path,opts) { return new Promise(resolve=>window.requests.push({path,opts,resolve})); }
     ${helpers}
+    ${mobileEffortLabels}
     ${selectorSource}
     window.h={state,createBuildEstimateCard,refreshBuildEstimateCards,updateBuildEstimate,scheduleBuildEstimate,cancelBuildEstimate,createBuildModelSelector};
   `);
@@ -70,14 +75,18 @@ test('Build picker sends the selected Astra effort and restores the existing Aut
   assert.equal(autoBtn.disabled, false);
   assert.equal(astraBtn.disabled, false);
   assert.equal(neonBtn.disabled, true);
+  assert.equal(neonBtn.dataset.model, 'gemini-4-neon');
   assert.match(neonBtn.textContent, /Gemini 4 Neon/);
-  assert.match(neonBtn.textContent, /Tezliklə/);
+  assert.match(neonBtn.textContent, /Müvəqqəti əlçatan deyil/);
+  assert.match(neonBtn.textContent, /Yeni/);
   assert.match(astraBtn.textContent, /GPT-6\.2 Astra/);
   assert.equal(menu.querySelector('.ask-model-name').textContent, 'Auto');
   assert.equal(autoBtn.classList.contains('is-active'), true);
   assert.equal(astraBtn.classList.contains('is-active'), false);
+  assert.equal(neonBtn.classList.contains('is-active'), false);
   assert.equal(autoBtn.querySelector('.ask-model-check').hidden, false);
   assert.equal(astraBtn.querySelector('.ask-model-check').hidden, true);
+  assert.equal(neonBtn.querySelector('.ask-model-check').hidden, true);
   assert.equal(menu.querySelector('.build-effort-control'), null);
   astraBtn.click();
   w.timers.at(-1)();
@@ -97,6 +106,29 @@ test('Build picker sends the selected Astra effort and restores the existing Aut
   assert.equal(h.state.buildFasterThinkingLevel, 'high');
   assert.equal(segments[1].getAttribute('aria-checked'), 'true');
   assert.equal(segments[0].getAttribute('aria-checked'), 'false');
+
+  const timerCount = w.timers.length;
+  neonBtn.click();
+  assert.equal(h.state.buildModel, 'astra');
+  assert.equal(w.timers.length, timerCount);
+
+  h.cancelBuildEstimate();
+  h.state.buildModel = 'neon';
+  h.scheduleBuildEstimate();
+  w.timers.at(-1)();
+  const neonBody = JSON.parse(w.requests.at(-1).opts.body);
+  assert.equal(neonBody.buildMode, 'neon');
+  assert.equal(neonBody.fasterThinkingLevel, undefined);
+  const neonMenu = h.createBuildModelSelector(false);
+  const [, , neonAfter] = neonMenu.querySelectorAll('.ask-model-option');
+  assert.equal(neonMenu.querySelector('.ask-model-name').textContent, 'Gemini 4 Neon');
+  assert.equal(neonAfter.classList.contains('is-active'), true);
+  assert.equal(neonAfter.querySelector('.ask-model-check').hidden, false);
+  assert.equal(neonMenu.querySelector('.build-effort-control'), null);
+  const neonSearchInput = neonMenu.querySelector('.build-search-control input');
+  assert.equal(neonSearchInput.checked, true);
+  assert.equal(neonSearchInput.disabled, true);
+
   autoBtn.click();
   w.timers.at(-1)();
   const body = JSON.parse(w.requests.at(-1).opts.body);

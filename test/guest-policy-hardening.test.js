@@ -38,7 +38,6 @@ async function fixture(t, { redis = null, env = {}, storedChat = null } = {}) {
     req.securityContext = { providerStarted: false };
     next();
   });
-  app.get('/api/auth/guest-status', policy.guestQuotaHandler());
   app.use(policy.middleware());
   app.use('/api/planner', createPlannerRouter(blockedStorage));
   app.use('/api/strategy', createStrategyRouter(blockedStorage));
@@ -56,7 +55,7 @@ async function fixture(t, { redis = null, env = {}, storedChat = null } = {}) {
     req.securityContext.providerStarted = true;
     providers++;
     const reply = 'Tam cavab.';
-    const payload = { done: true, reply, remainingGuestMessages: null };
+    const payload = { done: true, reply };
     if (req.body.stream) {
       res.type('text/event-stream');
       res.write(`data: ${JSON.stringify({ chunk: reply })}\n\n`);
@@ -85,7 +84,7 @@ test('guest HTTP: more than 5 answers succeed without daily limit or CTA, and pe
     const text = await response.text();
     const events = stream ? text.trim().split('\n\n').map(line => JSON.parse(line.slice(6))) : null;
     const data = stream ? events.at(-1) : JSON.parse(text);
-    assert.equal(data.remainingGuestMessages, null);
+    assert.equal(data.remainingGuestMessages, undefined);
     assert.equal(data.reply, 'Tam cavab.');
     assert.ok(!data.reply.includes('Qeyd: Qonaq rejimində'));
     assert.ok(!data.reply.includes('Diqqət: Cəmi'));
@@ -95,11 +94,29 @@ test('guest HTTP: more than 5 answers succeed without daily limit or CTA, and pe
   assert.ok(Number(rateLimited.headers.get('retry-after')) >= 1);
   assert.equal((await rateLimited.json()).code, 'RATE_LIMITED');
   assert.equal(f.providers(), 7);
-  const quota = await (await fetch(`${f.base}/api/auth/guest-status`)).json();
-  assert.equal(quota.isGuest, true);
-  assert.equal(quota.limit, null);
-  assert.equal(quota.remaining, null);
-  assert.equal(quota.askPerMinuteLimit, 7);
+});
+
+test('direct premium model requests require authentication before guest execution', async t => {
+  const f = await fixture(t);
+  for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+    for (const stream of [false, true]) {
+      const response = await f.ask({ model, stream });
+      assert.equal(response.status, 403);
+      assert.equal((await response.json()).code, 'AUTH_REQUIRED');
+    }
+  }
+  for (const route of ['estimate', 'assess', 'generate', 'generate-stream']) {
+    const response = await fetch(`${f.base}/api/strategy/${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+      body: JSON.stringify({ brief: 'Prepare a launch plan', buildMode: 'astra' }),
+    });
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).code, 'ASTRA_AUTH_REQUIRED');
+  }
+  assert.equal(f.providers(), 0);
+  assert.equal(f.storageCalls(), 0);
+  assert.equal((await f.ask({ model: 'auto' })).status, 200);
 });
 
 test('guest HTTP: direct Planner, saved strategy, research, user, and artifacts routes stop before storage', async t => {
@@ -180,20 +197,9 @@ test('guest HTTP: finish plus close aborts request signal cleanly', async t => {
   assert.equal(req.securityContext.signal.aborted, true);
 });
 
-test('guest quota HTTP: Redis outage is sanitized and fails closed without inventing status', async t => {
-  const f = await fixture(t, { redis: { isReady: false } });
-  const response = await fetch(`${f.base}/api/auth/guest-status`);
-  assert.equal(response.status, 503);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
-  const data = await response.json();
-  assert.equal(data.code, 'EXECUTION_UNAVAILABLE');
-  assert.equal(data.askPerMinuteLimit, undefined);
-});
-
-test('production requires Redis at startup when configured, quota reads, admission and provider reservation', async () => {
+test('production requires Redis at startup when configured, admission and provider reservation', async () => {
   assert.throws(() => validateSecurityConfig({ NODE_ENV: 'production', REQUIRE_REDIS: 'true', SESSION_SECRET: 'fixture', AUTH_SECRET: 'fixture', APP_URL: 'https://example.com' }), /REDIS_URL/);
   const policy = new AiPolicy({ redis: null, env: { NODE_ENV: 'production', REQUIRE_REDIS: 'true' } });
-  await assert.rejects(policy.getGuestQuota({ ownerId: 'guest_test' }), { code: 'EXECUTION_UNAVAILABLE' });
   await assert.rejects(policy.reserveProvider({}, {}), { code: 'EXECUTION_UNAVAILABLE' });
   let status;
   await policy.middleware()({ method: 'POST', path: '/api/ask', body: {}, securityContext: {} }, { status(value) { status = value; return this; }, json() {} }, () => assert.fail('Production must fail closed'));

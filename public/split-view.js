@@ -7,9 +7,23 @@ export const isSplitBuildActive = stage => busy.has(stage);
 const unavailable = new Set([401, 403, 404]);
 
 export function splitStatusQuestion(text) {
-  const question = String(text).trim().toLocaleLowerCase().replace(/[?!.]+$/u, "");
+  const question = String(text).trim().toLowerCase().replace(/[?!.]+$/u, "");
   if (/^(?:nə vaxta hazır olar|nə vaxt hazır olacaq|when will (?:it|the build) be (?:ready|done)|what is the eta)$/u.test(question)) return "eta";
   if (/^(?:hazırda hansı statusdadır|hazırda nə üzərində işlənilir|hazırda build hansı mərhələdədir|what is (?:the current status|build working on)|what stage is build at)$/u.test(question)) return "status";
+  return null;
+}
+
+const isUuid = value => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+export const SPLIT_CHECKPOINT_KEY = "helmer_split_workspace";
+
+export function readSplitCheckpoint(storage, ownerId) {
+  try {
+    const entry = JSON.parse(storage.getItem(SPLIT_CHECKPOINT_KEY));
+    if (ownerId && entry?.ownerId === ownerId && isUuid(entry.workspaceId) && isUuid(entry.linkId) &&
+        isUuid(entry.buildId) && (entry.chatId === null || isUuid(entry.chatId)) &&
+        (entry.savedId === null || isUuid(entry.savedId)) &&
+        Number.isInteger(entry.sequence) && entry.sequence > 0 && entry.sequence <= 1_000_000) return entry;
+  } catch { /* Browser storage may be unavailable. */ }
   return null;
 }
 
@@ -17,10 +31,11 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
   let workspaceId = crypto.randomUUID();
   let sequence = 0;
   let link = null, linkReady = null, statusController = null, followController = null, reconnectTimer = null;
-  let refreshKey;
+  let refreshKey, refreshTimer, refreshPending;
+  let paused = false, acknowledged = false;
   const state = {
     open: false, snapshot: null, connection: "linking", following: false,
-    notices: [], heartbeat: false, question: null, ratio: 50,
+    notices: [], heartbeat: false, ratio: 50,
   };
   const url = (kind, candidate) => `${endpoint}/${kind}/${candidate.workspaceId}/${candidate.linkId}`;
   const paint = () => changed(state);
@@ -32,21 +47,26 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
     followController = null;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
-    if (notify) paint();
+    if (notify) {
+      paint();
+      void refresh();
+    }
   }
 
   function detach(revoke = true) {
     const previous = link;
     link = null;
     linkReady = null;
+    acknowledged = false;
     refreshKey = undefined;
     stopFollow(false);
     statusController?.abort();
     statusController = null;
+    refreshPending = null;
+    clearTimeout(refreshTimer);
     state.connection = "linking";
     state.snapshot = null;
     state.notices = [];
-    state.question = null;
     if (previous && revoke) {
       void request(`${url("link", previous)}/${previous.sequence}`, { method: "DELETE", keepalive: true }).catch(() => {});
     }
@@ -59,7 +79,7 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
   function applySnapshot(snapshot, following = false, idle = false) {
     if (snapshot?.buildId !== link?.buildId || !Number.isInteger(snapshot.version)) return;
     const previous = state.snapshot;
-    if (previous && snapshot.version < previous.version) return;
+    if (previous && snapshot.version < previous.version && !(snapshot.version === 0 && snapshot.executionId === null)) return;
     state.connection = "linked";
     state.snapshot = snapshot;
     if (following) {
@@ -70,33 +90,57 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
         state.notices = [...state.notices, ...events].slice(-8);
         state.heartbeat = false;
       } else state.heartbeat = idle && busy.has(snapshot.status);
-      if (terminal.has(snapshot.status)) stopFollow(false);
+      if (terminal.has(snapshot.status)) {
+        stopFollow(false);
+        scheduleRefresh();
+      }
     }
     paint();
   }
 
-  async function refresh(candidate = link, capturedIdentity = identity()) {
-    if (!candidate || state.following) return;
-    statusController?.abort();
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    if (!state.open || !link || !linkReady || paused || state.following || state.connection === "revoked") return;
+    refreshTimer = setTimeout(() => void refresh(), busy.has(state.snapshot?.status) || state.snapshot?.context === "pending" ? 6000 : 25000);
+    refreshTimer.unref?.();
+  }
+
+  function refresh(candidate = link, capturedIdentity = identity(), whileFollowing = false) {
+    if (!candidate || !valid(candidate, capturedIdentity) || paused || (state.following && !whileFollowing)) return;
+    if (refreshPending) return refreshPending;
     const controller = new AbortController();
+    const previousSnapshot = state.snapshot;
     statusController = controller;
-    try {
-      const response = await request(url("status", candidate), { signal: controller.signal });
-      if (!response.ok) {
-        if (valid(candidate, capturedIdentity) && !controller.signal.aborted) {
+    refreshPending = (async () => {
+      try {
+        const response = await request(url("status", candidate), {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        if (!valid(candidate, capturedIdentity) || controller.signal.aborted) return;
+        if (!response.ok) {
           state.connection = unavailable.has(response.status) ? "revoked" : "unavailable";
+          state.snapshot = null;
+          paint();
+          return;
+        }
+        const data = await response.json();
+        if (valid(candidate, capturedIdentity) && !controller.signal.aborted &&
+            (state.snapshot === previousSnapshot || data.snapshot?.version > state.snapshot?.version)) applySnapshot(data.snapshot);
+      } catch {
+        if (valid(candidate, capturedIdentity) && !controller.signal.aborted) {
+          state.connection = "unavailable";
+          state.snapshot = null;
           paint();
         }
-        return;
+      } finally {
+        if (statusController === controller) {
+          statusController = null;
+          refreshPending = null;
+          scheduleRefresh();
+        }
       }
-      const data = await response.json();
-      if (valid(candidate, capturedIdentity) && !controller.signal.aborted) applySnapshot(data.snapshot);
-    } catch {
-      if (valid(candidate, capturedIdentity) && !controller.signal.aborted) {
-        state.connection = "unavailable";
-        paint();
-      }
-    }
+    })();
+    return refreshPending;
   }
 
   function sync(pair, buildState) {
@@ -104,24 +148,26 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
     if (link?.buildId === pair.buildId && link.savedId === pair.savedId && link.chatId === pair.chatId) {
       if (refreshKey !== buildState) {
         refreshKey = buildState;
-        if (state.connection === "linked") void refresh();
+        if (state.connection === "linked" || state.connection === "unavailable") void refresh();
       }
       return;
     }
+    const saveBinding = link?.buildId === pair.buildId && link.chatId === pair.chatId &&
+      !link.savedId && Boolean(pair.savedId);
+    const existingLinkId = saveBinding ? link.linkId : null;
     const keepFollowing = state.following && link?.buildId === pair.buildId && (
-      (link.chatId === pair.chatId && !link.savedId && Boolean(pair.savedId)) ||
-      (!link.chatId && Boolean(pair.chatId) && link.savedId === pair.savedId)
+      saveBinding || (!link.chatId && Boolean(pair.chatId) && link.savedId === pair.savedId)
     );
     const previousNotices = state.notices;
     const previousSnapshot = state.snapshot;
-    detach();
+    detach(!saveBinding);
     if (keepFollowing) {
       state.following = true;
       state.notices = previousNotices;
       state.snapshot = previousSnapshot;
     }
     refreshKey = buildState;
-    const candidate = { ...pair, workspaceId, linkId: crypto.randomUUID(), sequence: ++sequence };
+    const candidate = { ...pair, workspaceId, linkId: existingLinkId || crypto.randomUUID(), sequence: ++sequence };
     const capturedIdentity = identity();
     link = candidate;
     paint();
@@ -138,9 +184,9 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
           paint();
           return false;
         }
-        state.connection = state.following ? "connecting" : "linked";
+        acknowledged = true;
         paint();
-        if (state.following) void stream(candidate, capturedIdentity);
+        if (state.following && !paused) void stream(candidate, capturedIdentity);
         else void refresh(candidate, capturedIdentity);
         return true;
       } catch {
@@ -155,7 +201,7 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
   }
 
   async function stream(candidate, capturedIdentity, previousDelay = 500) {
-    if (!valid(candidate, capturedIdentity) || !state.following) return;
+    if (!valid(candidate, capturedIdentity) || !state.following || paused) return;
     const controller = new AbortController();
     followController = controller;
     let delay = previousDelay;
@@ -193,9 +239,15 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
 
   return {
     state, sync, stopFollow,
-    open() { state.open = true; },
+    open() { state.open = true; paused = false; },
     close() { state.open = false; detach(); },
     reset() { this.close(); workspaceId = crypto.randomUUID(); sequence = 0; state.ratio = 50; },
+    checkpoint() { return state.open && link && acknowledged ? { ...link, savedId: state.snapshot?.savedId || link.savedId } : null; },
+    async loadCheckpoint(checkpoint, signal) {
+      const response = await request(url("restore", checkpoint), { signal });
+      if (!response.ok) return null;
+      return response.json();
+    },
     buildHeaders(id) {
       return {
         "X-Helmer-Workspace-Id": workspaceId,
@@ -211,20 +263,24 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
           || state.connection === "revoked") return;
       return { workspaceId: candidate.workspaceId, linkId: candidate.linkId };
     },
+    matchesReference(ref) { return Boolean(state.open && ref && link?.linkId === ref.linkId && link.workspaceId === ref.workspaceId); },
+    async verifiedStatus() {
+      const candidate = link;
+      const capturedIdentity = identity();
+      if (!candidate || !await linkReady || !valid(candidate, capturedIdentity)) return null;
+      await refresh(candidate, capturedIdentity, true);
+      return valid(candidate, capturedIdentity) && state.connection === "linked" ? state.snapshot : null;
+    },
     follow() {
       if (!link || state.following || state.connection !== "linked" || terminal.has(state.snapshot?.status)) return;
       state.following = true;
       state.notices = [];
       state.heartbeat = false;
       state.connection = "connecting";
+      clearTimeout(refreshTimer);
       statusController?.abort();
       paint();
       void stream(link, identity());
-    },
-    askStatus(question) {
-      state.question = question;
-      paint();
-      if (!state.following) void refresh();
     },
     retry(pair, buildState) {
       detach();
@@ -232,10 +288,13 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
     },
     pauseBackground() {
       if (!state.open) return;
+      paused = true;
       clearTimeout(reconnectTimer);
+      clearTimeout(refreshTimer);
       reconnectTimer = null;
       statusController?.abort();
       statusController = null;
+      refreshPending = null;
       if (state.following && followController) {
         state.heartbeat = false;
         followController.abort();
@@ -243,6 +302,7 @@ export function createSplitWorkspace({ request = (...args) => fetch(...args), re
       }
     },
     resumeForeground() {
+      paused = false;
       if (!state.open || !link) return;
       if (state.following) {
         if (!followController) void stream(link, identity());

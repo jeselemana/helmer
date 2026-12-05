@@ -471,6 +471,8 @@ export async function buildPersonalizationContext({
   const settings = user.settings && typeof user.settings === "object" ? user.settings : {};
   if (settings.personalIntelligence !== true) return "";
 
+  // SSO profile names may come from provider claims and are restricted to account use.
+  const profileName = user.googleSub || user.microsoftIdentity ? "" : user.fullName;
   const followupTurn = Boolean(isFollowup || currentChatId);
   const skipRetrieval = shouldSkipPersonalizationForMessage({ userMessage, user, hasAttachedContext, isFollowup: followupTurn });
   if (skipRetrieval && !minimizeProfile) {
@@ -484,7 +486,7 @@ export async function buildPersonalizationContext({
   if (minimizeProfile) {
     const queryTokens = tokens(userMessage);
     const businessRequest = !skipRetrieval && PERSONAL_OR_ORG_REFERENCE_RE.test(userMessage) && BUSINESS_DOMAIN_INTENT_RE.test(userMessage);
-    if (asksForUserName(userMessage) && user.fullName) profileLines.push(`• Ad: ${clip(user.fullName, 60)}`);
+    if (asksForUserName(userMessage) && profileName) profileLines.push(`• Ad: ${clip(profileName, 60)}`);
     for (const [label, value] of [
       ["Brend", settings.brandName], ["Sahə", settings.industry],
       ["Bazar", settings.primaryMarket], ["Auditoriya", settings.targetAudience],
@@ -495,13 +497,13 @@ export async function buildPersonalizationContext({
       profileLines.push(`• ${TONE_DIRECTIVES[toneKey] || TONE_DIRECTIVES.professional}`);
     }
   } else if (compact) {
-    if (user.fullName && asksForUserName(userMessage)) profileLines.push(`• Ad: ${clip(user.fullName, 60)}`);
+    if (profileName && asksForUserName(userMessage)) profileLines.push(`• Ad: ${clip(profileName, 60)}`);
     if (settings.brandName) profileLines.push(`• Brend: ${clip(settings.brandName, 60)}`);
     if (settings.industry) profileLines.push(`• Sahə: ${clip(settings.industry, 60)}`);
     if (settings.primaryMarket) profileLines.push(`• Bazar: ${clip(settings.primaryMarket, 60)}`);
     profileLines.push(`• Üslub: ${BUILD_TONE_LABELS[toneKey] || BUILD_TONE_LABELS.professional}`);
   } else {
-    if (user.fullName) profileLines.push(`• İstifadəçinin Adı: ${clip(user.fullName, 80)}`);
+    if (profileName) profileLines.push(`• İstifadəçinin Adı: ${clip(profileName, 80)}`);
     if (settings.brandName) profileLines.push(`• Brend / Layihə: ${clip(settings.brandName, 100)}`);
     if (settings.industry) profileLines.push(`• Fəaliyyət Sahəsi / Sənaye: ${clip(settings.industry, 100)}`);
     if (settings.primaryMarket) profileLines.push(`• Əsas Bazar / Coğrafiya: ${clip(settings.primaryMarket, 100)}`);
@@ -547,7 +549,7 @@ export async function buildPersonalizationContext({
       currentChatId,
       chatRepository,
       strategyRepository,
-      userProfile: { fullName: user.fullName },
+      userProfile: { fullName: profileName },
       maxItems: compact || minimizeProfile ? 2 : 4,
     });
     if (relevantExcerpts) {

@@ -42,6 +42,8 @@ import {
 import { aiConfig } from "../services/ai/config.js";
 import { logWithoutBlocking } from "../services/learning/learning-loop-service.js";
 import { isModelImprovementEnabled } from "./auth-middleware.js";
+import { renderArtifact } from "../services/artifacts/render.js";
+import { StrategyPdfRequestSchema } from "../services/artifacts/strategy-pdf.js";
 
 const MAX_BUILD_STREAM_BUFFER_BYTES = 2 * 1024 * 1024;
 const BUILD_STREAM_DRAIN_TIMEOUT_MS = 15000;
@@ -121,6 +123,7 @@ function publicBuildFailure(error) {
     ASTRA_BUILD_ACTIVE: ASTRA_ACTIVE_MESSAGE,
     ASTRA_ADMISSION_UNAVAILABLE: "Astra istifadəsi hazırda yoxlanıla bilmir. Bir az sonra yenidən cəhd edin.",
     ASTRA_AUTH_REQUIRED: "Astra ilə Build yaratmaq üçün hesabınıza daxil olun.",
+    NEON_AUTH_REQUIRED: "Gemini 4 Neon ilə Build yaratmaq üçün hesabınıza daxil olun.",
     ASTRA_OPERATION_COMPLETE: "Bu Astra əməliyyatı artıq tamamlanıb.",
     AI_NOT_CONFIGURED: "AI bağlantısının server konfiqurasiyası tamamlanmayıb.",
     AI_AUTH_ERROR: "AI bağlantısı doğrulanmadı. Serverin giriş icazələrini yoxlayın.",
@@ -451,6 +454,14 @@ async function runTrackedBuild({
   }
 }
 
+export function readBuildGenerationExecution(repository, { ownerId, idempotencyKey, redis, storage } = {}) {
+  return readExecutionStatus({
+    ownerId, idempotencyKey, operation: "generate", redis: redis || repository.redis,
+    locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
+    storage,
+  });
+}
+
 export function createStrategyRouter(repository, learningLoop = null, options = {}) {
   const router = express.Router();
   const telemetryService = options?.telemetryService || null;
@@ -588,6 +599,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       stage: patch.stage || patch.status || "running",
       title: typeof patch.title === "string" ? patch.title.slice(0, 140) : "",
       savedId: patch.savedId || null,
+      ...(typeof patch.autoSave === "boolean" ? { autoSave: patch.autoSave } : {}),
       startedAt: patch.startedAt || now,
       updatedAt: now,
       completedAt: patch.completedAt || null,
@@ -715,7 +727,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       const result = await execute(observer);
       if (observer) {
         if (operation === "assessing") observer.finish(result.assessment);
-        else observer.finish(result.savedRecord?.strategy || result.result || result.strategy?.strategy || result.strategy, result.savedRecord?.id || savedId);
+        else observer.finish(result.savedRecord?.strategy || result.result || result.strategy?.strategy || result.strategy,
+          result.savedRecord?.id || savedId, { forceGrounded: result.splitGrounded === true });
         await observer.flush();
       }
       return result;
@@ -780,7 +793,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
   const decisionRouter = options?.decisionRouter;
   const resolvePreFlightBuildDecision = async ({ payload, existingStrategy = null, isBriefGeneration = true, signal }) => {
     const savedBuildMode = existingStrategy?.orchestration?.buildMode;
-    const effectiveBuildMode = payload.buildMode || (savedBuildMode === "faster" ? "faster" : "auto");
+    const effectiveBuildMode = payload.buildMode || (["faster", "neon"].includes(savedBuildMode) ? savedBuildMode : "auto");
     if (!decisionRouter || effectiveBuildMode !== "auto") {
       return { buildDecision: null, effectiveBuildMode };
     }
@@ -1200,7 +1213,9 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
   const estimateRateLimit = rateLimit(20, 10 * 60 * 1000, "estimate", options?.redis);
   const generationRateLimit = rateLimit(30, 10 * 60 * 1000, "generation", options?.redis);
   const statusRateLimit = rateLimit(180, 10 * 60 * 1000, "generation-status", options?.redis);
+  const pdfRateLimit = rateLimit(12, 60 * 1000, "pdf-export", options?.redis);
   router.use((req, res, next) => {
+    if (req.method === "POST" && /^\/export\/pdf\/?$/i.test(req.path)) return pdfRateLimit(req, res, next);
     if (req.method === "GET" && req.path === "/generation-status") return statusRateLimit(req, res, next);
     return (req.path === "/estimate" ? estimateRateLimit : generationRateLimit)(req, res, next);
   });
@@ -1218,10 +1233,50 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }
     return next();
   });
+  router.use((req, res, next) => {
+    if (isGenerationRequest(req) && !req.user && req.body?.buildMode === "astra") {
+      return res.status(401).json(publicBuildFailure({ code: "ASTRA_AUTH_REQUIRED", status: 401 }));
+    }
+    if (isGenerationRequest(req) && !req.user && req.body?.buildMode === "neon") {
+      return res.status(401).json(publicBuildFailure({ code: "NEON_AUTH_REQUIRED", status: 401 }));
+    }
+    return next();
+  });
   router.use(createAskExecutionGuard({
     redis: options.redis, allowGuest: true,
     hasActiveJobForOwner: options.hasActiveJobForOwner,
     matchesRequest: isGenerationRequest,
+  }));
+
+  router.post("/export/pdf", asyncRoute(async (req, res) => {
+    const payload = StrategyPdfRequestSchema.safeParse(req.body);
+    if (!payload.success) {
+      return res.status(400).json({ code: "VALIDATION_ERROR", error: "PDF ixracı üçün hesabat məlumatları düzgün deyil." });
+    }
+    const controller = new AbortController();
+    const abort = () => {
+      if (!res.writableFinished) controller.abort();
+    };
+    req.once("aborted", abort);
+    res.once("close", abort);
+    if (req.aborted || res.destroyed) controller.abort();
+    try {
+      const pdf = await renderArtifact("strategy-pdf", payload.data, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      res.set("Cache-Control", "private, no-store");
+      return res.attachment("helmer-report.pdf").send(pdf);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error.code === "EXECUTION_BUSY") {
+        res.set("Retry-After", "3");
+        return res.status(429).json({ code: "EXECUTION_BUSY", error: "PDF hazırlanır. Bir az sonra yenidən cəhd edin." });
+      }
+      console.error("Strategy PDF render failed", { name: error.name, code: error.code });
+      return res.status(500).json({ code: "PDF_EXPORT_FAILED", error: "PDF-i hazırlamaq mümkün olmadı." });
+    } finally {
+      req.off("aborted", abort);
+      res.off("close", abort);
+    }
   }));
 
   router.post("/estimate", asyncRoute(async (req, res) => {
@@ -1236,7 +1291,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     res.setHeader("Cache-Control", "no-store");
     try {
       const responseBody = await runWithRouteIdempotency("estimate", req.ownerId, idKey, fingerprint, async () => {
-        const buildDecision = ["faster", "astra"].includes(payload.buildMode)
+        const buildDecision = ["faster", "astra", "neon"].includes(payload.buildMode)
           ? null
           : (await resolvePreFlightBuildDecision({
             payload,
@@ -1361,7 +1416,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         }
         if (existingSaved.payloadFingerprint) {
           const matchesCanonical = existingSaved.payloadFingerprint === fingerprint;
-          const matchesLegacy = payload.buildMode !== "astra" && payload.webSearch === undefined &&
+          const matchesLegacy = !["astra", "neon"].includes(payload.buildMode) && payload.webSearch === undefined &&
             existingSaved.payloadFingerprint === computeLegacyPayloadFingerprint("generate", payload);
           if (!matchesCanonical && !matchesLegacy) {
             const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
@@ -1380,7 +1435,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             savedBrief !== reqBrief ||
             savedAnswers !== reqAnswers ||
             payload.webSearch !== undefined ||
-            ((savedBuildMode || reqBuildMode === "astra") && reqBuildMode && savedBuildMode !== reqBuildMode)
+            ((savedBuildMode || ["astra", "neon"].includes(reqBuildMode)) && reqBuildMode && savedBuildMode !== reqBuildMode)
           ) {
             const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
             conflictErr.code = "IDEMPOTENCY_CONFLICT";
@@ -1497,6 +1552,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         operation: "generate",
         status: "running",
         stage: "generating",
+        autoSave: typeof req.body?.autoSave === "boolean" ? req.body.autoSave : user.settings?.autoSaveStrategies !== false,
         title: typeof payload.brief === "string" ? payload.brief.trim().slice(0, 80) : "",
       });
     }
@@ -1636,6 +1692,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
                 payloadFingerprint: fingerprint,
                 brief: payload.brief,
                 answers: payload.answers,
+                assumptions: payload.assumptions,
                 strategy,
                 versions: [
                   {
@@ -1683,7 +1740,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
                 ? { escalatedToFlagship: false, routingTier: "standard" }
                 : {})),
           });
-          if (!shouldAutoSave) await distLock.saveResult({ fingerprint, tracked: completedResult });
+          if (!shouldAutoSave) {
+            const buildRequest = { brief: payload.brief, answers: payload.answers, assumptions: payload.assumptions };
+            await distLock.saveResult({ fingerprint, tracked: completedResult, buildRequest });
+          }
           markProviderCostMilestone(req.securityContext, "ai_result_committed");
           success = true;
           if (user) {
@@ -1697,7 +1757,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
               completedAt: Date.now(),
             });
           }
-          return completedResult;
+          return { ...completedResult, splitGrounded: isGroundedGeneration };
         }));
       } catch (genError) {
         if (user) {
@@ -2178,7 +2238,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         if (completedVersion) {
           if (completedVersion.payloadFingerprint) {
             const matchesCanonical = completedVersion.payloadFingerprint === fingerprint;
-            const matchesLegacy = clientPayload.buildMode !== "astra" && clientPayload.webSearch === undefined && clientPayload.scope === undefined &&
+            const matchesLegacy = !["astra", "neon"].includes(clientPayload.buildMode) && clientPayload.webSearch === undefined && clientPayload.scope === undefined &&
               completedVersion.payloadFingerprint === computeLegacyPayloadFingerprint("refine_id", clientPayload, req.params.id);
             if (!matchesCanonical && !matchesLegacy) {
               const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
@@ -2186,7 +2246,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
               conflictErr.status = 409;
               throw conflictErr;
             }
-          } else if (clientPayload.buildMode === "astra" || clientPayload.webSearch !== undefined || clientPayload.scope !== undefined) {
+          } else if (["astra", "neon"].includes(clientPayload.buildMode) || clientPayload.webSearch !== undefined || clientPayload.scope !== undefined) {
             throw Object.assign(new Error("Idempotency fingerprint differs"), { code: "IDEMPOTENCY_CONFLICT", status: 409 });
           }
           return res.json({ strategy: publicRecord(existing) });
@@ -2309,11 +2369,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     if (!req.ownerId) return res.status(401).json({ code: "AUTH_REQUIRED" });
     res.set("Cache-Control", "private, no-store");
     const { ownerId } = req;
-    const backend = await readExecutionStatus({
-      ownerId, idempotencyKey, operation: "generate",
-      redis: options.redis || repository.redis,
-      locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
-      storage: options.leaseStorage,
+    const backend = await readBuildGenerationExecution(repository, {
+      ownerId, idempotencyKey, redis: options.redis, storage: options.leaseStorage,
     });
     const records = typeof repository.readTenant === "function"
       ? await repository.readTenant(ownerId, { coalesce: false })
@@ -2328,6 +2385,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         strategy: saved?.strategy || cached.result,
         savedStrategy: saved && req.user ? publicRecord(saved) : null,
         savedId: saved && req.user ? saved.id : null,
+        ...(req.user && !saved && backend.result?.buildRequest ? { buildRequest: backend.result.buildRequest } : {}),
       });
     }
     const running = backend.running || activeGenerations.has(`${ownerId}:${idempotencyKey}`);

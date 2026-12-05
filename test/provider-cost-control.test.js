@@ -3,7 +3,7 @@ import net from "node:net";
 import test from "node:test";
 import { createAskResponsesService } from "../src/services/ai/ask-responses.js";
 import { OPENAI_STANDARD_PRICING } from "../src/services/ai/responses-config.js";
-import { ASK_INSTRUCTIONS, buildGuestMessageLimitInstructions } from "../src/services/ai/prompts.js";
+import { buildAskPrompt } from "../src/services/ai/prompts.js";
 import { applyPaidApiTestCharge } from "../src/services/security/paid-api-tests.js";
 import { executionContext } from "../src/services/security/privacy-policy.js";
 import { configureProviderPolicy, wrapProvider } from "../src/services/security/provider-policy.js";
@@ -95,7 +95,7 @@ test("the regular test runner rejects real transports even with opt-in and permi
   }
 });
 
-test("Ask keeps guest counts at the end of instructions and deduplicates identical citation context", async () => {
+test("Ask keeps guest functional restrictions and deduplicates identical citation context", async () => {
   const requests = [];
   const service = createAskResponsesService({ getClient: () => ({ responses: { async create(params) {
     requests.push(params);
@@ -108,13 +108,10 @@ test("Ask keeps guest counts at the end of instructions and deduplicates identic
   const citation = { web: { uri: "https://example.test/reference", title: "Reference" } };
   const prior = { role: "assistant", content: "Previously sourced.", webSearch: { provider: "openai" },
     groundingMetadata: { groundingChunks: [citation] } };
-  for (const count of [3, 2]) {
-    await service({ instructions: ASK_INSTRUCTIONS, guestInstructions: buildGuestMessageLimitInstructions(count),
-      messages: [{ role: "user", content: "Initial topic" }, prior, prior, { role: "user", content: "Follow-up" }] });
-  }
-  const fixed = value => value.instructions.slice(0, value.instructions.indexOf("### İSTİFADƏÇİ"));
-  assert.equal(fixed(requests[0]), fixed(requests[1]));
-  assert.match(requests[1].instructions, /remaining_messages\} = 2/);
+  await service({ instructions: buildAskPrompt({ isGuest: true }),
+    messages: [{ role: "user", content: "Initial topic" }, prior, prior, { role: "user", content: "Follow-up" }] });
+  assert.doesNotMatch(requests[0].instructions, /remaining_messages|qalan mesaj haqqınız/);
+  assert.match(requests[0].instructions, /Qeydiyyatsız/);
   assert.equal(requests[0].input.at(-1).content[0].text.match(/example\.test/g).length, 1);
   assert.equal(requests[0].input.at(-1).content.at(-1).text, "Follow-up");
 });

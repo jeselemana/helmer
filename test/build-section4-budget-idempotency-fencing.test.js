@@ -342,7 +342,7 @@ test('HTTP idempotency & conflicts: header vs body key mismatch, /estimate & /as
     };
   };
 
-  const aiPolicy = new AiPolicy({ env: { GUEST_AI_DAILY_LIMIT: '100' } });
+  const aiPolicy = new AiPolicy({});
   configureProviderPolicy({
     assertEnabled: () => aiPolicy.assertEnabled(),
     reserveProvider: (ctx, p) => aiPolicy.reserveProvider(ctx, p),
@@ -467,7 +467,7 @@ test('Shared activeRefinements on /refine and /:id/refine keep work alive when f
   const origGen = legacyClient.models.generateContent;
   t.after(() => { legacyClient.models.generateContent = origGen; });
 
-  const aiPolicy = new AiPolicy({ env: { GUEST_AI_DAILY_LIMIT: '100' } });
+  const aiPolicy = new AiPolicy({});
   configureProviderPolicy({
     assertEnabled: () => aiPolicy.assertEnabled(),
     reserveProvider: (ctx, p) => aiPolicy.reserveProvider(ctx, p),

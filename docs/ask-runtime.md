@@ -38,8 +38,8 @@ provider, dependency, arbitrary URL fetcher or infrastructure is required.
    Failed or interrupted responses cannot be displayed as completed
    solely because EOF arrived. UTF-8 boundaries, malformed frames, excessive
    frames and stalled streams are handled by one frontend parser.
-8. Guest restrictions and server-generated quota notices are retained. With
-   model improvement disabled, learning and telemetry omit prompt/output
+8. Guest access retains feature restrictions and requires authentication for
+   direct GPT-6.2 Sol use. With model improvement disabled, learning and telemetry omit prompt/output
    content. Operational timings contain durations, status and authentication
    presence, without owner identifiers, prompts, outputs or credentials.
 

@@ -163,6 +163,13 @@ test("mobile Ask keeps effort in sync and both explicit models are selectable on
   assert.equal(overlay.querySelector('[role="slider"]'), null);
   assert.equal(overlay.querySelectorAll(".ask-thinking-pill-btn").length, 0);
   for (const buildMenu of [buildPicker, overlay]) {
+    const neon = buildMenu.querySelector('[data-model="gemini-4-neon"]');
+    assert.equal(neon.disabled, true);
+    assert.match(neon.textContent, /Gemini 4 Neon/);
+    neon.click();
+    neon.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    assert.equal(window.localStorage.getItem("helmer_build_model"), null);
+    assert.equal(neon.getAttribute("aria-pressed"), "false");
     const astra = buildMenu.querySelector('[data-model="gpt-6.2-astra"]');
     assert.equal(astra.disabled, false);
     assert.match(astra.textContent, /GPT-6\.2 Astra/);
@@ -215,17 +222,6 @@ test("Advanced Settings opens on desktop and mobile and retains the chat's Web S
   assert.equal(toggle(reopened).checked, true);
   submit();
   assert.equal(requests.pop().googleSearchEnabled, undefined);
-});
-
-test("a guest switching from Terra Instant to Sol sends its default effort without requesting Thinking", (t) => {
-  const window = harness(t, { guest: true });
-  const { mount, submit, requests } = window.sliderTest;
-  const { picker } = mount();
-  press(window, picker.querySelector('[role="slider"]'), "End");
-  picker.querySelector('[data-model="gpt-6.2-sol"]').click();
-  submit();
-  assert.equal(requests.at(-1).model, "gpt-6.2-sol");
-  assert.equal(requests.at(-1).thinkingLevel, undefined);
 });
 
 test("retry retains the request key only while the Web Search setting stays the same", (t) => {
@@ -296,4 +292,30 @@ test("pointer movement previews continuously, commits on release and rolls back 
   assert.equal(slider.getAttribute("aria-valuetext"), "Balanced");
   assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), "medium");
   assert.equal(requests.length, 0);
+});
+
+test("guest model pickers lock Sol and Astra on desktop and mobile and keep default model requests", t => {
+  const window = harness(t, { guest: true });
+  const { mount, openMobileModelSheet, notices, requests, submit } = window.sliderTest;
+  const { picker, buildPicker } = mount();
+  const overlay = window.document.querySelector("#mobileModelSheetOverlay");
+
+  for (const [control, mode, model] of [
+    [picker, "ask", "gpt-6.2-sol"],
+    [buildPicker, "build", "gpt-6.2-astra"],
+  ]) {
+    const selector = `[data-model="${model}"]`;
+    openMobileModelSheet(mode);
+    for (const surface of [control, overlay]) {
+      const option = surface.querySelector(selector);
+      assert.match(option.textContent, /Sign-in required/);
+      option.click();
+      assert.equal(notices.pop(), "model");
+      assert.equal(option.getAttribute("aria-pressed"), "false");
+    }
+  }
+  assert.equal(requests.length, 0);
+  submit();
+  assert.equal(requests.pop().model, "gpt-6.1-terra");
+  assert.equal(buildPicker.querySelector('[data-model="auto"]').getAttribute("aria-pressed"), "true");
 });

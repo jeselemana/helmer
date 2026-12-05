@@ -1024,7 +1024,10 @@ export class FileStrategyRepository {
         payloadFingerprint: payload.payloadFingerprint || null,
         title: effectiveStrategy?.title || "Untitled Strategy",
         brief: payload.brief,
-        clarification: { answers: payload.answers },
+        clarification: {
+          answers: payload.answers,
+          ...(Array.isArray(payload.assumptions) ? { assumptions: payload.assumptions } : {}),
+        },
         strategy: effectiveStrategy,
         ...(isGrounded ? { searchGrounded: true, firstGroundedAt: authoritativeCreatedAt } : {}),
         status: "saved",

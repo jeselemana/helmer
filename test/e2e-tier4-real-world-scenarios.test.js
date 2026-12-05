@@ -1,3 +1,4 @@
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -88,6 +89,7 @@ test("Tier 4 - Scenario 1: Complete end-to-end guest-to-registered user lifecycl
     email: "founder@ecopack.az",
     username: "ecopack_baku",
     password: "StrongPassword2026!",
+    legalRevision: LEGAL_REVISION,
     ageConfirmed: true,
   };
   const signupParse = SignupSchema.safeParse(signupPayload);

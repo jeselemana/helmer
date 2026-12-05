@@ -3,9 +3,23 @@ import { resolveEffectiveModelPricing } from "../security/ai-policy.js";
 
 export const BuildEstimateRequestSchema = z.object({
   brief: z.string().trim().min(8).max(8000),
-  buildMode: z.enum(["auto", "faster", "astra"]).optional(),
-  fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
-}).strict();
+  buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
+  fasterThinkingLevel: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.buildMode === "neon" && value.fasterThinkingLevel === "xhigh") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["fasterThinkingLevel"],
+      message: "Gemini 4 Neon supports low, medium, or high thinking level only.",
+    });
+  } else if (value.buildMode !== "neon" && value.fasterThinkingLevel === "low") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["fasterThinkingLevel"],
+      message: "Low fasterThinkingLevel is only supported for Gemini 4 Neon.",
+    });
+  }
+});
 
 // Web-verified Build rate snapshot (USD per 1M tokens / search query):
 // - gemini-4-hydrogen: $1.50 input / $7.50 output / $0.075 cache read (fast workhorse latency)
@@ -45,6 +59,20 @@ export function preparationEstimateForRoute(route = {}) {
     } else {
       minMinutes = 4;
       baseMaxMinutes = 8;
+      bufferMinutes = 3;
+    }
+  } else if (targetModel === "gemini-4-neon") {
+    if (level === "low") {
+      minMinutes = 2;
+      baseMaxMinutes = 4;
+      bufferMinutes = 2;
+    } else if (level === "high") {
+      minMinutes = 6;
+      baseMaxMinutes = 10;
+      bufferMinutes = 3;
+    } else {
+      minMinutes = 4;
+      baseMaxMinutes = 7;
       bufferMinutes = 3;
     }
   } else {
@@ -91,6 +119,9 @@ export function buildRoutingInput({ brief, answers = [], assumptions = [], build
   if (buildMode === "faster") {
     payload.buildMode = "faster";
     payload.fasterThinkingLevel = fasterThinkingLevel || "medium";
+  } else if (buildMode === "neon") {
+    payload.buildMode = "neon";
+    if (fasterThinkingLevel) payload.fasterThinkingLevel = fasterThinkingLevel;
   }
   return JSON.stringify(payload);
 }

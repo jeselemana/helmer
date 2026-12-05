@@ -11,6 +11,7 @@ import { createStrategyRouter, strategyErrorHandler } from "../src/http/strategy
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
 import { createSplitView, serializeSplitStrategy } from "../src/services/ai/split-view.js";
+import { createAskResponsesService } from "../src/services/ai/ask-responses.js";
 import { ASK_RESPONSES_MODEL, BUILD_ROUTER_MODEL, SOL_RESPONSES_MODEL } from "../src/services/ai/responses-config.js";
 import { validateSecurityConfig } from "../src/services/security/config.js";
 import { configureLocalRuntime } from "../src/services/security/local-runtime.js";
@@ -302,7 +303,7 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
   t.after(() => rm(dir, { recursive: true, force: true }));
   const strategies = new FileStrategyRepository(join(dir, "strategies.json"), null, { cloud: false });
   const chats = memoryChats();
-  const splitView = createSplitView({ enabled: true, chats, strategies });
+  const splitView = createSplitView({ enabled: true, chats, strategies, linkedGroundedAsk: true });
 
   const ownerA = randomUUID();
   const ownerB = randomUUID();
@@ -316,14 +317,25 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
       memories: [{ id: randomUUID(), category: "constraint", text: "Tenant B confidential memory." }],
     },
   });
+  const strategy = strategyFixture();
+  strategy.sections[0].content = "The launch price is 173 AZN. Offer a 27-seat pilot.";
   const savedStrategy = await strategies.create({
     brief: "Launch B2B analytics platform in Nordics",
     clientSaveId: randomUUID(),
-    strategy: strategyFixture(),
-    versions: [{ versionNumber: 1, data: strategyFixture(), changeRequest: "Initial", createdAt: new Date().toISOString() }],
+    strategy,
+    versions: [{ versionNumber: 1, data: strategy, changeRequest: "Initial", createdAt: new Date().toISOString() }],
   }, ownerA);
 
   const capturedCalls = [];
+  const providerPayloads = [];
+  const nativeAsk = createAskResponsesService({ getClient: () => ({
+    responses: { create: async function* (payload) {
+      providerPayloads.push(payload);
+      yield { type: "response.completed", response: { status: "completed", output: [
+        { type: "message", content: [{ type: "output_text", text: "Synthetic verified reply", annotations: [] }] },
+      ] } };
+    } },
+  }) });
   const recordedLearning = [];
   let activeActor = userA;
   let forceGuest = false;
@@ -366,7 +378,7 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
       nativeResponses: true,
       generateAsk: async (params) => {
         capturedCalls.push(params);
-        return { text: "Synthetic verified reply", model: params.model, provider: "openai", usage: { inputTokens: 50, outputTokens: 20 } };
+        return nativeAsk(params);
       },
     }),
   );
@@ -401,7 +413,7 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
   const stdBody = await stdRes.json();
   assert.equal(stdRes.status, 200, JSON.stringify(stdBody));
 
-  // 2. Split View / Dual View Ask routed to GPT-6 Luna ("Nəticəni xülasə et")
+  // 2. Split View / Dual View Ask Luna (Summary -> BUILD_ROUTER_MODEL / gpt-6-luna)
   const lunaRes = await ask({
     messages: [{ role: "user", content: "Nəticəni xülasə et" }],
     splitView: { workspaceId, linkId },
@@ -409,7 +421,7 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
   });
   assert.equal(lunaRes.status, 200);
 
-  // 3. Split View / Dual View Ask routed to GPT-6.1 Terra (brand-relevant strategic risk evaluation)
+  // 3. Split View / Dual View Ask Terra (brand-relevant strategic risk evaluation -> ASK_RESPONSES_MODEL / gpt-6.1-terra)
   const terraRes = await ask({
     messages: [{ role: "user", content: "Bizim brend üçün bu nəticənin əsas strateji risklərini qiymətləndir" }],
     splitView: { workspaceId, linkId },
@@ -421,9 +433,11 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
   const [stdCall, lunaCall, terraCall] = capturedCalls;
   assert.equal(stdCall.model, ASK_RESPONSES_MODEL);
   assert.equal(lunaCall.model, BUILD_ROUTER_MODEL);
+  assert.equal(providerPayloads[1].reasoning.effort, "low");
   assert.equal(terraCall.model, ASK_RESPONSES_MODEL);
+  assert.equal(providerPayloads[2].reasoning.effort, "medium");
 
-  // Provider-request-level Personalization Parity across Standard Ask, Split Luna, and Split Terra
+  // Provider-request-level Personalization Parity across Standard Ask, Split Luna and Split Terra
   for (const call of [stdCall, lunaCall, terraCall]) {
     assert.ok(call.personalizationContext.includes("Always highlight unit economics"), `${call.model} must receive customInstructions`);
     assert.ok(call.personalizationContext.includes("maksimum büdcə $50k"), `${call.model} must receive constraint memory`);
@@ -431,8 +445,72 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
   }
   assert.ok(terraCall.personalizationContext.includes("SyntheticNordicLabs"), "brand-relevant Split Terra must receive brand profile");
   assert.equal(lunaCall.personalizationContext, stdCall.personalizationContext, "Split View Luna must have exact personalization parity with Standard Ask");
-  assert.ok(lunaCall.referenceContext.includes("<linked_build_json>"), "Split Build context must be XML-fenced");
+  assert.ok(lunaCall.referenceContext.includes("<linked_build_json>"), "Luna Split Build context must be XML-fenced");
   assert.ok(terraCall.referenceContext.includes("<linked_build_json>"), "Terra Split Build context must be XML-fenced");
+
+  const linkedPayload = payload => {
+    const reference = payload.input.at(-1).content.find(part => part.text?.includes("<linked_build_json>"));
+    return JSON.parse(reference.text.match(/<linked_build_json>\n([\s\S]+)\n<\/linked_build_json>/)[1]);
+  };
+  for (const payload of providerPayloads.slice(1, 3)) {
+    assert.equal(linkedPayload(payload).output.result.sections[0].content, strategy.sections[0].content);
+    assert.match(payload.instructions, /latest request indicates Azerbaijani/);
+    assert.equal(payload.tools, undefined);
+  }
+
+  const groundedDate = new Date(Date.now() - 86_400_000).toISOString();
+  const groundedResult = { ...strategy,
+    sections: [{ ...strategy.sections[0], content: `${strategy.sections[0].content} [Source](https://example.test/source-private)` }, ...strategy.sections.slice(1)],
+    orchestration: { searchGrounded: true, firstGroundedAt: groundedDate, sources: [{ title: "Raw provenance", url: "https://example.test/internal" }] },
+  };
+  const grounded = await strategies.create({
+    brief: "User-owned launch brief",
+    clientSaveId: randomUUID(),
+    strategy: groundedResult,
+    versions: [{ versionNumber: 1, data: groundedResult, changeRequest: "Initial", createdAt: new Date().toISOString() }],
+  }, ownerA);
+  const groundedRef = { workspaceId: randomUUID(), linkId: randomUUID() };
+  const groundedLink = await fetch(`${baseUrl}/api/split-view/link`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...groundedRef, sequence: 1, buildId: grounded.id, savedId: grounded.id, chatId: null }),
+  });
+  assert.equal(groundedLink.status, 204);
+  const statusRes = await fetch(`${baseUrl}/api/split-view/status/${groundedRef.workspaceId}/${groundedRef.linkId}`);
+  assert.equal((await statusRes.json()).snapshot.context, "ready");
+  const groundedAsk = await ask({ messages: [{ role: "user", content: "Konteksti görürsən?" }], splitView: groundedRef });
+  assert.equal(groundedAsk.status, 200);
+  const groundedOutput = await groundedAsk.json();
+  const payload = providerPayloads.at(-1);
+  const linked = linkedPayload(payload);
+  assert.equal(linked.output.completeness.coverage.mode, "full");
+  assert.equal(linked.output.groundedBuildReferenceAt, groundedDate);
+  assert.match(linked.output.result.sections[0].content, /173 AZN.*27-seat pilot/);
+  assert.equal(payload.tools, undefined);
+  assert.doesNotMatch(JSON.stringify(payload), /example\.test|Raw provenance|searchGrounded/);
+  assert.equal(groundedOutput.chat.messages.at(-1).searchGrounded, true);
+  assert.equal(groundedOutput.chat.messages.at(-1).groundedAt, groundedDate);
+  assert.equal(recordedLearning.at(-1).onlyNecessaryData, true);
+  const reverseWorkspace = randomUUID();
+  const observerReq = {
+    ownerId: ownerA, user: userA, auth: { sessionId: `sess-${ownerA}` },
+    get(name) {
+      return { "X-Helmer-Workspace-Id": reverseWorkspace, "X-Helmer-Build-Id": grounded.id }[name];
+    },
+  };
+  await splitView.link(observerReq, {
+    workspaceId: reverseWorkspace, linkId: randomUUID(), sequence: 1,
+    buildId: grounded.id, savedId: grounded.id, chatId: groundedOutput.chat.id,
+  });
+  const observer = splitView.observe(observerReq, "refining", { brief: grounded.brief }, undefined, grounded.id);
+  assert.equal(await observer.askContext(), "", "Grounded Build-derived Ask turns must not flow back into Build");
+  observer.fail();
+  await observer.flush();
+  const standaloneGroundedAsk = await ask({
+    messages: [{ role: "user", content: "Summarize this strategy" }],
+    strategyId: grounded.id, googleSearchEnabled: false,
+  });
+  assert.equal(standaloneGroundedAsk.status, 422);
+  assert.equal((await standaloneGroundedAsk.json()).code, "GROUNDED_STRATEGY_RESTRICTED");
 
   // Learning loop redacts Split View Ask content
   const splitLearning = recordedLearning.slice(-2);
@@ -473,6 +551,7 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
 
   // 7. Guest users cannot invoke gpt-6.2-sol
   forceGuest = true;
+  const beforeGuestCalls = capturedCalls.length;
   const guestSol = await ask({
     messages: [{ role: "user", content: "Hello" }],
     model: SOL_RESPONSES_MODEL,
@@ -480,6 +559,15 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
   });
   assert.equal(guestSol.status, 403);
   assert.equal((await guestSol.json()).code, "AUTH_REQUIRED");
+  assert.equal(capturedCalls.length, beforeGuestCalls);
+  const guestAuto = await ask({
+    messages: [{ role: "user", content: "Hello" }],
+    model: "auto",
+    googleSearchEnabled: false,
+  });
+  assert.equal(guestAuto.status, 200);
+  assert.equal((await guestAuto.json()).model, ASK_RESPONSES_MODEL);
+  assert.equal(capturedCalls.at(-1).model, ASK_RESPONSES_MODEL);
 });
 
 test("Oversized unsaved Build & oversized non-section fields never falsely report coverage.mode='full' and X-Helmer-Split-Linked=false blocks revoked Ask context", async () => {

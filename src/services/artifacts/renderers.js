@@ -1,13 +1,12 @@
 import { Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, Header, Footer, PageNumber, AlignmentType, WidthType } from "docx";
 import ExcelJS from "exceljs";
 import PptxGenJS from "pptxgenjs";
-import PDFDocument from "pdfkit";
 import { PDFDocument as PDFReader, PDFDict, PDFArray, PDFName, PDFStream, PDFRef } from "pdf-lib";
 import JSZip from "jszip";
 import { XMLValidator, XMLParser } from "fast-xml-parser";
-import { fileURLToPath } from "node:url";
+import { renderPDF } from "./pdf-report.js";
 
-const font = fileURLToPath(new URL("../../assets/fonts/NotoSans-Regular.ttf", import.meta.url));
+export { renderPDF };
 const xml = value => String(value).replace(/[<>&"']/g, char => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[char]);
 const paragraph = text => new Paragraph({ children: [new TextRun(text)], spacing: { after: 160 } });
 
@@ -164,57 +163,6 @@ export async function renderPowerPoint(spec) {
     slide.addNotes(`${unit.notes}\n${spec.citations.map(cite => `${cite.title}: ${cite.url}`).join("\n")}`);
   }
   return Buffer.from(await deck.write({ outputType: "nodebuffer" }));
-}
-
-export async function renderPDF(spec) {
-  const doc = new PDFDocument({ size: "A4", margins: { top: 62, bottom: 62, left: 48, right: 48 }, bufferPages: true, info: { Title: spec.title, Author: "Helmer" } });
-  const chunks = [];
-  const result = new Promise((resolve, reject) => { doc.on("data", chunk => chunks.push(chunk)); doc.on("end", () => resolve(Buffer.concat(chunks))); doc.on("error", reject); });
-  doc.font(font);
-  const width = doc.page.width - 96;
-  const ensure = height => { if (doc.y + height > doc.page.height - 62) doc.addPage(); };
-  const body = value => { doc.fontSize(spec.fontSize).fillColor("#172033").text(value, { width, lineGap: 3 }); doc.moveDown(0.5); };
-  const heading = (value, size) => { doc.fontSize(size); ensure(doc.heightOfString(value, { width }) + 45); doc.fillColor(`#${spec.accent}`).text(value, { width }); doc.moveDown(0.6); };
-  heading(spec.title, 24);
-  for (const section of spec.units) {
-    if (section.pageBreak) doc.addPage();
-    if (section.heading) heading(section.heading, 20 - section.level * 2);
-    section.paragraphs.forEach(body);
-    section.lists.forEach(list => list.items.forEach((value, index) => body(`${list.ordered ? `${index + 1}.` : "•"} ${value}`)));
-    for (const table of section.tables) {
-      const columnWidth = width / table.headers.length;
-      const draw = (row, isHeader) => {
-        doc.fontSize(Math.min(spec.fontSize, 10));
-        const height = Math.max(...row.map(value => doc.heightOfString(value, { width: columnWidth - 12, lineGap: 2 }))) + 14;
-        if (height > doc.page.height - 150) throw new Error("PDF table row is too tall; split the content");
-        const headerHeight = Math.max(...table.headers.map(value => doc.heightOfString(value, { width: columnWidth - 12, lineGap: 2 }))) + 14;
-        if (!isHeader && height + headerHeight > doc.page.height - 124) throw new Error("PDF table row cannot fit below the repeated header; split the content");
-        if (doc.y + height > doc.page.height - 62) { doc.addPage(); if (!isHeader) draw(table.headers, true); }
-        const y = doc.y;
-        row.forEach((value, index) => {
-          const x = 48 + index * columnWidth;
-          doc.rect(x, y, columnWidth, height).fillAndStroke(isHeader ? `#${spec.accent}` : "#F6F8FA", "#DDE3EB");
-          doc.fillColor(isHeader ? "#FFFFFF" : "#172033").text(value, x + 6, y + 7, { width: columnWidth - 12, lineGap: 2 });
-        });
-        doc.x = 48; doc.y = y + height;
-      };
-      draw(table.headers, true); table.rows.forEach(row => draw(row, false)); doc.moveDown();
-    }
-  }
-  if (spec.citations.length) { heading("Sources / Mənbələr", 16); spec.citations.forEach(cite => body(`${cite.title}: ${cite.url}`)); }
-  const pages = doc.bufferedPageRange();
-  for (let page = pages.start; page < pages.start + pages.count; page++) {
-    doc.switchToPage(page);
-    // Disable automatic pagination for margin text.
-    const bottomMargin = doc.page.margins.bottom;
-    doc.page.margins.bottom = 0;
-    doc.fontSize(9).fillColor("#64748B");
-    doc.text(spec.header, 48, 28, { width, lineBreak: false });
-    doc.text(`${spec.footer}  ·  ${page + 1} / ${pages.count}`, 48, doc.page.height - 34, { width, lineBreak: false, align: "center" });
-    doc.page.margins.bottom = bottomMargin;
-  }
-  doc.end();
-  return result;
 }
 
 export async function validateRenderedFile(buffer, kind, { nested = false } = {}) {

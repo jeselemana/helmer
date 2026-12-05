@@ -567,26 +567,21 @@ test('Repositories, DurableStore, and R2 execution lock force conditional ETag r
   assert.ok(seenForce.every(v => v === true));
 });
 
-test('exportStrategyToPDF prints via DOMParser without document.write', async t => {
-  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://helmer.test/' });
-  t.after(() => dom.window.close());
-  let writeCalled = false;
-  const popup = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://helmer.test/' }).window;
-  t.after(() => popup.close());
-  popup.document.write = () => { writeCalled = true; };
-  popup.focus = () => {};
-  popup.print = () => {};
-  dom.window.open = () => popup;
-  globalThis.window = dom.window;
-  globalThis.document = dom.window.document;
-  globalThis.DOMParser = dom.window.DOMParser;
-  t.after(() => {
-    delete globalThis.window;
-    delete globalThis.document;
-    delete globalThis.DOMParser;
+test('exportStrategyToPDF downloads only a PDF response and treats report content as JSON data', async t => {
+  const fixture = { ...strategyFixture(), title: '<script>alert(1)</script>' };
+  const controller = new AbortController();
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/api/strategy/export/pdf');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.signal, controller.signal);
+    assert.equal(JSON.parse(init.body).strategy.title, fixture.title);
+    return new Response('%PDF-fixture', { headers: { 'Content-Type': 'application/pdf' } });
   });
 
-  exportStrategyToPDF(strategyFixture(), 'en');
-  assert.equal(writeCalled, false);
-  assert.match(popup.document.body.textContent, /Helmer/i);
+  const file = await exportStrategyToPDF(fixture, 'en', { signal: controller.signal });
+  assert.equal(file.extension, 'pdf');
+  assert.equal(await file.content.text(), '%PDF-fixture');
+
+  globalThis.fetch.mock.mockImplementation(async () => new Response('<p>Unexpected</p>', { headers: { 'Content-Type': 'text/html' } }));
+  await assert.rejects(exportStrategyToPDF(fixture, 'en'), /PDF export failed/);
 });

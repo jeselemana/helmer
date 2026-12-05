@@ -3,7 +3,7 @@ import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import "/artifacts.js";
-import { createSplitWorkspace, isSplitBuildActive, SPLIT_ASK_MODEL, splitStatusQuestion } from "./split-view.js";
+import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
 import {
   t,
   getLanguage,
@@ -1795,6 +1795,7 @@ let currentAskThinking = "low";
 const ASK_SOL_MODEL = "gpt-6.2-sol";
 const ASK_DEFAULT_MODEL = "gpt-6.1-terra";
 const BUILD_ASTRA_MODE = "astra";
+const NEON_MANUAL_SELECTION_ENABLED = false;
 
 function askPickerName() {
   return state.askModel === ASK_SOL_MODEL ? "GPT-6.2 Sol" : "Ask";
@@ -1818,6 +1819,7 @@ const MOBILE_EFFORT_LABELS = { none: "Instant", low: "Low", medium: "Medium", hi
 
 function getMobileEffortLabel(mode) {
   if (mode === "ask") return MOBILE_EFFORT_LABELS[getAskPerformanceLevel().effort];
+  if (state.buildModel === "neon") return "Neon";
   if (state.buildModel !== BUILD_ASTRA_MODE) return "Auto";
   return MOBILE_EFFORT_LABELS[state.buildFasterThinkingLevel] ?? "Medium";
 }
@@ -2084,7 +2086,7 @@ function createAskModelSelector(isEn) {
 
   const splitOpen = state.splitControl?.state.open;
   const nameSpan = element("span", splitOpen ? "ask-model-name" : "ask-model-name ask-performance-model-name",
-    splitOpen ? "GPT-6 Luna" : `${askPickerName()} · ${getAskPerformanceLevel().label}`);
+    splitOpen ? "Auto" : `${askPickerName()} · ${getAskPerformanceLevel().label}`);
   const chevron = element("span", "ask-model-chevron-icon");
   chevron.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   trigger.append(nameSpan, chevron);
@@ -2133,7 +2135,7 @@ function createAskModelSelector(isEn) {
   const performanceSlider = createAskPerformanceSlider(isEn);
 
   const advancedSettings = createAskAdvancedSettings(isEn);
-  if (splitOpen) popover.append(element("p", "split-model-description", t("split.luna")), advancedSettings);
+  if (splitOpen) popover.append(element("p", "split-model-description", t("split.autoModel")), advancedSettings);
   else popover.append(autoOption, createAskSolOption(), performanceSlider, advancedSettings);
   menu.append(trigger, popover);
   menu.addEventListener("toggle", () => {
@@ -2156,7 +2158,9 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   trigger.setAttribute("aria-label", isEn ? "Build model selection" : "Build model seçimi");
   trigger.setAttribute("role", "button");
   const astraSelected = state.buildModel === BUILD_ASTRA_MODE;
-  const nameSpan = element("span", "ask-model-name", astraSelected ? "GPT-6.2 Astra" : "Auto");
+  const neonSelected = state.buildModel === "neon";
+  const autoSelected = !astraSelected && !neonSelected;
+  const nameSpan = element("span", "ask-model-name", astraSelected ? "GPT-6.2 Astra" : neonSelected ? "Gemini 4 Neon" : "Auto");
   const chevron = element("span", "ask-model-chevron-icon");
   chevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   trigger.append(nameSpan, chevron);
@@ -2183,15 +2187,17 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
     return svg;
   };
 
-  const makeOption = (name, description, active, badgeText = "") => {
-    const option = element("button", `ask-model-option${active ? " is-active" : ""}`);
+  const makeOption = (name, description, active, badgeEl = null, locked = false) => {
+    const option = element("button", `ask-model-option${active ? " is-active" : ""}${locked ? " is-sign-in-required" : ""}`);
     option.type = "button";
     option.setAttribute("aria-pressed", String(active));
     const leading = element("div", "ask-model-option-leading");
     const info = element("div", "ask-model-option-info");
     const titleRow = element("div", "ask-model-title-row");
     titleRow.append(element("strong", "", name));
-    if (badgeText) titleRow.append(element("span", "ask-model-chip", badgeText));
+    if (badgeEl) {
+      titleRow.append(typeof badgeEl === "string" ? element("span", "ask-model-chip", badgeEl) : badgeEl);
+    }
     info.append(titleRow, element("small", "", description));
     leading.append(info);
     const check = element("span", "ask-model-check");
@@ -2213,6 +2219,11 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   };
 
   const selectModel = (model) => {
+    if (model === "neon" && !NEON_MANUAL_SELECTION_ENABLED) return;
+    if ((model === BUILD_ASTRA_MODE || model === "neon") && blockGuestPremiumModel()) {
+      menu.open = false;
+      return;
+    }
     state.buildModel = model;
     try { localStorage.setItem("helmer_build_model", model); } catch {}
     triggerEstimateRefresh();
@@ -2221,25 +2232,26 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
     else render();
   };
 
-  const auto = makeOption("Auto", isEn ? "Automatically adapts to your task" : "Tapşırığınıza avtomatik uyğunlaşır", !astraSelected);
+  const auto = makeOption("Auto", isEn ? "Automatically adapts to your task" : "Tapşırığınıza avtomatik uyğunlaşır", autoSelected);
   auto.dataset.model = "auto";
   auto.addEventListener("click", () => selectModel("auto"));
-  const astra = makeOption("GPT-6.2 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, isEn ? "New" : "Yeni");
+  const astraLocked = !state.currentUser;
+  const astra = makeOption("GPT-6.2 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked);
   astra.dataset.model = "gpt-6.2-astra";
   astra.addEventListener("click", () => selectModel(BUILD_ASTRA_MODE));
 
-  const neon = element("button", "ask-model-option is-coming-soon");
-  neon.type = "button";
-  neon.disabled = true;
-  neon.setAttribute("aria-disabled", "true");
-  const neonLeading = element("div", "ask-model-option-leading");
-  const neonInfo = element("div", "ask-model-option-info");
-  const neonTitleRow = element("div", "ask-model-title-row");
-  neonTitleRow.append(element("strong", "", "Gemini 4 Neon"));
-  neonInfo.append(neonTitleRow);
-  neonLeading.append(neonInfo);
-  const neonBadge = element("span", "ask-model-chip", isEn ? "Coming soon" : "Tezliklə");
-  neon.append(neonLeading, neonBadge);
+  const neon = makeOption(
+    "Gemini 4 Neon",
+    NEON_MANUAL_SELECTION_ENABLED
+      ? (isEn ? "Deep Vertex AI reasoning with auto search" : "Avtomatik axtarışlı dərin Vertex AI analizi")
+      : t("intake.neonUnavailable"),
+    neonSelected,
+    createPremiumModelChip(isEn),
+    astraLocked
+  );
+  neon.dataset.model = "gemini-4-neon";
+  neon.disabled = !NEON_MANUAL_SELECTION_ENABLED;
+  neon.addEventListener("click", () => selectModel("neon"));
 
   const effortControl = element("div", "ask-performance-slider build-effort-control");
   const effortHeader = element("button", "ask-performance-header");
@@ -2319,21 +2331,28 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   effortPanel.append(effortPanelContent);
   effortControl.append(effortHeader, effortPanel);
 
-  const buildSearchEnabled = state.buildWebSearchEnabled !== false;
+  const buildSearchEnabled = neonSelected || state.buildWebSearchEnabled !== false;
   const searchCard = element("div", `ask-thinking-card ask-search-toggle-card build-search-control${buildSearchEnabled ? " is-active" : ""}`);
   const searchMainRow = element("div", "ask-thinking-main-row");
   const searchInfo = element("div", "ask-thinking-info");
   const searchTitle = element("strong", "ask-thinking-title");
   searchTitle.append(element("span", "", "Web Search"));
-  const searchDesc = element("small", "ask-thinking-desc", isEn ? "Search the web when needed" : "Lazım olduqda vebdə axtar");
+  const searchDesc = element("small", "ask-thinking-desc", neonSelected
+    ? (isEn ? "Always automatic on Gemini 4 Neon" : "Gemini 4 Neon-da həmişə avtomatikdir")
+    : (isEn ? "Search the web when needed" : "Lazım olduqda vebdə axtar"));
   searchInfo.append(searchTitle, searchDesc);
 
   const searchToggleLabel = element("label", "ask-ios-toggle");
   const searchInput = document.createElement("input");
   searchInput.type = "checkbox";
   searchInput.checked = buildSearchEnabled;
+  if (neonSelected) searchInput.disabled = true;
   searchInput.setAttribute("aria-label", isEn ? "Enable Web Search" : "Veb axtarışı aktiv et");
   searchInput.addEventListener("change", () => {
+    if (state.buildModel === "neon") {
+      searchInput.checked = true;
+      return;
+    }
     const next = Boolean(searchInput.checked);
     state.buildWebSearchEnabled = next;
     for (const card of document.querySelectorAll(".build-search-control")) {
@@ -2379,9 +2398,54 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   return menu;
 }
 
+function premiumModelBadge(isEn) {
+  return state.currentUser ? (isEn ? "New" : "Yeni") : (isEn ? "Sign-in required" : "Giriş tələb olunur");
+}
+
+function createPremiumModelChip(isEn) {
+  const locked = !state.currentUser;
+  const chip = element("span", `ask-model-chip${locked ? " is-locked-chip" : ""}`);
+  if (locked) {
+    const lockIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [key, value] of Object.entries({
+      viewBox: "0 0 24 24",
+      width: "10",
+      height: "10",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2.2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })) lockIcon.setAttribute(key, value);
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("width", "18");
+    rect.setAttribute("height", "11");
+    rect.setAttribute("x", "3");
+    rect.setAttribute("y", "11");
+    rect.setAttribute("rx", "2");
+    rect.setAttribute("ry", "2");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M7 11V7a5 5 0 0 1 10 0v4");
+    lockIcon.append(rect, path);
+    chip.append(lockIcon);
+  }
+  chip.append(document.createTextNode(premiumModelBadge(isEn)));
+  return chip;
+}
+
+function blockGuestPremiumModel() {
+  if (state.currentUser) return false;
+  closeMobileModelSheet();
+  openGuestRestrictionModal("model");
+  return true;
+}
+
 function createAskSolOption(mobile = false) {
   const active = state.askModel === ASK_SOL_MODEL;
-  const option = button("", `${mobile ? "mobile-model-option-card" : "ask-model-option"}${active ? " is-active" : ""}`, () => {
+  const locked = !state.currentUser;
+  const option = button("", `${mobile ? "mobile-model-option-card" : "ask-model-option"}${active ? " is-active" : ""}${locked ? " is-sign-in-required" : ""}`, () => {
+    if (blockGuestPremiumModel()) return;
     state.askModel = ASK_SOL_MODEL;
     if (state.askThinkingLevel === "none" || currentAskThinking === "none") {
       state.askThinkingEnabled = Boolean(state.currentUser) && state.askThinkingEnabled;
@@ -2404,7 +2468,7 @@ function createAskSolOption(mobile = false) {
   const titleRow = element("div", "ask-model-title-row");
   titleRow.append(
     element("strong", "", "GPT-6.2 Sol"),
-    element("span", "ask-model-chip", isEn ? "New" : "Yeni"),
+    createPremiumModelChip(isEn),
   );
   info.append(
     titleRow,
@@ -2903,7 +2967,7 @@ function getAskMessageModelInfo(model) {
   return {
     isGemini: /^gemini-/i.test(model || ""),
     isTerra: model === "gpt-6.1-terra",
-    displayName: model === SPLIT_ASK_MODEL ? "GPT-6 Luna" : model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : model === ASK_DEFAULT_MODEL ? "GPT-6.1 Terra" : "Auto",
+    displayName: model === SPLIT_ASK_MODEL ? "Auto" : model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : model === ASK_DEFAULT_MODEL ? "GPT-6.1 Terra" : "Auto",
   };
 }
 
@@ -3165,10 +3229,6 @@ const state = {
   refinementOpen: false,
   currentUser: null,
   identityEpoch: 0,
-  remainingGuestMessages: null,
-  remainingGuestBriefs: null,
-  guestQuotaCheckedAt: 0,
-  guestQuotaVersion: 0,
   settingsTab: "account",
   strategyFormat: "blog",
   faqFilter: "",
@@ -4307,7 +4367,7 @@ function syncMode() {
   document.body.dataset.isChatActive = String(isChatActive);
 
   if (mobileWorkspaceNav) {
-    mobileWorkspaceNav.hidden = state.view !== "home" || isChatActive || splitWorkspace.state.open;
+    mobileWorkspaceNav.hidden = !isHome || splitWorkspace.state.open;
     mobileWorkspaceNav.dataset.mode = state.mode;
     for (const item of mobileWorkspaceNav.querySelectorAll("[data-workspace-mode]")) {
       if (item.dataset.workspaceMode === state.mode) item.setAttribute("aria-current", "page");
@@ -4725,6 +4785,7 @@ function resetStrategy() {
     showToast(t("split.buildBusy"), "info");
     return;
   }
+  splitArchiveOpenSequence++;
   clearInterval(progressTimer);
   Object.assign(state, {
     mode: "build",
@@ -4757,6 +4818,7 @@ function resetStrategy() {
   closeSidebar();
 }
 
+const DUAL_VIEW_ENABLED = false;
 let splitViewEnabled = false;
 let changingSplitLayout = false;
 let splitAskCollapsed = false;
@@ -4769,19 +4831,36 @@ const splitTabScroll = { ask: 0, build: 0 };
 let splitViewportCleanup = null;
 let paintSplitWorkspace = null;
 const isSplitMobileLayout = () => typeof matchMedia === "function" && matchMedia("(max-width: 959px)").matches;
+const isDualViewUnavailable = () => !DUAL_VIEW_ENABLED && isSplitMobileLayout();
 const splitOpenLabel = (mobile = isSplitMobileLayout()) => t(mobile ? "split.openMenuMobile" : "split.openMenu");
 const splitOpenTitle = (mobile = isSplitMobileLayout()) => t(mobile ? "split.openMobile" : "split.open");
 const splitCloseTitle = (mobile = isSplitMobileLayout()) => t(mobile ? "split.closeMobile" : "split.close");
-let splitHydratingSavedId = null;
+let splitHydration = null;
+let splitRestoreController = null;
+let splitResumingBuildId = null;
+let splitArchiveOpenSequence = 0;
+function persistSplitCheckpoint() {
+  const ownerId = state.currentUser?.id;
+  const checkpoint = splitWorkspace.checkpoint();
+  try {
+    if (ownerId && checkpoint) {
+      sessionStorage.setItem(SPLIT_CHECKPOINT_KEY, JSON.stringify({ ...checkpoint, ownerId, tab: splitMobileTab }));
+    } else sessionStorage.removeItem(SPLIT_CHECKPOINT_KEY);
+  } catch {}
+}
 const splitWorkspace = createSplitWorkspace({
   readEvents: consumeAskEventStream,
   identity: () => `${state.identityEpoch}:${state.currentUser?.id || ""}`,
-  changed: split => paintSplitWorkspace?.(split),
+  changed: split => {
+    persistSplitCheckpoint();
+    paintSplitWorkspace?.(split);
+  },
 });
 if (typeof window !== "undefined" && typeof matchMedia === "function") {
   const splitBreakpointQuery = matchMedia("(max-width: 959px)");
   const syncStandaloneSplitEntryLabel = () => {
     const mobile = splitBreakpointQuery.matches;
+    if (isDualViewUnavailable() && splitWorkspace.state.open) changeSplitLayout(false);
     document.querySelectorAll(".split-entry-control").forEach(btn => {
       const label = btn.querySelector(".split-entry-control-label");
       if (label) label.textContent = splitOpenLabel(mobile);
@@ -4830,6 +4909,7 @@ function createSplitMenuOption(onSelect, mobile = false) {
     onSelect();
     changeSplitLayout(true);
   });
+  option.classList.toggle("is-dual-view-unavailable", !DUAL_VIEW_ENABLED);
   option.title = splitOpenTitle(useDualView);
   const main = element("span", mobile ? "mobile-sheet-row-leading" : "ask-context-menu-option-main");
   const icon = element("span", mobile ? "mobile-sheet-row-icon" : "ask-context-menu-option-icon");
@@ -4853,8 +4933,95 @@ function restoreSplitComposerFocus(selection) {
   return true;
 }
 
-function changeSplitLayout(open) {
+function applySplitArchive(record) {
+  state.splitOpenedSavedId = record.id;
+  Object.assign(state, {
+    brief: record.brief, answers: record.clarification?.answers || [],
+    questions: [], clarificationDrafts: {}, clarificationIndex: 0,
+    strategy: record.strategy, assumptions: record.strategy?.assumptions || [],
+    understanding: "", round: 0, versions: record.versions || [],
+    savedId: record.id, updatedAt: record.updatedAt, error: null, retry: null,
+    changeSummary: "", strategyAskOpen: false, refinementOpen: false,
+  });
+  setStatus("saved");
+}
+
+function applySplitBuildCheckpoint(buildId, recovered) {
+  const { snapshot, build } = recovered;
+  if (!build) return false;
+  const assessment = build.assessment;
+  const statuses = { assessing: "analyzing", generating: "generating", refining: "refining" };
+  let status = statuses[snapshot.operation];
+  if (!isSplitBuildActive(snapshot.status)) {
+    status = build.strategy ? "ready" : assessment?.questions?.length ? "needs_clarification" : "draft";
+  }
+  const updatedAt = new Date().toISOString();
+  state.splitOpenedSavedId = null;
+  Object.assign(state, {
+    clientSaveId: buildId, savedId: null, brief: build.brief || "", answers: build.answers || [],
+    questions: assessment?.questions || [], clarificationDrafts: {}, clarificationIndex: 0,
+    assumptions: build.assumptions || assessment?.assumptions || [], understanding: assessment?.understanding || "",
+    round: build.round || 0, strategy: build.strategy || null, error: null, retry: null,
+    versions: build.versions?.length ? build.versions : build.strategy ? [{
+      versionNumber: 1, data: build.strategy, changeRequest: "", createdAt: updatedAt,
+    }] : [],
+    updatedAt: build.strategy ? updatedAt : null,
+  });
+  // Recovery only observes existing work. A fresh generation still requires the Build UI.
+  splitResumingBuildId = isSplitBuildActive(snapshot.status) ? buildId : null;
+  setStatus(status || "draft");
+  if (Number.isFinite(snapshot.startedAt)) state.buildStartedAt = snapshot.startedAt;
+  return true;
+}
+
+async function restoreSplitWorkspace(epoch, ownerId, checkpoint, previousAskChat) {
+  if (!splitViewEnabled || !ownerId || state.view !== "home" || checkpoint?.ownerId !== ownerId) return false;
+  if (isDualViewUnavailable()) return false;
+  const controller = new AbortController();
+  splitRestoreController = controller;
+  const initialBuild = getSplitBuildId();
+  const isCurrent = () => !controller.signal.aborted && !isIdentityStale(epoch, ownerId) &&
+    !isDualViewUnavailable() && state.view === "home" && !splitWorkspace.state.open && getSplitBuildId() === initialBuild &&
+    state.status === "draft" && !state.askChatId && !state.askMessages.length;
+  try {
+    const recovered = await splitWorkspace.loadCheckpoint(checkpoint, AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]));
+    if (!isCurrent()) return false;
+    const savedId = recovered?.snapshot?.savedId || (!recovered ? checkpoint.savedId : null);
+    const saved = savedId ? await api(`/api/strategy/${encodeURIComponent(savedId)}`, { signal: controller.signal }).catch(() => null) : null;
+    if (!isCurrent()) return false;
+    if (saved?.strategy) applySplitArchive(saved.strategy);
+    else if (recovered?.build) applySplitBuildCheckpoint(checkpoint.buildId, recovered);
+    else if (!savedId) {
+      const execution = await api("/api/strategy/generation-status", {
+        headers: { "Idempotency-Key": checkpoint.buildId }, signal: controller.signal,
+      });
+      if (!isCurrent() || !["running", "completed"].includes(execution.status)) return false;
+      if (execution.savedStrategy) {
+        applySplitArchive(execution.savedStrategy);
+        checkpoint = { ...checkpoint, buildId: execution.savedStrategy.id };
+      } else applySplitBuildCheckpoint(checkpoint.buildId, {
+        snapshot: { operation: "generating", status: execution.status === "running" ? "generating" : "completed" },
+        build: { ...execution.buildRequest, strategy: execution.strategy },
+      });
+    } else return false;
+    const chatId = checkpoint.chatId || (previousAskChat?.ownerId === ownerId ? previousAskChat.chatId : null);
+    if (/^[0-9a-f-]{36}$/i.test(chatId || "")) await openSavedChat(chatId);
+    if (isIdentityStale(epoch, ownerId) || controller.signal.aborted || isDualViewUnavailable() || state.view !== "home" ||
+        getSplitBuildId() !== (saved?.strategy ? savedId : checkpoint.buildId)) return false;
+    changeSplitLayout(true, checkpoint.tab);
+    return true;
+  } catch { return false; }
+  finally {
+    if (splitRestoreController === controller) splitRestoreController = null;
+  }
+}
+
+function changeSplitLayout(open, tab) {
   if (open && (!splitViewEnabled || !state.currentUser)) return;
+  if (open && isDualViewUnavailable()) {
+    showToast(t("split.mobileUnavailable"), "info");
+    return;
+  }
   const inputId = state.mode === "build" ? "briefInput" : "askInput";
   const selection = splitComposerFocus();
   const motion = typeof matchMedia === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -4862,7 +5029,7 @@ function changeSplitLayout(open) {
   changingSplitLayout = true;
   try {
     if (open) {
-      splitMobileTab = state.mode === "build" ? "build" : "ask";
+      splitMobileTab = tab === "ask" || tab === "build" ? tab : state.mode === "build" ? "build" : "ask";
       splitUnread.ask = false;
       splitUnread.build = false;
       splitLastSeenAskCount = state.askMessages?.length || 0;
@@ -4995,6 +5162,7 @@ function renderSplitWorkspace() {
     const prevPane = splitMobileTab === "ask" ? askPane : buildPane;
     splitTabScroll[splitMobileTab] = prevPane.scrollTop;
     splitMobileTab = nextTab;
+    persistSplitCheckpoint();
     splitUnread[nextTab] = false;
     syncUnreadDots();
     syncMobileLayoutState();
@@ -5197,9 +5365,10 @@ function renderSplitWorkspace() {
 
   let lastSuggestions, lastActivity;
   paintSplitWorkspace = split => {
-    const { snapshot, following, heartbeat, notices, question } = split;
+    const { snapshot, following, heartbeat, notices } = split;
     const stage = snapshot?.status;
-    const linked = split.connection === "linked";
+    const connected = split.connection === "linked";
+    const linked = connected && snapshot?.context === "ready";
     const activeBuild = hasSplitActiveBuild(snapshot);
     if (activeBuild && splitAskCollapsed) {
       splitAskCollapsed = false;
@@ -5262,8 +5431,9 @@ function renderSplitWorkspace() {
     const askSendBtn = askPane.querySelector(".ask-send-btn, button[type='submit']");
     if (askSendBtn && !activeBuild) askSendBtn.disabled = true;
 
-    const connectionLabel = !activeBuild && linked
-      ? "awaiting"
+    const connectionLabel = connected
+      ? (snapshot?.context === "ready" ? "linked" : snapshot?.context === "restricted" ? "restricted"
+        : activeBuild ? "contextPending" : "awaiting")
       : (split.connection === "connecting" ? "linking" : split.connection);
     const message = t(`split.${connectionLabel}`);
     if (connectionText.textContent !== message || connection.dataset.connection !== connectionLabel) {
@@ -5276,35 +5446,43 @@ function renderSplitWorkspace() {
     let controls = [];
     const buildActive = isSplitBuildActive(stage) ||
       (stage === "draft" && ["analyzing", "generating", "refining"].includes(state.status));
-    if (activeBuild && (linked || following)) {
+    if (activeBuild && (connected || following)) {
       controls = stage === "completed" ? ["summary", "risks", "decisions", "improve"]
         : stage === "clarification_required" ? ["clarifications", "understanding", "status"]
         : buildActive ? ["follow", "status", "eta"]
         : ["failed", "cancelled", "assessment_incomplete", "assessment_ready"].includes(stage) ? ["status"] : [];
       if (following) controls = controls.filter(key => key !== "follow");
-    } else if (activeBuild && split.connection !== "linking") controls = ["retry"];
+    } else if (activeBuild && ["revoked", "unavailable", "disconnected"].includes(split.connection)) controls = ["retry"];
 
-    if (stage === "completed" && snapshot?.savedId && state.status === "generating" && !state.savedId && splitHydratingSavedId !== snapshot.savedId) {
-      const targetSavedId = snapshot.savedId;
+    const compatibleBuild = snapshot?.buildId === getSplitBuildId();
+    const resumeTerminal = compatibleBuild && splitResumingBuildId === snapshot.buildId && !isSplitBuildActive(stage) && stage !== "draft";
+    const refreshSaved = compatibleBuild && snapshot?.savedId && (
+      stage === "completed" && state.status === "generating" && !state.savedId ||
+      state.status === "saved" && state.savedId === snapshot.savedId && snapshot.savedRevision && snapshot.savedRevision !== state.updatedAt
+    );
+    if ((resumeTerminal || refreshSaved) && !splitHydration) {
       const epoch = state.identityEpoch;
-      const expectedUserId = state.currentUser?.id || null;
-      splitHydratingSavedId = targetSavedId;
-      api(`/api/strategy/${encodeURIComponent(targetSavedId)}`)
-        .then(data => {
-          if (isIdentityStale(epoch, expectedUserId) || !data?.strategy) return;
-          const rec = data.strategy;
-          state.savedId = rec.id;
-          state.strategy = rec.strategy;
-          state.versions = Array.isArray(rec.versions) ? rec.versions : [];
-          state.updatedAt = rec.updatedAt || new Date().toISOString();
-          setStatus("saved");
-          render();
-          void loadSavedStrategies();
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (splitHydratingSavedId === targetSavedId) splitHydratingSavedId = null;
-        });
+      const ownerId = state.currentUser?.id;
+      const buildId = snapshot.buildId;
+      const initialStatus = state.status;
+      const initialVersion = state.updatedAt;
+      const checkpoint = splitWorkspace.checkpoint();
+      const controller = new AbortController();
+      splitHydration = controller;
+      const load = snapshot.savedId
+        ? api(`/api/strategy/${encodeURIComponent(snapshot.savedId)}`, { signal: controller.signal })
+        : checkpoint ? splitWorkspace.loadCheckpoint(checkpoint, controller.signal) : Promise.resolve(null);
+      load.then(data => {
+        if (controller.signal.aborted || isIdentityStale(epoch, ownerId) || !splitWorkspace.state.open ||
+            getSplitBuildId() !== buildId || state.status !== initialStatus || state.updatedAt !== initialVersion || !data) return;
+        if (data.strategy?.strategy) {
+          applySplitArchive(data.strategy);
+          if (state.clientSaveId === buildId) state.splitOpenedSavedId = null;
+        } else if (resumeTerminal) applySplitBuildCheckpoint(buildId, data);
+        render();
+      }).catch(() => {}).finally(() => {
+        if (splitHydration === controller) splitHydration = null;
+      });
     }
 
     if (!following && !notices.length && splitFollowInsertAfterCount !== null) {
@@ -5365,7 +5543,7 @@ function renderSplitWorkspace() {
     }
     monitor.hidden = !activeBuild || !controls.length;
   };
-  splitWorkspace.sync(getSplitPair(), state.status);
+  splitWorkspace.sync(getSplitPair(), `${state.status}:${state.updatedAt || ""}:${state.versions?.length || 0}`);
   paintSplitWorkspace(splitWorkspace.state);
 }
 
@@ -5449,6 +5627,7 @@ function render({ scrollToSavedAsk = false } = {}) {
     renderWorkspaceView({ scrollToSavedAsk });
     if (state.view === "home" && state.mode === "build" && state.status !== "draft" && splitViewEnabled && state.currentUser) {
       const toggle = button("", "split-entry-control", () => changeSplitLayout(true));
+      toggle.classList.toggle("is-dual-view-unavailable", !DUAL_VIEW_ENABLED);
       const iconWrap = element("span", "split-entry-control-icon");
       iconWrap.innerHTML = splitIcon;
       toggle.append(iconWrap, element("span", "split-entry-control-label", splitOpenLabel()));
@@ -5946,287 +6125,26 @@ export function createHomeGuideCards(isEn, currentMode) {
   return container;
 }
 
-export function createAskGuestLimitCard(isEn) {
-  if (state.currentUser) return null;
-
-  if (Date.now() - state.guestQuotaCheckedAt >= 60000 && !window._fetchingGuestQuota) {
-    window._fetchingGuestQuota = true;
-    const quotaVersion = state.guestQuotaVersion;
-    fetch("/api/auth/guest-status")
-      .then((r) => {
-        if (!r.ok) throw new Error("Guest quota unavailable");
-        return r.json();
-      })
-      .then((data) => {
-        if (!Number.isInteger(data?.remaining) || data.remaining < 0) throw new Error("Invalid guest quota");
-        if (quotaVersion !== state.guestQuotaVersion || state.currentUser) return;
-        state.remainingGuestMessages = data.remaining;
-        if (Number.isInteger(data?.buildRemaining) && data.buildRemaining >= 0) {
-          state.remainingGuestBriefs = data.buildRemaining;
-        }
-        state.guestQuotaCheckedAt = Date.now();
-        render();
-      })
-      .catch(() => {
-        if (quotaVersion !== state.guestQuotaVersion || state.currentUser) return;
-        state.remainingGuestMessages = null;
-        state.remainingGuestBriefs = null;
-        state.guestQuotaCheckedAt = Date.now();
-        render();
-      })
-      .finally(() => {
-        window._fetchingGuestQuota = false;
-        clearTimeout(window._guestQuotaRefreshTimer);
-        window._guestQuotaRefreshTimer = setTimeout(() => {
-          if (!state.currentUser) { state.guestQuotaCheckedAt = 0; render(); }
-        }, 60000);
-      });
-  }
-
-  if (!Number.isInteger(state.remainingGuestMessages)) return null;
-  const remaining = state.remainingGuestMessages;
-
-  const isExhausted = remaining === 0;
-  const isUrgent = remaining === 1 || remaining === 2;
-
-  // Rule 10: Permanent Dismissal with 'X' in localStorage for informational tier (> 2)
-  if (!isExhausted && !isUrgent) {
-    try {
-      if (localStorage.getItem("helmer_guest_limit_dismissed") === "1") {
-        return null;
-      }
-    } catch {}
-  }
-
-  const card = element("div", `ask-guest-limit-card ${isExhausted ? "is-exhausted" : isUrgent ? "is-urgent" : "is-info"}`);
-  card.setAttribute("role", "status");
-  card.setAttribute("aria-live", "polite");
-
-  const content = element("div", "ask-guest-limit-content");
-  const badge = element("div", "ask-guest-limit-badge");
-
-  if (isExhausted) {
-    badge.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>`;
-  } else if (isUrgent) {
-    badge.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`;
-  } else {
-    badge.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`;
-  }
-
-  const textWrap = element("div", "ask-guest-limit-text");
-  let titleStr = "";
-  let descStr = "";
-
-  if (isExhausted) {
-    titleStr = isEn ? "Guest message limit reached" : "Qonaq mesaj limitiniz bitdi";
-    descStr = isEn
-      ? "Sign up to keep all your analyses and continue unlimited AI chats."
-      : "Helmer-dən limitsiz istifadə etmək və söhbəti davam etdirmək üçün qeydiyyatdan keçin.";
-  } else if (isUrgent) {
-    titleStr = isEn
-      ? `Attention: Only ${remaining} message${remaining === 1 ? "" : "s"} left!`
-      : `Diqqət: Cəmi ${remaining} mesaj haqqınız qaldı!`;
-    descStr = isEn
-      ? "Sign up now so your conversation is saved and not interrupted."
-      : "Söhbətin yarımçıq qalmaması və sessiyanın itməməsi üçün indi qeydiyyatdan keçin.";
-  } else {
-    titleStr = isEn
-      ? `Guest mode · Remaining messages: ${remaining}`
-      : `Qeyd: Qonaq rejimində qalan mesaj haqqınız: ${remaining}`;
-    descStr = isEn
-      ? "Sign up to save all your business analyses and unlock unlimited usage."
-      : "Bütün analizlərin yaddaşda qalması və limitsiz istifadə üçün qeydiyyatdan keçin.";
-  }
-
-  const titleEl = element("div", "ask-guest-limit-title", titleStr);
-  const descEl = element("div", "ask-guest-limit-desc", descStr);
-  textWrap.append(titleEl, descEl);
-  content.append(badge, textWrap);
-
-  const actions = element("div", "ask-guest-limit-actions");
-
-  const returnPath = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
-  const signupLink = document.createElement("a");
-  signupLink.className = "ask-guest-limit-btn";
-  signupLink.href = `/signup?returnTo=${returnPath}`;
-  signupLink.innerHTML = `<span>${isEn ? "Sign up" : "Qeydiyyatdan keç"}</span><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>`;
-
-  actions.appendChild(signupLink);
-
-  if (!isExhausted && !isUrgent) {
-    const dismissBtn = document.createElement("button");
-    dismissBtn.type = "button";
-    dismissBtn.className = "ask-guest-limit-dismiss";
-    dismissBtn.title = isEn ? "Dismiss" : "Bağla";
-    dismissBtn.setAttribute("aria-label", isEn ? "Dismiss" : "Bağla");
-    dismissBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
-    dismissBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      try {
-        localStorage.setItem("helmer_guest_limit_dismissed", "1");
-      } catch {}
-      card.classList.add("is-dismissing");
-      setTimeout(() => card.remove(), 180);
-    });
-    actions.appendChild(dismissBtn);
-  }
-
-  card.append(content, actions);
-  return card;
-}
-
-export function createBuildGuestLimitCard(isEn) {
-  if (state.currentUser) return null;
-
-  if (Date.now() - state.guestQuotaCheckedAt >= 60000 && !window._fetchingGuestQuota) {
-    window._fetchingGuestQuota = true;
-    const quotaVersion = state.guestQuotaVersion;
-    fetch("/api/auth/guest-status")
-      .then((r) => {
-        if (!r.ok) throw new Error("Guest quota unavailable");
-        return r.json();
-      })
-      .then((data) => {
-        if (quotaVersion !== state.guestQuotaVersion || state.currentUser) return;
-        if (Number.isInteger(data?.remaining) && data.remaining >= 0) {
-          state.remainingGuestMessages = data.remaining;
-        }
-        if (Number.isInteger(data?.buildRemaining) && data.buildRemaining >= 0) {
-          state.remainingGuestBriefs = data.buildRemaining;
-        }
-        state.guestQuotaCheckedAt = Date.now();
-        render();
-      })
-      .catch(() => {
-        if (quotaVersion !== state.guestQuotaVersion || state.currentUser) return;
-        state.remainingGuestBriefs = null;
-        state.guestQuotaCheckedAt = Date.now();
-        render();
-      })
-      .finally(() => {
-        window._fetchingGuestQuota = false;
-        clearTimeout(window._guestQuotaRefreshTimer);
-        window._guestQuotaRefreshTimer = setTimeout(() => {
-          if (!state.currentUser) { state.guestQuotaCheckedAt = 0; render(); }
-        }, 60000);
-      });
-  }
-
-  if (!Number.isInteger(state.remainingGuestBriefs)) return null;
-  const remaining = state.remainingGuestBriefs;
-
-  const isExhausted = remaining === 0;
-  const isUrgent = remaining === 1 || remaining === 2;
-
-  // Rule 10: Permanent Dismissal with 'X' in localStorage for informational tier (> 2)
-  if (!isExhausted && !isUrgent) {
-    try {
-      if (localStorage.getItem("helmer_guest_build_limit_dismissed") === "1") {
-        return null;
-      }
-    } catch {}
-  }
-
-  const card = element("div", `ask-guest-limit-card ${isExhausted ? "is-exhausted" : isUrgent ? "is-urgent" : "is-info"}`);
-  card.setAttribute("role", "status");
-  card.setAttribute("aria-live", "polite");
-
-  const content = element("div", "ask-guest-limit-content");
-  const badge = element("div", "ask-guest-limit-badge");
-
-  if (isExhausted) {
-    badge.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>`;
-  } else if (isUrgent) {
-    badge.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`;
-  } else {
-    badge.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`;
-  }
-
-  const textWrap = element("div", "ask-guest-limit-text");
-  let titleStr = "";
-  let descStr = "";
-
-  if (isExhausted) {
-    titleStr = isEn ? "Guest brief limit reached" : "Qonaq brif limitiniz bitdi";
-    descStr = isEn
-      ? "Sign up to keep all your strategies and unlock unlimited usage."
-      : "Helmer-dən limitsiz istifadə etmək və yeni strategiyalar hazırlamaq üçün qeydiyyatdan keçin.";
-  } else if (isUrgent) {
-    titleStr = isEn
-      ? `Attention: Only ${remaining} brief${remaining === 1 ? "" : "s"} left!`
-      : `Diqqət: Cəmi ${remaining} brif haqqınız qaldı!`;
-    descStr = isEn
-      ? "Sign up now so your strategy is saved and not interrupted."
-      : "Strategiyanın yarımçıq qalmaması və sessiyanın itməməsi üçün indi qeydiyyatdan keçin.";
-  } else {
-    titleStr = isEn
-      ? `Guest mode · Remaining briefs: ${remaining}`
-      : `Qeyd: Qonaq rejimində qalan brif haqqınız: ${remaining}`;
-    descStr = isEn
-      ? "Sign up to save all your strategies and unlock unlimited usage."
-      : "Bütün analizlərin yaddaşda qalması və limitsiz istifadə üçün qeydiyyatdan keçin.";
-  }
-
-  const titleEl = element("div", "ask-guest-limit-title", titleStr);
-  const descEl = element("div", "ask-guest-limit-desc", descStr);
-  textWrap.append(titleEl, descEl);
-  content.append(badge, textWrap);
-
-  const actions = element("div", "ask-guest-limit-actions");
-
-  const returnPath = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
-  const signupLink = document.createElement("a");
-  signupLink.className = "ask-guest-limit-btn";
-  signupLink.href = `/signup?returnTo=${returnPath}`;
-  signupLink.innerHTML = `<span>${isEn ? "Sign up" : "Qeydiyyatdan keç"}</span><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>`;
-
-  actions.appendChild(signupLink);
-
-  if (!isExhausted && !isUrgent) {
-    const dismissBtn = document.createElement("button");
-    dismissBtn.type = "button";
-    dismissBtn.className = "ask-guest-limit-dismiss";
-    dismissBtn.title = isEn ? "Dismiss" : "Bağla";
-    dismissBtn.setAttribute("aria-label", isEn ? "Dismiss" : "Bağla");
-    dismissBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
-    dismissBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      try {
-        localStorage.setItem("helmer_guest_build_limit_dismissed", "1");
-      } catch {}
-      card.classList.add("is-dismissing");
-      setTimeout(() => card.remove(), 180);
-    });
-    actions.appendChild(dismissBtn);
-  }
-
-  card.append(content, actions);
-  return card;
-}
-
 export function getGuestLockIconSvg(size = 12, className = "guest-lock-badge") {
   const isEn = getLanguage() === "en";
   const label = isEn ? "Registration required" : "Qeydiyyat tələb olunur";
   return `<span class="${className}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`;
 }
 
-export const GUEST_BUILD_EXHAUSTED_MESSAGE = "Qonaq brif limitiniz bitdi. Helmer-dən limitsiz istifadə etmək və yeni strategiyalar hazırlamaq üçün qeydiyyatdan keçin.";
-export const GUEST_BUILD_EXHAUSTED_MESSAGE_EN = "Guest brief limit reached. Sign up to keep all your strategies and continue unlimited usage.";
-
 export const GUEST_RESTRICTION_NOTICES = {
+  model: "Bu modeldən istifadə etmək üçün hesabınıza daxil olun və ya qeydiyyatdan keçin.",
   thinking: "Ask rejimində 'Thinking' funksiyasından istifadə etmək üçün qeydiyyatdan keçməlisiniz. Hesab yaradaraq dərin strateji təhlilləri aktivləşdirin.",
   file: "Fayl yükləmək və sənədlərinizi analiz etmək üçün qeydiyyatdan keçməlisiniz.",
   strategy: "Saxlanılmış strategiyalarınıza daxil olmaq və onlar üzərində işləmək üçün qeydiyyatdan keçməlisiniz.",
   planner: "'Planner Tasks' bölməsindən istifadə etmək və tapşırıqlarınızı idarə etmək üçün qeydiyyatdan keçməlisiniz.",
-  buildExhausted: GUEST_BUILD_EXHAUSTED_MESSAGE,
 };
 
 export const GUEST_RESTRICTION_NOTICES_EN = {
+  model: "Sign in or create an account to use this model.",
   thinking: "You must sign up to use the 'Thinking' feature in Ask mode. Create an account to activate deep strategic reasoning.",
   file: "You must sign up to upload files and analyze your documents.",
   strategy: "You must sign up to access your saved strategies and work on them.",
   planner: "You must sign up to use the 'Planner Tasks' section and manage your tasks.",
-  buildExhausted: GUEST_BUILD_EXHAUSTED_MESSAGE_EN,
 };
 
 export function getGuestRestrictionNotice(noticeOrKey, isEn = getLanguage() === "en") {
@@ -6259,21 +6177,16 @@ export function openGuestRestrictionModal(noticeText) {
   const iconWrap = element("div", "guest-restriction-icon");
   iconWrap.innerHTML = `<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
 
-  const header = element("div", "guest-restriction-header");
-  const title = element("h2", "guest-restriction-title", isEn ? "Registration Required" : "Qeydiyyat Tələb Olunur");
-  title.id = "guestRestrictionTitle";
-
   const closeBtn = button("✕", "guest-restriction-close", () => overlay.remove());
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
-  header.append(title, closeBtn);
+
+  const title = element("h2", "guest-restriction-title", isEn ? "Registration Required" : "Qeydiyyat Tələb Olunur");
+  title.id = "guestRestrictionTitle";
 
   const desc = element("p", "guest-restriction-text", resolvedNotice);
 
   const actions = element("div", "guest-restriction-actions");
-  const cancelBtn = button(isEn ? "Dismiss" : "Bağla", "guest-restriction-cancel", () => overlay.remove());
-  cancelBtn.type = "button";
-
   const returnPath = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`);
   const signupBtn = element("a", "guest-restriction-confirm", isEn ? "Sign Up" : "Qeydiyyatdan keç");
   signupBtn.href = `/signup?returnTo=${returnPath}`;
@@ -6281,8 +6194,17 @@ export function openGuestRestrictionModal(noticeText) {
     overlay.remove();
   });
 
-  actions.append(cancelBtn, signupBtn);
-  card.append(iconWrap, header, desc, actions);
+  if (noticeText === "model") {
+    const signIn = element("a", "guest-restriction-secondary", isEn ? "Sign In" : "Daxil ol");
+    signIn.href = `/login?returnTo=${returnPath}`;
+    signIn.addEventListener("click", () => {
+      overlay.remove();
+    });
+    actions.append(signIn);
+  }
+
+  actions.append(signupBtn);
+  card.append(closeBtn, iconWrap, title, desc, actions);
   overlay.appendChild(card);
 
   overlay.addEventListener("click", (e) => {
@@ -6692,7 +6614,7 @@ function scheduleBuildEstimate() {
   cancelBuildEstimate();
   state.buildEstimateUnavailable = false;
   refreshBuildEstimateCards();
-  if (brief.length < 8 || (!state.currentUser && state.remainingGuestBriefs === 0)
+  if (brief.length < 8 || (!state.currentUser && (state.buildModel === BUILD_ASTRA_MODE || state.buildModel === "neon"))
     || (state.buildEstimateBrief === brief && validBuildEstimate(state.buildPreparationEstimate))) return;
   const sequence = buildEstimateSequence;
   buildEstimateTimer = setTimeout(() => {
@@ -6708,7 +6630,9 @@ function scheduleBuildEstimate() {
       body: JSON.stringify(
         ["faster", BUILD_ASTRA_MODE].includes(state.buildModel)
           ? { brief, buildMode: state.buildModel, fasterThinkingLevel: state.buildFasterThinkingLevel }
-          : { brief }
+          : state.buildModel === "neon"
+            ? { brief, buildMode: "neon" }
+            : { brief }
       ),
     }).then(data => {
       if (sequence === buildEstimateSequence && state.brief.trim() === brief) updateBuildEstimate(data.preparationEstimate, brief);
@@ -6762,16 +6686,12 @@ function renderIntake() {
   textarea.name = "brief";
   textarea.rows = 1;
   textarea.maxLength = 8000;
-  const isBuildExhausted = !state.currentUser && state.remainingGuestBriefs === 0;
-  textarea.placeholder = isBuildExhausted
-    ? (isEn ? "Guest brief limit reached. Sign up to continue…" : "Qonaq brif limitiniz bitdi. Davam etmək üçün qeydiyyatdan keçin…")
-    : (isEn ? "Ask Helmer to Build" : "Helmer ilə strategiya qur");
-  textarea.disabled = isBuildExhausted;
+  textarea.placeholder = isEn ? "Ask Helmer to Build" : "Helmer ilə strategiya qur";
   textarea.value = state.brief;
 
   const submit = button("", "ask-submit");
   submit.type = "submit";
-  submit.disabled = isBuildExhausted || state.brief.trim().length < 8;
+  submit.disabled = state.brief.trim().length < 8;
   submit.setAttribute("aria-label", isEn ? "Build strategy" : "Strategiyanı qur");
   submit.appendChild(createAskSendIcon());
 
@@ -6877,16 +6797,11 @@ function renderIntake() {
 
   form.append(contextMenu, label, textarea, composerActions);
 
-  const guestLimitCard = createBuildGuestLimitCard(isEn);
-  if (guestLimitCard) {
-    composerArea.append(guestLimitCard);
-  }
   composerArea.append(form, estimateCard);
 
   const resizeInput = (event) => {
     state.brief = textarea.value;
-    const isExhausted = !state.currentUser && state.remainingGuestBriefs === 0;
-    submit.disabled = isExhausted || textarea.value.trim().length < 8;
+    submit.disabled = textarea.value.trim().length < 8;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
     shell.classList.toggle("has-input", Boolean(textarea.value.trim()));
@@ -6901,10 +6816,6 @@ function renderIntake() {
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!state.currentUser && state.remainingGuestBriefs === 0) {
-      openGuestRestrictionModal(isEn ? GUEST_BUILD_EXHAUSTED_MESSAGE_EN : GUEST_BUILD_EXHAUSTED_MESSAGE);
-      return;
-    }
     state.brief = textarea.value.trim();
     if (state.brief.length >= 8) startAssessment();
   });
@@ -8036,43 +7947,36 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   }
 
   if (conv.error) {
-    const isGuestLimit = conv.error.includes("Qonaq mesaj limitiniz bitdi") || conv.error.includes("GUEST_DAILY_LIMIT");
-    if (isGuestLimit) {
-      state.guestQuotaVersion += 1;
-      state.remainingGuestMessages = 0;
-      conv.error = "";
-    } else {
-      const error = element("div", "ask-error");
-      error.setAttribute("role", "alert");
+    const error = element("div", "ask-error");
+    error.setAttribute("role", "alert");
 
-      const iconWrap = element("div", "ask-error-icon");
-      iconWrap.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>';
+    const iconWrap = element("div", "ask-error-icon");
+    iconWrap.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>';
 
-      const errorBody = element("div", "ask-error-body");
-      const title = element("div", "ask-error-title", conv.error);
-      const hint = element("div", "ask-error-hint", navigator.onLine ? (isEn ? "Please try again in a few seconds." : "Bir neçə saniyə sonra yenidən yoxla.") : (isEn ? "Check your internet connection." : "İnternet bağlantını yoxla."));
-      errorBody.append(title, hint);
+    const errorBody = element("div", "ask-error-body");
+    const title = element("div", "ask-error-title", conv.error);
+    const hint = element("div", "ask-error-hint", navigator.onLine ? (isEn ? "Please try again in a few seconds." : "Bir neçə saniyə sonra yenidən yoxla.") : (isEn ? "Check your internet connection." : "İnternet bağlantını yoxla."));
+    errorBody.append(title, hint);
 
-      if (conv.retry) {
-        const retryBtn = button("", "ask-error-retry-btn", () => retryAskRequest(conv.surface));
-        retryBtn.type = "button";
-        retryBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg><span>${isEn ? "Retry" : "Yenidən cəhd et"}</span>`;
-        errorBody.appendChild(retryBtn);
-      }
-
-      const dismissBtn = button("", "ask-error-dismiss", (e) => {
-        e.preventDefault();
-        conv.error = "";
-        error.remove();
-      });
-      dismissBtn.type = "button";
-      dismissBtn.title = isEn ? "Dismiss" : "Bağla";
-      dismissBtn.setAttribute("aria-label", isEn ? "Dismiss" : "Bağla");
-      dismissBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
-
-      error.append(iconWrap, errorBody, dismissBtn);
-      thread.appendChild(error);
+    if (conv.retry) {
+      const retryBtn = button("", "ask-error-retry-btn", () => retryAskRequest(conv.surface));
+      retryBtn.type = "button";
+      retryBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg><span>${isEn ? "Retry" : "Yenidən cəhd et"}</span>`;
+      errorBody.appendChild(retryBtn);
     }
+
+    const dismissBtn = button("", "ask-error-dismiss", (e) => {
+      e.preventDefault();
+      conv.error = "";
+      error.remove();
+    });
+    dismissBtn.type = "button";
+    dismissBtn.title = isEn ? "Dismiss" : "Bağla";
+    dismissBtn.setAttribute("aria-label", isEn ? "Dismiss" : "Bağla");
+    dismissBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
+
+    error.append(iconWrap, errorBody, dismissBtn);
+    thread.appendChild(error);
   }
 
   const composerArea = element("div", "ask-composer-area");
@@ -8551,10 +8455,6 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         : (t("deepResearch.placeholder") || (isEn ? "Describe the topic or question you want researched in depth…" : "Araşdırmaq istədiyiniz mövzunu və ya sualı yazın..."));
       return;
     }
-    if (!state.currentUser && state.remainingGuestMessages === 0) {
-      input.placeholder = isEn ? "Guest limit reached. Sign up to continue…" : "Qonaq mesaj limitiniz bitdi. Davam etmək üçün qeydiyyatdan keçin…";
-      return;
-    }
     const baseText = isEn ? "Ask Helmer anything" : "Helmer-dən soruş";
     if (conv.pendingFile) {
       input.placeholder = isEn ? "Ask a question about this file…" : "Fayl haqqında sualını yaz…";
@@ -8781,10 +8681,6 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     helper.hidden = true;
   }
 
-  const guestLimitCard = isDeepResearch ? null : createAskGuestLimitCard(isEn);
-  if (guestLimitCard) {
-    composerArea.append(guestLimitCard);
-  }
   if (isChatActive) {
     composerArea.append(form, helper);
   } else {
@@ -10476,8 +10372,13 @@ async function thinkDeeperWithHigh(messageIndex) {
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const chatId = state.askChatId;
-  const splitRef = state.splitControl?.state.open ? await state.splitControl.reference(chatId) : undefined;
+  const linkedRequest = Boolean(state.splitControl?.state.open);
+  const splitRef = linkedRequest ? await state.splitControl.reference(chatId) : undefined;
   if (isIdentityStale(epoch, expectedUserId) || state.askChatId !== chatId || state.askLoading) return;
+  if (linkedRequest && !splitRef) {
+    showToast(t("split.linkRequired"), "info");
+    return;
+  }
 
   recordLearningSignal(assistantMsg.interactionId, { regenerated: true });
 
@@ -10646,13 +10547,6 @@ async function thinkDeeperWithHigh(messageIndex) {
       if (response.status === 409 && errData.code === "REVISION_CONFLICT" && state.askChatId && errData.revision) {
         window.helmerSecurity?.revisions.set(state.askChatId, errData.revision);
       }
-      if (errData.code === "GUEST_DAILY_LIMIT" || (response.status === 429 && errData.error?.includes("Qonaq"))) {
-        state.guestQuotaVersion += 1;
-        state.remainingGuestMessages = 0;
-        state.askError = "";
-        render();
-        return;
-      }
       throw new Error(errData.error || (getLanguage() === "en" ? "Failed to regenerate with deeper thinking." : "Daha dərin düşünmə ilə yenidən generasiya etmək mümkün olmadı."));
     }
 
@@ -10719,11 +10613,6 @@ async function thinkDeeperWithHigh(messageIndex) {
           typewriter.finish(finalReply);
           assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
           rememberSavedAskChat(data.chat);
-          if (typeof data.remainingGuestMessages === "number") {
-            state.guestQuotaVersion += 1;
-            state.remainingGuestMessages = data.remainingGuestMessages;
-            state.guestQuotaCheckedAt = Date.now();
-          }
         }
       });
 
@@ -10752,11 +10641,6 @@ async function thinkDeeperWithHigh(messageIndex) {
       }
       assistantMsg.isStreaming = false;
       rememberSavedAskChat(data.chat);
-      if (typeof data.remainingGuestMessages === "number") {
-        state.guestQuotaVersion += 1;
-        state.remainingGuestMessages = data.remainingGuestMessages;
-        state.guestQuotaCheckedAt = Date.now();
-      }
       if (data.restrictedFeature) {
         openGuestRestrictionModal(data.reply);
       }
@@ -10797,6 +10681,7 @@ async function thinkDeeperWithHigh(messageIndex) {
 async function confirmAskWebSearch(messageIndex, surface = getActiveConversationSurface()) {
   if (state.askLoading) return;
   const assistantMsg = state.askMessages[messageIndex];
+  if (assistantMsg?.model === ASK_SOL_MODEL && blockGuestPremiumModel()) return;
   const targetId = assistantMsg?.interactionId || assistantMsg?.id;
   if (!assistantMsg || assistantMsg.role !== "assistant" || !targetId || !state.askChatId) return;
   if (!isAskGoogleSearchEnabledForCurrentChat()) {
@@ -10812,8 +10697,13 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
   const expectedUserId = state.currentUser?.id || null;
   const isEn = getLanguage() === "en";
   const chatId = state.askChatId;
-  const splitRef = state.splitControl?.state.open ? await state.splitControl.reference(chatId || null) : undefined;
+  const linkedRequest = Boolean(state.splitControl?.state.open);
+  const splitRef = linkedRequest ? await state.splitControl.reference(chatId) : undefined;
   if (isIdentityStale(epoch, expectedUserId) || state.askChatId !== chatId || state.askLoading) return;
+  if (linkedRequest && !splitRef) {
+    showToast(t("split.linkRequired"), "info");
+    return;
+  }
 
   const previousContent = assistantMsg.content;
   const previousModel = assistantMsg.model;
@@ -10955,14 +10845,6 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
       if (response.status === 409 && errData.code === "REVISION_CONFLICT" && state.askChatId && errData.revision) {
         window.helmerSecurity?.revisions.set(state.askChatId, errData.revision);
       }
-      if (errData.code === "GUEST_DAILY_LIMIT" || (response.status === 429 && errData.error?.includes("Qonaq"))) {
-        state.guestQuotaVersion += 1;
-        state.remainingGuestMessages = 0;
-        state.askError = "";
-        assistantMsg.searchVerificationLoading = false;
-        render();
-        return;
-      }
       throw new Error(errData.error || (isEn ? "Failed to verify with live search." : "Aktual məlumatlarla dəqiqləşdirmək mümkün olmadı."));
     }
 
@@ -11031,11 +10913,6 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
           typewriter.finish(finalReply);
           assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
           rememberSavedAskChat(data.chat);
-          if (typeof data.remainingGuestMessages === "number") {
-            state.guestQuotaVersion += 1;
-            state.remainingGuestMessages = data.remainingGuestMessages;
-            state.guestQuotaCheckedAt = Date.now();
-          }
         }
       });
 
@@ -11067,11 +10944,6 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
       assistantMsg.searchVerificationResolved = true;
       assistantMsg.isStreaming = false;
       rememberSavedAskChat(data.chat);
-      if (typeof data.remainingGuestMessages === "number") {
-        state.guestQuotaVersion += 1;
-        state.remainingGuestMessages = data.remainingGuestMessages;
-        state.guestQuotaCheckedAt = Date.now();
-      }
       if (data.restrictedFeature) {
         openGuestRestrictionModal(data.reply);
       }
@@ -11230,6 +11102,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   const expectedUserId = state.currentUser?.id || null;
   const conv = getConversationState(surface);
   const isDeepResearch = Boolean(conv.isDeepResearch || forceResearch);
+  if (!isDeepResearch && (retryOperation?.model || state.askModel) === ASK_SOL_MODEL && blockGuestPremiumModel()) return;
   const selectedStrategy = state.savedStrategies.find((strategy) => strategy.id === conv.strategyId) || null;
   const selectedBriefCandidate = state.savedStrategies.find((strategy) => strategy.id === conv.briefId) || null;
   const selectedBrief = selectedBriefCandidate && getSavedStrategyBriefText(selectedBriefCandidate) ? selectedBriefCandidate : null;
@@ -11287,9 +11160,18 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
 
   const originalChat = conv.chatId;
   const originalMessages = conv.messages;
-  const splitRef = !isDeepResearch && state.splitControl?.state.open
-    ? await state.splitControl.reference(originalChat || null) : undefined;
-  if (isIdentityStale(epoch, expectedUserId) || conv.loading || conv.chatId !== originalChat || conv.messages !== originalMessages) return;
+  const linkedRequest = !isDeepResearch && Boolean(state.splitControl?.state.open);
+  const splitRef = linkedRequest ? await state.splitControl.reference(originalChat) : undefined;
+  const isCurrentConversation = () => !isIdentityStale(epoch, expectedUserId) && !conv.loading &&
+    conv.chatId === originalChat && conv.messages === originalMessages;
+  if (!isCurrentConversation()) return;
+  if (linkedRequest && !splitRef) {
+    if (fileToAttach && !attachedFile) conv.pendingFile = fileToAttach;
+    if (message && !conv.draft) conv.draft = String(message);
+    showToast(t("split.linkRequired"), "info");
+    render();
+    return;
+  }
 
   const pluginIds = isDeepResearch ? ["deep-research"] : [...(state.askPluginIds || [])].filter((id) => id !== "deep-research" && id !== "research" && id !== "web");
   const artifactId = isDeepResearch ? undefined : (state.askArtifactId || undefined);
@@ -11316,38 +11198,29 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     ? splitStatusQuestion(contentText)
     : null;
   if (splitStatusKind) {
+    const statusLanguage = /^(?:when|what)\b/i.test(contentText.trim()) ? "en" : "az";
     const formatElapsed = (ms) => {
       if (!Number.isFinite(ms) || ms < 0) return "";
       const sec = Math.max(1, Math.round(ms / 1000));
       const min = Math.floor(sec / 60);
       const rem = sec % 60;
-      const isEn = getLanguage() === "en";
+      const isEn = statusLanguage === "en";
       return min > 0 ? (isEn ? `${min}m ${rem}s` : `${min} dəq ${rem} san`) : (isEn ? `${rem}s` : `${rem} san`);
     };
-    const snap = state.splitControl.state.snapshot;
-    const effectiveStage = (snap?.status && snap.status !== "draft")
-      ? snap.status
-      : (state.status === "analyzing" ? "assessing"
-        : state.status === "generating" ? "generating"
-        : state.status === "refining" ? "refining"
-        : state.status === "needs_clarification" ? "clarification_required"
-        : state.strategy ? "completed" : "unknown");
-    const lines = [t(`split.${effectiveStage}`)];
+    const snap = await state.splitControl.verifiedStatus();
+    if (!isCurrentConversation() || !state.splitControl.matchesReference(splitRef)) return;
+    const effectiveStage = snap?.status && snap.status !== "draft" ? snap.status : "unknown";
+    const lines = [t(`split.${effectiveStage}`, {}, statusLanguage)];
     if (Number.isFinite(snap?.elapsedMs) && snap.elapsedMs >= 0) {
-      lines.push(t("split.elapsed").replace("{time}", formatElapsed(snap.elapsedMs)));
+      lines.push(t("split.elapsed", { time: formatElapsed(snap.elapsedMs) }, statusLanguage));
     }
-    if (splitStatusKind === "eta") {
-      if (effectiveStage === "completed") {
-        // Already stated completed in lines[0]
-      } else {
-        lines.push(t("split.etaUnknown"));
-      }
+    if (splitStatusKind === "eta" && effectiveStage !== "completed") {
+      lines.push(t("split.etaUnknown", {}, statusLanguage));
     }
     conv.messages.push(
       { role: "user", content: contentText },
       { role: "assistant", content: lines.join("\n"), model: SPLIT_ASK_MODEL, createdAt: new Date().toISOString(), localStatusReply: true },
     );
-    state.splitControl.askStatus?.(splitStatusKind);
     render();
     scrollToLatestAskTurn();
     return;
@@ -11616,6 +11489,15 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       }
       const errData = await response.json().catch(() => ({}));
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      if (response.status === 403 && errData.code === "AUTH_REQUIRED" && chosenModel === ASK_SOL_MODEL) {
+        openGuestRestrictionModal("model");
+        if (!assistantMsg.content) {
+          const idx = state.askMessages.indexOf(assistantMsg);
+          if (idx !== -1) state.askMessages.splice(idx, 1);
+        }
+        render();
+        return;
+      }
       if (response.status === 401 && errData?.reply && !state.currentUser) {
         state.askError = "";
         state.askRetry = null;
@@ -11629,18 +11511,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       }
       if (response.status === 409 && errData.code === "REVISION_CONFLICT" && state.askChatId && errData.revision) {
         window.helmerSecurity?.revisions.set(state.askChatId, errData.revision);
-      }
-      if (errData.code === "GUEST_DAILY_LIMIT" || (response.status === 429 && errData.error?.includes("Qonaq"))) {
-        state.guestQuotaVersion += 1;
-        state.remainingGuestMessages = 0;
-        state.askError = "";
-        state.askRetry = null;
-        if (!assistantMsg.content) {
-          const idx = state.askMessages.indexOf(assistantMsg);
-          if (idx !== -1) state.askMessages.splice(idx, 1);
-        }
-        render();
-        return;
       }
       if (errData.code === "GROUNDED_STRATEGY_RESTRICTED" || response.status === 422) {
         const restrictedErr = new Error(errData.error || "Veb araşdırması olan strategiyanı Ask-a ötürmək mümkün deyil.");
@@ -11728,11 +11598,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
           typewriter.finish(finalReply);
           assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
           rememberSavedAskChat(data.chat);
-          if (typeof data.remainingGuestMessages === "number") {
-            state.guestQuotaVersion += 1;
-            state.remainingGuestMessages = data.remainingGuestMessages;
-            state.guestQuotaCheckedAt = Date.now();
-          }
           if (data.restrictedFeature) {
             openGuestRestrictionModal(data.reply);
           }
@@ -11769,11 +11634,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       }
       assistantMsg.isStreaming = false;
       rememberSavedAskChat(data.chat);
-      if (typeof data.remainingGuestMessages === "number") {
-        state.guestQuotaVersion += 1;
-        state.remainingGuestMessages = data.remainingGuestMessages;
-        state.guestQuotaCheckedAt = Date.now();
-      }
       if (data.restrictedFeature) {
         openGuestRestrictionModal(data.reply);
       }
@@ -11781,16 +11641,8 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   } catch (error) {
     const isAborted = error?.name === "AbortError" || currentAskAbortController?.signal?.aborted || controller.signal.aborted || isIdentityStale(epoch, expectedUserId);
     if (!isAborted) {
-      const isGuestLimit = error.message?.includes("Qonaq mesaj limitiniz bitdi") || error.message?.includes("GUEST_DAILY_LIMIT");
-      if (isGuestLimit) {
-        state.guestQuotaVersion += 1;
-        state.remainingGuestMessages = 0;
-        state.askError = "";
-        state.askRetry = null;
-      } else {
-        state.askError = error.message;
-        state.askRetry = error?.noRetry ? null : { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation };
-      }
+      state.askError = error.message;
+      state.askRetry = error?.noRetry ? null : { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation };
     }
     if (!isIdentityStale(epoch, expectedUserId) && !assistantMsg.content && !accumulatedFullText) {
       const idx = state.askMessages.indexOf(assistantMsg);
@@ -12361,7 +12213,9 @@ async function resumeBackgroundJobs() {
       const serverJobs = Array.isArray(serverData?.jobs) ? serverData.jobs : [];
       for (const sJob of serverJobs) {
         if (!sJob?.idempotencyKey) continue;
-        if (sJob.status === "running" && !backgroundJobs.some(j => j.idempotencyKey === sJob.idempotencyKey)) {
+        const recoverUnsaved = sJob.status === "completed" && !sJob.savedId;
+        const openResult = state.clientSaveId === sJob.idempotencyKey && state.strategy;
+        if ((sJob.status === "running" || recoverUnsaved && !openResult) && !backgroundJobs.some(j => j.idempotencyKey === sJob.idempotencyKey)) {
           backgroundJobs.unshift({
             id: crypto.randomUUID(),
             ownerId: activeOwner,
@@ -12369,8 +12223,8 @@ async function resumeBackgroundJobs() {
             answers: [],
             assumptions: [],
             idempotencyKey: sJob.idempotencyKey,
-            generationRequest: { autoSave: isAutoSaveStrategiesEnabled() },
-            status: "generating",
+            generationRequest: { autoSave: recoverUnsaved ? false : (sJob.autoSave ?? isAutoSaveStrategiesEnabled()) },
+            status: recoverUnsaved ? "recovering" : "generating",
             strategy: null,
             versions: [],
             startedAt: sJob.startedAt ? new Date(sJob.startedAt).toISOString() : new Date().toISOString(),
@@ -12424,18 +12278,40 @@ async function resumeBackgroundJobs() {
       continue;
     }
 
-    if (job.status !== "generating") continue;
-
+    if (!["generating", "recovering"].includes(job.status)) continue;
     const resumeController = new AbortController();
     backgroundResumeAbortControllers.add(resumeController);
     try {
       const autoSaveActive = job.generationRequest?.autoSave ?? isAutoSaveStrategiesEnabled();
-      const data = await waitForBuildGeneration(job.idempotencyKey, resumeController.signal, epoch, expectedUserId);
+      const data = job.status === "recovering"
+        ? await api("/api/strategy/generation-status", {
+          headers: { "Idempotency-Key": job.idempotencyKey }, signal: resumeController.signal,
+        })
+        : await waitForBuildGeneration(job.idempotencyKey, resumeController.signal, epoch, expectedUserId);
       if (isIdentityStale(epoch, expectedUserId) || resumeController.signal.aborted) return;
-      if (!data) throw interruptedBuildError();
+      if (!data || data.status !== "completed") {
+        if (job.status === "recovering") {
+          removeBackgroundJob(job.id);
+          continue;
+        }
+        throw interruptedBuildError();
+      }
+      if (data.buildRequest) {
+        job.brief = data.buildRequest.brief;
+        job.answers = data.buildRequest.answers;
+        job.assumptions = data.buildRequest.assumptions;
+      }
 
       // Check if user restored this job to foreground while in flight
       if (state.clientSaveId === job.idempotencyKey && state.status === "generating") {
+        if (data.savedStrategy) {
+          state.brief = data.savedStrategy.brief;
+          state.answers = data.savedStrategy.clarification?.answers || [];
+        } else if (data.buildRequest) {
+          state.brief = job.brief;
+          state.answers = job.answers;
+          state.assumptions = job.assumptions;
+        }
         state.strategy = data.strategy;
         state.updatedAt = new Date().toISOString();
         state.versions = [{ versionNumber: 1, data: data.strategy, changeRequest: isEn ? "Initial Strategy" : "İlkin strategiya", createdAt: state.updatedAt }];
@@ -12510,6 +12386,12 @@ function openBackgroundJob(jobId) {
     return;
   }
   const isEn = getLanguage() === "en";
+  if (splitWorkspace.state.open && ["analyzing", "generating", "refining"].includes(state.status)) {
+    showToast(t("split.buildBusy"), "info");
+    return;
+  }
+  splitArchiveOpenSequence++;
+  state.splitOpenedSavedId = null;
 
   if (job.status === "ready" && job.strategy) {
     Object.assign(state, {
@@ -12535,6 +12417,8 @@ function openBackgroundJob(jobId) {
     Object.assign(state, {
       view: "home",
       status: "generating",
+      strategy: null, versions: [], savedId: null, updatedAt: null,
+      questions: [], understanding: "", round: 0, error: null, retry: null,
       brief: job.brief,
       answers: job.answers || [],
       assumptions: job.assumptions || [],
@@ -12989,11 +12873,7 @@ function isBuildBriefSufficientClient(brief, round = 0, answers = []) {
 }
 
 async function startAssessment() {
-  if (!state.currentUser && state.remainingGuestBriefs === 0) {
-    const isEn = getLanguage() === "en";
-    openGuestRestrictionModal(isEn ? GUEST_BUILD_EXHAUSTED_MESSAGE_EN : GUEST_BUILD_EXHAUSTED_MESSAGE);
-    return;
-  }
+  if ((state.buildModel === BUILD_ASTRA_MODE || state.buildModel === "neon") && blockGuestPremiumModel()) return;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const selectedBuildMode = state.buildModel;
@@ -13027,14 +12907,13 @@ async function startAssessment() {
         ...(["faster", BUILD_ASTRA_MODE].includes(state.buildModel) ? {
           buildMode: state.buildModel,
           fasterThinkingLevel: state.buildFasterThinkingLevel,
+        } : state.buildModel === "neon" ? {
+          buildMode: "neon",
         } : {}),
       }),
     });
     if (currentAbortController === controller) currentAbortController = null;
     if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
-    if (typeof data?.remainingGuestBriefs === "number") {
-      state.remainingGuestBriefs = data.remainingGuestBriefs;
-    }
     updateBuildEstimate(data.preparationEstimate);
     const assessment = data.assessment;
     state.understanding = assessment.understanding;
@@ -13051,14 +12930,6 @@ async function startAssessment() {
     await startGeneration();
   } catch (error) {
     if (error.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) {
-      return;
-    }
-    if (error.code === "GUEST_DAILY_LIMIT") {
-      state.remainingGuestBriefs = 0;
-      const isEn = getLanguage() === "en";
-      openGuestRestrictionModal(isEn ? GUEST_BUILD_EXHAUSTED_MESSAGE_EN : GUEST_BUILD_EXHAUSTED_MESSAGE);
-      setStatus("draft");
-      render();
       return;
     }
     const returnStatus = state.answers.length ? "needs_clarification" : "draft";
@@ -13196,6 +13067,8 @@ function renderClarification() {
 }
 
 async function startGeneration(retryRequest = null) {
+  const requestedBuildMode = retryRequest?.buildMode ?? state.buildModel;
+  if ((requestedBuildMode === BUILD_ASTRA_MODE || requestedBuildMode === "neon") && blockGuestPremiumModel()) return;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   clearError();
@@ -13211,10 +13084,12 @@ async function startGeneration(retryRequest = null) {
     idempotencyKey: generationKey,
     language: getLanguage(),
     autoSave: autoSaveActive,
-    ...(state.buildWebSearchEnabled === false ? { webSearch: false } : {}),
+    ...(state.buildModel !== "neon" && state.buildWebSearchEnabled === false ? { webSearch: false } : {}),
     ...(["faster", BUILD_ASTRA_MODE].includes(state.buildModel) ? {
       buildMode: state.buildModel,
       fasterThinkingLevel: state.buildFasterThinkingLevel,
+    } : state.buildModel === "neon" ? {
+      buildMode: "neon",
     } : {}),
   };
   state.buildGenerationRequest = generationRequest;
@@ -13315,9 +13190,6 @@ async function startGeneration(retryRequest = null) {
                 finalStrategy = evt.strategy;
                 if (evt.savedId) savedId = evt.savedId;
                 if (evt.savedStrategy) savedStrategy = evt.savedStrategy;
-                if (typeof evt.remainingGuestBriefs === "number") {
-                  state.remainingGuestBriefs = evt.remainingGuestBriefs;
-                }
               }
             } catch (pErr) {
               if (pErr.code || (pErr.message && !pErr.message.includes("JSON"))) throw pErr;
@@ -13340,9 +13212,6 @@ async function startGeneration(retryRequest = null) {
         finalStrategy = data.strategy;
         if (data.savedId) savedId = data.savedId;
         if (data.savedStrategy) savedStrategy = data.savedStrategy;
-        if (typeof data.remainingGuestBriefs === "number") {
-          state.remainingGuestBriefs = data.remainingGuestBriefs;
-        }
       }
     } catch (streamFetchErr) {
       if (streamFetchErr.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) throw streamFetchErr;
@@ -13359,9 +13228,6 @@ async function startGeneration(retryRequest = null) {
       finalStrategy = data.strategy;
       if (data.savedId) savedId = data.savedId;
       if (data.savedStrategy) savedStrategy = data.savedStrategy;
-      if (typeof data.remainingGuestBriefs === "number") {
-        state.remainingGuestBriefs = data.remainingGuestBriefs;
-      }
     }
 
     if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
@@ -13399,6 +13265,7 @@ async function startGeneration(retryRequest = null) {
     const executionMode = finalStrategy?.orchestration?.buildMode || state.buildModel;
     const trackedBuildTier = executionMode === BUILD_ASTRA_MODE
       ? "astra"
+      : executionMode === "neon" ? "neon"
       : executionMode === "faster" ? `faster_${state.buildFasterThinkingLevel}`
         : ((finalStrategy?.orchestration?.escalatedToFlagship || state.buildCarbonEscalated) ? "auto_flagship" : "auto_standard");
     state.buildCarbonEscalated = false;
@@ -13456,14 +13323,6 @@ async function startGeneration(retryRequest = null) {
     }
   } catch (error) {
     if (error.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) {
-      return;
-    }
-    if (error.code === "GUEST_DAILY_LIMIT") {
-      state.remainingGuestBriefs = 0;
-      const isEn = getLanguage() === "en";
-      openGuestRestrictionModal(isEn ? GUEST_BUILD_EXHAUSTED_MESSAGE_EN : GUEST_BUILD_EXHAUSTED_MESSAGE);
-      setStatus("draft");
-      render();
       return;
     }
     // Check if this generation was moved to background
@@ -13754,7 +13613,7 @@ function buildStrategyHeader(strategy) {
   meta.append(
     status,
     element("span", "meta-divider", "·"),
-    element("span", "", isEn ? `Version ${state.versions.length}` : `Versiya ${state.versions.length}`),
+    element("span", "", isEn ? `Version ${state.versions.at(-1)?.versionNumber || 1}` : `Versiya ${state.versions.at(-1)?.versionNumber || 1}`),
     element("span", "meta-divider", "·"),
     element("span", "", isEn ? `Updated ${i18nFormatDate(state.updatedAt)}` : `Yenilənib ${i18nFormatDate(state.updatedAt)}`),
     element("span", "meta-divider", "·"),
@@ -15086,6 +14945,8 @@ async function ensureStrategyAskContext() {
   }
   if (!state.strategy) return false;
 
+  const buildId = getSplitBuildId();
+  const strategy = state.strategy;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   try {
@@ -15099,7 +14960,7 @@ async function ensureStrategyAskContext() {
         versions: state.versions,
       }),
     });
-    if (isIdentityStale(epoch, expectedUserId)) return false;
+    if (isIdentityStale(epoch, expectedUserId) || getSplitBuildId() !== buildId || state.strategy !== strategy) return false;
     state.savedId = data.strategy.id;
     state.updatedAt = data.strategy.updatedAt;
     state.versions = data.strategy.versions;
@@ -15113,7 +14974,7 @@ async function ensureStrategyAskContext() {
     await loadSavedStrategies();
     return !isIdentityStale(epoch, expectedUserId);
   } catch (error) {
-    if (isIdentityStale(epoch, expectedUserId)) return false;
+    if (isIdentityStale(epoch, expectedUserId) || getSplitBuildId() !== buildId || state.strategy !== strategy) return false;
     state.askError = error.message || "Strategiyanı söhbət kontekstinə əlavə etmək mümkün olmadı.";
     render();
     return false;
@@ -15429,8 +15290,6 @@ function renderStrategyWorkspace() {
   if (astraNotice) documentCanvas.appendChild(astraNotice);
 
   if (!state.currentUser) {
-    const guestLimitCard = createBuildGuestLimitCard(isEn);
-    if (guestLimitCard) documentCanvas.appendChild(guestLimitCard);
   }
 
   let tocItems = [];
@@ -15823,7 +15682,13 @@ function startRefinementPlaceholderTyping(input) {
 async function requestRefinement(action, request, retryIdempotencyKey = null, webSearch = state.buildWebSearchEnabled, scope = undefined, forceAuto = false) {
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  if (!forceAuto && (state.buildModel === BUILD_ASTRA_MODE || state.buildModel === "neon") && blockGuestPremiumModel()) return;
   const previousStatus = state.savedId ? "saved" : "ready";
+  const buildId = getSplitBuildId();
+  if (state.buildSaveOperation?.buildId === buildId) {
+    showToast(t("split.buildBusy"), "info");
+    return;
+  }
   const refinementKey = retryIdempotencyKey || window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID();
   clearError();
   state.changeSummary = "";
@@ -15838,7 +15703,8 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
   const path = state.savedId ? `/api/strategy/${state.savedId}/refine` : "/api/strategy/refine";
   const savedBuildMode = state.strategy?.orchestration?.buildMode;
   const activeBuildMode = forceAuto ? "auto" : state.buildModel === BUILD_ASTRA_MODE ? BUILD_ASTRA_MODE :
-    (savedBuildMode === "faster" ? "faster" : state.buildModel);
+    state.buildModel === "neon" ? "neon" :
+    (["faster", "neon"].includes(savedBuildMode) ? savedBuildMode : state.buildModel);
   const activeFasterThinking = (activeBuildMode === "faster" && state.strategy?.orchestration?.fasterThinkingLevel) ||
     state.buildFasterThinkingLevel;
   try {
@@ -15855,17 +15721,19 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
         action,
         request,
         ...(scope ? { scope } : {}),
-        ...(webSearch === false ? { webSearch: false } : {}),
+        ...(activeBuildMode !== "neon" && webSearch === false ? { webSearch: false } : {}),
         idempotencyKey: refinementKey,
         language: getLanguage(),
         ...(["faster", BUILD_ASTRA_MODE].includes(activeBuildMode) ? {
           buildMode: activeBuildMode,
           fasterThinkingLevel: activeFasterThinking,
+        } : activeBuildMode === "neon" ? {
+          buildMode: "neon",
         } : forceAuto ? { buildMode: "auto" } : {}),
       }),
     });
     if (currentAbortController === controller) currentAbortController = null;
-    if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+    if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted || getSplitBuildId() !== buildId) return;
     const record = data.strategy;
     state.strategy = record.strategy || record;
     state.updatedAt = record.updatedAt || new Date().toISOString();
@@ -15873,7 +15741,7 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
       state.versions = record.versions;
     } else {
       state.versions.push({
-        versionNumber: state.versions.length + 1,
+        versionNumber: (state.versions.at(-1)?.versionNumber || 0) + 1,
         data: state.strategy,
         changeRequest: request || action,
         createdAt: state.updatedAt,
@@ -15897,13 +15765,20 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
 }
 
 async function saveStrategy() {
-  if (state.savedId || !state.strategy) return;
+  if (state.savedId || !state.strategy || state.status === "refining") return;
+  const buildId = getSplitBuildId();
+  if (state.buildSaveOperation?.buildId === buildId) return;
+  const controller = new AbortController();
+  const operation = { buildId, controller };
+  state.buildSaveOperation = operation;
+  const strategy = state.strategy;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const isEn = getLanguage() === "en";
   try {
     const data = await api("/api/strategy/save", {
       method: "POST",
+      signal: controller.signal,
       body: JSON.stringify({
         clientSaveId: state.clientSaveId,
         brief: state.brief,
@@ -15913,7 +15788,7 @@ async function saveStrategy() {
         acceptForLearning: true,
       }),
     });
-    if (isIdentityStale(epoch, expectedUserId)) return;
+    if (isIdentityStale(epoch, expectedUserId) || getSplitBuildId() !== buildId || state.strategy !== strategy) return;
     state.savedId = data.strategy.id;
     state.updatedAt = data.strategy.updatedAt;
     state.versions = data.strategy.versions;
@@ -15923,8 +15798,10 @@ async function saveStrategy() {
     showToast(isEn ? "Strategy saved to workspace." : "Strategiya workspace-ə əlavə edildi.");
     await loadSavedStrategies();
   } catch (error) {
-    if (isIdentityStale(epoch, expectedUserId)) return;
-    showToast(error.message, "error");
+    if (isIdentityStale(epoch, expectedUserId) || getSplitBuildId() !== buildId || state.strategy !== strategy) return;
+    if (!controller.signal.aborted) showToast(error.message, "error");
+  } finally {
+    if (state.buildSaveOperation === operation) state.buildSaveOperation = null;
   }
 }
 
@@ -15984,13 +15861,33 @@ function buildExportMenu(trigger) {
   const title = element("span", "export-label", isEn ? "Export" : "İxrac et");
   menu.appendChild(title);
 
-  const pdf = button(isEn ? "PDF Document (.pdf)" : "PDF sənədi (.pdf)", "export-option", () => {
+  const pdf = button(isEn ? "PDF Document (.pdf)" : "PDF sənədi (.pdf)", "export-option", async () => {
+    if (!state.strategy || state.strategyPdfExportController) return;
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    const strategy = state.strategy;
+    const controller = new AbortController();
+    state.strategyPdfExportController = controller;
     trackEvent("export_requested", { format: "pdf" });
     sendExportTelemetry("pdf");
     menu.classList.remove("is-open");
     trigger.setAttribute("aria-expanded", "false");
-    showToast(isEn ? "Generating and opening PDF…" : "PDF generasiya edilir və açılır…");
-    exportStrategyToPDF(state.strategy);
+    showToast(isEn ? "Preparing PDF…" : "PDF hazırlanır…");
+    try {
+      const file = await exportStrategyToPDF(strategy, isEn ? "en" : "az", { signal: controller.signal });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      downloadExport(file, strategy.title);
+    } catch (error) {
+      if (controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) return;
+      const message = error.status === 429
+        ? (isEn ? "Too many PDF requests. Try again shortly." : "PDF sorğularının sayı həddi keçib. Bir az sonra yenidən cəhd edin.")
+        : (isEn ? "Couldn't prepare the PDF. Please try again." : "PDF-i hazırlamaq mümkün olmadı. Yenidən cəhd edin.");
+      showToast(message, "error");
+    } finally {
+      if (!isIdentityStale(epoch, expectedUserId) && state.strategyPdfExportController === controller) {
+        state.strategyPdfExportController = null;
+      }
+    }
   });
 
   const doc = button(isEn ? "HTML Report (.html)" : "HTML sənədi (.html)", "export-option", () => {
@@ -16021,7 +15918,7 @@ function buildExportMenu(trigger) {
   return menu;
 }
 
-function downloadExport(file) {
+function downloadExport(file, title = state.strategy.title) {
   const isEn = getLanguage() === "en";
   const content = file.extension === "xls" && !String(file.content).startsWith("\ufeff")
     ? `\ufeff${file.content}`
@@ -16029,7 +15926,7 @@ function downloadExport(file) {
   const url = URL.createObjectURL(new Blob([content], { type: file.type }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${slugify(state.strategy.title)}.${file.extension}`;
+  link.download = `${slugify(title)}.${file.extension}`;
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -16453,6 +16350,10 @@ function clearUserScopedWorkspaceState() {
     releaseIntroDismissAbortController.abort();
     releaseIntroDismissAbortController = null;
   }
+  state.strategyPdfExportController?.abort();
+  state.strategyPdfExportController = null;
+  state.buildSaveOperation?.controller.abort();
+  state.buildSaveOperation = null;
   state.splitControl?.reset();
   state.splitOpenedSavedId = null;
   if (typeof splitAskCollapsed !== "undefined") splitAskCollapsed = false;
@@ -16468,7 +16369,17 @@ function clearUserScopedWorkspaceState() {
     splitTabScroll.ask = 0;
     splitTabScroll.build = 0;
   }
-  if (typeof splitHydratingSavedId !== "undefined") splitHydratingSavedId = null;
+  if (typeof splitHydration !== "undefined") {
+    splitHydration?.abort();
+    splitHydration = null;
+  }
+  if (typeof splitRestoreController !== "undefined") {
+    splitRestoreController?.abort();
+    splitRestoreController = null;
+  }
+  if (typeof splitResumingBuildId !== "undefined") splitResumingBuildId = null;
+  if (typeof splitArchiveOpenSequence !== "undefined") splitArchiveOpenSequence++;
+  try { sessionStorage.removeItem(SPLIT_CHECKPOINT_KEY); } catch {}
   state.askFileReadController?.abort();
   state.askFileReadController = null;
   window.HelmerArtifacts?.closePreviews?.();
@@ -16616,7 +16527,7 @@ function clearUserScopedWorkspaceState() {
   if (typeof clearDeepResearchHistoryPollTimer === "function") clearDeepResearchHistoryPollTimer();
   state.expandedResearchDetails?.clear?.();
 
-  // Clear Planner, usage stats, security revisions, and guest quota state
+  // Clear Planner, usage stats, and security revisions
   state.savedStrategiesLoaded = false;
   state.plannerTasks = [];
   state.plannerTasksLoaded = false;
@@ -16629,10 +16540,6 @@ function clearUserScopedWorkspaceState() {
   }
   state.isPrioritizingPlanner = false;
   state.usageStats = null;
-  state.remainingGuestMessages = null;
-  state.remainingGuestBriefs = null;
-  state.guestQuotaCheckedAt = 0;
-  state.guestQuotaVersion += 1;
   window.helmerSecurity?.revisions?.clear?.();
   backgroundJobs = [];
 
@@ -19748,40 +19655,23 @@ function renderStrategyList() {
 async function openSavedStrategy(id) {
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  const openSequence = ++splitArchiveOpenSequence;
   try {
     const data = await api(`/api/strategy/${id}`);
-    if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
+    if (openSequence !== splitArchiveOpenSequence || isIdentityStale(epoch, expectedUserId)) return;
     const record = data.strategy;
     if (state.splitControl?.state.open && ["analyzing", "generating", "refining"].includes(state.status)) {
       showToast(t("split.buildBusy"), "info");
       return;
     }
-    state.splitOpenedSavedId = record.id;
     state.mode = "build";
-    Object.assign(state, {
-      view: "home",
-      status: "saved",
-      brief: record.brief,
-      questions: [],
-      clarificationIndex: 0,
-      clarificationDrafts: {},
-      answers: record.clarification?.answers || [],
-      assumptions: record.strategy.assumptions,
-      strategy: record.strategy,
-      versions: record.versions,
-      savedId: record.id,
-      updatedAt: record.updatedAt,
-      error: null,
-      retry: null,
-      changeSummary: "",
-      strategyAskOpen: false,
-      refinementOpen: false,
-    });
+    state.view = "home";
+    applySplitArchive(record);
     syncMode();
     render();
     closeSidebar();
   } catch (error) {
-    if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
+    if (openSequence !== splitArchiveOpenSequence || isIdentityStale(epoch, expectedUserId)) return;
     showToast(error.message, "error");
   }
 }
@@ -22824,7 +22714,7 @@ function openImportMemoryModal({ userSettings = {}, onImportSuccess = null } = {
 
   let currentParsedData = null;
   let importMode = "merge";
-  let enablePersonalIntelligence = true;
+  let enablePersonalIntelligence = false;
 
   function createImportChip(label, value) {
     const chip = element("div", "import-chip");
@@ -23453,6 +23343,7 @@ guideModalOverlay?.addEventListener("click", (event) => {
   if (event.target === guideModalOverlay) closeGuideModal();
 });
 mobileWorkspaceNav?.addEventListener("click", (event) => {
+  if (mobileWorkspaceNav.hidden) return;
   const destination = event.target.closest("[data-workspace-mode]");
   if (destination && destination.dataset.workspaceMode !== state.mode) {
     setMode(destination.dataset.workspaceMode);
@@ -24015,11 +23906,17 @@ if (!new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "
   render();
 }
 
-let startupAskChat;
-try { startupAskChat = JSON.parse(sessionStorage.getItem("helmer_active_ask_chat")); } catch { }
+let startupAskChat, startupSplitCheckpoint;
+try {
+  startupAskChat = JSON.parse(sessionStorage.getItem("helmer_active_ask_chat"));
+  const splitOwner = JSON.parse(sessionStorage.getItem(SPLIT_CHECKPOINT_KEY))?.ownerId;
+  startupSplitCheckpoint = readSplitCheckpoint(sessionStorage, splitOwner);
+} catch {}
 initializeAuthentication(async (user) => {
   const previousAskChat = startupAskChat;
+  const previousSplitCheckpoint = startupSplitCheckpoint;
   startupAskChat = null;
+  startupSplitCheckpoint = null;
   updateWorkspaceIdentity(user);
   const epoch = state.identityEpoch;
   const expectedUserId = user?.id || null;
@@ -24059,10 +23956,12 @@ initializeAuthentication(async (user) => {
   }).catch(() => {});
   await Promise.allSettled([loadSavedStrategies(), loadSavedChats(), loadPlannerTasks(), loadUsageStats(), splitConfig]);
   if (isIdentityStale(epoch, expectedUserId)) return;
-  if (expectedUserId && previousAskChat?.ownerId === expectedUserId &&
+  const restoredSplit = await restoreSplitWorkspace(epoch, expectedUserId, previousSplitCheckpoint, previousAskChat);
+  if (isIdentityStale(epoch, expectedUserId)) return;
+  if (!restoredSplit && expectedUserId && previousAskChat?.ownerId === expectedUserId &&
       /^[0-9a-f-]{36}$/i.test(previousAskChat.chatId) && state.mode === "ask" && state.view === "home" && !state.askMessages.length) {
     openSavedChat(previousAskChat.chatId).catch(() => { });
-  } else if (expectedUserId && state.mode === "ask" && state.view === "home" && !state.askMessages.length) {
+  } else if (!restoredSplit && expectedUserId && state.mode === "ask" && state.view === "home" && !state.askMessages.length) {
     api("/api/ask/runs/active").then((res) => {
       if (isIdentityStale(epoch, expectedUserId) || state.askMessages.length || state.askChatId) return;
       const activeChatId = res?.runs?.find((r) => r && /^[0-9a-f-]{36}$/i.test(r.chatId))?.chatId;

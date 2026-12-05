@@ -4,7 +4,7 @@ import { executionContext } from './privacy-policy.js';
 export function assertExecutionActive(error, signal) {
   signal?.throwIfAborted();
   executionContext.getStore()?.signal?.throwIfAborted();
-  if (error && (error.name === 'AbortError' || /^(EXECUTION_|RESEARCH_RESTART|GROUNDING_|PROVENANCE_|DAILY_BUDGET_EXCEEDED|MODEL_PRICING_UNAVAILABLE|TOOL_PRICING_UNAVAILABLE)/.test(error.code || ''))) throw error;
+  if (error && (error.name === 'AbortError' || /^(AUTH_REQUIRED$|EXECUTION_|RESEARCH_RESTART|GROUNDING_|PROVENANCE_|DAILY_BUDGET_EXCEEDED|MODEL_PRICING_UNAVAILABLE|TOOL_PRICING_UNAVAILABLE)/.test(error.code || ''))) throw error;
 }
 
 export async function assertExecutionAuthorized(signal) {

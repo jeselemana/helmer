@@ -1,5 +1,5 @@
-let currentGoogleNonce = "";
 import { t, getLanguage, setLanguage } from "./i18n.js";
+import { LEGAL_REVISION } from "./legal-revision.js";
 
 const authRoot = document.querySelector("#authRoot");
 const appShell = document.querySelector("#appShell");
@@ -7,7 +7,6 @@ const appShell = document.querySelector("#appShell");
 const DEFAULT_GOOGLE_CLIENT_ID =
   "471975374819-mgn2g8auc7q9eko71air922aoo7h963p.apps.googleusercontent.com";
 let runtimeGoogleClientId = DEFAULT_GOOGLE_CLIENT_ID;
-let initializedGoogleClientId = null;
 let runtimeTurnstileSiteKey = "";
 let authConfigPromise = null;
 
@@ -421,31 +420,30 @@ async function completeAuthentication(user) {
   await authenticatedCallback?.(user);
 }
 
-async function refreshGoogleIdentityNonce() {
-  if (!runtimeGoogleClientId || !window.google?.accounts?.id) return;
+async function refreshGoogleIdentityNonce(target, ageCheckbox) {
+  if (!target.isConnected || !runtimeGoogleClientId || !window.google?.accounts?.id) return;
   try {
-    currentGoogleNonce = (await request("/api/auth/google/nonce", { method: "POST", body: JSON.stringify({}) })).nonce;
+    const { nonce } = await request("/api/auth/google/nonce", { method: "POST", body: JSON.stringify({}) });
+    if (!target.isConnected) return;
     window.google.accounts.id.initialize({
       client_id: runtimeGoogleClientId,
-      nonce: currentGoogleNonce,
-      callback: handleGoogleCredential,
+      nonce,
+      callback: response => handleGoogleCredential(response, nonce, target, ageCheckbox),
       ux_mode: "popup",
     });
-    initializedGoogleClientId = runtimeGoogleClientId;
-    const target = document.querySelector(".google-auth-button");
-    if (target) {
-      window.google.accounts.id.renderButton(target, googleButtonOptions());
-    }
+    window.google.accounts.id.renderButton(target, googleButtonOptions());
   } catch {}
 }
 
-async function handleGoogleCredential(response) {
+async function handleGoogleCredential(response, nonce, target, ageCheckbox) {
+  if (!target.isConnected) return;
   try {
     const data = await request("/api/auth/google", {
       method: "POST",
       body: JSON.stringify({
         credential: response.credential,
-        nonce: currentGoogleNonce,
+        nonce,
+        registrationConsent: ageCheckbox.checked ? { ageConfirmed: true, legalRevision: LEGAL_REVISION } : undefined,
       }),
     });
 
@@ -454,10 +452,9 @@ async function handleGoogleCredential(response) {
     }
     await completeAuthentication(data.user);
   } catch (error) {
-    console.error("Google login error:", error);
-    const form = authRoot.querySelector(".auth-form");
-    if (form) setFormError(form, error.message);
-    await refreshGoogleIdentityNonce();
+    const form = target.closest(".auth-form");
+    if (form) setFormError(form, resolveOAuthErrorMessage(error.code, error.message));
+    await refreshGoogleIdentityNonce(target, ageCheckbox);
   }
 }
 
@@ -480,10 +477,11 @@ window.addEventListener("helmer:theme-change", () => {
   }
 });
 
-function resolveOAuthErrorMessage(errorCode) {
-  if (!errorCode) return "";
+function resolveOAuthErrorMessage(errorCode, fallback) {
+  if (!errorCode) return fallback || "";
   const isEn = getLanguage() === "en";
   const messages = {
+    REGISTRATION_CONSENT_REQUIRED: isEn ? "To create an account, confirm that you are at least 18 and accept the Terms of Service." : "Hesab yaratmaq üçün 18 yaşınızı təsdiqləyin və İstifadəçi Razılaşmasını qəbul edin.",
     GOOGLE_AUTH_NOT_CONFIGURED: isEn ? "Google Sign-In is not configured on the server." : "Google girişi serverdə konfiqurasiya edilməyib.",
     GOOGLE_OAUTH_CANCELLED: isEn ? "Google sign-in was cancelled." : "Google girişi ləğv edildi.",
     INVALID_GOOGLE_STATE: isEn ? "Google security state expired. Please try again." : "Google təhlükəsizlik təsdiqi (state) vaxtı bitib. Yenidən yoxla.",
@@ -502,10 +500,10 @@ function resolveOAuthErrorMessage(errorCode) {
     INVALID_MICROSOFT_STATE: isEn ? "Your Microsoft sign-in request expired or no longer matches this browser. Please try again." : "Microsoft giriş sorğusunun vaxtı bitib və ya sorğu bu brauzerə uyğun gəlmir. Yenidən cəhd et.",
     ACCOUNT_EXPIRED_DELETED: isEn ? "This account was permanently deleted after the 14-day grace period." : "Hesabınız 14 günlük gözləmə müddəti bitdiyinə görə tamamilə silinib.",
   };
-  return messages[errorCode] || (isEn ? "Google sign-in could not be completed." : "Google ilə giriş tamamlana bilmədi.");
+  return messages[errorCode] || fallback || (isEn ? "Google sign-in could not be completed." : "Google ilə giriş tamamlana bilmədi.");
 }
 
-function googleSignInButton() {
+function googleSignInButton(ageCheckbox) {
   const wrapper = document.createElement("div");
   wrapper.className = "google-auth-wrapper";
 
@@ -527,22 +525,7 @@ function googleSignInButton() {
 
     if (!runtimeGoogleClientId) return;
 
-    try {
-      {
-        currentGoogleNonce = (await request("/api/auth/google/nonce", { method: "POST", body: JSON.stringify({}) })).nonce;
-        google.accounts.id.initialize({
-          client_id: runtimeGoogleClientId,
-          nonce: currentGoogleNonce,
-          callback: handleGoogleCredential,
-          ux_mode: "popup",
-        });
-        initializedGoogleClientId = runtimeGoogleClientId;
-      }
-
-      google.accounts.id.renderButton(target, googleButtonOptions());
-    } catch (err) {
-      console.warn("Google Sign-In button render error:", err);
-    }
+    await refreshGoogleIdentityNonce(target, ageCheckbox);
   };
 
   requestAnimationFrame(renderGoogleButton);
@@ -550,11 +533,21 @@ function googleSignInButton() {
   return wrapper;
 }
 
-function microsoftSignInButton() {
+function microsoftSignInButton(ageCheckbox) {
   const link = document.createElement("a");
   link.className = "microsoft-auth-button";
   link.hidden = true;
-  link.href = `/api/auth/microsoft/authorize?${new URLSearchParams({ returnTo: pendingReturnPath })}`;
+  const returnTo = pendingReturnPath;
+  const syncConsent = () => {
+    const params = new URLSearchParams({ returnTo });
+    if (ageCheckbox.checked) {
+      params.set("ageConfirmed", "true");
+      params.set("legalRevision", LEGAL_REVISION);
+    }
+    link.href = `/api/auth/microsoft/authorize?${params}`;
+  };
+  ageCheckbox.addEventListener("change", syncConsent);
+  syncConsent();
 
   const logo = document.createElement("span");
   logo.className = "microsoft-auth-logo";
@@ -566,6 +559,24 @@ function microsoftSignInButton() {
     if (link.isConnected) link.hidden = config?.microsoftOAuthEnabled !== true;
   });
   return link;
+}
+
+function registrationConsentControl({ required = false } = {}) {
+  const isEn = getLanguage() === "en";
+  const ageConsentRow = document.createElement("label");
+  ageConsentRow.className = "auth-age-consent";
+  ageConsentRow.style.cssText = "display:flex;align-items:flex-start;gap:10px;margin:6px 0 4px;font-size:12.5px;line-height:1.45;color:var(--text-secondary,#475569);cursor:pointer;user-select:none;";
+  const ageCheckbox = document.createElement("input");
+  ageCheckbox.type = "checkbox";
+  ageCheckbox.name = "ageConfirmed";
+  ageCheckbox.required = required;
+  ageCheckbox.style.cssText = "margin-top:2px;width:15px;height:15px;flex-shrink:0;accent-color:var(--accent,#4f6ee8);cursor:pointer;";
+  const ageText = document.createElement("span");
+  ageText.textContent = isEn
+    ? "For a new account, I confirm that I am at least 18, have legal capacity and provide accurate information. I accept the Terms of Service and acknowledge the Privacy Policy."
+    : "Yeni hesab üçün ən azı 18 yaşımın olduğunu, fəaliyyət qabiliyyətimə malik olduğumu və düzgün məlumat təqdim etdiyimi təsdiqləyirəm. İstifadəçi Razılaşmasını qəbul edirəm və Məxfilik Siyasəti ilə tanış olduğumu bildirirəm.";
+  ageConsentRow.append(ageCheckbox, ageText);
+  return { ageConsentRow, ageCheckbox };
 }
 
 function renderLogin() {
@@ -606,10 +617,12 @@ function renderLogin() {
 
   const divider = authDivider(isEn ? "or" : "və ya");
 
+  const { ageConsentRow, ageCheckbox } = registrationConsentControl();
   form.append(
     divider,
-    googleSignInButton(),
-    microsoftSignInButton(),
+    ageConsentRow,
+    googleSignInButton(ageCheckbox),
+    microsoftSignInButton(ageCheckbox),
   );
 
   const switcher = document.createElement("p");
@@ -681,19 +694,7 @@ function renderSignup() {
   const email = field({ label: t("auth.signup.emailLabel"), name: "email", type: "email", autocomplete: "email", placeholder: isEn ? "name@company.com" : "ad@sirket.az" });
   const password = field({ label: t("auth.signup.passwordLabel"), name: "password", type: "password", autocomplete: "new-password", placeholder: isEn ? "At least 10 characters" : "Ən azı 10 simvol" });
 
-  const ageConsentRow = document.createElement("label");
-  ageConsentRow.className = "auth-age-consent";
-  ageConsentRow.style.cssText = "display:flex;align-items:flex-start;gap:10px;margin:6px 0 4px;font-size:12.5px;line-height:1.45;color:var(--text-secondary,#475569);cursor:pointer;user-select:none;";
-  const ageCheckbox = document.createElement("input");
-  ageCheckbox.type = "checkbox";
-  ageCheckbox.name = "ageConfirmed";
-  ageCheckbox.required = true;
-  ageCheckbox.style.cssText = "margin-top:2px;width:15px;height:15px;flex-shrink:0;accent-color:var(--accent,#4f6ee8);cursor:pointer;";
-  const ageText = document.createElement("span");
-  ageText.textContent = isEn
-    ? "I confirm that I am at least 18 years old and agree to the Terms of Service and Privacy Policy."
-    : "Ən azı 18 yaşımın olduğunu təsdiqləyirəm, İstifadə Şərtləri və Məxfilik Siyasəti ilə razıyam.";
-  ageConsentRow.append(ageCheckbox, ageText);
+  const { ageConsentRow, ageCheckbox } = registrationConsentControl({ required: true });
 
   const turnstileWrap = document.createElement("div");
   turnstileWrap.className = "auth-turnstile-wrap";
@@ -753,8 +754,8 @@ function renderSignup() {
 
   form.append(
     divider,
-    googleSignInButton(),
-    microsoftSignInButton(),
+    googleSignInButton(ageCheckbox),
+    microsoftSignInButton(ageCheckbox),
   );
   const availability = username.querySelector("small");
   let timer;
@@ -841,7 +842,8 @@ function renderSignup() {
         email: String(form.email.value || ""),
         password: String(form.password.value || ""),
         language: getLanguage(),
-        ageConfirmed: true,
+        ageConfirmed: ageCheckbox.checked,
+        legalRevision: LEGAL_REVISION,
         ...(turnstileToken ? { turnstileToken } : {}),
       };
       const data = await request("/api/auth/signup", {
@@ -1217,6 +1219,16 @@ function renderOnboarding(user) {
   goalGroup.appendChild(goalGrid);
   form.appendChild(goalGroup);
 
+  const personalizationChoice = document.createElement("label");
+  personalizationChoice.className = "auth-age-consent";
+  const personalizationCheckbox = document.createElement("input");
+  personalizationCheckbox.type = "checkbox";
+  personalizationChoice.append(
+    personalizationCheckbox,
+    isEn ? " Enable personalization using my role and goal." : " Roluma və məqsədimə uyğun fərdiləşdirməni aktivləşdir.",
+  );
+  form.appendChild(personalizationChoice);
+
   // Action Buttons: Continue & Skip
   const actions = document.createElement("div");
   actions.className = "onboarding-actions";
@@ -1269,6 +1281,7 @@ function renderOnboarding(user) {
           role: selectedRole,
           goal: selectedGoal,
           focus: selectedFocus,
+          enablePersonalIntelligence: personalizationCheckbox.checked,
         }),
       });
       renderWorkspaceOverview(data.user);

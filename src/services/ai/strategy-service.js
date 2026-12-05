@@ -171,7 +171,7 @@ export function alignNextStepsLogic(nextSteps = [], language = "az") {
   });
 }
 
-export async function estimateBuildPreparation({ brief, buildMode = "auto", fasterThinkingLevel = "medium", buildDecision = null, ownerId, signal }, orchestrate = runBuildOrchestration) {
+export async function estimateBuildPreparation({ brief, buildMode = "auto", fasterThinkingLevel = undefined, buildDecision = null, ownerId, signal }, orchestrate = runBuildOrchestration) {
   const routingInput = buildRoutingInput({ brief, buildMode, fasterThinkingLevel });
   return orchestrate({
     schema: StrategyAssessmentSchema, assessment: true, estimateOnly: true,
@@ -186,7 +186,7 @@ export async function assessBrief({
   round = 0,
   language = "az",
   buildMode = "auto",
-  fasterThinkingLevel = "medium",
+  fasterThinkingLevel = undefined,
   buildDecision = null,
   ownerId,
   signal,
@@ -226,7 +226,7 @@ export async function assessBrief({
           : "Decide whether a targeted clarification round is materially useful.")
   }\n\n${languageDirective}`;
 
-  const instructions = buildAssessorPrompt({ brief, answers });
+  const instructions = buildAssessorPrompt({ brief, answers, buildMode });
 
   const data = await orchestrate({
     schema: StrategyAssessmentSchema, name: "strategy_assessment",
@@ -314,7 +314,7 @@ export async function generateStrategy({
   language = "az",
   webSearch = true,
   buildMode = "auto",
-  fasterThinkingLevel = "medium",
+  fasterThinkingLevel = undefined,
   buildDecision = null,
   ownerId,
   signal,
@@ -324,7 +324,7 @@ export async function generateStrategy({
   splitObserver,
 }, orchestrate = runBuildOrchestration) {
   const isEn = language === "en";
-  const normalizedMode = ["faster", "astra"].includes(buildMode) ? buildMode : "auto";
+  const normalizedMode = ["faster", "astra", "neon"].includes(buildMode) ? buildMode : "auto";
   const normalizedFasterThinking = fasterThinkingLevel;
   const languageDirective = isEn
     ? "\n\nLanguage Directive: The user has selected English. Generate the entire strategy in clear, professional English."
@@ -358,13 +358,15 @@ export async function refineStrategy(payload, ownerId, signal, personalizationCo
   const scope = resolveRefinementScope(payload);
   const scoped = scope.mode === "fields" ? createScopedRefinement(scope) : null;
   const savedBuildMode = payload.strategy?.orchestration?.buildMode;
-  const selectedBuildMode = payload.buildMode || (savedBuildMode === "faster" ? savedBuildMode : "auto");
-  const effectiveBuildMode = ["faster", "astra"].includes(selectedBuildMode) ? selectedBuildMode : "auto";
-  const effectiveFasterThinking = (
-    payload.fasterThinkingLevel ||
-    (effectiveBuildMode === "faster" && payload.strategy?.orchestration?.fasterThinkingLevel) ||
-    (effectiveBuildMode === "faster" && String(payload.strategy?.orchestration?.thinkingLevel || "").toUpperCase() === "HIGH" ? "high" : "medium")
-  );
+  const selectedBuildMode = payload.buildMode || (["faster", "neon"].includes(savedBuildMode) ? savedBuildMode : "auto");
+  const effectiveBuildMode = ["faster", "astra", "neon"].includes(selectedBuildMode) ? selectedBuildMode : "auto";
+  const effectiveFasterThinking = effectiveBuildMode === "neon"
+    ? payload.fasterThinkingLevel
+    : (
+      payload.fasterThinkingLevel ||
+      (effectiveBuildMode === "faster" && payload.strategy?.orchestration?.fasterThinkingLevel) ||
+      (effectiveBuildMode === "faster" && String(payload.strategy?.orchestration?.thinkingLevel || "").toUpperCase() === "HIGH" ? "high" : "medium")
+    );
   const languageDirective = payload.language === "en"
     ? "Generate the refined strategy in professional English."
     : "Strategiyanı peşəkar Azərbaycan dilində hazırla.";
@@ -411,6 +413,8 @@ export async function refineStrategy(payload, ownerId, signal, personalizationCo
     webSearch: payload.webSearch,
     fasterThinkingLevel: effectiveFasterThinking,
     buildDecision: payload.buildDecision || null,
+    refinementAction: payload.action,
+    refinementScope: scope,
   });
   const strategyData = stripInlineGroundingRedirectUrls(rawStrategyData);
   if (Array.isArray(strategyData?.nextSteps)) {

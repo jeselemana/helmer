@@ -2,7 +2,7 @@ import { estimateProviderCostMicros } from "../telemetry/provider-cost.js";
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import net from 'node:net';
 import { BUILD_OUTPUT_RESERVATIONS, isValidBuildOutputReservation } from '../ai/build-config.js';
-import { BUILD_DECISIONS_PRICING, resolveResponsesOutputLimit, BUILD_ROUTER_MODEL, OPENAI_STANDARD_PRICING } from '../ai/responses-config.js';
+import { BUILD_DECISIONS_PRICING, resolveResponsesOutputLimit, requiresModelAuthentication, BUILD_ROUTER_MODEL, OPENAI_STANDARD_PRICING } from '../ai/responses-config.js';
 import {
   guestAskPerMinuteLimit,
   guestAskIpPerMinuteLimit,
@@ -134,6 +134,7 @@ export const DEFAULT_MODEL_PRICING = Object.freeze({
       : { input: 4.00, output: 20.00, search: 0.014 };
   },
   'gemini-4-hydrogen': { input: 1.50, output: 7.50, search: 0.035 },
+  'gemini-4-neon': { input: 2.00, output: 12.00, cachedInput: 0.20, search: 0.035 },
   'gemini-3.5-flash-lite': { input: 0.30, output: 2.50, search: 0.035 },
   'gemini-decision-1': { input: 0.10, output: 0.00, search: 0 },
   'gpt-5.6-luna': { input: 0.25, output: 1.00, search: 0.030 },
@@ -168,6 +169,7 @@ export function resolveEffectiveModelPricing(model, env = process.env) {
     output: Number(price.output),
     search,
     searchMicros: Math.round(search * 1_000_000),
+    ...(Number.isFinite(price.cachedInput) && price.cachedInput >= 0 ? { cachedInput: Number(price.cachedInput) } : {}),
     ...(OPENAI_STANDARD_PRICING[modelKey] ? {
       cachedInput: OPENAI_STANDARD_PRICING[modelKey].cachedInput, cacheWrite30m: OPENAI_STANDARD_PRICING[modelKey].cacheWrite30m,
     } : {}),
@@ -227,48 +229,10 @@ export function createReplayResourceCheck({ chatRepository, strategyRepository, 
 }
 
 export class AiPolicy {
-  constructor({ redis, env = process.env, fetcher = fetch, allowParallelAskChats = false, canReplay = null, guestAskQuotaEnabled = false }) {
-    Object.assign(this, { redis, env, fetcher, allowParallelAskChats, canReplay, guestAskQuotaEnabled });
+  constructor({ redis, env = process.env, fetcher = fetch, allowParallelAskChats = false, canReplay = null }) {
+    Object.assign(this, { redis, env, fetcher, allowParallelAskChats, canReplay });
     this.localAskRequests = new Map();
     this.releasingOwnerLocks = new Map();
-    this.localGuestAskQuota = new Map();
-  }
-  guestAskQuotaKeys(req) {
-    const limit = Number(this.env.GUEST_AI_DAILY_LIMIT ?? 5);
-    if (!Number.isSafeInteger(limit) || limit < 1) throw fail('BUDGET_CONFIGURATION_INVALID');
-    const day = new Date().toISOString().slice(0, 10);
-    return { day, limit, keys: [`security:ask-guest-day:${day}:${req.ownerId}`, `security:ask-guest-day-ip:${day}:${this.ipKey(req)}`] };
-  }
-  async reserveGuestAskAnswer(req) {
-    this.ready();
-    const { day, limit, keys } = this.guestAskQuotaKeys(req);
-    let remaining;
-    if (this.redis?.isReady) {
-      remaining = Number(await this.redis.eval(
-        "local used=0; for _,k in ipairs(KEYS) do used=math.max(used,tonumber(redis.call('get',k) or '0')) end; local left=tonumber(ARGV[1])-used; if left<=0 then return 0 end; for _,k in ipairs(KEYS) do if redis.call('incr',k)==1 then redis.call('expire',k,172800) end end; return left",
-        { keys, arguments: [String(limit)] }
-      ));
-    } else {
-      if (this.localGuestAskQuotaDay !== day) {
-        this.localGuestAskQuota.clear();
-        this.localGuestAskQuotaDay = day;
-      }
-      const counts = keys.map(key => this.localGuestAskQuota.get(key) || 0);
-      remaining = Math.max(0, limit - Math.max(...counts));
-      if (remaining > 0) keys.forEach((key, index) => this.localGuestAskQuota.set(key, counts[index] + 1));
-    }
-    if (!Number.isSafeInteger(remaining) || remaining < 0 || remaining > limit) throw fail('EXECUTION_UNAVAILABLE');
-    return { remaining, release: async () => {
-      if (!remaining) return;
-      if (this.redis?.isReady) {
-        await this.redis.eval("for _,k in ipairs(KEYS) do if tonumber(redis.call('get',k) or '0')>0 then redis.call('decr',k) end end; return 1", { keys, arguments: [] });
-      } else {
-        for (const key of keys) {
-          const count = this.localGuestAskQuota.get(key) || 0;
-          if (count > 0) this.localGuestAskQuota.set(key, count - 1);
-        }
-      }
-    } };
   }
   async sendReplay(req, res, result) {
     try {
@@ -445,6 +409,16 @@ export class AiPolicy {
           }) || notice;
         }
         if (notice) return res.status(401).json({ code: 'AUTH_REQUIRED', error: notice, reply: notice });
+        if (req.method === 'POST' && /^\/api\/ask\/?$/i.test(reqPath) && requiresModelAuthentication(req.body?.model)) {
+          const modelNotice = "Bu modeldən istifadə etmək üçün qeydiyyatdan keçməlisiniz.";
+          return res.status(403).json({ code: 'AUTH_REQUIRED', error: modelNotice, reply: modelNotice });
+        }
+        if (req.method === 'POST' && /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream)\/?$/i.test(reqPath) && req.body?.buildMode === 'astra') {
+          return res.status(401).json({ code: 'ASTRA_AUTH_REQUIRED', error: 'Astra ilə Build yaratmaq üçün hesabınıza daxil olun.' });
+        }
+        if (req.method === 'POST' && /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream)\/?$/i.test(reqPath) && req.body?.buildMode === 'neon') {
+          return res.status(401).json({ code: 'NEON_AUTH_REQUIRED', error: 'Gemini 4 Neon ilə Build yaratmaq üçün hesabınıza daxil olun.' });
+        }
       }
       if (!isAiRequest(req)) return next();
       const isAsk = /^\/api\/ask\/?$/i.test(reqPath);
@@ -570,8 +544,6 @@ export class AiPolicy {
             res.setHeader('Retry-After', String(retryAfter));
             return res.status(429).json({ code: 'RATE_LIMITED', error: this._rateLimitErrorMessage(req) });
           }
-          req.remainingGuestMessages = null;
-          req.remainingGuestBriefs = null;
         }
         const refineKey = /^\/api\/strategy\/(?:[0-9a-f-]{36}\/)?refine$/.test(route) && req.get?.('Idempotency-Key')?.trim();
         const shareKey = /^[A-Za-z0-9_-]{16,100}$/.test(refineKey || '') ? `${route}:${refineKey}` : null;
@@ -797,8 +769,6 @@ export class AiPolicy {
               res.setHeader('Retry-After', String(retryAfter));
               throw fail('RATE_LIMITED', 429);
             }
-            req.remainingGuestMessages = null;
-            req.remainingGuestBriefs = null;
           } else {
             const keys = [`security:rate:${actor}`, `security:rate-ip:${ip}`];
             const allowed = await this.redis.eval("for _,k in ipairs(KEYS) do if tonumber(redis.call('get',k) or '0') >= tonumber(ARGV[1]) then return 0 end end; for _,k in ipairs(KEYS) do local n = redis.call('incr',k); if n == 1 then redis.call('expire',k,600) end end; return 1", { keys, arguments: ['60'] });
@@ -927,6 +897,8 @@ export class AiPolicy {
     if (!reservation?.[CONCURRENT_PAUSE_CHECK_SYMBOL]) await this.assertEnabled();
     this.ready();
     const modelKey = params?.model || 'default';
+    const isGuestOwner = Boolean(context?.isGuest || context?.guest || /^guest_/.test(String(context?.ownerId || '')));
+    if (isGuestOwner && requiresModelAuthentication(modelKey)) throw fail('AUTH_REQUIRED', 403);
     const openAIDecisions = reservation.openAIDecisions === true;
     if (openAIDecisions && modelKey !== BUILD_ROUTER_MODEL) throw fail('BUDGET_CONFIGURATION_INVALID');
     const price = openAIDecisions ? BUILD_DECISIONS_PRICING : resolveEffectiveModelPricing(modelKey, this.env);
@@ -967,7 +939,6 @@ export class AiPolicy {
     const userLimit = Number(this.env.AI_USER_DAILY_USD || 5), globalLimit = Number(this.env.AI_PLATFORM_DAILY_USD || 100);
     const guestIpLimit = Number(this.env.AI_GUEST_IP_DAILY_USD || userLimit);
     if (!(Number.isFinite(userLimit) && Number.isFinite(globalLimit) && Number.isFinite(guestIpLimit) && userLimit > 0 && globalLimit > 0 && guestIpLimit > 0)) throw fail('BUDGET_CONFIGURATION_INVALID');
-    const isGuestOwner = Boolean(context?.isGuest || context?.guest || /^guest_/.test(String(context?.ownerId || '')));
     const ipBudgetKey = isGuestOwner && context?.ipKey ? `security:budget:${day}:guest-ip:${context.ipKey}` : null;
     const maxSlots = Math.max(8, Number.parseInt(this.env.AI_MAX_PROVIDER_SLOTS || '64', 10) || 64);
     const token = randomUUID(), now = Date.now();
@@ -1129,53 +1100,5 @@ export class AiPolicy {
       }
     }
     return 0;
-  }
-  guestQuotaHandler() {
-    return async (req, res) => {
-      res.set('Cache-Control', 'no-store');
-      try {
-        res.json(await this.getGuestQuota(req));
-      } catch (error) {
-        console.error('Guest quota unavailable', error.code || error.name);
-        res.status(503).json({ code: 'EXECUTION_UNAVAILABLE', error: 'Mesaj limitini yoxlamaq mümkün olmadı.' });
-      }
-    };
-  }
-  async getGuestQuota(req) {
-    const isGuest = !req.user;
-    if (!isGuest) {
-      return {
-        isGuest: false,
-        limit: null,
-        used: 0,
-        remaining: null,
-        buildLimit: null,
-        buildUsed: 0,
-        buildRemaining: null,
-        askPerMinuteLimit: null,
-        buildPerMinuteLimit: null,
-      };
-    }
-    this.ready();
-    let limit = null, used = 0;
-    if (this.guestAskQuotaEnabled) {
-      const quota = this.guestAskQuotaKeys(req);
-      limit = quota.limit;
-      const counts = this.redis?.isReady
-        ? await Promise.all(quota.keys.map(key => this.redis.get(key)))
-        : quota.keys.map(key => this.localGuestAskQuota.get(key));
-      used = Math.max(0, ...counts.map(count => Number(count) || 0));
-    }
-    return {
-      isGuest: true,
-      limit,
-      used,
-      remaining: limit === null ? null : Math.max(0, limit - used),
-      buildLimit: null,
-      buildUsed: 0,
-      buildRemaining: null,
-      askPerMinuteLimit: guestAskPerMinuteLimit(this.env),
-      buildPerMinuteLimit: guestBuildPerMinuteLimit(this.env),
-    };
   }
 }

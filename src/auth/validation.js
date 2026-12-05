@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LEGAL_REVISION } from "../../public/legal-revision.js";
 
 const RESERVED_USERNAMES = new Set([
   "account", "admin", "administrator", "api", "app", "auth", "billing", "boss", "dashboard",
@@ -42,15 +43,22 @@ const PasswordSchema = z
   .regex(/[a-zA-Z]/, "Şifrədə ən azı bir hərf olmalıdır.")
   .regex(/[0-9]/, "Şifrədə ən azı bir rəqəm olmalıdır.");
 
+const RegistrationConsentSchema = z.object({
+  ageConfirmed: z.literal(true, {
+    errorMap: () => ({ message: "Qeydiyyat üçün 18 yaşınızı təsdiqləyin və İstifadəçi Razılaşmasını qəbul edin." }),
+  }),
+  legalRevision: z.literal(LEGAL_REVISION, {
+    errorMap: () => ({ message: "Səhifəni yeniləyin və qüvvədə olan hüquqi sənədlərlə tanış olun." }),
+  }),
+}).strict();
+
 export const SignupSchema = z.object({
   fullName: z.string().trim().min(2, "Ad və soyadı daxil et.").max(80),
   username: z.string().trim().transform((val) => val.replace(/^@+/, "")).pipe(UsernameSchema),
   email: z.string().trim().email("Düzgün e-poçt ünvanı daxil et.").max(254).transform(normalizeEmail),
   password: PasswordSchema,
   language: z.enum(["az", "en"]).optional(),
-  ageConfirmed: z.literal(true, {
-    errorMap: () => ({ message: "Qeydiyyat üçün 18 yaşınızı və İstifadə Şərtlərini təsdiqləməlisiniz." }),
-  }),
+  ...RegistrationConsentSchema.shape,
   turnstileToken: z.string().trim().max(2048).optional(),
 }).strict();
 
@@ -60,11 +68,13 @@ export const LoginSchema = z.object({
 }).strict();
 
 export const GoogleAuthSchema = z.object({
+  registrationConsent: RegistrationConsentSchema.optional(),
   credential: z.string().trim().min(1, "Google giriş məlumatı göndərilməyib.").max(4096),
   nonce: z.string().min(32).max(128),
 }).strict();
 
 export const GoogleOAuthAuthorizeSchema = z.object({
+  registrationConsent: RegistrationConsentSchema.optional(),
   returnTo: z.string().trim().max(512).optional(),
   codeChallenge: z.string().trim().min(43).max(128).regex(/^[A-Za-z0-9_-]+$/, "PKCE code_challenge formatı yanlışdır.").optional(),
   codeChallengeMethod: z.literal("S256").optional(),
@@ -84,6 +94,7 @@ export const MicrosoftIdentitySchema = z.object({
 
 export const MicrosoftReauthChallengeSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const MicrosoftOAuthAuthorizeSchema = z.object({
+  registrationConsent: RegistrationConsentSchema.optional(),
   returnTo: z.string().max(512).optional(),
   reauth: MicrosoftReauthChallengeSchema.optional(),
 }).strict();
@@ -276,6 +287,7 @@ export const OnboardingSchema = z.object({
   goal: guardSensitiveSettingField(z.string().trim().max(200)).optional(),
   focus: guardSensitiveSettingField(z.string().trim().max(100)).optional(),
   skipped: z.boolean().optional(),
+  enablePersonalIntelligence: z.boolean().optional(),
 }).strict();
 
 export const UserSettingsSchema = z.object({
@@ -316,7 +328,7 @@ export const ImportMemoryPayloadSchema = z.object({
   customInstructions: guardSensitiveSettingField(z.string().trim().max(2000, "Xüsusi təlimatlar 2000 simvoldan uzun ola bilməz.")).optional().default(""),
   memories: z.array(ImportedMemoryItemSchema).max(50, "Maksimum 50 yaddaş qeydi saxlanıla bilər.").optional().default([]),
   mergeMode: z.enum(["merge", "replace"]).optional().default("merge"),
-  enablePersonalIntelligence: z.boolean().optional().default(true),
+  enablePersonalIntelligence: z.boolean().optional(),
   language: z.enum(["az", "en"]).optional().default("az"),
 }).strict();
 

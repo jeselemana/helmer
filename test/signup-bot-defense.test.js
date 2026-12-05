@@ -1,3 +1,4 @@
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -255,6 +256,7 @@ test("POST /api/auth/signup enforces 3-layer bot defense (Turnstile, Disposable 
       username: "bot_empty",
       email: "bot1@company.com",
       password: "StrongPassword123",
+      legalRevision: LEGAL_REVISION,
       ageConfirmed: true,
       turnstileToken: "",
     }),
@@ -271,6 +273,7 @@ test("POST /api/auth/signup enforces 3-layer bot defense (Turnstile, Disposable 
       username: "bot_fake",
       email: "bot2@company.com",
       password: "StrongPassword123",
+      legalRevision: LEGAL_REVISION,
       ageConfirmed: true,
       turnstileToken: "FAKE_BOT_TOKEN",
     }),
@@ -288,6 +291,7 @@ test("POST /api/auth/signup enforces 3-layer bot defense (Turnstile, Disposable 
       username: "temp_user_1",
       email: "test@10minutemail.com",
       password: "StrongPassword123",
+      legalRevision: LEGAL_REVISION,
       ageConfirmed: true,
       turnstileToken: "VALID_TEST_TOKEN",
     }),
@@ -308,6 +312,7 @@ test("POST /api/auth/signup enforces 3-layer bot defense (Turnstile, Disposable 
         username: `real_user_${i}`,
         email: `real${i}@company.com`,
         password: "StrongPassword123",
+        legalRevision: LEGAL_REVISION,
         ageConfirmed: true,
         turnstileToken: "VALID_TEST_TOKEN",
       }),
@@ -324,6 +329,7 @@ test("POST /api/auth/signup enforces 3-layer bot defense (Turnstile, Disposable 
       username: "real_user_6",
       email: "real6@company.com",
       password: "StrongPassword123",
+      legalRevision: LEGAL_REVISION,
       ageConfirmed: true,
       turnstileToken: "VALID_TEST_TOKEN",
     }),
@@ -343,6 +349,7 @@ test("POST /api/auth/signup enforces 3-layer bot defense (Turnstile, Disposable 
       username: "alias_user_1",
       email: "alias1@company.com",
       password: "StrongPassword123",
+      legalRevision: LEGAL_REVISION,
       ageConfirmed: true,
       turnstileToken: "VALID_TEST_TOKEN",
     }),

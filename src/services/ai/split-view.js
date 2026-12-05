@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
 import { ASK_RESPONSES_MODEL, BUILD_ROUTER_MODEL } from "./responses-config.js";
-import { isGroundedAssistantMessage, isGroundedStrategyRecord, resolveGroundedStrategyProvenance, stripInternalStrategyMetadata } from "./grounded-chat-retention.js";
+import { isExpiredGroundedStrategyRecord, isGroundedAssistantMessage, isGroundedStrategyRecord, resolveGroundedStrategyProvenance, resolveGroundedStrategyTimestamp, MAX_GROUNDED_CHAT_RETENTION_MS, stripInternalStrategyMetadata } from "./grounded-chat-retention.js";
 
 const uuid = z.uuid();
 export const splitReferenceSchema = z.object({ workspaceId: uuid, linkId: uuid }).strict();
@@ -51,14 +51,16 @@ function packReference(data) {
 }
 
 const MAX_SPLIT_STRATEGY_CHARS = 48_000;
+const MAX_SPLIT_CONTEXT_BYTES = 64_000;
+const referenceSize = data => Buffer.byteLength(packReference(data));
 
 function tokenizeQuery(query) {
-  return String(query || "")
+  return [...new Set(String(query || "")
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]+/gu, " ")
     .split(/\s+/u)
-    .filter(token => token.length >= 3);
+    .filter(token => token.length >= 3))].slice(0, 64);
 }
 
 function scoreTextRelevance(text, tokens) {
@@ -143,99 +145,225 @@ function normalizeStructuredStrategy(value) {
   };
 }
 
-export function serializeSplitStrategy(value, { query = "", maxChars = MAX_SPLIT_STRATEGY_CHARS } = {}) {
-  const full = normalizeStructuredStrategy(value);
-  if (!full) return { result: null, coverage: null };
-  const totalSections = full.sections?.length || 0;
+// The grounded Ask exception carries synthesized strategy text only. Inline
+// source links are unnecessary for interpreting the user's saved result.
+function removeReferenceLinks(value) {
+  if (typeof value === "string") {
+    return value.replace(/!?\[([^\]]*)\]\(https?:\/\/[^)]+\)/giu, "$1")
+      .replace(/https?:\/\/[^\s<>"')\]]+/giu, "");
+  }
+  if (Array.isArray(value)) return value.map(removeReferenceLinks);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, removeReferenceLinks(entry)]));
+  }
+  return value;
+}
+
+export function serializeSplitStrategy(value, { query = "", maxChars = MAX_SPLIT_STRATEGY_CHARS, textOnly = false } = {}) {
+  const normalized = normalizeStructuredStrategy(value);
+  const full = textOnly ? removeReferenceLinks(normalized) : normalized;
+  if (!full || !Object.keys(full).length) return { result: null, coverage: null };
+  const sections = full.sections || [];
   const availableViews = [
-    ...(totalSections || full.summary ? ["article", "faq"] : []),
+    ...(sections.length || full.summary ? ["article", "faq"] : []),
     ...(full.actionPlan?.length || full.nextSteps?.length ? ["actionPlan"] : []),
   ];
-  const hadOmittedBodies = (full.sections || []).some(section => section.omittedBodyForContextBudget === true);
-  if (JSON.stringify(full).length <= maxChars && !hadOmittedBodies) {
-    return {
-      result: full,
-      coverage: {
-        mode: "full",
-        truncated: false,
-        totalSections,
-        includedFullSections: totalSections,
-        availableViews,
-      },
-    };
+  const coverage = {
+    mode: "full", truncated: false, totalSections: sections.length,
+    includedFullSections: sections.length, availableViews,
+  };
+  if (referenceSize(full) <= maxChars && !sections.some(section => section.omittedBodyForContextBudget)) {
+    return { result: full, coverage };
   }
-  // Smart query-aware retrieval when full strategy exceeds context budget.
-  // Never silently cut section prose mid-sentence; summarize non-selected sections explicitly.
-  const tokens = tokenizeQuery(query);
-  const base = { ...full, sections: [] };
-  const ranked = (full.sections || []).map((section, index) => ({
-    index,
-    section,
-    score: scoreTextRelevance(`${section.title} ${section.summary || ""} ${section.content} ${(section.bullets || []).join(" ")}`, tokens),
-  })).sort((a, b) => b.score - a.score || a.index - b.index);
 
-  const selectedFullIndices = new Set();
-  const skeletonSections = (full.sections || []).map(section => ({
-    id: section.id,
-    title: section.title,
-    ...(section.summary ? { summary: section.summary } : {}),
-    omittedBodyForContextBudget: true,
-  }));
-  let baseTrimmed = false;
-  let currentSize = JSON.stringify({ ...base, sections: skeletonSections }).length;
-  if (currentSize > maxChars) {
-    // Bound oversized non-section arrays/fields cleanly while signaling explicit truncation.
-    const trimOrder = ["faq", "assumptions", "risks", "kpis", "nextSteps", "priorities", "actionPlan"];
-    for (const field of trimOrder) {
-      if (currentSize <= maxChars) break;
-      if (Array.isArray(base[field]) && base[field].length > 3) {
-        base[field] = base[field].slice(0, 3);
-        baseTrimmed = true;
-        currentSize = JSON.stringify({ ...base, sections: skeletonSections }).length;
+  // Rank intact entries across all fields. Keep a section index and give query
+  // matches precedence over the default overview, even in very large results.
+  const tokens = tokenizeQuery(query);
+  const result = {};
+  const included = new Map();
+  const selectedSections = new Map();
+  const fits = next => referenceSize(next) <= maxChars;
+  if (full.title && fits({ title: full.title })) result.title = full.title;
+  const indexes = sections.map(({ id, title }) => ({ id, title, omittedBodyForContextBudget: true }));
+  if (indexes.length && fits({ ...result, sections: indexes })) {
+    indexes.forEach((section, index) => selectedSections.set(index, section));
+    result.sections = indexes;
+  }
+
+  const candidates = Object.entries(full).flatMap(([field, value]) => {
+    if (field === "title") return [];
+    return (Array.isArray(value) ? value : [value]).map((entry, index) => ({
+      field, entry, index, score: scoreTextRelevance(packReference(entry), tokens) +
+        (field === "sections" ? 2 * scoreTextRelevance(entry.title, tokens) : 0),
+    }));
+  }).sort((a, b) => b.score - a.score ||
+    Number(["summary", "context"].includes(b.field)) - Number(["summary", "context"].includes(a.field)));
+  const fullSections = new Set();
+  for (const { field, entry, index } of candidates) {
+    if (field === "sections") {
+      const ordered = body => [...new Map([...selectedSections, [index, body]])]
+        .sort(([a], [b]) => a - b).map(([, section]) => section);
+      const excerpt = indexes[index];
+      let body = entry;
+      if (entry.omittedBodyForContextBudget || !fits({ ...result, sections: ordered(entry) })) {
+        body = entry.summary ? { ...excerpt, summary: entry.summary } : excerpt;
+        // A single oversized section can contain the only relevant number or recommendation.
+        // Recover original sentences and bullets independently of the section's size.
+        const snippets = [...new Set([...(entry.bullets || []), ...entry.content.split(/\n+|(?<=[.!?])\s+/u)])]
+          .map(text => text.trim()).filter(Boolean)
+          .map(text => ({ text, score: scoreTextRelevance(text, tokens), numeric: /\p{N}/u.test(text) }))
+          .sort((a, b) => b.score - a.score || Number(b.numeric) - Number(a.numeric));
+        const excerpts = [];
+        for (const { text } of snippets) {
+          if (referenceSize(text) > 2000) continue;
+          const nextBody = { ...excerpt, contentExcerpts: [...excerpts, text] };
+          if (!fits({ ...result, sections: ordered(nextBody) })) continue;
+          excerpts.push(text);
+          body = nextBody;
+          if (excerpts.length === 3) break;
+        }
+        if (excerpts.length && entry.summary) {
+          const withSummary = { ...body, summary: entry.summary };
+          if (fits({ ...result, sections: ordered(withSummary) })) body = withSummary;
+        }
       }
-    }
-    if (currentSize > maxChars && typeof base.summary === "string" && base.summary.length > 1500) {
-      base.summary = clip(base.summary, 1500);
-      baseTrimmed = true;
-      currentSize = JSON.stringify({ ...base, sections: skeletonSections }).length;
-    }
+      const next = ordered(body);
+      if (fits({ ...result, sections: next })) {
+        selectedSections.set(index, body);
+        result.sections = next;
+        if (body === entry) fullSections.add(index);
+      }
+    } else if (Array.isArray(full[field])) {
+      const selected = [...(included.get(field) || []), { index, entry }].sort((a, b) => a.index - b.index);
+      const next = selected.map(item => item.entry);
+      if (fits({ ...result, [field]: next })) {
+        included.set(field, selected);
+        result[field] = next;
+      }
+    } else if (fits({ ...result, [field]: entry })) result[field] = entry;
   }
-  for (const entry of ranked) {
-    if (entry.section.omittedBodyForContextBudget) continue;
-    const delta = JSON.stringify(entry.section).length - JSON.stringify(skeletonSections[entry.index]).length;
-    if (currentSize + delta <= maxChars) {
-      selectedFullIndices.add(entry.index);
-      currentSize += delta;
-    }
-  }
-  const sections = (full.sections || []).map((section, index) =>
-    selectedFullIndices.has(index) ? section : skeletonSections[index],
-  );
-  const summarizedSectionIds = (full.sections || [])
-    .filter((_section, index) => !selectedFullIndices.has(index))
-    .map(section => section.id);
+
+  const omittedEntries = Object.fromEntries(Object.entries(full).flatMap(([field, value]) => {
+    if (field === "sections") return [];
+    const count = Array.isArray(value) ? value.length - (result[field]?.length || 0) : Number(!(field in result));
+    return count ? [[field, count]] : [];
+  }));
   return {
-    result: { ...base, sections },
+    result: Object.keys(result).length ? result : null,
     coverage: {
-      mode: "retrieved",
-      truncated: summarizedSectionIds.length > 0 || baseTrimmed,
-      reason: "context_budget",
-      totalSections,
-      includedFullSections: selectedFullIndices.size,
-      summarizedSectionIds,
-      availableViews,
+      ...coverage, mode: "retrieved", truncated: true, reason: "context_budget",
+      includedFullSections: fullSections.size,
+      summarizedSectionIds: sections.filter((_, index) => !fullSections.has(index)).map(section => section.id),
+      omittedEntries,
     },
   };
 }
 
-function strategyExcerpt(value) {
-  return serializeSplitStrategy(value).result;
+function clarificationExcerpt(answers) {
+  return list(answers, 10).map(entry => ({
+    questionId: clip(entry?.questionId, 80), question: clip(entry?.question, 3000), answer: clip(entry?.answer, 1500),
+  }));
 }
 
-function clarificationExcerpt(answers) {
-  return list(answers, 12).map(entry => ({
-    question: clip(entry?.question, 250), answer: clip(entry?.answer, 500),
-  }));
+async function buildReference(result, lifecycle, query, loadVersion, groundedAt) {
+  const { build, saved, origin } = result;
+  const assessment = build?.assessment || origin?.assessment;
+  const grounded = isRestrictedBuild(result);
+  const versions = saved?.versions || [...(build?.versions || []), ...(build?.currentVersion ? [{
+    ...build.currentVersion, data: build.result,
+  }] : [])];
+  const currentVersion = versions.find(version => saved?.currentVersionId && version.id === saved.currentVersionId) || versions.at(-1);
+  const unquotedQuery = String(query).replace(/^\s*>[^\n]*|```[\s\S]*?(?:```|$)/gm, "");
+  const requestedNumbers = [...new Set([...unquotedQuery.matchAll(
+    /(?:\bversion\s*#?\s*(\d{1,3})|\b(\d{1,3})[.-]?(?:ci|cı|cu|cü)?\s+versiya\b|\bversiya\s*(\d{1,3}))/giu,
+  )].map(match => Number(match.slice(1).find(Boolean))).filter(Boolean))].slice(0, 2);
+  const requestedNumber = requestedNumbers[0];
+  const requestedVersion = versions.find(version => version.versionNumber === requestedNumber);
+  const comparisonNumber = requestedNumbers[1];
+  const comparisonVersion = versions.find(version => version.versionNumber === comparisonNumber);
+  const [requestedData, comparisonData] = grounded ? [] : await Promise.all([
+    loadVersion(requestedVersion), loadVersion(comparisonVersion),
+  ]);
+  const currentStrategy = saved?.strategy ?? build?.result ?? null;
+  const rawStrategy = requestedData ?? currentStrategy;
+  const data = {
+    ...lifecycle,
+    request: {
+      source: "build_request",
+      initialTask: clip(saved?.brief || build?.brief, 8000),
+      clarifications: saved ? clarificationExcerpt(saved.clarification?.answers || saved.answers) : build?.answers,
+      assumptions: grounded ? undefined : saved?.clarification?.assumptions || build?.assumptions || origin?.assumptions,
+      refinement: grounded ? undefined : build?.refinement,
+    },
+    assessment: !grounded && assessment ? { source: "validated_assessment", ...assessment } : undefined,
+    output: {
+      source: "validated_build_output",
+      completeness: {
+        buildStatus: lifecycle.status,
+        isComplete: Boolean(currentStrategy || grounded && lifecycle.status === "completed"),
+        updateInProgress: ["assessing", "generating", "refining", ...BUILD_PHASES].includes(lifecycle.status),
+        isSaved: Boolean(saved),
+        coverage: grounded && !groundedAt ? { mode: "omitted_by_policy", reason: "grounded_strategy_isolation" } : null,
+      },
+      ...(grounded ? {} : {
+        currentVersion: currentVersion?.versionNumber ?? (currentStrategy ? 1 : null),
+        resultVersion: requestedData ? requestedVersion.versionNumber : (currentVersion?.versionNumber ?? (currentStrategy ? 1 : null)),
+        ...(requestedNumber ? { requestedVersion: requestedNumber, requestedVersionAvailable: Boolean(requestedData) } : {}),
+        ...(comparisonNumber ? { comparison: { version: comparisonNumber, available: Boolean(comparisonData) } } : {}),
+        versions: versions.slice(-3).map(version => ({
+          version: version.versionNumber, title: clip(version.data?.title || version.title, 300),
+          summary: clip(version.data?.summary || version.summary, 500), changeRequest: clip(version.changeRequest, 2000),
+        })),
+        result: null,
+      }),
+    },
+  };
+  // Reserve space for the current output. Oversized, valid request fields are
+  // included whole when possible and every omission is signaled in the JSON.
+  const omitted = [];
+  const queryTokens = tokenizeQuery(query);
+  const rankedAnswers = (data.request.clarifications || []).map((entry, index) => ({
+    index, score: scoreTextRelevance(packReference(entry), queryTokens),
+  })).sort((a, b) => a.score - b.score || a.index - b.index);
+  while (referenceSize(data) > 28_000) {
+    if (data.output.versions?.length) { data.output.versions.shift(); omitted.push("version_details"); }
+    else if (data.assessment) { delete data.assessment; omitted.push("assessment"); }
+    else if (data.request.assumptions?.length) { delete data.request.assumptions; omitted.push("assumptions"); }
+    else if (rankedAnswers.length) {
+      const { index } = rankedAnswers.shift();
+      data.request.clarifications[index] = null;
+      omitted.push("clarification_answers");
+    } else if (data.request.refinement) { delete data.request.refinement; omitted.push("refinement"); }
+    else if (data.request.initialTask) {
+      data.request.initialTask = Array.from(data.request.initialTask).slice(0, Math.floor(data.request.initialTask.length / 2)).join("");
+      omitted.push("brief_tail");
+    } else break;
+  }
+  if (omitted.length) {
+    data.request.clarifications = data.request.clarifications?.filter(Boolean);
+    data.request.omittedForContextBudget = [...new Set(omitted)];
+  }
+  if ((!grounded || groundedAt) && rawStrategy) {
+    const resultBudget = Math.min(MAX_SPLIT_STRATEGY_CHARS, MAX_SPLIT_CONTEXT_BYTES - referenceSize(data) - 5000);
+    const comparisonBudget = comparisonData ? Math.floor(resultBudget / 2) : 0;
+    const serialized = serializeSplitStrategy(rawStrategy, {
+      query: unquotedQuery, maxChars: resultBudget - comparisonBudget, textOnly: Boolean(groundedAt),
+    });
+    if (groundedAt && serialized.result) data.output.groundedBuildReferenceAt = new Date(groundedAt).toISOString();
+    if (comparisonBudget) Object.assign(data.output.comparison, serializeSplitStrategy(comparisonData, {
+      query: unquotedQuery, maxChars: comparisonBudget,
+    }));
+    data.output.result = serialized.result;
+    const earlierCoverage = !saved && !requestedData && build?.resultCoverage;
+    data.output.completeness.coverage = earlierCoverage?.truncated
+      ? { ...serialized.coverage, mode: "retrieved", truncated: true, reason: "previous_snapshot_budget" }
+      : serialized.coverage;
+  }
+  return packReference(data);
+}
+
+function isRestrictedBuild({ build, saved, provenanceGrounded }) {
+  return Boolean(build?.grounded || isGroundedStrategyRecord(saved) || provenanceGrounded);
 }
 
 // Route on the requested analytical operation and decision, never on prompt size.
@@ -252,7 +380,7 @@ export function resolveSplitAskRoute(prompt, requested = "low") {
   return { model: terra ? ASK_RESPONSES_MODEL : BUILD_ROUTER_MODEL, effort: terra && ["none", "low"].includes(requested) ? "medium" : requested };
 }
 
-export function createSplitView({ enabled = false, redis = null, chats, strategies, now = Date.now, requireRedis = false } = {}) {
+export function createSplitView({ enabled = false, redis = null, chats, strategies, recoverGeneration, now = Date.now, requireRedis = false, linkedGroundedAsk = false } = {}) {
   const local = new Map();
   const monitors = new Map();
   let totalMonitors = 0;
@@ -305,7 +433,13 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
     return raw ? JSON.parse(raw) : null;
   }
   const linkKey = (req, workspaceId) => key("link", req, workspaceId);
-  const buildKey = (req, workspaceId, buildId) => key("build", req, workspaceId, buildId);
+  const buildKey = (req, buildId) => key("build", req, buildId);
+  const versionKey = (req, buildId, versionId) => key("version", req, buildId, versionId);
+  const readVersion = async (req, buildId, version) =>
+    version?.data ?? (version?.checkpointId ? await read(versionKey(req, buildId, version.checkpointId)) : null);
+  const legacyBuildKey = (req, workspaceId, buildId) => key("build", req, workspaceId, buildId);
+  const readBuild = async (req, workspaceId, buildId) =>
+    await read(buildKey(req, buildId)) ?? await read(legacyBuildKey(req, workspaceId, buildId));
   const own = (record, req, id) => Boolean(record && record.ownerId === req.ownerId && record.id === id);
   async function ownedResources(req, link, build) {
     const savedId = link.savedId || build?.savedId;
@@ -317,26 +451,77 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
     if (savedId && savedId !== link.buildId && savedId !== build?.savedId && saved.clientSaveId !== link.buildId) throw missing();
     return { chat, saved };
   }
-  async function active(req, ref, expectedChatId, { skipAuthCheck = false } = {}) {
+  async function active(req, ref, expectedChatId, { skipAuthCheck = false, includeContext = true, includeOrigin = false } = {}) {
     assertIdentity(req);
     const id = linkKey(req, ref.workspaceId);
-    const link = await read(id);
-    if (!link || link.closed || link.linkId !== ref.linkId || (expectedChatId !== undefined && link.chatId !== expectedChatId)) throw missing();
-    const build = await read(buildKey(req, ref.workspaceId, link.buildId));
-    const resources = await ownedResources(req, link, build);
-    if (!skipAuthCheck) await req.securityContext?.assertAuthorized?.();
-    const latest = await read(id);
-    if (!latest || latest.closed || latest.linkId !== ref.linkId) throw missing();
-    return { link, build, ...resources };
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const link = await read(id);
+      if (!link || link.closed || link.linkId !== ref.linkId || (expectedChatId !== undefined && link.chatId !== expectedChatId)) throw missing();
+      const observed = await readBuild(req, ref.workspaceId, link.buildId);
+      const resources = await ownedResources(req, link, observed);
+      let build = observed;
+      if (includeContext && recoverGeneration && !resources.saved &&
+          (!observed || observed.operation === "generating" && !observed.finishedAt)) {
+        const execution = await recoverGeneration(req.ownerId, link.buildId);
+        const strategy = execution.result?.tracked?.result;
+        const completed = strategy && !isExpiredGroundedStrategyRecord(strategy);
+        if (completed || !observed && execution.running) {
+          const request = execution.result?.buildRequest;
+          const provenance = completed && typeof strategies.resolveProvenance === "function"
+            ? await strategies.resolveProvenance(req.ownerId, { clientSaveId: link.buildId, strategy }, []) : null;
+          if (provenance?.expired) throw missing();
+          const timestamp = now();
+          const version = observed?.version ?? 0;
+          build = {
+            ...observed, version, updatedAt: timestamp, operation: "generating",
+            events: [...(observed?.events || []), { version, stage: completed ? "completed" : "generating", at: timestamp }],
+            ...(completed && observed ? { finishedAt: timestamp } : {}),
+            brief: observed?.brief || request?.brief, answers: observed?.answers || clarificationExcerpt(request?.answers),
+            assumptions: observed?.assumptions || request?.assumptions,
+            result: completed ? strategy : null,
+            grounded: completed && Boolean(provenance?.grounded || isGroundedStrategyRecord(strategy)),
+          };
+        }
+      }
+      if (!skipAuthCheck) await req.securityContext?.assertAuthorized?.();
+      const [latest, latestBuild] = await Promise.all([read(id), readBuild(req, ref.workspaceId, link.buildId)]);
+      if (!latest || latest.closed || latest.linkId !== ref.linkId) throw missing();
+      if (latest.sequence !== link.sequence) continue;
+      if (latestBuild?.revision !== observed?.revision || latestBuild?.version !== observed?.version) continue;
+      const originId = resources.saved?.clientSaveId;
+      const origin = includeOrigin && uuid.safeParse(originId).success && originId !== link.buildId
+        ? await readBuild(req, ref.workspaceId, originId) : null;
+      if (origin) {
+        const currentLink = await read(id);
+        if (currentLink?.linkId !== link.linkId || currentLink.closed) throw missing();
+        if (currentLink.sequence !== link.sequence) continue;
+      }
+      const provenanceGrounded = Boolean(resources.saved && resolveGroundedStrategyProvenance(req.ownerId, resources.saved)?.grounded);
+      return { link, build, origin, ...resources, provenanceGrounded };
+    }
+    throw unavailable();
   }
-  function view({ link, build, saved }) {
+  function groundedAskDate(result) {
+    if (!linkedGroundedAsk || !isRestrictedBuild(result)) return null;
+    const { saved, build } = result;
+    const strategy = saved?.strategy ?? build?.result;
+    if (!strategy || (saved && isExpiredGroundedStrategyRecord(saved, now()))) return null;
+    const at = saved ? resolveGroundedStrategyTimestamp(saved)
+      : resolveGroundedStrategyTimestamp(strategy) ?? build?.groundedAt;
+    return Number.isFinite(at) && at > 0 && at <= now() && now() - at < MAX_GROUNDED_CHAT_RETENTION_MS ? at : null;
+  }
+  function view(result) {
+    const { link, build, saved } = result;
     const recent = build && now() - build.updatedAt <= ACTIVE_WINDOW_MS;
     const stage = build?.events.at(-1)?.stage || (saved ? "completed" : "draft");
     const status = !recent && ["assessing", "generating", "refining", ...BUILD_PHASES].includes(stage) ? "unknown" : stage;
     const startedAt = build?.startedAt ?? null;
+    const hasContext = Boolean(saved?.brief || saved?.strategy || build?.brief || build?.result || build?.assessment);
+    const context = isRestrictedBuild(result) && !groundedAskDate(result) ? "restricted" : hasContext ? "ready" : status === "draft" ? "pending" : "missing";
     return {
       source: "build_lifecycle", buildId: link.buildId, executionId: build?.executionId ?? null,
       version: build?.version ?? 0, operation: build?.operation ?? null,
+      savedId: saved?.id ?? null, savedRevision: saved?.updatedAt ?? null, context,
       status, startedAt, elapsedMs: startedAt === null ? null : Math.max(0, (build.finishedAt || now()) - startedAt),
       estimatedRemainingMs: null, events: build?.events || [],
     };
@@ -365,7 +550,7 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
     };
   }
   async function subscribe(req, link, wake, failed) {
-    const ids = [linkKey(req, link.workspaceId), buildKey(req, link.workspaceId, link.buildId)];
+    const ids = [linkKey(req, link.workspaceId), buildKey(req, link.buildId), legacyBuildKey(req, link.workspaceId, link.buildId)];
     if (!redis) {
       ids.forEach(id => signals.on(id, wake));
       return () => ids.forEach(id => signals.off(id, wake));
@@ -386,12 +571,14 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
     enabled,
     async link(req, link) {
       assertIdentity(req);
-      const build = await read(buildKey(req, link.workspaceId, link.buildId));
+      const build = await readBuild(req, link.workspaceId, link.buildId);
       if (link.savedId && build?.savedId && link.savedId !== build.savedId) throw missing();
       await ownedResources(req, link, build);
       await req.securityContext?.assertAuthorized?.();
       const stored = await change(linkKey(req, link.workspaceId), current => {
         if (current && current.sequence >= link.sequence) return;
+        if (current?.linkId === link.linkId && (current.closed || current.buildId !== link.buildId ||
+            current.chatId !== link.chatId || current.savedId && current.savedId !== link.savedId)) return;
         return link;
       });
       if (!stored) throw missing();
@@ -409,54 +596,42 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
       return { link: result.link, status: view(result) };
     },
     async authorizeAsk(req, ref, chatId, options = {}) {
-      await active(req, ref, chatId, options);
+      await active(req, ref, chatId, { ...options, includeContext: false });
       return true;
     },
-    async forAsk(req, ref, chatId, { query = "" } = {}) {
-      const result = await active(req, ref, chatId);
-      const { build, saved } = result;
+    async forAsk(req, ref, chatId, { query = "", allowGroundedResult = false } = {}) {
+      const result = await active(req, ref, chatId, { includeOrigin: true });
+      const groundedAt = allowGroundedResult ? groundedAskDate(result) : null;
       const lifecycle = view(result);
-      const rawStrategy = saved?.strategy ?? build?.result ?? null;
-      const provenanceGrounded = Boolean(saved && resolveGroundedStrategyProvenance(req.ownerId, saved)?.grounded);
-      const grounded = Boolean(build?.grounded) || isGroundedStrategyRecord(saved || build?.result) || provenanceGrounded;
-      const isComplete = lifecycle.status === "completed" || Boolean(saved?.strategy);
-      const serialized = !grounded && rawStrategy ? serializeSplitStrategy(rawStrategy, { query }) : { result: null, coverage: null };
-      const effectiveCoverage = !saved && build?.resultCoverage && serialized.coverage?.mode === "full" && build.resultCoverage.truncated
-        ? build.resultCoverage
-        : serialized.coverage;
-      const data = {
-        ...lifecycle,
-        request: {
-          source: "build_request",
-          initialTask: clip(saved?.brief ?? build?.brief, 4000),
-          clarifications: saved ? clarificationExcerpt(saved.clarification?.answers) : build?.answers,
+      if (isRestrictedBuild(result) && !groundedAt) lifecycle.context = "restricted";
+      return buildReference(result, lifecycle, query, version => readVersion(req, result.link.buildId, version), groundedAt);
+    },
+    async restore(req, ref) {
+      const result = await active(req, ref);
+      const { build, saved, link } = result;
+      const snapshot = view(result);
+      if (saved || !build) return { snapshot, build: null };
+      const previous = await Promise.all((build.versions || []).map(async version => {
+        const data = await readVersion(req, link.buildId, version);
+        return data ? { versionNumber: version.versionNumber, changeRequest: version.changeRequest, createdAt: version.createdAt, data } : null;
+      }));
+      await req.securityContext?.assertAuthorized?.();
+      const latest = await read(linkKey(req, link.workspaceId));
+      if (latest?.linkId !== link.linkId || latest.closed || latest.sequence !== link.sequence) throw missing();
+      const versions = previous.filter(Boolean);
+      const current = build.currentVersion;
+      if (current && build.result) versions.push({
+        versionNumber: current.versionNumber, changeRequest: current.changeRequest, createdAt: current.createdAt, data: build.result,
+      });
+      return {
+        snapshot,
+        build: {
+          brief: build.brief, answers: build.answers, assumptions: build.assumptions,
+          assessment: build.assessment, round: build.round,
+          strategy: build.displayResult ?? (build.resultCoverage?.truncated ? null : build.result),
+          versions,
         },
-        assessment: build?.assessment && { source: "validated_assessment", ...build.assessment },
-        output: grounded
-          ? {
-            source: "validated_build_output",
-            completeness: {
-              buildStatus: lifecycle.status,
-              isComplete,
-              isSaved: Boolean(saved),
-              coverage: { mode: "omitted_by_policy", truncated: false, reason: "grounded_strategy_isolation" },
-            },
-          }
-          : {
-            source: "validated_build_output",
-            completeness: {
-              buildStatus: lifecycle.status,
-              isComplete,
-              isSaved: Boolean(saved),
-              coverage: effectiveCoverage,
-            },
-            result: serialized.result,
-            versions: list(saved?.versions?.slice(-3), 3).map(version => ({
-              version: version.versionNumber, title: clip(version.data?.title, 250), summary: clip(version.data?.summary, 300),
-            })),
-          },
       };
-      return packReference(data);
     },
     acquireMonitor,
     subscribe,
@@ -467,7 +642,7 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
       if (!enabled || !identity.success || !req.user || !req.auth?.sessionId || req.ownerId !== req.user.id) return null;
       const { workspaceId, linkId: buildId } = identity.data;
       const linkOptOut = req.get("X-Helmer-Split-Linked") === "false";
-      const id = buildKey(req, workspaceId, buildId);
+      const id = buildKey(req, buildId);
       const executionId = randomUUID();
       const startedAt = now();
       let queue = Promise.resolve();
@@ -476,24 +651,63 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
       const stage = (name, final = null) => {
         if (lastStage === name) return;
         lastStage = name;
-        queue = queue.then(() => change(id, current => {
-          if (name === operation) {
-            if (current && current.startedAt > startedAt) return;
-          } else if (current?.executionId !== executionId || current.finishedAt) return;
-          const sameRun = current?.executionId === executionId;
-          const version = (current?.version || 0) + 1;
-          const timestamp = now();
-          const base = sameRun ? current : {
-            executionId, operation, startedAt, savedId: savedId || current?.savedId || null,
-            brief: clip(payload.brief, 4000) || current?.brief || "", answers: clarificationExcerpt(payload.answers),
-            assessment: !payload.brief || payload.brief === current?.brief ? current?.assessment : undefined, events: [],
-          };
-          return {
-            ...base, version, updatedAt: timestamp,
-            events: [...base.events.slice(-15), { version, stage: name, at: timestamp }],
-            ...(final ? { ...final, finishedAt: timestamp } : {}),
-          };
-        })).catch(() => {});
+        queue = queue.then(async () => {
+          if (final?.result && operation === "refining") {
+            const current = await read(id);
+            if (current?.executionId !== executionId || current.finishedAt) return;
+            if (current.currentVersion?.checkpointId && current.result) {
+              // Archive the previous revision before publishing the replacement.
+              await change(versionKey(req, buildId, current.currentVersion.checkpointId), () => current.result);
+            }
+          }
+          return change(id, current => {
+            if (name === operation) {
+              if (current && current.startedAt > startedAt) return;
+            } else if (current?.executionId !== executionId || current.finishedAt) return;
+            const sameRun = current?.executionId === executionId;
+            const version = (current?.version || 0) + 1;
+            const timestamp = now();
+            const base = sameRun ? current : {
+              executionId, operation, startedAt, savedId: savedId || current?.savedId || null,
+              brief: clip(payload.brief, 8000) || current?.brief || "",
+              answers: Array.isArray(payload.answers) ? clarificationExcerpt(payload.answers) : current?.answers,
+              assumptions: Array.isArray(payload.assumptions) ? payload.assumptions : current?.assumptions,
+              round: payload.round ?? current?.round,
+              assessment: !payload.brief || payload.brief === current?.brief ? current?.assessment : undefined,
+              ...(operation === "refining" ? {
+                refinement: { action: payload.action, request: payload.request, scope: payload.scope },
+                result: current?.result,
+                resultCoverage: current?.resultCoverage,
+                grounded: Boolean(current?.grounded || isGroundedStrategyRecord(payload.strategy)),
+                groundedAt: current?.groundedAt,
+                displayResult: current?.displayResult, versions: current?.versions, currentVersion: current?.currentVersion,
+              } : {}),
+              events: [],
+            };
+            return {
+              ...base, version, revision: executionId, updatedAt: timestamp,
+              events: [...base.events.slice(-15), { version, stage: name, at: timestamp }],
+              ...(final ? {
+                ...final, finishedAt: timestamp,
+                ...(final.grounded !== undefined ? {
+                  grounded: Boolean(base.grounded || final.grounded),
+                  groundedAt: base.groundedAt ?? (final.grounded && operation === "generating" ? timestamp : undefined),
+                } : {}),
+                ...(final.result ? {
+                  versions: base.currentVersion && base.result
+                    ? [...(base.versions || []).slice(-98), base.currentVersion]
+                    : (base.versions || []).slice(-99),
+                  currentVersion: {
+                    checkpointId: executionId, title: clip(final.result.title, 300), summary: clip(final.result.summary, 500),
+                    versionNumber: (base.currentVersion?.versionNumber || (base.versions || []).at(-1)?.versionNumber || 0) + 1,
+                    changeRequest: base.refinement?.request || base.refinement?.action || "",
+                    createdAt: new Date(timestamp).toISOString(),
+                  },
+                } : {}),
+              } : {}),
+            };
+          });
+        }).catch(() => {});
       };
       stage(operation);
       return {
@@ -506,7 +720,8 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
             signal?.throwIfAborted();
             const link = await read(linkKey(req, workspaceId));
             if (!link?.chatId || link.buildId !== buildId || (link.savedId && savedId && link.savedId !== savedId)) return "";
-            const { chat } = await active(req, link);
+            const { chat } = await active(req, link, undefined, { includeContext: false });
+            signal?.throwIfAborted();
             const recent = chat.messages.slice(-10);
             const turns = recent.flatMap((message, index) => {
               if (!["user", "assistant"].includes(message.role) || message.file || message.type === "research" ||
@@ -523,21 +738,22 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
           } catch { return ""; }
           finally { clearTimeout(timer); }
         },
-        finish(result, committedId = savedId) {
+        finish(result, committedId = savedId, { forceGrounded = false } = {}) {
           if (operation === "assessing") {
             stage(result.status === "needs_clarification" ? "clarification_required" : result.status === "ready" ? "assessment_ready" : "assessment_incomplete", {
-              assessment: { understanding: clip(result.understanding, 1000),
-                questions: list(result.questions, 8).map(question => clip(question?.question, 300)),
-                assumptions: list(result.assumptions, 6).map(value => clip(value, 400)) },
+              assessment: { understanding: result.understanding, questions: result.questions, assumptions: result.assumptions },
             });
           } else {
-            const grounded = isGroundedStrategyRecord(result);
-            const serialized = !committedId && !grounded ? serializeSplitStrategy(result) : { result: null, coverage: null };
+            const grounded = forceGrounded || isGroundedStrategyRecord(result) || isGroundedStrategyRecord(payload.strategy);
             stage("completed", {
               ...(committedId ? { savedId: committedId } : {}),
               grounded,
-              result: serialized.result,
-              ...(serialized.coverage ? { resultCoverage: serialized.coverage } : {}),
+              // Preserve the validated Build result for the renderer. Build-to-Ask
+              // retrieval applies its allowlist and grounding policy per request.
+              result: committedId ? null : result,
+              resultCoverage: null,
+              displayResult: null,
+              ...(committedId ? { versions: [], currentVersion: null } : {}),
             });
           }
         },

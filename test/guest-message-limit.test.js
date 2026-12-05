@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import {
-  buildGuestMessageLimitInstructions,
   buildAskPrompt,
 } from '../src/services/ai/prompts.js';
 import {
@@ -26,15 +25,13 @@ test('Guest Ask per-minute security limit is strictly lower than registered user
   assert.equal(guestAskIpPerMinuteLimit({ GUEST_ASK_IP_RATE_LIMIT_PER_MINUTE: '9' }), 9);
 });
 
-test('Guest Ask prompt: builds prompt without daily limit instructions when remainingMessages is null', () => {
-  assert.equal(buildGuestMessageLimitInstructions(null), '');
-  assert.equal(buildGuestMessageLimitInstructions(undefined), '');
+test('Guest Ask prompt: builds prompt without daily limit instructions for guests and authenticated users', () => {
 
-  const guestPrompt = buildAskPrompt({ isGuest: true, remainingMessages: null });
+  const guestPrompt = buildAskPrompt({ isGuest: true });
   assert.ok(!guestPrompt.includes('{remaining_messages}'));
   assert.ok(!guestPrompt.includes('Qonaq mesaj limitiniz bitdi'));
 
-  const userPrompt = buildAskPrompt({ isGuest: false, remainingMessages: null });
+  const userPrompt = buildAskPrompt({ isGuest: false });
   assert.ok(!userPrompt.includes('Qeydiyyatsız (Qonaq)'));
   assert.ok(!userPrompt.includes('{remaining_messages}'));
 });
@@ -79,8 +76,8 @@ test('Guest Ask rate limit: guests can exceed legacy 5-message daily count and a
   for (let i = 1; i <= 7; i++) {
     const out = await sendRequest('guest_test_actor_1', `r1-${i}`);
     assert.equal(out.nextCalled, true);
-    assert.equal(out.req.remainingGuestMessages, null);
-    assert.equal(out.req.remainingGuestBriefs, null);
+    assert.equal(out.req.remainingGuestMessages, undefined);
+    assert.equal(out.req.remainingGuestBriefs, undefined);
   }
 
   // 8th request within the same minute is blocked with 429 RATE_LIMITED and Retry-After

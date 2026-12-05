@@ -137,7 +137,8 @@
     container.replaceChildren(node("h1", "", spec.title));
     spec.units.forEach((unit, index) => {
       const section = node("section", "artifact-preview-section");
-      section.append(node("h2", "", unit.heading || unit.name || unit.title || `${index + 1}`));
+      const heading = unit.heading || unit.name || unit.title || (pluginId === "pdf" ? "" : `${index + 1}`);
+      if (heading) section.append(node("h2", "", heading));
       if (unit.subtitle) section.append(node("p", "", unit.subtitle));
       (unit.paragraphs || []).forEach(value => section.append(node("p", "", value)));
       (unit.lists || []).forEach(list => { const el = node(list.ordered ? "ol" : "ul"); list.items.forEach(value => el.append(node("li", "", value))); section.append(el); });

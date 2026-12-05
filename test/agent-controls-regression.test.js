@@ -1,3 +1,4 @@
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -670,7 +671,7 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
   const express = (await import('express')).default;
   const { evaluateSearchRoute } = await import('../src/services/ai/search-router.js');
   const { resolveAskModelRoute, resolveAskThinkingLevel } = await import('../src/services/ai/ask-routing.js');
-  const { buildAskPrompt, formatGuestAnswerWithCta, createGuestAnswerStream, detectGuestFunctionalRestriction, GUEST_EXHAUSTED_MESSAGE } = await import('../src/services/ai/prompts.js');
+  const { buildAskPrompt, detectGuestFunctionalRestriction } = await import('../src/services/ai/prompts.js');
   const { assertExecutionActive, assertExecutionAuthorized, createExecutionController } = await import('../src/services/security/execution-control.js');
   const { httpStatusOf, publicErrorMessage } = await import('../src/http/error-response.js');
   let activeClient = null;
@@ -708,11 +709,7 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
     resolveAskModelRoute,
     resolveAskThinkingLevel,
     buildAskPrompt,
-    formatGuestAnswerWithCta,
-    createGuestAnswerStream,
     detectGuestFunctionalRestriction,
-    GUEST_EXHAUSTED_MESSAGE,
-    guestMessageBalance: () => ({ available: 5, remaining: 4 }),
     chatRepository: {
       getById: async () => null,
       saveChat: async chat => { savedChats.push(chat); return { id: randomUUID(), revision: 1, ...chat }; },
@@ -1262,6 +1259,7 @@ test('Priority 8: SignupSchema enforces ageConfirmed literal true and rejects mi
     username: 'valid_user_18',
     email: 'adult@example.com',
     password: 'StrongPassword123',
+    legalRevision: LEGAL_REVISION,
     ageConfirmed: true,
   });
   assert.equal(validWithAge.success, true);
@@ -1279,6 +1277,7 @@ test('Priority 8: SignupSchema enforces ageConfirmed literal true and rejects mi
     username: 'underage_user',
     email: 'minor@example.com',
     password: 'StrongPassword123',
+    legalRevision: LEGAL_REVISION,
     ageConfirmed: false,
   });
   assert.equal(invalidUnderage.success, false);

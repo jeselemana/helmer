@@ -118,17 +118,12 @@ These directives are MANDATORY and NON-NEGOTIABLE across all coding, refactoring
 
 ---
 
-### 11. Guest User Status & Message Limit Rules (Qeydiyyatsız İstifadəçi və Mesaj Limiti Qaydaları)
-- **Guest Identification**: When `!req.user` (anonymous guest session), the user is strictly treated as Unregistered (Guest).
-- **Remaining Messages Tracking**: The system configuration must dynamically calculate and provide the exact `{remaining_messages}` value to the AI context. Never fabricate or guess remaining message counts out of thin air.
-- **End-of-Response CTA Rules**:
-  - When `{remaining_messages} > 2`: Provide full response, followed by an empty line and strictly:
-    `"Qeyd: Qonaq rejimində qalan mesaj haqqınız: {remaining_messages}. Bütün analizlərin yaddaşda qalması və limitsiz istifadə üçün qeydiyyatdan keçin."`
-  - When `{remaining_messages} == 2` or `1`: Provide full response, followed by an emphasized last line:
-    `"Diqqət: Cəmi {remaining_messages} mesaj haqqınız qaldı! Söhbətin yarımçıq qalmaması və sessiyanın itməməsi üçün indi qeydiyyatdan keçin."`
-  - When `{remaining_messages} == 0`: Do NOT answer the user's query. Return exclusively:
-    `"Qonaq mesaj limitiniz bitdi. Helmer-dən limitsiz istifadə etmək və söhbəti davam etdirmək üçün qeydiyyatdan keçin."`
-- **Defense-in-Depth Enforcement**: These directives must be embedded in the AI prompt instructions (`buildGuestMessageLimitInstructions`) and validated server-side (`formatGuestAnswerWithCta` / early exit on exhaustion) across all streaming and non-streaming Ask generation endpoints.
+### 11. Guest Access & Model Authentication
+- **Guest Identification**: A request without an authenticated `req.user` is a guest request.
+- **Standard Models**: Guests can use standard Ask and Build models without a fixed daily message or brief count. Keep owner/IP rate limits, Turnstile, provider budgets, execution limits, and guest storage and retention protections.
+- **Premium Models**: Direct GPT-6.2 Sol and GPT-6.2 Astra selections require authentication. Enforce this in the model picker and on the server before execution. Keep Astra feature flags, admission, rolling limits, and fallback rules.
+- **Auto Routing**: Enforce model eligibility on the final route, including default and fallback routes. Guest Ask defaults to GPT-6.1 Terra. Guest Build uses GPT-6.1 Terra when the OpenAI route would otherwise use Sol or Astra. Auto routing must never admit Astra independently of its explicit admission flow.
+- **Guest UI**: Omit fixed daily quota counters, exhaustion prompts, and quota-based signup notices.
 
 ---
 

@@ -8,9 +8,12 @@ export const buildConfig = Object.freeze({
   strategistModel: "gemini-4-hydrogen",
   hydrogenModel: "gemini-4-hydrogen",
   carbonModel: "gemini-4-carbon",
+  neonModel: "gemini-4-neon",
+  neonLocation: "global",
   fasterModel: "gemini-4-hydrogen",
-  buildModes: Object.freeze(["auto", "faster"]),
+  buildModes: Object.freeze(["auto", "faster", "astra", "neon"]),
   fasterThinkingLevels: Object.freeze(["medium", "high"]),
+  neonThinkingLevels: Object.freeze(["low", "medium", "high"]),
   hydrogenThinkingLevels: Object.freeze(["low", "medium", "high", "xhigh"]),
   carbonThinkingLevels: Object.freeze(["low", "medium", "high"]),
   location: primaryLocation,
@@ -36,6 +39,11 @@ export const buildConfig = Object.freeze({
     MEDIUM: 360000,
     HIGH: 450000,
   }),
+  neonTimeoutMs: Object.freeze({
+    LOW: 240000,
+    MEDIUM: 360000,
+    HIGH: 450000,
+  }),
   clientTimeoutMs: 450000,
   maxScoutAttempts: 2,
   maxAssessmentAttempts: 2,
@@ -56,6 +64,7 @@ export const BUILD_SAFETY_SETTINGS = Object.freeze([
 export const BUILD_OUTPUT_RESERVATIONS = Object.freeze({
   "gemini-4-hydrogen": 16384,
   "gemini-4-carbon": 32768,
+  "gemini-4-neon": 32768,
 });
 
 export const BUILD_HYDROGEN_THINKING_RESERVATIONS = Object.freeze({
@@ -71,6 +80,12 @@ export const BUILD_CARBON_THINKING_RESERVATIONS = Object.freeze({
   HIGH: 32768,
 });
 
+export const BUILD_NEON_THINKING_RESERVATIONS = Object.freeze({
+  LOW: 16384,
+  MEDIUM: 24576,
+  HIGH: 32768,
+});
+
 export function resolveBuildOutputReservation(params) {
   const model = params?.model;
   if (!model || !Object.hasOwn(BUILD_OUTPUT_RESERVATIONS, model)) return undefined;
@@ -80,6 +95,9 @@ export function resolveBuildOutputReservation(params) {
   }
   if (model === "gemini-4-carbon" && Object.hasOwn(BUILD_CARBON_THINKING_RESERVATIONS, level)) {
     return BUILD_CARBON_THINKING_RESERVATIONS[level];
+  }
+  if (model === "gemini-4-neon" && Object.hasOwn(BUILD_NEON_THINKING_RESERVATIONS, level)) {
+    return BUILD_NEON_THINKING_RESERVATIONS[level];
   }
   return BUILD_OUTPUT_RESERVATIONS[model];
 }
@@ -93,6 +111,10 @@ export function isValidBuildOutputReservation(modelKey, reservationValue) {
   if (modelKey === "gemini-4-carbon") {
     return Object.values(BUILD_CARBON_THINKING_RESERVATIONS).includes(reservationValue) ||
       reservationValue === BUILD_OUTPUT_RESERVATIONS["gemini-4-carbon"];
+  }
+  if (modelKey === "gemini-4-neon") {
+    return Object.values(BUILD_NEON_THINKING_RESERVATIONS).includes(reservationValue) ||
+      reservationValue === BUILD_OUTPUT_RESERVATIONS["gemini-4-neon"];
   }
   return false;
 }

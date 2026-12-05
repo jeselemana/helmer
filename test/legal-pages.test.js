@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { JSDOM } from "jsdom";
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import { LEGAL_DOCUMENTS } from "../public/legal-documents.js";
 
 test("legal-documents.js contains complete AZ and EN Terms (12 articles) and Privacy (10 articles)", () => {
@@ -20,14 +21,35 @@ test("legal-documents.js contains complete AZ and EN Terms (12 articles) and Pri
     assert.ok(privacy.title);
     assert.ok(privacy.subtitle);
     assert.equal(privacy.articles.length, 10);
-    assert.match(privacy.callout.title, /Limited Use|Məhdud İstifadə/i);
-    assert.ok(privacy.preamble.paragraphs.length === 2);
+    assert.equal(privacy.callout, undefined);
+    assert.equal(privacy.preamble.paragraphs.length, 5);
     assert.match(privacy.footer.copyright, /2026 Innova Group Azerbaijan \/ Helmer Strategy OS/);
     assert.equal(privacy.footer.companionHref, "/terms");
-    const legalText = document => document.articles.flatMap(article => article.blocks.map(block => block.text || "")).join("\n");
-    assert.match(legalText(terms), /1\.5\. Microsoft.*(warranties and liability|zəmanətlər və məsuliyyət)/);
-    assert.match(legalText(privacy), /2\.2\.1\. Microsoft.*OneDrive/);
-    assert.match(legalText(privacy), /7\.4\. Microsoft.*(session record|sessiya qeydi)/);
+    const article6 = privacy.articles[5];
+    assert.match(article6.title, lang === "az"
+      ? /Maddə 6\. Üçüncü tərəf xidmətləri, məlumatların istifadəsi və giriş icazələrinin idarə edilməsi/
+      : /Article 6\. Third-party services, use of data and management of access permissions/);
+    const articleText = article => article.blocks.flatMap(block => block.items ?? [block.text]).join("\n");
+    assert.match(articleText(article6), /Helmer Strategy OS's use and transfer.*Limited Use requirements/);
+    assert.match(articleText(article6), /https:\/\/developers\.google\.com\/terms\/api-services-user-data-policy/);
+    assert.match(articleText(article6), /Google Drive/);
+    assert.match(articleText(article6), /OneDrive/);
+    assert.match(articleText(terms.articles[1]), /support@helmeros\.com/);
+    assert.match(articleText(privacy.articles[7]), /support@helmeros\.com/);
+  }
+});
+
+test("AZ and EN article numbering, clause numbering and list entries agree", () => {
+  for (const { az, en } of Object.values(LEGAL_DOCUMENTS)) {
+    for (const [index, article] of az.articles.entries()) {
+      const translated = en.articles[index];
+      assert.equal(article.id, `madde-${index + 1}`);
+      assert.equal(translated.id, `article-${index + 1}`);
+      const clauses = value => value.blocks.flatMap(block => block.lead?.match(/^\d+\.\d+\./) ?? []);
+      const listLengths = value => value.blocks.filter(block => block.type === "list").map(block => block.items.length);
+      assert.deepEqual(clauses(article), clauses(translated));
+      assert.deepEqual(listLengths(article), listLengths(translated));
+    }
   }
 });
 
@@ -50,7 +72,7 @@ test("terms.html and privacy.html load theme.js synchronously before CSS and inc
     assert.ok(html.includes('href="/privacy"'));
     assert.ok(html.includes('id="btnAz"'));
     assert.ok(html.includes('id="btnEn"'));
-    assert.ok(html.includes('id="legalPrintBtn"'));
+    assert.doesNotMatch(html, /legalPrintBtn|Çap et \/ PDF/);
     assert.ok(html.includes("data-theme-toggle"));
   }
 });
@@ -70,8 +92,14 @@ test("index.html, auth.js, and script.js use dedicated /terms and /privacy route
 });
 
 test("legal-page.js renders full semantic legal page in JSDOM and supports AZ/EN switching", async () => {
-  const termsHtml = await fs.readFile(path.join(process.cwd(), "public/terms.html"), "utf8");
-  const dom = new JSDOM(termsHtml, { url: "https://helmeros.com/terms?lang=en" });
+  for (const type of ["terms", "privacy"]) {
+    const html = await fs.readFile(path.join(process.cwd(), `public/${type}.html`), "utf8");
+    await verifyLegalPage(type, html);
+  }
+});
+
+async function verifyLegalPage(type, html) {
+  const dom = new JSDOM(html, { url: `https://helmeros.com/${type}?lang=en`, pretendToBeVisual: true });
   const { window } = dom;
   const { document } = window;
 
@@ -79,37 +107,84 @@ test("legal-page.js renders full semantic legal page in JSDOM and supports AZ/EN
   globalThis.document = document;
   globalThis.localStorage = window.localStorage;
   globalThis.CustomEvent = window.CustomEvent;
-  globalThis.IntersectionObserver = class {
-    observe() {}
-    disconnect() {}
-  };
-  globalThis.fetch = async () => ({ ok: false });
+  globalThis.fetch = async url => url === "/api/legal/release"
+    ? Response.json({ revision: LEGAL_REVISION, publishedOn: "2026-12-01" })
+    : { ok: false };
 
   try {
-    await import(`../public/legal-page.js?test=${Date.now()}`);
+    await import(`../public/legal-page.js?test=${type}`);
+    await new Promise(resolve => setImmediate(resolve));
+    const isTerms = type === "terms";
+    const titles = isTerms ? ["Terms of Service", "İstifadə Şərtləri"] : ["Privacy Policy", "Məxfilik Siyasəti"];
 
     assert.equal(document.documentElement.lang, "en");
-    assert.match(document.title, /Terms of Service \| Helmer Strategy OS/);
-    assert.equal(document.querySelectorAll(".legal-article").length, 12);
-    assert.equal(document.querySelectorAll(".legal-toc-sidebar .legal-toc-link").length, 13);
-    assert.ok(document.querySelector(".legal-callout"));
-    assert.ok(document.querySelector(".legal-meta-card"));
+    assert.ok(document.title.includes(titles[0]));
+    assert.equal(document.querySelectorAll(".legal-article").length, isTerms ? 13 : 11);
+    assert.equal(document.querySelectorAll(".legal-toc .legal-toc-link").length, isTerms ? 13 : 11);
+    assert.ok(document.querySelector(".legal-dates time[datetime='2026-12-01']"));
     assert.ok(document.querySelector(".legal-doc-footer"));
-
-    // Toggle to AZ
+    verifyLegalText(document, type, "en");
+    for (const link of document.querySelectorAll('.legal-toc-nav a, .legal-paragraph a[href^="#"]')) {
+      assert.ok(document.getElementById(link.hash.slice(1)), link.hash);
+    }
+    if (!isTerms) {
+      const disclosure = document.querySelector('#article-6 a[href^="https://developers.google.com/"]');
+      assert.ok(disclosure);
+      assert.equal(disclosure.rel, "noopener noreferrer");
+      assert.ok(document.querySelector('#article-8 a[href="mailto:support@helmeros.com"]'));
+      assert.ok(document.querySelector('.legal-toc-nav a[href="#google-limited-use"]'));
+      assert.equal(document.getElementById("google-limited-use").closest(".legal-article").id, "article-6");
+      assert.match(document.getElementById("google-limited-use").textContent, /Limited Use requirements/);
+    }
+    assert.ok(document.getElementById("preamble"));
+    assert.ok(document.getElementById("preambula"));
+    assert.equal(document.querySelectorAll('.legal-toc-link[aria-current="location"]').length, 1);
+    const toggle = document.querySelector(".legal-toc-toggle");
+    toggle.click();
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    document.querySelector('.legal-toc-link[href="#article-6"]').click();
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(document.activeElement.id, "article-6");
+    window.history.replaceState(null, "", "?lang=en#article-6");
     document.getElementById("btnAz").click();
+    assert.equal(window.location.search, "?lang=az");
+    assert.equal(window.location.hash, "#article-6");
+    assert.equal(document.getElementById(isTerms ? "navPrivacy" : "navTerms").search, "?lang=az");
     assert.equal(document.documentElement.lang, "az");
-    assert.match(document.title, /İstifadəçi Razılaşması/);
-    assert.equal(document.querySelector(".legal-hero-title").textContent, "İSTİFADƏÇİ RAZILAŞMASI (İSTİFADƏ ŞƏRTLƏRİ)");
+    if (isTerms) assert.equal(document.querySelector("h1").textContent, "İstifadə Şərtləri");
+    verifyLegalText(document, type, "az");
+    assert.ok(document.title.includes(titles[1]));
+    assert.equal(document.querySelector(".legal-dates time[datetime='2026-12-01']").textContent, "1 dekabr 2026");
+    assert.ok(document.getElementById("article-6"));
+    assert.ok(document.getElementById("madde-6"));
+
+    const support = document.getElementById("supportChatBubble");
+    support.click();
+    assert.equal(support.getAttribute("aria-expanded"), "true");
+    assert.equal(document.activeElement.id, "supportPopoverClose");
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    assert.equal(support.getAttribute("aria-expanded"), "false");
+    assert.equal(document.activeElement, support);
   } finally {
     delete globalThis.window;
     delete globalThis.document;
     delete globalThis.localStorage;
     delete globalThis.CustomEvent;
-    delete globalThis.IntersectionObserver;
     delete globalThis.fetch;
+    window.close();
   }
-});
+}
+
+function verifyLegalText(document, type, language) {
+  const source = LEGAL_DOCUMENTS[type][language];
+  const preamble = source.preamble || source.callout;
+  const normalize = parts => parts.join(" ").replace(/\s+/g, " ").trim();
+  for (const section of [preamble, ...source.articles]) {
+    const expected = section.paragraphs ?? section.blocks.flatMap(block => block.items ?? [block.text]);
+    const actual = Array.from(document.getElementById(section.id).querySelectorAll("h2, h3, p, li"), node => node.textContent);
+    assert.equal(normalize(actual), normalize([section.title, ...expected]), section.id);
+  }
+}
 
 test("server.js exposes public /terms and /privacy routes", async () => {
   const serverJs = await fs.readFile(path.join(process.cwd(), "server.js"), "utf8");

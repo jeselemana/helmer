@@ -38,7 +38,9 @@ export function guardSplitAsk(splitView) {
             ? splitView.authorizeAsk(req, ref.data, chatId, { skipAuthCheck: true })
             : splitView.snapshot(req, ref.data)
         );
-        req.readSplitBuildContext = (query = "") => splitView.forAsk(req, ref.data, chatId, { query });
+        req.readSplitBuildContext = (query = "", options = {}) => splitView.forAsk(req, ref.data, chatId, {
+          query, allowGroundedResult: options.allowGroundedResult === true,
+        });
         return next();
       } catch (error) { return respondError(res, error); }
     });
@@ -85,6 +87,14 @@ export function createSplitViewRouter(splitView, { rateLimit, heartbeatMs = SPLI
     } catch (error) { return respondError(res, error); }
   });
 
+  router.get("/restore/:workspaceId/:linkId", async (req, res) => {
+    const parsed = splitReferenceSchema.safeParse(req.params);
+    if (!parsed.success) return res.status(400).json({ code: "VALIDATION_ERROR" });
+    try {
+      return res.json(await splitView.restore(req, parsed.data));
+    } catch (error) { return respondError(res, error); }
+  });
+
   router.get("/events/:workspaceId/:linkId", async (req, res) => {
     const parsed = splitReferenceSchema.safeParse(req.params);
     if (!parsed.success) return res.status(400).json({ code: "VALIDATION_ERROR" });
@@ -126,7 +136,8 @@ export function createSplitViewRouter(splitView, { rateLimit, heartbeatMs = SPLI
         do {
           pending = false;
           const { status } = await splitView.snapshot(req, ref);
-          const changed = !lastSnapshot || status.version !== lastSnapshot.version || status.status !== lastSnapshot.status;
+          const changed = !lastSnapshot || status.version !== lastSnapshot.version || status.status !== lastSnapshot.status ||
+            status.context !== lastSnapshot.context || status.savedRevision !== lastSnapshot.savedRevision;
           if (changed || idle) {
             const events = status.events.filter(event => !lastSnapshot || event.version > lastSnapshot.version);
             if (!send({ snapshot: { ...status, events }, heartbeat: !changed })) return;

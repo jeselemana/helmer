@@ -137,6 +137,7 @@ test("HTTP Astra Build and archive preserve the Auto result and generation repla
   const repository = new FileStrategyRepository(join(directory, "strategy.json"), null, { cloud: false });
   t.after(() => rm(directory, { recursive: true, force: true }));
   const requests = [];
+  let guest = false;
   const run = async ({ buildMode, fasterThinkingLevel }) => {
     requests.push({ buildMode, fasterThinkingLevel });
     const permit = astraDispatchContext.getStore();
@@ -147,8 +148,8 @@ test("HTTP Astra Build and archive preserve the Auto result and generation repla
   };
   const app = express();
   app.use(express.json(), (req, _res, next) => {
-    req.ownerId = owner;
-    req.user = { id: owner, status: "active", emailVerifiedAt: "verified", settings: {} };
+    req.ownerId = guest ? "guest_astra_http" : owner;
+    req.user = guest ? null : { id: owner, status: "active", emailVerifiedAt: "verified", settings: {} };
     req.auth = { user: req.user };
     next();
   });
@@ -171,6 +172,14 @@ test("HTTP Astra Build and archive preserve the Auto result and generation repla
   const post = (path, payload, key = randomUUID()) => fetch(`${url}/${path}`, {
     method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify(payload),
   });
+  guest = true;
+  for (const endpoint of ["estimate", "assess", "generate", "generate-stream", "refine", `${randomUUID()}/refine`]) {
+    const response = await post(endpoint, body);
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).code, "ASTRA_AUTH_REQUIRED");
+  }
+  assert.deepEqual(requests, []);
+  guest = false;
   const operationId = randomUUID();
   assert.equal((await post("assess", { ...body, buildOperationId: operationId })).status, 200);
   const blocked = await post("assess", { ...body, buildOperationId: randomUUID() });

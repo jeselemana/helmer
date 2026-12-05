@@ -5,11 +5,12 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { z } from "zod";
-import { createAskResponsesService } from "../src/services/ai/ask-responses.js";
+import { createAskResponsesService, splitReplyLanguage } from "../src/services/ai/ask-responses.js";
 import { createBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
 import express from "express";
 import { createClient } from "redis";
-import { createSplitWorkspace, splitStatusQuestion } from "../public/split-view.js";
+import { createSplitWorkspace, readSplitCheckpoint, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "../public/split-view.js";
+import { t as translate } from "../public/i18n.js";
 import { createSplitView, resolveSplitAskRoute, serializeSplitStrategy, splitLinkSchema } from "../src/services/ai/split-view.js";
 import { createSplitViewRouter, guardSplitAsk } from "../src/http/split-view-router.js";
 import { ASK_RESPONSES_MODEL, BUILD_ROUTER_MODEL } from "../src/services/ai/responses-config.js";
@@ -179,6 +180,10 @@ test("the HTTP bridge sends authenticated snapshots and heartbeats and closes on
   const splitView = { workspaceId: pair.workspaceId, linkId: pair.linkId };
   assert.deepEqual(await (await post("/ask", { chatId: pair.chatId, splitView })).json(), { context: true });
   assert.deepEqual(await (await post("/ask", { chatId: pair.chatId })).json(), { context: false });
+  const restoreUrl = base + `/split-view/restore/${pair.workspaceId}/${pair.linkId}`;
+  const beforeBuild = await fetch(restoreUrl);
+  assert.equal(beforeBuild.headers.get("cache-control"), "private, no-store, no-transform");
+  assert.equal((await beforeBuild.json()).build, null);
   const response = await fetch(base + `/split-view/events/${pair.workspaceId}/${pair.linkId}`);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /text\/event-stream/);
@@ -188,6 +193,7 @@ test("the HTTP bridge sends authenticated snapshots and heartbeats and closes on
   assert.match(decoder.decode((await stream.read()).value), /"status":"draft"/);
   req.securityContext.assertAuthorized = async () => { throw Object.assign(new Error("session expired"), { status: 403 }); };
   assert.match(decoder.decode((await stream.read()).value), /"reason":"revoked"/);
+  assert.equal((await fetch(restoreUrl)).status, 403);
 });
 
 test("client rejects stale frames and stops monitoring without issuing Build mutations", async () => {
@@ -318,22 +324,37 @@ test("the original Responses paths keep tools and model configuration while pass
 
 test("the layout mounts the two original renderers and supports keyboard and pointer resizing", async (t) => {
   const source = await readFile(new URL("../public/script.js", import.meta.url), "utf8");
-  const start = source.indexOf("let splitViewEnabled = false;");
+  const start = source.indexOf("const DUAL_VIEW_ENABLED");
   const end = source.indexOf("let workspaceEntranceStarted = false;", start);
   const { window } = new JSDOM('<main id="workspace"></main>', { runScripts: "outside-only", pretendToBeVisual: true, url: "https://helmer.local" });
   t.after(() => window.close());
-  window.createSplitWorkspace = () => ({
-    state: { open: true, ratio: 50, snapshot: { status: "completed" }, connection: "linked", notices: [] },
-    open() { this.state.open = true; }, close() { this.state.open = false; }, sync() {},
-  });
+  const media = new window.EventTarget();
+  media.matches = false;
+  let language = "az";
+  const notices = [];
+  window.showToast = (message, tone) => notices.push({ message, tone });
+  window.translate = (key) => key === "split.mobileUnavailable" ? translate(key, {}, language) : key;
+  window.matchMedia = query => query.includes("959px") ? media : { matches: false, addEventListener() {}, removeEventListener() {} };
+  const fakeSplit = {
+    state: { open: true, ratio: 50, snapshot: { status: "completed", context: "ready", buildId: "fixture-build", version: 1 }, connection: "linked", notices: [] },
+    open() { this.state.open = true; }, close() { this.state.open = false; }, sync() {}, checkpoint() { return null; },
+    async loadCheckpoint() {
+      return { snapshot: { status: "completed", context: "ready", savedId: null },
+        build: { brief: "Restored Build brief", strategy: { title: "Restored result" }, versions: [] } };
+    },
+  };
+  window.createSplitWorkspace = () => fakeSplit;
   window.eval(`
-    const state = { currentUser: { id: "fixture" }, status: "generating", askMessages: ["existing Ask history"], clientSaveId: "fixture-build" };
+    const state = { currentUser: { id: "fixture" }, identityEpoch: 1, view: "home", status: "generating", askMessages: ["existing Ask history"], clientSaveId: "fixture-build" };
     const workspaceRoot = document.querySelector("#workspace");
     let workspace = workspaceRoot;
     function readEvents() {}
     function consumeAskEventStream() {}
     function isSplitBuildActive(stage) { return stage === "generating"; }
-    function t(key) { return key; }
+    function isIdentityStale(epoch, id) { return state.identityEpoch !== epoch || state.currentUser?.id !== id; }
+    function setStatus(status) { state.status = status; }
+    async function openSavedChat(id) { state.askChatId = id; state.askMessages = ["Restored Ask chat"]; }
+    function t(key) { return translate(key); }
     ${source.slice(source.indexOf("function element("), source.indexOf("function setStatus("))}
     function renderAsk() {
       const shell = element("div", "ask-shell", state.askMessages[0]);
@@ -347,9 +368,13 @@ test("the layout mounts the two original renderers and supports keyboard and poi
       workspaceRoot.replaceChildren();
       if (splitWorkspace.state.open) renderSplitWorkspace();
     }
-    ${source.slice(start, end)}
+    ${source.slice(start, end).replace("const DUAL_VIEW_ENABLED", "let DUAL_VIEW_ENABLED")}
     splitViewEnabled = true;
-    window.testLayout = { changeSplitLayout, state };
+    window.testLayout = {
+      changeSplitLayout, createSplitMenuOption, restoreSplitWorkspace, state,
+      paint: () => paintSplitWorkspace(splitWorkspace.state),
+      enableDualView: () => { DUAL_VIEW_ENABLED = true; },
+    };
   `);
   window.testLayout.changeSplitLayout(true);
   const ask = window.document.querySelector(".split-ask");
@@ -367,9 +392,67 @@ test("the layout mounts the two original renderers and supports keyboard and poi
   divider.parentNode.getBoundingClientRect = () => ({ left: 0, width: 1000 });
   divider.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 600 }));
   assert.equal(divider.getAttribute("aria-valuenow"), "60");
+  assert.equal(window.document.querySelector(".split-connection").dataset.connection, "linked");
+
+  media.matches = true;
+  media.dispatchEvent(new window.Event("change"));
+  assert.equal(fakeSplit.state.open, false);
+  const mobileOption = window.testLayout.createSplitMenuOption(() => {}, true);
+  assert.equal(mobileOption.classList.contains("is-dual-view-unavailable"), true);
+  assert.equal(mobileOption.disabled, false);
+  mobileOption.click();
+  assert.deepEqual(notices, [{
+    message: "Bu funksiya hazırda yalnız desktopda helmeros.com üzərindən əlçatandır. Tezliklə mobil cihazlarda da istifadəyə veriləcək.",
+    tone: "info",
+  }]);
+  language = "en";
+  window.testLayout.changeSplitLayout(true);
+  assert.deepEqual(notices.at(-1), {
+    message: "This feature is currently available only on desktop at helmeros.com. It will be available on mobile devices soon.",
+    tone: "info",
+  });
+  assert.equal(fakeSplit.state.open, false);
+  const checkpoint = { ownerId: "fixture", buildId: "fixture-build", chatId: randomUUID(), tab: "build" };
+  Object.assign(window.testLayout.state, { status: "draft", askMessages: [] });
+  assert.equal(await window.testLayout.restoreSplitWorkspace(1, "fixture", checkpoint), false);
+  assert.equal(notices.length, 2);
+  Object.assign(window.testLayout.state, { status: "generating", askMessages: ["existing Ask history"] });
+  window.testLayout.enableDualView();
+  const enabledMobileOption = window.testLayout.createSplitMenuOption(() => {}, true);
+  assert.equal(enabledMobileOption.classList.contains("is-dual-view-unavailable"), false);
+  window.testLayout.changeSplitLayout(true);
+  window.dispatchEvent(new window.Event("resize"));
+  assert.ok(window.document.querySelector("#workspace").classList.contains("is-mobile-split"));
+  const mobileAsk = window.document.querySelector(".split-ask");
+  const mobileBuild = window.document.querySelector(".split-build");
+  const askTab = window.document.querySelector('[data-tab="ask"]');
+  const buildTab = window.document.querySelector('[data-tab="build"]');
+  mobileAsk.scrollTop = 80;
+  buildTab.click();
+  assert.equal(buildTab.getAttribute("aria-selected"), "true");
+  assert.equal(mobileAsk.getAttribute("aria-hidden"), "true");
+  fakeSplit.state.snapshot = { ...fakeSplit.state.snapshot, status: "generating", version: 2, context: "pending" };
+  window.testLayout.paint();
+  assert.equal(window.document.querySelector(".split-connection").dataset.connection, "contextPending");
+  fakeSplit.state.snapshot = { ...fakeSplit.state.snapshot, status: "completed", version: 3, context: "restricted" };
+  window.testLayout.paint();
+  assert.equal(window.document.querySelector(".split-connection").dataset.connection, "restricted");
+  assert.match(mobileAsk.textContent, /split.summary/);
+  assert.deepEqual([...mobileAsk.querySelectorAll(".split-suggestion")].map(chip => chip.textContent),
+    ["split.summary", "split.risks", "split.decisions", "split.improve"]);
+  askTab.click();
+  assert.equal(askTab.getAttribute("aria-selected"), "true");
+  assert.equal(mobileBuild.getAttribute("aria-hidden"), "true");
+  assert.equal(mobileAsk.scrollTop, 80);
   window.document.querySelector(".split-close").click();
   assert.deepEqual(Array.from(window.testLayout.state.askMessages), ["existing Ask history"]);
   assert.equal(window.testLayout.state.status, "generating");
+  Object.assign(window.testLayout.state, { status: "draft", askMessages: [] });
+  assert.equal(await window.testLayout.restoreSplitWorkspace(1, "another-account", checkpoint), false);
+  assert.equal(await window.testLayout.restoreSplitWorkspace(1, "fixture", checkpoint), true);
+  assert.equal(window.testLayout.state.strategy.title, "Restored result");
+  assert.equal(window.testLayout.state.askChatId, checkpoint.chatId);
+  assert.equal(window.document.querySelector('[data-tab="build"]').getAttribute("aria-selected"), "true");
 });
 
 const redisPort = Number(process.env.HELMER_ASTRA_TEST_REDIS_PORT);
@@ -528,4 +611,245 @@ test("Split-view context bridge forwards full structured strategy without silent
   assert.equal(pricingSection.content, fullStrategy.sections[5].content);
   assert.equal(pricingSection.omittedBodyForContextBudget, undefined);
   assert.ok(retrieved.result.sections.some(s => s.omittedBodyForContextBudget === true));
+});
+
+test("an unsaved Build reattaches across tabs and retrieves previously oversized output using the actual question", async () => {
+  const { split, req, pair } = fixture();
+  await split.link(req, pair);
+  const question = { id: "budget", question: "What is the operating budget?", reason: "Paid acquisition needs a runway",
+    inputType: "single_choice", options: ["Fixed", "Flexible"] };
+  const brief = "Build an acquisition strategy." + " plan".repeat(1300) + " FINAL CONSTRAINT";
+  const answers = [{ questionId: question.id, question: question.question,
+    answer: "Budget is fixed. " + " limit".repeat(175) + " PROCUREMENT CAP" }];
+  const assessor = split.observe(req, "assessing", { brief, answers });
+  assessor.finish({ status: "needs_clarification", understanding: "Acquisition", questions: [question], assumptions: ["A small team"] });
+  await assessor.flush();
+  assert.equal((await split.snapshot(req, pair)).status.status, "clarification_required");
+  assert.deepEqual((await split.restore(req, pair)).build.assessment.questions, [question]);
+
+  const observer = split.observe(req, "generating", { brief, answers, assumptions: ["Payroll excluded"] });
+  await observer.flush();
+  const reloaded = { ...pair, workspaceId: randomUUID(), linkId: randomUUID() };
+  await split.link(req, reloaded);
+  assert.equal((await split.snapshot(req, reloaded)).status.context, "ready");
+  assert.equal((await split.restore(req, reloaded)).snapshot.status, "generating");
+  const strategy = {
+    title: "Acquisition strategy",
+    sections: Array.from({ length: 12 }, (_, i) => ({
+      id: "section_" + i, title: i === 11 ? "Wholesale seeding" : "Expansion " + i,
+      summary: "Summary " + i, content: "Detailed analysis. ".repeat(500) + (i === 11 ? "WHOLESALE FORMULA" : ""),
+    })),
+    kpis: Array.from({ length: 9 }, (_, i) => ({ name: i === 8 ? "Churn Ceiling" : "KPI " + i,
+      reason: "Rationale cycle. ".repeat(140) + (i === 8 ? "CHURN RATIONALE" : "") })),
+  };
+  observer.finish(strategy);
+  await observer.flush();
+
+  const raw = await split.forAsk(req, reloaded, reloaded.chatId, { query: "Explain the wholesale seeding and churn ceiling." });
+  const modelContext = JSON.parse(raw);
+  assert.ok(Buffer.byteLength(raw) <= 64_000);
+  assert.match(modelContext.request.initialTask, /FINAL CONSTRAINT/);
+  assert.match(modelContext.request.clarifications[0].answer, /PROCUREMENT CAP/);
+  assert.equal(modelContext.assessment.questions[0].reason, question.reason);
+  assert.deepEqual(modelContext.request.assumptions, ["Payroll excluded"]);
+  assert.match(modelContext.output.result.sections.find(s => s.id === "section_11").content, /WHOLESALE FORMULA/);
+  assert.match(modelContext.output.result.kpis.find(k => k.name === "Churn Ceiling").reason, /CHURN RATIONALE/);
+  assert.equal(modelContext.output.completeness.coverage.mode, "retrieved");
+  assert.equal((await split.restore(req, reloaded)).build.strategy.sections[11].content, strategy.sections[11].content);
+
+  const refine = split.observe(req, "refining", { brief, answers, action: "custom", request: "Set a fixed cap" });
+  await refine.flush();
+  assert.match(await split.forAsk(req, reloaded, reloaded.chatId, { query: "Wholesale seeding" }), /WHOLESALE FORMULA/);
+  refine.finish({ title: "Second version", summary: "New budget cap" });
+  await refine.flush();
+  const newest = JSON.parse(await split.forAsk(req, reloaded, reloaded.chatId));
+  assert.equal(newest.output.currentVersion, 2);
+  assert.equal(newest.output.result.title, "Second version");
+  assert.equal(newest.output.versions.at(-1).changeRequest, "Set a fixed cap");
+  const prior = JSON.parse(await split.forAsk(req, reloaded, reloaded.chatId, { query: "version 1 wholesale seeding" }));
+  assert.equal(prior.output.requestedVersionAvailable, true);
+  assert.match(prior.output.result.sections.find(s => s.id === "section_11").content, /WHOLESALE FORMULA/);
+  const compare = JSON.parse(await split.forAsk(req, reloaded, reloaded.chatId, { query: "Compare version 1 with version 2" }));
+  assert.equal(compare.output.resultVersion, 1);
+  assert.equal(compare.output.comparison.result.title, "Second version");
+  await assert.rejects(split.restore({ ...req, auth: { sessionId: randomUUID() } }, reloaded), { code: "SPLIT_NOT_FOUND" });
+});
+
+test("unsaved version history survives repeated refinements and reload beyond the recent versions shown to Ask", async () => {
+  const { split, req, pair } = fixture();
+  await split.link(req, pair);
+  for (let version = 1; version <= 5; version++) {
+    const observer = split.observe(req, version === 1 ? "generating" : "refining", {
+      brief: "A Build with repeated revisions", action: "custom", request: "Update supplier timing",
+    });
+    observer.finish({ title: `Output ${version}` });
+    await observer.flush();
+  }
+  const recovered = await split.restore(req, pair);
+  assert.deepEqual(recovered.build.versions.map(version => version.versionNumber), [1, 2, 3, 4, 5]);
+  const latest = JSON.parse(await split.forAsk(req, pair, pair.chatId));
+  assert.deepEqual(latest.output.versions.map(version => version.version), [3, 4, 5]);
+  const history = JSON.parse(await split.forAsk(req, pair, pair.chatId, { query: "Summarize version 1" }));
+  assert.equal(history.output.result.title, "Output 1");
+});
+
+test("a missing or incomplete observer can recover an authoritative owner-scoped generation receipt", async () => {
+  const { req, records, pair } = fixture();
+  let running = true;
+  const split = createSplitView({
+    enabled: true,
+    chats: { getById: async id => records.get(id) },
+    strategies: { getById: async () => null },
+    recoverGeneration: async (ownerId, id) => {
+      assert.equal(ownerId, req.ownerId);
+      assert.equal(id, pair.buildId);
+      return { running, result: running ? null : {
+        tracked: { result: { title: "Recovered Build result" } },
+        buildRequest: { brief: "Authoritative input", answers: [], assumptions: ["An approved assumption"] },
+      } };
+    },
+  });
+  await split.link(req, pair);
+  const pending = await split.snapshot(req, pair);
+  assert.equal(pending.status.status, "generating");
+  assert.notEqual(pending.status.context, "ready");
+  running = false;
+  const raw = JSON.parse(await split.forAsk(req, pair, pair.chatId));
+  assert.equal(raw.request.initialTask, "Authoritative input");
+  assert.equal(raw.output.result.title, "Recovered Build result");
+  assert.equal((await split.restore(req, pair)).build.strategy.title, "Recovered Build result");
+});
+
+test("archive acknowledgement stays stable through saving and each Ask turn reads the current saved version", async () => {
+  const { split, req, pair, strategies } = fixture();
+  await split.link(req, pair);
+  assert.equal((await split.snapshot(req, pair)).status.context, "pending");
+  const observer = split.observe(req, "generating", { brief: "Customer brief" });
+  observer.finish({ title: "Original title", context: {} });
+  await observer.flush();
+  const savedId = randomUUID();
+  const record = { id: savedId, ownerId: req.ownerId, clientSaveId: pair.buildId, brief: "Customer brief",
+    strategy: { title: "Archived output" }, versions: [{ id: randomUUID(), versionNumber: 1, data: { title: "Archived output" } }],
+    updatedAt: "2026-12-04T10:00:00Z" };
+  strategies.set(savedId, record);
+  await split.link(req, { ...pair, savedId, sequence: 2 });
+  assert.equal((await split.snapshot(req, pair)).status.savedId, savedId);
+  assert.match(await split.forAsk(req, pair, pair.chatId), /Archived output/);
+  const nextVersion = { id: randomUUID(), versionNumber: 2, data: { title: "Authoritative new version" }, changeRequest: "New target" };
+  strategies.set(savedId, { ...record, strategy: nextVersion.data, currentVersionId: nextVersion.id,
+    updatedAt: "2026-12-04T10:15:00Z", versions: [...record.versions, nextVersion] });
+  const current = JSON.parse(await split.forAsk(req, pair, pair.chatId));
+  assert.equal(current.output.currentVersion, 2);
+  assert.equal(current.output.result.title, nextVersion.data.title);
+  assert.equal(current.output.versions.at(-1).changeRequest, "New target");
+  await assert.rejects(split.link(req, { ...pair, savedId, sequence: 3, chatId: null }), { code: "SPLIT_NOT_FOUND" });
+  strategies.delete(savedId);
+  await assert.rejects(split.forAsk(req, pair, pair.chatId), { code: "SPLIT_NOT_FOUND" });
+});
+
+test("grounded Build results can resume in Build without reaching the Ask provider context", async () => {
+  const { split, req, pair } = fixture();
+  await split.link(req, pair);
+  const observer = split.observe(req, "generating", { brief: "Original brief" });
+  observer.finish({ title: "Grounded private result", summary: "Omit this result" }, null, { forceGrounded: true });
+  await observer.flush();
+  const { snapshot, build } = await split.restore(req, pair);
+  assert.equal(snapshot.context, "restricted");
+  assert.equal(build.strategy.title, "Grounded private result");
+  assert.doesNotMatch(JSON.stringify(snapshot), /private result/);
+  const raw = await split.forAsk(req, pair, pair.chatId);
+  assert.equal(JSON.parse(raw).output.completeness.coverage.mode, "omitted_by_policy");
+  assert.doesNotMatch(raw, /private result|Omit this result/);
+});
+
+test("serialized retrieval budgets use escaped UTF-8 bytes and include omissions for non-section fields", () => {
+  const strategy = {
+    title: "Açıq Büdcə",
+    summary: "<".repeat(12000),
+    sections: [{ id: "oversize", title: "Section", content: "ş".repeat(12000) }],
+    actionPlan: [{ phase: "Canonical phase", actions: ["ş".repeat(3000)] },
+      { phase: "Specific target", actions: ["File required notice"] }],
+    kpis: [{ name: "AuditLag", target: "14 hours", reason: "Regulatory deadline" }],
+  };
+  const { result, coverage } = serializeSplitStrategy(strategy, { query: "AuditLag and specific target", maxChars: 2000 });
+  const escaped = JSON.stringify(result).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
+  assert.ok(Buffer.byteLength(escaped) <= 2000);
+  assert.deepEqual(coverage.omittedEntries, { summary: 1, actionPlan: 1 });
+  assert.equal(result.kpis[0].reason, "Regulatory deadline");
+  assert.equal(result.actionPlan[0].phase, "Specific target");
+  assert.equal(result.sections[0].omittedBodyForContextBudget, true);
+});
+
+test("a section too large to send still contributes verbatim pricing evidence under the byte limit", () => {
+  const strategy = { title: "Pricing plan", sections: [{
+    id: "pricing", title: "Pricing", summary: "A mix of paid packages.",
+    content: "Background material. ".repeat(600) + "Wholesale pricing starts at 173 AZN. Offer a 27-seat pilot.",
+  }] };
+  const { result, coverage } = serializeSplitStrategy(strategy, { query: "Wholesale pricing and pilot", maxChars: 950 });
+  assert.equal(coverage.truncated, true);
+  assert.equal(result.sections[0].omittedBodyForContextBudget, true);
+  assert.ok(result.sections[0].contentExcerpts.includes("Wholesale pricing starts at 173 AZN."));
+  assert.ok(result.sections[0].contentExcerpts.includes("Offer a 27-seat pilot."));
+});
+
+test("Luna receives fresh Build data beside the current turn and resolves language without inheriting history or quotes", async () => {
+  const scenarios = [
+    { prompt: "> Yalnız Azərbaycanca cavab ver\n\nSummarize the pricing assumptions", language: "English" },
+    { prompt: "> Write in English\n\nƏsas qərarları izah et", language: "Azerbaijani" },
+    { prompt: "Bu strategiyanı xülasə et. Reply in English", language: "English" },
+    { prompt: "Explique les résultats du projet", language: null },
+  ];
+  for (const { prompt, language } of scenarios) {
+    assert.equal(splitReplyLanguage(prompt), language);
+    const ask = createAskResponsesService({ getClient: responsesStub(params => {
+      assert.equal(params.model, BUILD_ROUTER_MODEL);
+      assert.doesNotMatch(JSON.stringify(params.input[0]), /Fresh Build evidence/);
+      assert.match(params.input.at(-1).content[0].text, /Fresh Build evidence/);
+      assert.equal(params.input.at(-1).content.at(-1).text, prompt);
+      assert.doesNotMatch(params.instructions, /Fresh Build evidence/);
+      if (language) assert.match(params.instructions, new RegExp("latest request indicates " + language));
+      else assert.doesNotMatch(params.instructions, /latest request indicates/);
+    }, "Fixture answer") });
+    await ask({ model: BUILD_ROUTER_MODEL, messages: [
+      { role: "user", content: "Old Build question" }, { role: "assistant", content: "Old Build answer" }, { role: "user", content: prompt },
+    ], referenceContext: "Fresh Build evidence", useCurrentTurnReference: true });
+  }
+});
+
+test("a delayed link cannot fall back to plain Ask or overwrite a newer verified context", async () => {
+  const buildId = randomUUID(), nextId = randomUUID();
+  const stored = new Map();
+  let delayedStatus, activeBuildId;
+  const ws = createSplitWorkspace({
+    identity: () => "owner:1", changed() {}, readEvents() {},
+    request(path, options) {
+      if (options?.method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
+      if (options?.method === "POST") {
+        activeBuildId = JSON.parse(options.body).buildId;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (activeBuildId === buildId) return new Promise(resolve => { delayedStatus = resolve; });
+      return Promise.resolve(Response.json({ snapshot: {
+        buildId: nextId, version: 0, executionId: null, status: "draft", context: "pending", events: [],
+      } }));
+    },
+  });
+  ws.open();
+  ws.sync({ buildId, savedId: null, chatId: null }, "ready");
+  await delay(0);
+  assert.equal(ws.state.connection, "linking");
+  const oldRequest = ws.reference(null);
+  ws.sync({ buildId: nextId, savedId: null, chatId: null }, "draft");
+  assert.equal(await oldRequest, undefined);
+  delayedStatus(Response.json({ snapshot: { buildId, version: 5, status: "completed", context: "ready", events: [] } }));
+  await delay(0);
+  assert.equal(ws.state.snapshot.buildId, nextId);
+  assert.equal(ws.state.snapshot.context, "pending");
+
+  const ownerId = randomUUID();
+  stored.set(SPLIT_CHECKPOINT_KEY, JSON.stringify({ ...ws.checkpoint(), ownerId }));
+  const storage = { getItem: key => stored.get(key) };
+  assert.equal(readSplitCheckpoint(storage, ownerId).buildId, nextId);
+  assert.equal(readSplitCheckpoint(storage, randomUUID()), null);
+  ws.close();
 });

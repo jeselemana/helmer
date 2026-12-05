@@ -1,3 +1,4 @@
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
@@ -23,11 +24,15 @@ import { FileUserRepository } from "../src/repositories/file-user-repository.js"
 test("auth normalization, validation, and Argon2id hashing", async () => {
   assert.equal(normalizeUsername("  Market.Lead_1 "), "market.lead_1");
   assert.equal(normalizeEmail("  USER@Example.COM "), "user@example.com");
-  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: "ok_user", email: "a@b.co", password: "strongpass1", ageConfirmed: true }).success, true);
+  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: "ok_user", email: "a@b.co", password: "strongpass1", legalRevision: LEGAL_REVISION, ageConfirmed: true }).success, true);
   assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: "ok_user", email: "a@b.co", password: "strongpass1" }).success, false);
-  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: "admin", email: "a@b.co", password: "strongpass1", ageConfirmed: true }).success, false);
-  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: ".leading", email: "a@b.co", password: "strongpass1", ageConfirmed: true }).success, false);
-  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: "double..dot", email: "a@b.co", password: "strongpass1", ageConfirmed: true }).success, false);
+  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: "admin", email: "a@b.co", password: "strongpass1", legalRevision: LEGAL_REVISION, ageConfirmed: true }).success, false);
+  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: ".leading", email: "a@b.co", password: "strongpass1", legalRevision: LEGAL_REVISION, ageConfirmed: true }).success, false);
+  assert.equal(SignupSchema.safeParse({ fullName: "Test User", username: "double..dot", email: "a@b.co", password: "strongpass1", legalRevision: LEGAL_REVISION, ageConfirmed: true }).success, false);
+  const confirmedSignup = { fullName: "Test User", username: "ok_user", email: "a@b.co", password: "strongpass1", ageConfirmed: true };
+  assert.equal(SignupSchema.safeParse(confirmedSignup).success, false);
+  assert.equal(SignupSchema.safeParse({ ...confirmedSignup, legalRevision: "superseded" }).success, false);
+  assert.equal(SignupSchema.safeParse({ ...confirmedSignup, legalRevision: LEGAL_REVISION, dateOfBirth: "2000-01-01" }).success, false);
   const hash = await hashPassword("strongpass1");
   assert.match(hash, /^\$argon2id\$/);
   assert.equal(await verifyPassword(hash, "strongpass1"), true);
@@ -132,12 +137,17 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   const signup = await fetch(`${base}/api/auth/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fullName: "Market Lead", username: "market.lead", email: "lead@example.com", password: "strongpass1", ageConfirmed: true }),
+    body: JSON.stringify({ fullName: "Market Lead", username: "market.lead", email: "lead@example.com", password: "strongpass1", legalRevision: LEGAL_REVISION, ageConfirmed: true }),
   });
   assert.equal(signup.status, 201);
   const created = await signup.json();
   assert.equal(created.verificationRequired, true);
   assert.equal(created.email, "lead@example.com");
+  const acceptance = (await users.findByEmail(created.email)).registrationAcceptance;
+  assert.equal(acceptance.method, "credentials");
+  assert.equal(acceptance.ageConfirmed, true);
+  assert.equal(acceptance.termsVersion, LEGAL_REVISION);
+  assert.equal(acceptance.privacyVersion, LEGAL_REVISION);
   assert.equal(verificationMessages.length, 1);
 
   const verification = await fetch(`${base}/api/auth/email-verification/confirm`, {
@@ -151,6 +161,13 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   assert.equal(verified.user.username, "market.lead");
   assert.equal(verified.user.settings.personalIntelligence, false);
   assert.equal("passwordHash" in verified.user, false);
+  const onboarding = await fetch(`${base}/api/auth/onboarding`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ role: "Founder", goal: "Strategy" }),
+  });
+  assert.equal(onboarding.status, 200);
+  assert.equal((await onboarding.json()).user.settings.personalIntelligence, false);
 
   const enabledSettings = await fetch(`${base}/api/auth/settings`, {
     method: "PATCH",
@@ -201,7 +218,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   const duplicateSignup = await fetch(`${base}/api/auth/signup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fullName: "Other", username: "MARKET.LEAD", email: "other@example.com", password: "strongpass1", ageConfirmed: true }),
+    body: JSON.stringify({ fullName: "Other", username: "MARKET.LEAD", email: "other@example.com", password: "strongpass1", legalRevision: LEGAL_REVISION, ageConfirmed: true }),
   });
   assert.equal(duplicateSignup.status, 409);
 
@@ -562,7 +579,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   assert.equal((await replayStateRes.json()).code, "INVALID_GOOGLE_STATE");
 
   // 4. Server-managed PKCE redirect flow (GET /api/auth/google/authorize -> GET /api/auth/google/callback)
-  const redirectInit = await fetch(`${base}/api/auth/google/authorize?returnTo=%2Fprofile`, {
+  const redirectInit = await fetch(`${base}/api/auth/google/authorize?returnTo=%2Fprofile&ageConfirmed=true&legalRevision=${LEGAL_REVISION}`, {
     redirect: "manual",
   });
   assert.equal(redirectInit.status, 302);
@@ -603,6 +620,26 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   assert.ok(sessionCookie, "Callback must issue helmer_session cookie");
   assert.ok(claimedGuestFrom && claimedGuestTo, "Guest workspace data must be claimed by authenticated user");
 
+  const unconfirmedInit = await fetch(`${base}/api/auth/google/authorize?format=json`);
+  const unconfirmedCookies = unconfirmedInit.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  const { state: unconfirmedState } = await unconfirmedInit.json();
+  const previousProfile = mockIdTokenPayload;
+  mockIdTokenPayload = {
+    ...previousProfile,
+    sub: "unconfirmed-google-pkce-user",
+    email: "unconfirmed@example.com",
+    nonce: lastGeneratedAuthOpts.nonce,
+  };
+  const unconfirmedCallback = await fetch(`${base}/api/auth/google/callback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: unconfirmedCookies },
+    body: JSON.stringify({ code: "valid_code_123", state: unconfirmedState }),
+  });
+  assert.equal(unconfirmedCallback.status, 400);
+  assert.equal((await unconfirmedCallback.json()).code, "REGISTRATION_CONSENT_REQUIRED");
+  assert.equal(await users.findByGoogleSub(mockIdTokenPayload.sub), null);
+  mockIdTokenPayload = previousProfile;
+
   // 5. Verify profile via GET /api/auth/profile and update via PATCH /api/auth/profile
   const profileGet = await fetch(`${base}/api/auth/profile`, {
     headers: { Cookie: sessionCookie },
@@ -611,6 +648,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   const profileJson = await profileGet.json();
   assert.equal(profileJson.user.email, "oauth.user@example.com");
   assert.equal(profileJson.user.hasGoogleAuth, true);
+  assert.equal((await users.findById(profileJson.user.id)).registrationAcceptance.method, "google-pkce");
 
   const profilePatch = await fetch(`${base}/api/auth/profile`, {
     method: "PATCH",
@@ -679,7 +717,8 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   const gisGuestCookie = (gisNonceRes1.headers.getSetCookie ? gisNonceRes1.headers.getSetCookie() : [gisNonceRes1.headers.get("set-cookie")])
     .map((c) => c.split(";")[0])
     .join("; ");
-  const { nonce: gisNonce1 } = await gisNonceRes1.json();
+  const { nonce: deniedNonce } = await gisNonceRes1.json();
+  let gisNonce1 = deniedNonce;
   assert.ok(gisNonce1 && gisNonce1.length >= 32);
 
   mockIdTokenPayload = {
@@ -693,12 +732,29 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     nonce: gisNonce1,
   };
 
+  const deniedSignup = await fetch(`${base}/api/auth/google`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
+    body: JSON.stringify({ credential: "mock.valid.id_token", nonce: deniedNonce }),
+  });
+  assert.equal(deniedSignup.status, 400);
+  assert.equal((await deniedSignup.json()).code, "REGISTRATION_CONSENT_REQUIRED");
+  assert.equal(await users.findByGoogleSub(mockIdTokenPayload.sub), null);
+  const retryNonce = await fetch(`${base}/api/auth/google/nonce`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
+    body: "{}",
+  });
+  ({ nonce: gisNonce1 } = await retryNonce.json());
+  mockIdTokenPayload.nonce = gisNonce1;
+
   const gisSignupRes = await fetch(`${base}/api/auth/google`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
     body: JSON.stringify({
       credential: "mock.valid.id_token",
       nonce: gisNonce1,
+      registrationConsent: { ageConfirmed: true, legalRevision: LEGAL_REVISION },
     }),
   });
   assert.equal(gisSignupRes.status, 200);
@@ -707,6 +763,13 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   assert.equal(gisSignupBody.user.fullName, "GIS Leader");
   assert.equal(gisSignupBody.user.hasGoogleAuth, true);
   assert.equal(gisSignupBody.user.emailVerified, true);
+  assert.equal(gisSignupBody.user.registrationAcceptance, undefined);
+  const gisAcceptance = (await users.findByGoogleSub(mockIdTokenPayload.sub)).registrationAcceptance;
+  assert.equal(gisAcceptance.method, "google-gis");
+  assert.equal(gisAcceptance.termsVersion, LEGAL_REVISION);
+  assert.equal(gisAcceptance.privacyVersion, LEGAL_REVISION);
+  assert.equal(gisAcceptance.ageConfirmed, true);
+  assert.ok(Number.isFinite(Date.parse(gisAcceptance.confirmedAt)));
 
   const gisSessionCookie = (gisSignupRes.headers.getSetCookie ? gisSignupRes.headers.getSetCookie() : [gisSignupRes.headers.get("set-cookie")])
     .map((c) => c.split(";")[0])
@@ -869,6 +932,8 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   const staleFnMatch = scriptSource.match(/function isIdentityStale\(epoch, expectedUserId\) \{[\s\S]*?\n\}/);
   const clearFnMatch = scriptSource.match(/function clearUserScopedWorkspaceState\(\) \{[\s\S]*?\n\}/);
   const refineFnMatch = scriptSource.match(/async function requestRefinement\(action, request(?:, [^)]*)?\) \{[\s\S]*?\n\}/);
+  const splitBuildIdMatch = scriptSource.match(/function getSplitBuildId\(\) \{[\s\S]*?\n\}/);
+  const applySplitArchiveMatch = scriptSource.match(/function applySplitArchive\(record\) \{[\s\S]*?\n\}/);
   const saveFnMatch = scriptSource.match(/async function saveStrategy\(\) \{[\s\S]*?\n\}/);
   const loadStratsMatch = scriptSource.match(/async function loadSavedStrategies\(\) \{[\s\S]*?\n\}/);
   const loadChatsMatch = scriptSource.match(/async function loadSavedChats\(\) \{[\s\S]*?\n\}/);
@@ -890,6 +955,7 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
 
   const sandbox = {
     BUILD_ASTRA_MODE: "astra",
+    splitArchiveOpenSequence: 0,
     crypto: { randomUUID: () => "uuid_fresh_after_clear" },
     currentAbortController: { abort: () => { abortedBuild = true; } },
     currentAskAbortController: { abort: () => { abortedAsk = true; } },
@@ -1029,7 +1095,7 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
 
   vm.createContext(sandbox);
   vm.runInContext(
-    `${staleFnMatch[0]}\n${clearFnMatch[0]}\n${refineFnMatch[0]}\n${saveFnMatch[0]}\n${loadStratsMatch[0]}\n${loadChatsMatch[0]}\n${openChatMatch[0]}\n${openStratMatch[0]}\n${loadPlannerMatch[0]}`,
+    `${staleFnMatch[0]}\n${splitBuildIdMatch[0]}\n${applySplitArchiveMatch[0]}\n${clearFnMatch[0]}\n${refineFnMatch[0]}\n${saveFnMatch[0]}\n${loadStratsMatch[0]}\n${loadChatsMatch[0]}\n${openChatMatch[0]}\n${openStratMatch[0]}\n${loadPlannerMatch[0]}`,
     sandbox,
   );
 
@@ -1367,7 +1433,7 @@ test("Regression 3 & 4: Google OAuth sub-first identification on email change an
     return fetch(`${base}/api/auth/google`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: combinedCookies },
-      body: JSON.stringify({ credential: "mock.valid.id_token", nonce }),
+      body: JSON.stringify({ credential: "mock.valid.id_token", nonce, registrationConsent: { ageConfirmed: true, legalRevision: LEGAL_REVISION } }),
     });
   }
 

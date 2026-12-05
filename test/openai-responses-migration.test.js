@@ -246,17 +246,17 @@ test("Ask personalization selects related memory and omits unrelated profile dat
   assert.doesNotMatch(personalization, /Private Name|Private Brand|Lucy/);
 });
 
-test("Guest Ask quota is shared by owner and IP and refunds requests before provider dispatch", async () => {
-  const policy = new AiPolicy({ env: { GUEST_AI_DAILY_LIMIT: "2" }, guestAskQuotaEnabled: true });
-  const first = { ownerId: "guest_first", ip: "127.0.0.1" };
-  const second = { ownerId: "guest_second", ip: "127.0.0.1" };
-  const reservation = await policy.reserveGuestAskAnswer(first);
-  assert.equal(reservation.remaining, 2);
-  assert.equal((await policy.getGuestQuota(second)).remaining, 1);
-  await reservation.release();
-  assert.equal((await policy.reserveGuestAskAnswer(second)).remaining, 2);
-  assert.equal((await policy.reserveGuestAskAnswer(first)).remaining, 1);
-  assert.equal((await policy.reserveGuestAskAnswer(second)).remaining, 0);
+test("Provider admission rejects premium models for guests and retains guest IP budget enforcement", async () => {
+  const policy = new AiPolicy({ env: { AI_GUEST_IP_DAILY_USD: "0.01" } });
+  const guest = { ownerId: "guest_first", ipKey: "fixture-ip" };
+  for (const model of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+    await assert.rejects(policy.reserveProvider(guest, { model }), { code: "AUTH_REQUIRED" });
+  }
+  await assert.rejects(policy.reserveProvider(guest, { model: "gpt-6.1-terra" }), { code: "DAILY_BUDGET_EXCEEDED" });
+  await Promise.all(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"].map(async model => {
+    const release = await policy.reserveProvider({ ownerId: "member" }, { model, max_output_tokens: 1 });
+    await release();
+  }));
 });
 
 test("disabled Research rejects new jobs and performs no orphan recovery", async () => {

@@ -191,6 +191,7 @@ export const HELMER_BUILD_SHARED_QUALITY_POLICY = `
 export const BUILD_MODE_DIRECTIVES = Object.freeze({
   auto: `\n\n[BUILD EXECUTION MODE: AUTO. Match the scope of the requested work. Where needed, make scenario trade-offs, unit-economics sensitivity and operational dependencies explicit. Keep the result concise and concrete.]`,
   faster: `\n\n[BUILD EXECUTION MODE: FASTER. Deliver focused, execution-ready strategic and architectural decisions across the required scope. Keep prose tight and concrete and maintain mathematical, financial, and epistemic rigor.]`,
+  neon: `\n\n[BUILD EXECUTION MODE: NEON. Deliver rigorous, execution-ready strategic and technical architecture output strictly within the JSON schema without cross-field redundancy. Native Google Search is enabled automatically: decide independently when live market facts, pricing, laws, benchmarks, or recent events require verification, invoke googleSearch before asserting current external claims, never fabricate URLs or unverified citations, and separate sourced facts from clearly labeled assumptions.]`,
 });
 
 export const STRATEGY_PROMPT = `You are Helmer Build, the Head Product & Systems Architect within the Helmer ecosystem. Create an actionable, commercially realistic marketing and business strategy from the supplied brief and clarification context.
@@ -284,8 +285,11 @@ export function buildStrategyPrompt({ brief = "", answers = [], personalizationC
   return `${STRATEGY_PROMPT}${modeDirective}${marketDirective}${personalizationContext || ""}`;
 }
 
-export function buildAssessorPrompt({ brief = "", answers = [], personalizationContext = "", marketOverride = null } = {}) {
+export function buildAssessorPrompt({ brief = "", answers = [], personalizationContext = "", marketOverride = null, buildMode = "auto" } = {}) {
   const detected = marketOverride || detectTargetMarket({ brief, answers });
+  const modeDirective = buildMode === "neon"
+    ? "\n\n[BUILD EXECUTION MODE: NEON. Keep clarification concise and high-signal. Decide automatically whether Google Search is needed only if a critical factual ambiguity blocks intake.]"
+    : "";
   let marketDirective = "";
 
   if (detected === "azerbaijan") {
@@ -294,7 +298,7 @@ export function buildAssessorPrompt({ brief = "", answers = [], personalizationC
     marketDirective = "\n\n[MARKET CONTEXT DIRECTIVE: Target market is GLOBAL / INTERNATIONAL. Use standard global business and marketing context.]";
   }
 
-  return `${ASSESSOR_PROMPT}${marketDirective}${personalizationContext || ""}`;
+  return `${ASSESSOR_PROMPT}${modeDirective}${marketDirective}${personalizationContext || ""}`;
 }
 
 export function buildRefinementPrompt({ brief = "", answers = [], strategy = null, personalizationContext = "", marketOverride = null, buildMode = "auto" } = {}) {
@@ -334,111 +338,6 @@ When the answer depends on the real-world status of a release, event, or unfamil
 If reference context (such as a saved strategy or task) is provided, thoroughly analyze it to address the user's specific request while preserving depth and structural completeness.
 If the user wants to build a complete business or marketing strategy, explain that the Build mode is optimized for the structured strategy workflow, while still answering their immediate question.
 ${EPISTEMIC_HUMILITY_RULES}`;
-
-export const GUEST_EXHAUSTED_MESSAGE = "Qonaq mesaj limitiniz bitdi. Helmer-dən limitsiz istifadə etmək və söhbəti davam etdirmək üçün qeydiyyatdan keçin.";
-export const GUEST_BUILD_EXHAUSTED_MESSAGE = "Qonaq brif limitiniz bitdi. Helmer-dən limitsiz istifadə etmək və yeni strategiyalar hazırlamaq üçün qeydiyyatdan keçin.";
-export const GUEST_BUILD_EXHAUSTED_MESSAGE_EN = "Guest brief limit reached. Sign up to keep all your strategies and continue unlimited usage.";
-
-export function getGuestBuildCtaNotice(remainingBriefs, isEn = false) {
-  const count = Math.max(0, Number(remainingBriefs) || 0);
-  if (isEn) {
-    if (count === 0) return GUEST_BUILD_EXHAUSTED_MESSAGE_EN;
-    if (count === 1 || count === 2) {
-      return `Attention: Only ${count} brief${count === 1 ? "" : "s"} left! Sign up now so your strategy is saved and not interrupted.`;
-    }
-    return `Guest mode · Remaining briefs: ${count}. Sign up to save all your strategies and unlock unlimited usage.`;
-  }
-  if (count === 0) {
-    return GUEST_BUILD_EXHAUSTED_MESSAGE;
-  }
-  if (count === 1 || count === 2) {
-    return `Diqqət: Cəmi ${count} brif haqqınız qaldı! Strategiyanın yarımçıq qalmaması və sessiyanın itməməsi üçün indi qeydiyyatdan keçin.`;
-  }
-  return `Qeyd: Qonaq rejimində qalan brif haqqınız: ${count}. Bütün analizlərin yaddaşda qalması və limitsiz istifadə üçün qeydiyyatdan keçin.`;
-}
-
-export function getGuestCtaNotice(remainingMessages) {
-  const count = Math.max(0, Number(remainingMessages) || 0);
-  if (count === 0) {
-    return GUEST_EXHAUSTED_MESSAGE;
-  }
-  if (count === 1 || count === 2) {
-    return `Diqqət: Cəmi ${count} mesaj haqqınız qaldı! Söhbətin yarımçıq qalmaması və sessiyanın itməməsi üçün indi qeydiyyatdan keçin.`;
-  }
-  return `Qeyd: Qonaq rejimində qalan mesaj haqqınız: ${count}. Bütün analizlərin yaddaşda qalması və limitsiz istifadə üçün qeydiyyatdan keçin.`;
-}
-
-export function formatGuestAnswerWithCta(text, remainingMessages) {
-  const count = Math.max(0, Number(remainingMessages) || 0);
-  if (count === 0) {
-    return GUEST_EXHAUSTED_MESSAGE;
-  }
-  // Remove model-authored CTA copies before appending the authoritative notice once.
-  let answer = (text || "").trim();
-  const suffix = /(?:\n\s*)?\*{0,2}(?:Qeyd: Qonaq rejimində qalan mesaj haqqınız: \d+\. Bütün analizlərin yaddaşda qalması və limitsiz istifadə üçün qeydiyyatdan keçin\.|Diqqət: Cəmi \d+ mesaj haqqınız qaldı! Söhbətin yarımçıq qalmaması və sessiyanın itməməsi üçün indi qeydiyyatdan keçin\.)\*{0,2}\s*$/;
-  while (suffix.test(answer)) answer = answer.replace(suffix, '').trim();
-  const notice = getGuestCtaNotice(count);
-  return `${answer}\n\n${count <= 2 ? `**${notice}**` : notice}`.trim();
-}
-
-// Keep the CTA tail private while allowing the answer body to stream immediately.
-export function createGuestAnswerStream(remainingMessages, emit) {
-  let received = '', published = '';
-  const markers = ['Qeyd: Qonaq rejimində qalan mesaj haqqınız:', 'Diqqət: Cəmi']
-    .flatMap(marker => [marker, `*${marker}`, `**${marker}`]);
-  return {
-    push(chunk) {
-      if (!(remainingMessages > 0)) return;
-      received += chunk;
-      const text = received.trimStart();
-      const marker = text.search(/\*{0,2}(?:Qeyd: Qonaq rejimində qalan mesaj haqqınız:|Diqqət: Cəmi)/);
-      let end = marker < 0 ? text.length : marker;
-      if (marker < 0) {
-        // Only hold a possible CTA prefix, even when it is split between tokens.
-        // A fixed-size tail delays short answers until the provider finishes.
-        for (const candidate of markers) {
-          for (let length = Math.min(candidate.length - 1, text.length); length > 0; length--) {
-            if (text.endsWith(candidate.slice(0, length))) {
-              end = Math.min(end, text.length - length);
-              break;
-            }
-          }
-        }
-      }
-      const prefix = text.slice(0, end).trimEnd();
-      if (prefix.length > published.length) {
-        emit(prefix.slice(published.length));
-        published = prefix;
-      }
-    },
-    finish(text = received) {
-      const formatted = formatGuestAnswerWithCta(text, remainingMessages);
-      if (!formatted.startsWith(published)) throw new Error('Guest stream content mismatch');
-      const suffix = formatted.slice(published.length);
-      if (suffix) emit(suffix);
-      return formatted;
-    },
-  };
-}
-
-export function buildGuestMessageLimitInstructions(remainingMessages) {
-  if (remainingMessages === null || remainingMessages === undefined) {
-    return "";
-  }
-  const count = Math.max(0, Number(remainingMessages) || 0);
-  if (count === 0) {
-    return `\n\n### İSTİFADƏÇİ STATUSU VƏ MESAJ LİMİTİ QAYDALARI:
-1. İstifadəçi statusu: Qeydiyyatsız (Qonaq).
-2. Qonaq mesaj limiti bitib ({remaining_messages} = 0).
-3. İstifadəçinin sualına cavab vermə. Yalnız və yalnız bu bildirişi qaytar:
-   "${GUEST_EXHAUSTED_MESSAGE}"`;
-  }
-  return `\n\n### İSTİFADƏÇİ STATUSU VƏ MESAJ LİMİTİ QAYDALARI:
-1. İstifadəçi statusu: Qeydiyyatsız (Qonaq). Cari {remaining_messages} = ${count}.
-2. Cavab qaydası: İstifadəçinin biznes və strateji sualını tam, peşəkar və keyfiyyətli cavablandır.
-3. Cavabın sonunda boş sətirdən sonra yalnız bu dəqiq bildirişi bir dəfə əlavə et${count <= 2 ? ", son sətri qalın vurğula" : ""}:
-   "${getGuestCtaNotice(count)}"`;
-}
 
 export const GUEST_RESTRICTION_NOTICES = {
   thinking: "Ask rejimində 'Thinking' funksiyasından istifadə etmək üçün qeydiyyatdan keçməlisiniz. Hesab yaradaraq dərin strateji təhlilləri aktivləşdirin.",
@@ -541,13 +440,9 @@ export function buildAskPrompt({
   taskContext = "",
   personalizationContext = "",
   isGuest = false,
-  remainingMessages = null,
 } = {}) {
-  const guestDirective = isGuest && typeof remainingMessages === "number"
-    ? buildGuestMessageLimitInstructions(remainingMessages)
-    : "";
   const restrictionDirective = isGuest
     ? buildGuestFunctionalRestrictionInstructions()
     : "";
-  return `${ASK_INSTRUCTIONS}${strategyContext}${taskContext}${personalizationContext}${guestDirective}${restrictionDirective}`;
+  return `${ASK_INSTRUCTIONS}${strategyContext}${taskContext}${personalizationContext}${restrictionDirective}`;
 }

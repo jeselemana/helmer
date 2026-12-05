@@ -1,5 +1,6 @@
 import "./src/services/security/paid-api-tests.js";
 import "dotenv/config";
+import { LEGAL_REVISION } from "./public/legal-revision.js";
 import { hasOpenAIConfiguration } from "./src/services/ai/config.js";
 import { publicAskErrorCode } from './src/http/ask-errors.js';
 import { sanitizeAskGroundingMetadata } from './src/services/ai/ask-grounding.js';
@@ -25,7 +26,7 @@ import { hasVerifiedWorkspaceIdentity } from "./src/auth/workspace-identity.js";
 import { guestSession } from "./src/http/session.js";
 import { authErrorHandler, createAuthRouter } from "./src/http/auth-router.js";
 import {
-  createStrategyRouter,
+  createStrategyRouter, readBuildGenerationExecution,
   strategyErrorHandler,
 } from "./src/http/strategy-router.js";
 import { FileStrategyRepository } from "./src/repositories/file-strategy-repository.js";
@@ -411,7 +412,7 @@ setInterval(() => {
 const requireAdmin = createRequireAdmin(adminUsernames);
 const allowParallelAskChats = true;
 const aiPolicy = new AiPolicy({
-  redis, allowParallelAskChats, guestAskQuotaEnabled: true,
+  redis, allowParallelAskChats,
   canReplay: createReplayResourceCheck({
     chatRepository, strategyRepository,
     getResearchJob: (jobId, ownerId) => researchService.getJob(jobId, ownerId),
@@ -504,6 +505,7 @@ app.use('/api/ask', (req, res, next) => {
     return hasVerifiedWorkspaceIdentity(req.user) ? askAuthJsonParser(req, res, next) : askGuestJsonParser(req, res, next);
   });
 });
+app.post('/api/strategy/export/pdf', express.json({ limit: 1_500_000 }));
 app.use(express.json({ limit: '256kb' }));
 app.use(express.urlencoded({ limit: '64kb', extended: false }));
 const MAX_JSON_ARRAY_LENGTH = 250;
@@ -536,7 +538,8 @@ app.use((req, res, next) => {
 });
 const splitView = createSplitView({
   enabled: process.env.HELMER_SPLIT_VIEW === "true",
-  redis, chats: chatRepository, strategies: strategyRepository,
+  redis, chats: chatRepository, strategies: strategyRepository, linkedGroundedAsk: true,
+  recoverGeneration: (ownerId, idempotencyKey) => readBuildGenerationExecution(strategyRepository, { ownerId, idempotencyKey, redis }),
   requireRedis: process.env.NODE_ENV === "production",
 });
 app.post("/api/ask", guardSplitAsk(splitView));
@@ -547,14 +550,11 @@ app.get('/api/security/config', (req, res) => {
   res.json({
     guest: !req.user,
     turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || null,
-    guestAiDailyLimit: null,
-    guestBuildDailyLimit: null,
     guestAskPerMinuteLimit: guestAskPerMinuteLimit(),
     guestBuildPerMinuteLimit: guestBuildPerMinuteLimit(),
     guestRetentionDays: 7,
   });
 });
-app.get('/api/auth/guest-status', aiPolicy.guestQuotaHandler());
 app.use("/api/auth", createAuthRouter({
   userRepository,
   authStore,
@@ -1175,7 +1175,6 @@ app.post("/api/ask", foregroundAskRateLimit, createAskHandler({
   sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
   generateAsk,
   nativeResponses: true,
-  reserveGuestAnswer: req => aiPolicy.reserveGuestAskAnswer(req),
   cleanupQueue,
   askRunManager,
 }));
@@ -1264,6 +1263,15 @@ app.get(["/admin", "/admin/"], requireAdmin, (req, res) => {
 
 app.use(authErrorHandler);
 app.use(strategyErrorHandler);
+app.get("/api/legal/release", (req, res) => {
+  const value = process.env.HELMER_LEGAL_V2_PUBLISHED_ON || "2026-12-05";
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : null;
+  const publishedOn = date && Number.isFinite(date.valueOf()) &&
+    date.toISOString().slice(0, 10) === value ? value : null;
+  res.set("Cache-Control", "no-store");
+  return res.json({ revision: LEGAL_REVISION, publishedOn });
+});
+
 app.use("/api", (req, res) => res.status(404).json({ error: "API yolu tapılmadı.", code: "NOT_FOUND" }));
 
 // 📜 Standalone Legal & Product Pages

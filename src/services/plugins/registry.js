@@ -28,7 +28,7 @@ export function createPluginRegistry() {
     ["word", "Word", "document", "sənəd yarat", "Create a document", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", sectionSchema, 60, /(?:\bword\b|\bdocx\b|word sənədi)/i],
     ["excel", "Excel", "spreadsheet", "spreadsheet, hesablama və analiz yarat", "Create spreadsheets, calculations and analysis", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sheetSchema, 20, /(?:\bexcel\b|\bxlsx\b|spreadsheet|elektron cədvəl)/i],
     ["powerpoint", "PowerPoint", "presentation", "təqdimat yarat", "Create a presentation", "pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", slideSchema, 50, /(?:\bpowerpoint\b|\bpptx\b|(?:təqdimat|presentation|slide deck).*(?:hazırla|yarat|create|make)|(?:create|make|prepare).*(?:presentation|slide deck))/i],
-    ["pdf", "PDF", "pdf", "PDF sənədi yarat", "Create a PDF document", "pdf", "application/pdf", sectionSchema, 60, /\bpdf\b/i],
+    ["pdf", "PDF", "pdf", "PDF sənədi yarat", "Create a PDF document", "pdf", "application/pdf", sectionSchema, 120, /\bpdf\b/i],
   ];
   const referencePatterns = { word: /\b(?:word|docx)\b/i, excel: /\b(?:excel|xlsx|sheet|worksheet|spreadsheet)\b|cədvəl/i, powerpoint: /\b(?:powerpoint|pptx|slide|presentation)\b|təqdimat/i, pdf: /\bpdf\b/i };
   for (const [id, name, icon, description, descriptionEn, extension, mimeType, unitSchema, limit, intentPattern] of definitions) registry.register({

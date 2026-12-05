@@ -2,9 +2,9 @@
 
 ## İcra və məlumat axını
 
-Ask-ın standart modeli `gpt-6.1-terra` və standart düşünmə səviyyəsi `low`-dur. Model menyusundakı `gpt-6.2-sol` seçimi eyni Responses axınında `low`, `medium` və `high` səviyyələrini dəstəkləyir. Terra üçün `none` səviyyəsi də qalır.
+Ask-ın standart modeli `gpt-6.1-terra` və standart düşünmə səviyyəsi `low`-dur. Hesaba daxil olduqdan sonra model menyusundakı `gpt-6.2-sol` seçimi eyni Responses axınında `low`, `medium` və `high` səviyyələrini dəstəkləyir. Terra üçün `none` səviyyəsi də qalır.
 
-Build Auto standartda `gpt-6.2-sol` və `medium` ilə icra olunur. Açıq `astra` seçimi qiymətləndirmə, generasiya və refinements üçün `gpt-6.2-astra` modelini `medium`, `high` və ya `xhigh` ilə işlədir. Açıq model seçimi adaptive routing-ə daxil edilmir və mövcud feature flag qüvvədə qalır. Hazırlıq vaxtının təxmini lokal hesablanır.
+Build Auto üçün standart istifadəçi marşrutu `gpt-6.2-sol` və `medium`-dur. Sol marşrutu qonaqlar üçün `gpt-6.1-terra` ilə icra olunur. Autentifikasiya tələb edən açıq `astra` seçimi qiymətləndirmə, generasiya və refinements üçün `gpt-6.2-astra` modelini `medium`, `high` və ya `xhigh` ilə işlədir. Açıq model seçimi adaptive routing-ə daxil edilmir və mövcud feature flag qüvvədə qalır. Hazırlıq vaxtının təxmini lokal hesablanır.
 
 Yeni Deep Research işləri mövcud fon işi və arxiv axınında `gpt-6.2-sol` və `low` ilə işləyir. Web Search aktivdirsə planlama, mənbələrin axtarışı və çarpaz yoxlanması, həmçinin hesabatın sintezi bir Responses sorğusunda aparılır. Hesabat yalnız tamamlanmış cavab və təsdiqlənmiş mənbə yoxlamalarından sonra yayımlanır. Hər üç rejim Responses API-yə mövcud provayder büdcəsi və icazə yoxlamaları vasitəsilə qoşulur.
 

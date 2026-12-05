@@ -297,7 +297,7 @@ test('HTTP Regression 2: Grounded PDF export & unsaved grounded feedback never s
     else yield { text: JSON.stringify(createSampleStrategy(unsavedTitle)), candidates: [{ finishReason: 'STOP' }] };
   });
 
-  const aiPolicy = new AiPolicy({ env: { GUEST_AI_DAILY_LIMIT: '100' } });
+  const aiPolicy = new AiPolicy({});
   configureProviderPolicy({
     assertEnabled: () => aiPolicy.assertEnabled(),
     reserveProvider: (context, params) => aiPolicy.reserveProvider(context, params),
@@ -477,7 +477,7 @@ test('Server provenance defeats client stripping of orchestration on /save, /ref
     };
   };
 
-  const aiPolicy = new AiPolicy({ env: { GUEST_AI_DAILY_LIMIT: '100' } });
+  const aiPolicy = new AiPolicy({});
   configureProviderPolicy({
     assertEnabled: () => aiPolicy.assertEnabled(),
     reserveProvider: (context, params) => aiPolicy.reserveProvider(context, params),

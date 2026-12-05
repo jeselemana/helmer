@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { runInContext } from "node:vm";
+import { JSDOM } from "jsdom";
 
 test("index.html: mobile top navigation bar isolates intake/home view and active chat screen", async () => {
   const html = await fs.readFile(path.join(process.cwd(), "public/index.html"), "utf8");
@@ -47,6 +49,64 @@ test("index.html: mobile top navigation bar isolates intake/home view and active
   // Three dots (•••) and actions pill completely removed
   assert.ok(!html.includes('id="mobileMoreButton"'), "mobileMoreButton is removed from active chat view");
   assert.ok(!html.includes('class="mobile-actions-pill"'), "mobile-actions-pill is removed from active chat view");
+});
+
+test("the mobile workspace dock is only available on the Build and Ask start screens", async (t) => {
+  const [html, source] = await Promise.all([
+    fs.readFile(new URL("../public/index.html", import.meta.url), "utf8"),
+    fs.readFile(new URL("../public/script.js", import.meta.url), "utf8"),
+  ]);
+  const dom = new JSDOM(html, { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const { state, splitWorkspace, dock, syncMode } = runInContext(`
+    const state = { mode: "build", view: "home", status: "draft", strategy: null, askMessages: [], askLoading: false };
+    const splitWorkspace = { state: { open: false } };
+    const mobileWorkspaceNav = document.getElementById("mobileWorkspaceNav");
+    const mobileNewButton = null, sidebarBuildModeButton = null, sidebarAskModeButton = null, railModeToggleButton = null;
+    function setMode(mode) { state.mode = mode; syncMode(); }
+    ${section("function isHomePage()", "function getDefaultWorkspaceMode()")}
+    ${section('mobileWorkspaceNav?.addEventListener("click"', 'document.querySelector("#mobileChatMenuButton")?.addEventListener')}
+    ({ state, splitWorkspace, dock: mobileWorkspaceNav, syncMode });
+  `, dom.getInternalVMContext());
+  const ask = dock.querySelector('[data-workspace-mode="ask"]');
+  const build = dock.querySelector('[data-workspace-mode="build"]');
+
+  syncMode();
+  assert.equal(dock.hidden, false);
+  ask.click();
+  assert.equal(ask.getAttribute("aria-current"), "page");
+  assert.equal(dock.hidden, false);
+  for (const askState of [{ askMessages: ["Hello"] }, { askMessages: [], askLoading: true }]) {
+    Object.assign(state, askState);
+    syncMode();
+    assert.equal(dock.hidden, true);
+    build.click();
+    assert.equal(state.mode, "ask");
+  }
+  state.askLoading = false;
+  syncMode();
+  build.click();
+  assert.equal(build.getAttribute("aria-current"), "page");
+
+  for (const status of ["analyzing", "needs_clarification", "generating", "refining", "saved"]) {
+    state.status = status;
+    syncMode();
+    assert.equal(dock.hidden, true, status);
+  }
+  state.status = "draft";
+  for (const view of ["list", "planner", "settings", "limits", "deep-research"]) {
+    state.view = view;
+    syncMode();
+    assert.equal(dock.hidden, true, view);
+  }
+  state.view = "home";
+  splitWorkspace.state.open = true;
+  syncMode();
+  assert.equal(dock.hidden, true);
+  splitWorkspace.state.open = false;
+  syncMode();
+  assert.equal(dock.hidden, false);
 });
 
 test("style.css: isolates intake vs active chat views, defines fading dark gradient, sticky position, and desktop isolation", async () => {

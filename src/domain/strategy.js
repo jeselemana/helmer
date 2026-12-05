@@ -127,8 +127,8 @@ export const StrategySchema = z.object({
       searchEntryPoint: z.object({
         renderedContent: z.string().max(50000).nullable().optional(),
       }).strict().nullable().optional(),
-      buildMode: z.enum(["auto", "faster", "astra"]).nullable().optional(),
-      mode: z.enum(["auto", "faster", "astra"]).nullable().optional(),
+      buildMode: z.enum(["auto", "faster", "astra", "neon"]).nullable().optional(),
+      mode: z.enum(["auto", "faster", "astra", "neon"]).nullable().optional(),
       astraUsage: z.object({
         requestedModel: z.literal("gpt-6.2-astra"),
         effectiveMode: z.literal("auto"),
@@ -138,7 +138,7 @@ export const StrategySchema = z.object({
       generatorModel: z.string().trim().max(100).nullable().optional(),
       strategistModel: z.string().trim().max(100).nullable().optional(),
       thinkingLevel: z.string().trim().max(32).nullable().optional(),
-      fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).nullable().optional(),
+      fasterThinkingLevel: z.enum(["low", "medium", "high", "xhigh"]).nullable().optional(),
       escalatedToFlagship: z.boolean().nullable().optional(),
       routingTier: z.enum(["standard", "flagship"]).nullable().optional(),
       sourcesCount: z.number().int().nonnegative().nullable().optional(),
@@ -173,15 +173,31 @@ export const ClarificationAnswerSchema = z.object({
   answer: z.string().trim().min(1).max(1500),
 }).strict();
 
+function validateBuildModeThinkingLevel(value, context) {
+  if (value.buildMode === "neon" && value.fasterThinkingLevel === "xhigh") {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["fasterThinkingLevel"],
+      message: "Gemini 4 Neon supports low, medium, or high thinking level only.",
+    });
+  } else if (value.buildMode !== "neon" && value.fasterThinkingLevel === "low") {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["fasterThinkingLevel"],
+      message: "Low fasterThinkingLevel is only supported for Gemini 4 Neon.",
+    });
+  }
+}
+
 export const AssessRequestSchema = z.object({
   brief: z.string().trim().min(8).max(8000),
   answers: z.array(ClarificationAnswerSchema).max(10).default([]),
   round: z.number().int().min(0).max(2).default(0),
   buildOperationId: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/).optional(),
   language: z.enum(["az", "en"]).optional(),
-  buildMode: z.enum(["auto", "faster", "astra"]).optional(),
-  fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
-}).strict();
+  buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
+  fasterThinkingLevel: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+}).strict().superRefine(validateBuildModeThinkingLevel);
 
 export const GenerateRequestSchema = z.object({
   brief: z.string().trim().min(8).max(8000),
@@ -191,9 +207,9 @@ export const GenerateRequestSchema = z.object({
   language: z.enum(["az", "en"]).optional(),
   autoSave: z.boolean().optional().default(true),
   webSearch: z.boolean().optional(),
-  buildMode: z.enum(["auto", "faster", "astra"]).optional(),
-  fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
-}).strict();
+  buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
+  fasterThinkingLevel: z.enum(["low", "medium", "high", "xhigh"]).optional(),
+}).strict().superRefine(validateBuildModeThinkingLevel);
 
 export const EmptyBodySchema = z.object({}).strict();
 
@@ -214,11 +230,12 @@ export const RefineByIdRequestSchema = z
     language: z.enum(["az", "en"]).optional(),
     webSearch: z.boolean().optional(),
     idempotencyKey: z.string().trim().max(120).optional(),
-    buildMode: z.enum(["auto", "faster", "astra"]).optional(),
-    fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
+    buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
+    fasterThinkingLevel: z.enum(["low", "medium", "high", "xhigh"]).optional(),
   })
   .strict()
   .superRefine((value, context) => {
+    validateBuildModeThinkingLevel(value, context);
     if (value.action === "custom" && value.request.length < 3) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -239,11 +256,12 @@ export const RefineRequestSchema = z
     language: z.enum(["az", "en"]).optional(),
     webSearch: z.boolean().optional(),
     idempotencyKey: z.string().trim().max(120).optional(),
-    buildMode: z.enum(["auto", "faster", "astra"]).optional(),
-    fasterThinkingLevel: z.enum(["medium", "high", "xhigh"]).optional(),
+    buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
+    fasterThinkingLevel: z.enum(["low", "medium", "high", "xhigh"]).optional(),
   })
   .strict()
   .superRefine((value, context) => {
+    validateBuildModeThinkingLevel(value, context);
     if (value.action === "custom" && value.request.length < 3) {
       context.addIssue({
         code: z.ZodIssueCode.custom,

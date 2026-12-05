@@ -1,3 +1,4 @@
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -370,7 +371,7 @@ test("ADVERSARIAL: All mutation schemas enforce strict() and reject unexpected f
     {
       name: "SignupSchema",
       schema: SignupSchema,
-      valid: { fullName: "User", username: "user123", email: "u@example.com", password: "Password123!", ageConfirmed: true },
+      valid: { fullName: "User", username: "user123", email: "u@example.com", password: "Password123!", legalRevision: LEGAL_REVISION, ageConfirmed: true },
       extra: { role: "admin" },
     },
     {
@@ -574,6 +575,7 @@ test("ADVERSARIAL: HTTP endpoints reject extra keys with HTTP 400 and VALIDATION
       username: "new_hacker",
       email: "hacker@example.com",
       password: "StrongPassword123!",
+      legalRevision: LEGAL_REVISION,
       ageConfirmed: true,
       role: "admin",
     }),

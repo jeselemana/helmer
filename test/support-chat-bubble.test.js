@@ -85,11 +85,8 @@ test("Support Chat Bubble: legal.css defines support chat bubble and popover sty
   const legalCss = await fs.readFile(path.join(process.cwd(), "public/legal.css"), "utf8");
 
   assert.ok(legalCss.includes(".support-chat-widget {"), "legal.css defines .support-chat-widget");
-  assert.ok(legalCss.includes(".support-chat-bubble {"), "legal.css defines .support-chat-bubble");
   assert.ok(legalCss.includes(".support-chat-popover {"), "legal.css defines .support-chat-popover");
   assert.ok(legalCss.includes(".support-email-option {"), "legal.css defines .support-email-option");
-  assert.ok(legalCss.includes(".support-chat-tooltip {"), "legal.css defines .support-chat-tooltip");
-  assert.ok(legalCss.includes(".support-chat-widget:hover .support-chat-tooltip"), "legal.css defines hover reveal");
 });
 
 test("Support Chat Bubble: terms.html and privacy.html contain the widget with email choice popover and mailto link", async () => {
@@ -102,7 +99,7 @@ test("Support Chat Bubble: terms.html and privacy.html contain the widget with e
   assert.ok(termsHtml.includes("support-chat-widget"), "terms.html has support-chat-widget");
   assert.ok(termsHtml.includes("support-chat-popover"), "terms.html has support-chat-popover");
   assert.ok(termsHtml.includes("support-email-option"), "terms.html has support-email-option");
-  assert.ok(termsHtml.includes("Salam, kömək lazımdır?"), "terms.html contains default greeting");
+  assert.match(termsHtml, /<button[^>]+aria-expanded="false"[^>]+aria-controls="supportChatPopover"/);
   assert.ok(termsHtml.includes("/legal-page.js"), "terms.html loads legal-page.js");
 
   // privacy.html
@@ -110,7 +107,7 @@ test("Support Chat Bubble: terms.html and privacy.html contain the widget with e
   assert.ok(privacyHtml.includes("support-chat-widget"), "privacy.html has support-chat-widget");
   assert.ok(privacyHtml.includes("support-chat-popover"), "privacy.html has support-chat-popover");
   assert.ok(privacyHtml.includes("support-email-option"), "privacy.html has support-email-option");
-  assert.ok(privacyHtml.includes("Salam, kömək lazımdır?"), "privacy.html contains default greeting");
+  assert.match(privacyHtml, /<button[^>]+aria-expanded="false"[^>]+aria-controls="supportChatPopover"/);
   assert.ok(privacyHtml.includes("/legal-page.js"), "privacy.html loads legal-page.js");
   assert.ok(legalPageJs.includes("updateSupportChat"), "legal-page.js updates greeting dynamically");
 });

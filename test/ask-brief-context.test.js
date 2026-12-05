@@ -114,7 +114,7 @@ async function buildBriefTestHarness(t) {
   const chatRepository = new FileChatRepository(path.join(directory, "chats.json"), null, { cloud: false });
 
   const calls = [];
-  const policy = new AiPolicy({ redis: null, allowParallelAskChats: false, env: { GUEST_AI_DAILY_LIMIT: "5" } });
+  const policy = new AiPolicy({ redis: null, allowParallelAskChats: false });
   configureProviderPolicy({
     assertEnabled: () => policy.assertEnabled(),
     reserveProvider: async (context, params) => policy.reserveProvider(context, params),

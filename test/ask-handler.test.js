@@ -15,7 +15,7 @@ import { AiPolicy, createReplayResourceCheck } from '../src/services/security/ai
 import { PrivacyPolicy } from '../src/services/security/privacy-policy.js';
 import { configureProviderPolicy, wrapProvider } from '../src/services/security/provider-policy.js';
 import { FileChatRepository } from '../src/repositories/file-chat-repository.js';
-import { GUEST_EXHAUSTED_MESSAGE, GUEST_RESTRICTION_NOTICES, getGuestCtaNotice } from '../src/services/ai/prompts.js';
+import { GUEST_RESTRICTION_NOTICES } from '../src/services/ai/prompts.js';
 import { createPluginRegistry } from '../src/services/plugins/registry.js';
 import { acquireOwnerExecutionLease } from '../src/services/security/owner-execution-lease.js';
 import { MAX_GROUNDED_CHAT_RETENTION_MS } from '../src/services/ai/grounded-chat-retention.js';
@@ -350,7 +350,7 @@ test('Ask HTTP: guest restrictions remain enforced, daily CTA/exhaustion removed
     const response = await f.ask({ stream: true }, guest);
     assert.equal(response.status, 200);
     const final = sse(await response.text()).at(-1);
-    assert.equal(final.remainingGuestMessages, null); assert.equal(final.done, true);
+    assert.equal(final.remainingGuestMessages, undefined); assert.equal(final.done, true);
     assert.equal(final.reply, 'Tam cavab.');
   }
   const limited = await f.ask({}, guest);

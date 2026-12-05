@@ -201,6 +201,25 @@ test("Auto uses the selected profile, ignores client effort, and does not search
   assert.equal(result.orchestration.strategistModel, "gpt-6.1-terra");
 });
 
+test("guest Build stays on Terra when Auto selects Sol or uses its default", async () => {
+  const ownerId = "guest_build_routing";
+  const adaptive = fixture({ profile: "SOL_MAX", search: "SEARCH_REQUIRED" });
+  const strategy = await adaptive.run({ ownerId });
+  assert.equal(adaptive.seen.decisions.length, 1);
+  assert.equal(adaptive.seen.execution[0].model, "gpt-6.1-terra");
+  assert.equal(adaptive.seen.execution[0].reasoning.effort, "medium");
+  assert.deepEqual(adaptive.seen.execution[0].tool_choice, { type: "web_search" });
+  assert.equal(strategy.orchestration.generatorModel, "gpt-6.1-terra");
+
+  const fallback = fixture({ flag: false });
+  await fallback.run({ ownerId, assessment: true, estimateOnly: true });
+  await fallback.run({ ownerId, assessment: true });
+  await fallback.run({ ownerId });
+  assert.deepEqual(fallback.seen.execution.map(call => call.model), ["gpt-6.1-terra", "gpt-6.1-terra"]);
+  await assert.rejects(fallback.run({ ownerId, buildMode: "astra" }), { code: "ASTRA_AUTH_REQUIRED" });
+  assert.equal(fallback.seen.execution.length, 2);
+});
+
 test("search is forced only on the execution model, verified and sanitized", async () => {
   const { run, seen } = fixture({ profile: "TERRA_LOW" });
   const result = await run({ searchIntentInput: "Search the web for the official IANA example domains policy." });

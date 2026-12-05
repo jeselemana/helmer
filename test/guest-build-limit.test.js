@@ -61,7 +61,7 @@ test('AiPolicy in-memory allows guests past 3 daily briefs and enforces rolling 
     const path = i % 2 === 0 ? '/api/strategy/assess' : '/api/strategy/generate-stream';
     const out = await sendBuild(path);
     assert.equal(out.nextCalled, true);
-    assert.equal(out.req.remainingGuestBriefs, null);
+    assert.equal(out.req.remainingGuestBriefs, undefined);
   }
 
   // 7th Build request in the same minute fails with 429 RATE_LIMITED + Retry-After
@@ -76,14 +76,6 @@ test('AiPolicy in-memory allows guests past 3 daily briefs and enforces rolling 
   const nextMinute = await sendBuild('/api/strategy/assess');
   assert.equal(nextMinute.nextCalled, true);
 
-  // Quota endpoint reports daily limits removed (null) and active per-minute limit
-  const quota = await policy.getGuestQuota({ ownerId: 'guest_build_test_user_1', ip: '198.51.100.7' });
-  assert.equal(quota.isGuest, true);
-  assert.equal(quota.buildLimit, null);
-  assert.equal(quota.buildRemaining, null);
-  assert.equal(quota.limit, null);
-  assert.equal(quota.remaining, null);
-  assert.equal(quota.buildPerMinuteLimit, 6);
 });
 
 test('guest HTTP Build mode: omits guestCtaNotice/remainingGuestBriefs and enforces per-minute rate limit with Retry-After', async (t) => {
@@ -98,12 +90,9 @@ test('guest HTTP Build mode: omits guestCtaNotice/remainingGuestBriefs and enfor
     req.securityContext = { providerStarted: false };
     next();
   });
-  app.get('/api/auth/guest-status', policy.guestQuotaHandler());
   app.get('/api/security/config', (req, res) => {
     res.json({
       guest: true,
-      guestAiDailyLimit: null,
-      guestBuildDailyLimit: null,
       guestAskPerMinuteLimit: 10,
       guestBuildPerMinuteLimit: guestBuildPerMinuteLimit(policy.env),
     });
@@ -138,8 +127,8 @@ test('guest HTTP Build mode: omits guestCtaNotice/remainingGuestBriefs and enfor
 
   const configRes = await fetch(`${base}/api/security/config`);
   const configData = await configRes.json();
-  assert.equal(configData.guestAiDailyLimit, null);
-  assert.equal(configData.guestBuildDailyLimit, null);
+  assert.equal(configData.guestAiDailyLimit, undefined);
+  assert.equal(configData.guestBuildDailyLimit, undefined);
   assert.equal(configData.guestBuildPerMinuteLimit, 4);
 
   // 4 Build requests succeed

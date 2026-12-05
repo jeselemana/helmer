@@ -1,8 +1,7 @@
 import { assertExecutionActive, assertExecutionAuthorized } from '../security/execution-control.js';
 import { renderArtifact } from "./render.js";
 import { createPluginRegistry } from "../plugins/registry.js";
-import { renderWord, renderExcel, renderPowerPoint, renderPDF } from "./renderers.js";
-import { safeArtifactFilename } from "../../repositories/artifact-repository.js";
+import { pdfCitationUrl } from "./pdf-report.js";
 
 /**
  * Heuristically selects 1 or at most 2 relevant artifact formats based on research content.
@@ -117,12 +116,14 @@ function parseMarkdownStructure(markdown = "", defaultTitle = "Research Report",
 
   // Parse markdown tables
   const tables = [];
+  const positionedTables = new Map();
   let i = 0;
   while (i < lines.length) {
     const line = lines[i].trim();
     if (line.startsWith("|") && line.endsWith("|")) {
       const nextLine = lines[i + 1]?.trim() || "";
-      if (/^\|?[\s:|-]+\|?$/.test(nextLine)) {
+      if (/^\|?[\s:|-]+\|?$/.test(nextLine) && nextLine.includes("-")) {
+        const start = i;
         const parseRow = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
         const rawHeaders = parseRow(line);
         // Ensure unique, clean headers
@@ -135,15 +136,19 @@ function parseMarkdownStructure(markdown = "", defaultTitle = "Research Report",
         });
 
         const rows = [];
+        const originalRows = [];
+        const parsePdfRow = row => row.slice(1, -1).split(/(?<!\\)\|/).map(cell => cell.replace(/\\\|/g, "|").trim());
         i += 2;
         while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
           const row = parseRow(lines[i].trim());
+          originalRows.push(parsePdfRow(lines[i].trim()));
           const fixedRow = headers.map((_, idx) => row[idx] || "");
           rows.push(fixedRow);
           i++;
         }
         if (headers.length > 0 && rows.length > 0) {
           tables.push({ headers: headers.slice(0, 8), rows: rows.slice(0, 100) });
+          positionedTables.set(start, { headers: parsePdfRow(line), rows: originalRows, end: i });
         }
         continue;
       }
@@ -233,7 +238,105 @@ function parseMarkdownStructure(markdown = "", defaultTitle = "Research Report",
     sections[0].tables = [tables[0]];
   }
 
-  return { docTitle, sections, tables };
+  return { docTitle, sections, tables, pdfSections: parsePdfSections(lines, positionedTables, docTitle) };
+}
+
+function parsePdfSections(lines, tables, docTitle) {
+  const sections = [];
+  const unit = (heading = "", level = 1) => ({ heading, level, paragraphs: [], lists: [], tables: [], pageBreak: false });
+  const plain = value => value
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/(?<![\p{L}\p{N}])([*_])([^*_]+)\1(?![\p{L}\p{N}])/gu, "$2")
+    .replace(/`([^`]+)`/g, "$1");
+  let current = unit();
+  let kind = "paragraphs";
+  let skippedTitle = false;
+  let fenced = false;
+  let listContinues = false;
+
+  function flush() {
+    if (current.heading || current.paragraphs.length || current.lists.length || current.tables.length) sections.push(current);
+    current = unit();
+    kind = "paragraphs";
+    listContinues = false;
+  }
+
+  function paragraph(value) {
+    if (kind !== "paragraphs" || current.paragraphs.length === 40) flush();
+    // Stay within the existing per-paragraph bound without discarding trailing content.
+    const chunks = value.match(/[\s\S]{1,3000}/gu) || [];
+    for (const chunk of chunks) {
+      if (current.paragraphs.length === 40) flush();
+      current.paragraphs.push(chunk);
+    }
+  }
+
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index].trim();
+    if (/^(`{3,}|~{3,})/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) {
+      paragraph(lines[index]);
+      continue;
+    }
+    const table = tables.get(index);
+    if (table) {
+      if (kind !== "paragraphs" && kind !== "tables") flush();
+      kind = "tables";
+      const headers = table.headers.map(plain);
+      const rows = table.rows.map(row => row.map(plain));
+      if (headers.length <= 12 && headers.every(value => value.length <= 180) &&
+          rows.every(row => row.length === headers.length && row.every(value => value.length <= 6000))) {
+        for (let begin = 0; begin < rows.length; begin += 150) {
+          if (current.tables.length === 10) { flush(); kind = "tables"; }
+          current.tables.push({ headers, rows: rows.slice(begin, begin + 150) });
+        }
+      } else {
+        for (const row of [headers, ...rows]) paragraph(row.join(" | "));
+      }
+      index = table.end - 1;
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      const value = plain(heading[2]);
+      if (heading[1] === "#" && !skippedTitle) {
+        skippedTitle = true;
+        if (value.startsWith(docTitle)) {
+          if (value.length > docTitle.length) paragraph(value.slice(docTitle.length));
+          continue;
+        }
+      }
+      flush();
+      current = unit(value.slice(0, 180), Math.min(3, Math.max(1, heading[1].length - 1)));
+      if (value.length > 180) paragraph(value.slice(180));
+      continue;
+    }
+    if (!line) { listContinues = false; continue; }
+    const bullet = line.match(/^([-*+]|\d+[.)])\s+(.+)$/);
+    if (bullet && bullet[2].length <= 6000) {
+      if (current.tables.length) flush();
+      kind = "lists";
+      const ordered = /^\d/.test(bullet[1]);
+      const last = listContinues ? current.lists.at(-1) : undefined;
+      if (ordered && Number.parseInt(bullet[1], 10) !== (last?.ordered ? last.items.length + 1 : 1)) {
+        paragraph(plain(line));
+        continue;
+      }
+      if (last?.ordered === ordered && last.items.length < 50) last.items.push(plain(bullet[2]));
+      else {
+        if (current.lists.length === 10) { flush(); kind = "lists"; }
+        current.lists.push({ ordered, items: [plain(bullet[2])] });
+      }
+      listContinues = true;
+      continue;
+    }
+    paragraph(plain(line));
+  }
+  flush();
+  return sections.length ? sections : [unit()];
 }
 
 /**
@@ -245,7 +348,7 @@ export function buildResearchArtifactSpecs(markdown = "", prompt = "", sources =
     ? (prompt.length > 60 ? `${prompt.slice(0, 58)}…` : prompt)
     : (isEn ? "Research Report" : "Araşdırma Hesabatı");
 
-  const { docTitle, sections, tables } = parseMarkdownStructure(markdown, defaultTitle, language);
+  const { docTitle, sections, tables, pdfSections } = parseMarkdownStructure(markdown, defaultTitle, language);
 
   const citations = (sources || []).slice(0, 25).map((s) => {
     let url = s.url || "https://helmeros.com";
@@ -274,15 +377,17 @@ export function buildResearchArtifactSpecs(markdown = "", prompt = "", sources =
     units: sections,
   };
 
-  // PDF uses the exact same sectionSchema structure as Word
   const pdfSpec = {
     title: docTitle.slice(0, 180),
-    header: isEn ? "Helmer Executive Briefing" : "Helmer İcraçı Hesabatı",
-    footer: "Helmer · helmeros.com",
-    accent: "1E40AF",
-    fontSize: 10,
-    citations,
-    units: sections,
+    header: isEn ? "Deep research report" : "Strateji araşdırma hesabatı",
+    footer: "Helmer",
+    accent: "172B46",
+    fontSize: 11,
+    citations: (sources || []).slice(0, 25).flatMap(source => {
+      const url = pdfCitationUrl(source.url);
+      return url ? [{ title: String(source.title || source.domain || url.hostname).slice(0, 180), url: source.url }] : [];
+    }),
+    units: pdfSections,
   };
 
   // 2. Excel Specification
@@ -481,13 +586,6 @@ export async function generateSelectiveResearchArtifacts({ job, text, artifactRe
     pdf: pdfSpec,
   };
 
-  const renderMap = {
-    docx: renderWord,
-    xlsx: renderExcel,
-    pptx: renderPowerPoint,
-    pdf: renderPDF,
-  };
-
   const generated = [];
 
   try {
@@ -496,14 +594,13 @@ export async function generateSelectiveResearchArtifacts({ job, text, artifactRe
         throw new Error("Research artifact generation aborted");
       }
       try {
-        const spec = createPluginRegistry().get(PLUGIN_METADATA[format].id).schemas.spec.parse(specMap[format]);
-        const renderer = renderMap[format];
-        if (!spec || !renderer) continue;
+        if (!Object.hasOwn(PLUGIN_METADATA, format) || !Object.hasOwn(specMap, format)) continue;
+        const meta = PLUGIN_METADATA[format];
+        const spec = createPluginRegistry().get(meta.id).schemas.spec.parse(specMap[format]);
 
         const buffer = await renderArtifact(format, spec, { signal });
         signal?.throwIfAborted();
 
-        const meta = PLUGIN_METADATA[format];
         const title = spec.title || (isEn ? meta.defaultTitleEn : meta.defaultTitleAz);
 
         signal?.throwIfAborted();

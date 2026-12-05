@@ -1,5 +1,6 @@
 import { OAuth2Client } from "google-auth-library";
 import express from "express";
+import { LEGAL_REVISION } from "../../public/legal-revision.js";
 import { z } from "zod";
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
@@ -54,6 +55,33 @@ const MICROSOFT_ENROLLMENT = "microsoft_enrollment";
 const MicrosoftAccountUpdateSchema = AccountUpdateSchema.partial({ email: true }).strict();
 export const OAUTH_STATE_COOKIE = "helmer_oauth_state";
 const DUMMY_PASSWORD_HASH = "$argon2id$v=19$m=19456,p=1,t=2$vcP17Lqj+FV8BaSbIBHvAg$SvwldQJW4f14U7Cv2tgeeuVIFT0LfFBIUNxAGWfNPLU";
+const REGISTRATION_CONSENT_REQUIRED = {
+  status: 400,
+  code: "REGISTRATION_CONSENT_REQUIRED",
+  error: "Hesab yaratmaq üçün 18 yaşınızı təsdiqləyin və İstifadəçi Razılaşmasını qəbul edin.",
+};
+
+function registrationAcceptance(consent, method) {
+  if (consent?.ageConfirmed !== true || consent.legalRevision !== LEGAL_REVISION) return null;
+  return {
+    ageConfirmed: true,
+    termsVersion: LEGAL_REVISION,
+    privacyVersion: LEGAL_REVISION,
+    method,
+    confirmedAt: new Date().toISOString(),
+  };
+}
+
+function oauthRegistrationConsent(query) {
+  if (query.ageConfirmed === undefined && query.legalRevision === undefined) return undefined;
+  return { ageConfirmed: query.ageConfirmed === "true", legalRevision: query.legalRevision };
+}
+
+function currentRegistrationAcceptance(record) {
+  return record?.ageConfirmed === true && record.termsVersion === LEGAL_REVISION &&
+    record.privacyVersion === LEGAL_REVISION ? record : null;
+}
+
 const AUTH_LOOP_PATHS = new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "/reset-password", "/verify-email"]);
 
 export function generateCodeVerifier() {
@@ -419,7 +447,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     return res.json({ available: !existing, valid: true });
   }));
 
-  async function provisionGoogleUser(req, res, profile) {
+  async function provisionGoogleUser(req, res, profile, acceptance) {
     if (!profile?.sub || !profile?.email || profile.email_verified !== true) {
       return {
         status: 401,
@@ -577,6 +605,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         }, { allowSystemFields: true });
       } else {
         if (!googleOwnsEmail) return contactVerificationRequired;
+        if (!acceptance) return REGISTRATION_CONSENT_REQUIRED;
         const baseRaw = email.split("@")[0] || profile.name || "user";
         const username = await userRepository.findUniqueUsername(baseRaw);
         const randomPassword = randomBytes(48).toString("base64url");
@@ -591,6 +620,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
           avatarUrl: profile.picture || null,
           googleSub,
           googleEmail: email,
+          registrationAcceptance: acceptance,
         });
       }
     }
@@ -624,6 +654,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     const rawInput = req.method === "POST"
       ? (req.body || {})
       : {
+          registrationConsent: oauthRegistrationConsent(req.query),
           ...(req.query?.returnTo ? { returnTo: String(req.query.returnTo) } : {}),
           ...(req.query?.codeChallenge ? { codeChallenge: String(req.query.codeChallenge) } : {}),
           ...(req.query?.codeChallengeMethod ? { codeChallengeMethod: String(req.query.codeChallengeMethod) } : {}),
@@ -658,6 +689,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       bindingHash: hashOpaqueToken(oauthBinding),
       sessionId: owner,
       returnTo,
+      registrationAcceptance: registrationAcceptance(payload.registrationConsent, "google-pkce"),
     });
 
     setOAuthStateCookie(req, res, oauthBinding);
@@ -826,7 +858,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       });
     }
 
-    const outcome = await provisionGoogleUser(req, res, profile);
+    const outcome = await provisionGoogleUser(req, res, profile, currentRegistrationAcceptance(record.registrationAcceptance));
     if (outcome.status !== 200) {
       if (isBrowserRedirect) {
         return res.redirect(302, `/login?error=${encodeURIComponent(outcome.code || "GOOGLE_AUTH_FAILED")}`);
@@ -903,7 +935,11 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     if (req.method !== "GET") return res.status(405).end();
     const fetchSite = req.get("Sec-Fetch-Site");
     if (fetchSite && !["none", "same-origin"].includes(fetchSite)) return res.status(403).end();
-    const payload = MicrosoftOAuthAuthorizeSchema.safeParse(req.query);
+    const { ageConfirmed, legalRevision, ...query } = req.query;
+    const payload = MicrosoftOAuthAuthorizeSchema.safeParse({
+      ...query,
+      registrationConsent: oauthRegistrationConsent({ ageConfirmed, legalRevision }),
+    });
     if (!payload.success) return microsoftFailure(res, "MICROSOFT_OAUTH_FAILED");
     const returnTo = sanitizeReturnTo(payload.data.returnTo);
     if (!microsoft) return microsoftFailure(res, "MICROSOFT_AUTH_NOT_CONFIGURED", returnTo);
@@ -945,6 +981,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         codeChallenge,
         returnTo,
         authVersion: req.auth?.session?.authVersion ?? null,
+        registrationAcceptance: registrationAcceptance(payload.data.registrationConsent, "microsoft"),
         ...(reauth ? { reauth, reauthStartedAt: Math.floor(Date.now() / 1000) } : {}),
       });
       if (reauth) setMicrosoftCookie(req, res, MICROSOFT_REAUTH, "", 0);
@@ -1012,12 +1049,15 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       const microsoftProfile = { usernameBase, email: profileEmail };
       let user = await userRepository.findByMicrosoftIdentity(identity);
       if (!user) {
+        const acceptance = currentRegistrationAcceptance(record.registrationAcceptance);
+        if (!acceptance) return microsoftFailure(res, REGISTRATION_CONSENT_REQUIRED.code, returnTo);
         try {
           user = await userRepository.create({
             fullName: fullName || "Microsoft user",
             email: null,
             passwordHash: null,
             microsoftIdentity: identity,
+            registrationAcceptance: acceptance,
           }, { allowSystemFields: true, microsoftProfile });
         } catch (error) {
           if (error.code !== "USER_CONFLICT" || error.field !== "microsoftIdentity") throw error;
@@ -1116,6 +1156,13 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         return res.status(401).json({ code: "MICROSOFT_ENROLLMENT_EXPIRED", error: "Microsoft girişini yenidən başlat." });
       }
       setMicrosoftCookie(req, res, MICROSOFT_ENROLLMENT, "", 0);
+      const acceptance = currentRegistrationAcceptance(record.registrationAcceptance);
+      if (!acceptance) {
+        return res.status(REGISTRATION_CONSENT_REQUIRED.status).json({
+          code: REGISTRATION_CONSENT_REQUIRED.code,
+          error: REGISTRATION_CONSENT_REQUIRED.error,
+        });
+      }
       const username = await userRepository.findUniqueUsername(`ms_${email.split("@")[0]}`);
       const user = await userRepository.create({
         fullName: record.fullName || username,
@@ -1124,6 +1171,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         passwordHash: await hashPassword(generateCodeVerifier()),
         emailVerifiedAt: new Date().toISOString(),
         microsoftIdentity: record.identity,
+        registrationAcceptance: acceptance,
       }, { allowSystemFields: true });
       await finishMicrosoftLogin(req, res, user);
       return res.json({ user: publicUser(user) });
@@ -1163,7 +1211,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     const nonceSessionMatches = Boolean(currentSessionOrOwner && nonce?.sessionId === currentSessionOrOwner);
     if (!nonce || nonce.purpose !== 'google-nonce' || !nonceSessionMatches || profile?.nonce !== payload.nonce) return res.status(401).json({ code: 'INVALID_GOOGLE_NONCE', error: 'Google təsdiqi yenilənməlidir.' });
 
-    const outcome = await provisionGoogleUser(req, res, profile);
+    const outcome = await provisionGoogleUser(req, res, profile, registrationAcceptance(payload.registrationConsent, "google-gis"));
     if (outcome.status !== 200) {
       return res.status(outcome.status).json({
         error: outcome.error,
@@ -1208,7 +1256,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       username: payload.username,
       email: payload.email,
       language: payload.language,
-      ageConfirmed: payload.ageConfirmed,
+      registrationAcceptance: registrationAcceptance(payload, "credentials"),
       passwordHash,
     });
     if (telemetryService) {
@@ -1673,7 +1721,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       }
 
       return {
-        personalIntelligence: payload.enablePersonalIntelligence !== false ? true : (currentSettings.personalIntelligence ?? true),
+        personalIntelligence: payload.enablePersonalIntelligence === true || currentSettings.personalIntelligence === true,
         brandName: payload.brandName !== undefined && payload.brandName !== "" ? payload.brandName : (currentSettings.brandName || ""),
         industry: payload.industry !== undefined && payload.industry !== "" ? payload.industry : (currentSettings.industry || ""),
         primaryMarket: payload.primaryMarket !== undefined && payload.primaryMarket !== "" ? payload.primaryMarket : (currentSettings.primaryMarket || ""),
@@ -1782,7 +1830,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     if (payload.goal && !currentSettings.customInstructions) {
       updatedSettings.customInstructions = `Əsas məqsəd: ${payload.goal}`;
     }
-    if (payload.role || payload.goal) {
+    if (payload.enablePersonalIntelligence === true && !payload.skipped) {
       updatedSettings.personalIntelligence = true;
     }
 

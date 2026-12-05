@@ -1,3 +1,4 @@
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -230,7 +231,13 @@ async function fixture(t) {
     };
   }
   async function begin(client, tid, code, returnTo = "/workspace", options = {}) {
-    const start = await client.request(`/microsoft/authorize?${new URLSearchParams({ returnTo, ...(options.reauth ? { reauth: options.reauth } : {}) })}`);
+    const params = new URLSearchParams({ returnTo });
+    if (options.reauth) params.set("reauth", options.reauth);
+    else if (options.confirm !== false) {
+      params.set("ageConfirmed", "true");
+      params.set("legalRevision", LEGAL_REVISION);
+    }
+    const start = await client.request(`/microsoft/authorize?${params}`);
     assert.equal(start.status, 302);
     assert.equal(start.headers.get("cache-control"), "no-store");
     assert.match(start.headers.getSetCookie().find(cookie => cookie.startsWith("__Host-helmer_microsoft_oauth=")), /Path=\/; HttpOnly; SameSite=Lax; Max-Age=300; Secure/);
@@ -255,6 +262,11 @@ async function fixture(t) {
 
 test("personal and organizational accounts enter the workspace directly and stay tenant scoped", async t => {
   const { users, store, browser, begin, outbox, claims } = await fixture(t);
+  const deniedClient = browser();
+  const denied = await begin(deniedClient, FIRST_ORG, "no-consent", "/workspace", { confirm: false });
+  assert.match((await deniedClient.callback(denied)).headers.get("location"), /REGISTRATION_CONSENT_REQUIRED/);
+  assert.equal(await users.findByMicrosoftIdentity({ tenantId: FIRST_ORG, subject: "pairwise-fixture" }), null);
+  assert.equal((await deniedClient.request("/me")).status, 401);
   const ids = [];
   for (const tid of [PERSONAL, FIRST_ORG, SECOND_ORG]) {
     const client = browser();
@@ -270,11 +282,17 @@ test("personal and organizational accounts enter the workspace directly and stay
     assert.equal(user.microsoftProfileEmail, null);
     assert.match(user.username, /^fixture_user\d*$/);
     assert.equal(user.microsoftIdentity, undefined);
-    assert.equal((await users.findByMicrosoftIdentity({ tenantId: tid, subject: "pairwise-fixture" })).id, user.id);
+    const persisted = await users.findByMicrosoftIdentity({ tenantId: tid, subject: "pairwise-fixture" });
+    assert.equal(persisted.id, user.id);
+    assert.equal(persisted.registrationAcceptance.ageConfirmed, true);
+    assert.equal(persisted.registrationAcceptance.termsVersion, LEGAL_REVISION);
+    assert.equal(persisted.registrationAcceptance.privacyVersion, LEGAL_REVISION);
+    assert.equal(persisted.registrationAcceptance.method, "microsoft");
+    assert.equal(user.registrationAcceptance, undefined);
     assert.equal(claims.filter(claim => claim.userId === user.id).length, 1);
 
     const oldSession = client.jar.get(SESSION_COOKIE);
-    const returning = await begin(client, tid, `return-${tid}`, "/workspace?mode=ask", { claims: { email: "untrusted@example.com" } });
+    const returning = await begin(client, tid, `return-${tid}`, "/workspace?mode=ask", { confirm: false, claims: { email: "untrusted@example.com" } });
     assert.equal((await client.callback(returning)).headers.get("location"), "/workspace?mode=ask");
     assert.notEqual(client.jar.get(SESSION_COOKIE), oldSession);
     assert.equal(await store.getSession(hashOpaqueToken(oldSession)), null);
@@ -510,6 +528,12 @@ test("login and signup render the Microsoft action below Google only when enable
     const link = new URL(button.href);
     assert.equal(link.pathname, "/api/auth/microsoft/authorize");
     assert.equal(link.searchParams.get("returnTo"), "/workspace?mode=ask");
+    assert.equal(link.searchParams.has("ageConfirmed"), false);
+    const consent = document.querySelector('input[name="ageConfirmed"]');
+    consent.click();
+    const confirmed = new URL(button.href);
+    assert.equal(confirmed.searchParams.get("ageConfirmed"), "true");
+    assert.equal(confirmed.searchParams.get("legalRevision"), LEGAL_REVISION);
   }
   assertMicrosoftAction();
   document.querySelector('.auth-switch a[href="/signup"]').click();

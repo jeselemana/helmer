@@ -21,7 +21,7 @@ import { configureProviderPolicy } from '../src/services/security/provider-polic
 import { createStrategyRouter, strategyErrorHandler } from '../src/http/strategy-router.js';
 import { getBuildVertexClient, getGeminiClient } from '../src/services/ai/client.js';
 import { MAX_GROUNDED_CHAT_RETENTION_MS } from '../src/services/ai/grounded-chat-retention.js';
-import { createDocumentExport, createPdfPrintDocument } from '../public/exporters.js';
+import { createDocumentExport, createStrategyPdfRequest } from '../public/exporters.js';
 import { strategyFixture } from './helpers/build-fixtures.js';
 import { installBuildRoutingFixture } from './helpers/build-routing-fixture.js';
 
@@ -291,7 +291,7 @@ test('730-day physical retention prunes inactive tenants across disk, .provenanc
     candidates: [{ finishReason: 'STOP' }],
   });
 
-  const aiPolicy = new AiPolicy({ env: { GUEST_AI_DAILY_LIMIT: '100' } });
+  const aiPolicy = new AiPolicy({});
   configureProviderPolicy({
     assertEnabled: () => aiPolicy.assertEnabled(),
     reserveProvider: (ctx, p) => aiPolicy.reserveProvider(ctx, p),
@@ -383,9 +383,7 @@ test('public/exporters.js strictly allowlists and escapes lang attribute without
   const maliciousLang = 'en" onclick="alert(1)';
   const sample = strategyFixture();
 
-  const pdfHtml = createPdfPrintDocument(sample, maliciousLang);
-  assert.match(pdfHtml, /^<!doctype html>\n<html lang="az">/);
-  assert.doesNotMatch(pdfHtml, /onclick=/);
+  assert.equal(createStrategyPdfRequest(sample, maliciousLang).language, "az");
 
   const docHtmlEn = createDocumentExport(sample, 'en');
   assert.match(docHtmlEn.content, /^<!doctype html><html lang="en"><head>/);

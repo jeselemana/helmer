@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDocumentExport, createExcelExport, createSpreadsheetExport, createPdfPrintDocument } from "../public/exporters.js";
+import { createDocumentExport, createExcelExport, createSpreadsheetExport, createStrategyPdfRequest } from "../public/exporters.js";
 
 const strategy = {
   title: "Launch <script>alert(1)</script>",
@@ -39,15 +39,13 @@ test("Excel export creates separate worksheets for strategy, execution, and metr
   assert.doesNotMatch(file.content, /<script>alert/);
 });
 
-test("pdf printable document escapes untrusted content and renders all key sections", () => {
-  const html = createPdfPrintDocument(strategy);
-  assert.match(html, /Helmer/);
-  assert.match(html, /&lt;script&gt;alert/);
-  assert.match(html, /01\. Strateji Prioritetlər/);
-  assert.match(html, /03\. İcra Mərhələləri/);
-  assert.match(html, /04\. Uğur və KPI Hədəfləri/);
-  assert.match(html, /05\. Risklər və Həll Yolları/);
-  assert.match(html, /06\. Növbəti Addımlar/);
+test("Build PDF export sends the strategy sections as plain data", () => {
+  const request = createStrategyPdfRequest(strategy, "az");
+  assert.equal(request.language, "az");
+  assert.equal(request.strategy.title, strategy.title);
+  for (const key of ["sections", "priorities", "actionPlan", "kpis", "risks", "nextSteps"]) {
+    assert.deepEqual(JSON.parse(JSON.stringify(request.strategy[key])), strategy[key]);
+  }
 });
 
 test("exporters include sanitized verified web sources when present and block unsafe URLs or raw redirect strings", () => {
@@ -64,12 +62,11 @@ test("exporters include sanitized verified web sources when present and block un
     },
   };
 
-  const pdfHtml = createPdfPrintDocument(groundedStrategy);
-  assert.match(pdfHtml, /07\. İstifadə Olunan Mənbələr/);
-  assert.match(pdfHtml, /reuters\.com/);
-  assert.match(pdfHtml, /Central Bank Report &lt;script&gt;/);
-  assert.match(pdfHtml, /cbar\.az/);
-  assert.doesNotMatch(pdfHtml, /javascript:alert|user:pass/);
+  const request = createStrategyPdfRequest(groundedStrategy);
+  assert.deepEqual(request.sources, [
+    { index: 0, title: "reuters.com", url: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQE12345" },
+    { index: 1, title: "Central Bank Report <script>", url: "https://cbar.az/report-2026" },
+  ]);
 
   const doc = createDocumentExport(groundedStrategy);
   assert.match(doc.content, /İstifadə olunan mənbələr/);
@@ -89,8 +86,11 @@ test("web evidence keeps its own safe source across export formats", () => {
       ],
     },
   };
+  const pdf = createStrategyPdfRequest(report);
+  assert.deepEqual(pdf.evidence, [{ text: "<img> verified segment", sourceIndices: [1] }]);
+  assert.deepEqual(pdf.sources, [{ index: 1, title: "Official", url: "https://example.org/report" }]);
   for (const content of [
-    createPdfPrintDocument(report), createDocumentExport(report).content,
+    createDocumentExport(report).content,
     createSpreadsheetExport(report).content, createExcelExport(report).content,
   ]) {
     assert.match(content, /verified segment/);

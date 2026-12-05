@@ -1,3 +1,4 @@
+import { LEGAL_REVISION } from "../public/legal-revision.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -430,6 +431,7 @@ test("MEDIUM-3: FileUserRepository.update blocks status/deletion tampering witho
       username: "adult_user",
       email: "adult@example.com",
       password: "StrongPassword123",
+      legalRevision: LEGAL_REVISION,
       ageConfirmed: true,
     }).success,
     true,
