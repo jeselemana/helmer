@@ -4167,17 +4167,25 @@ function syncNav() {
   const isBuild = state.mode === "build";
   const isEn = getLanguage() === "en";
   const nonHomeViews = ["list", "settings", "planner", "limits", "deep-research"];
-  homeNav.classList.toggle("is-active", !nonHomeViews.includes(state.view));
+  const isSplitNewChat = Boolean(splitWorkspace.state.open && state.view === "home");
+  homeNav.classList.toggle("is-active", !nonHomeViews.includes(state.view) && !isSplitNewChat);
   strategiesNav.classList.toggle("is-active", state.view === "list");
   plannerNav?.classList.toggle("is-active", state.view === "planner");
   deepResearchNav?.classList.toggle("is-active", state.view === "deep-research");
-  railHomeButton.classList.toggle("is-active", !nonHomeViews.includes(state.view));
+  railHomeButton.classList.toggle("is-active", !nonHomeViews.includes(state.view) && !isSplitNewChat);
   railStrategiesButton.classList.toggle("is-active", state.view === "list");
   railPlannerButton?.classList.toggle("is-active", state.view === "planner");
   railDeepResearchButton?.classList.toggle("is-active", state.view === "deep-research");
 
-  railHomeButton.setAttribute("data-tooltip", `${isBuild ? t("nav.home") : t("nav.askChat")}${shortcutSuffix("⌘ 1", "Ctrl 1")}`);
-  railHomeButton.setAttribute("aria-label", isBuild ? t("nav.home") : t("nav.askChat"));
+  if (isSplitNewChat) {
+    railHomeButton.setAttribute("data-tooltip", `${t("split.railNewChat")}${shortcutSuffix("⌘ 1", "Ctrl 1")}`);
+    railHomeButton.setAttribute("aria-label", t("split.railNewChat"));
+    homeNav.setAttribute("aria-label", t("split.railNewChat"));
+  } else {
+    railHomeButton.setAttribute("data-tooltip", `${isBuild ? t("nav.home") : t("nav.askChat")}${shortcutSuffix("⌘ 1", "Ctrl 1")}`);
+    railHomeButton.setAttribute("aria-label", isBuild ? t("nav.home") : t("nav.askChat"));
+    homeNav.setAttribute("aria-label", isBuild ? t("nav.home") : t("nav.askChat"));
+  }
   railSearchButton?.setAttribute("data-tooltip", `${isEn ? "Search" : "Axtarış"}${shortcutSuffix("⌘ K", "Ctrl K")}`);
   railSearchButton?.setAttribute("aria-label", isEn ? "Search" : "Axtarış");
   railStrategiesButton.setAttribute("data-tooltip", `${t("nav.archive")}${shortcutSuffix("⌘ 2", "Ctrl 2")}`);
@@ -4247,9 +4255,9 @@ function syncNav() {
     searchLabel.textContent = isEn ? "Search" : "Axtarış";
   }
 
-  const homeLabel = homeNav.querySelector("span");
+  const homeLabel = homeNav.querySelector(".nav-label") || homeNav.querySelector("span:last-of-type");
   if (homeLabel) {
-    homeLabel.textContent = isBuild ? t("nav.home") : t("nav.askChat");
+    homeLabel.textContent = isSplitNewChat ? t("split.railNewChat") : (isBuild ? t("nav.home") : t("nav.askChat"));
   }
 
   const strategiesLabel = strategiesNav.querySelector("span:first-of-type");
@@ -4783,7 +4791,10 @@ function setMode(mode, { persistDefault = false } = {}) {
     } catch { }
   }
   if (state.mode === mode && state.view === "home" && !splitWorkspace.state.open) return;
-  if (splitWorkspace.state.open) splitWorkspace.close();
+  if (splitWorkspace.state.open) {
+    splitOriginMode = null;
+    splitWorkspace.close();
+  }
   state.mode = mode;
   state.view = "home";
   syncWorkspaceRoute("home");
@@ -4872,6 +4883,7 @@ let changingSplitLayout = false;
 let splitAskCollapsed = false;
 let splitFollowInsertAfterCount = null;
 let splitMobileTab = "ask";
+let splitOriginMode = null;
 const splitUnread = { ask: false, build: false };
 let splitLastSeenBuildVersion = 0;
 let splitLastSeenAskCount = 0;
@@ -4892,7 +4904,7 @@ function persistSplitCheckpoint() {
   const checkpoint = splitWorkspace.checkpoint();
   try {
     if (ownerId && checkpoint) {
-      sessionStorage.setItem(SPLIT_CHECKPOINT_KEY, JSON.stringify({ ...checkpoint, ownerId, tab: splitMobileTab }));
+      sessionStorage.setItem(SPLIT_CHECKPOINT_KEY, JSON.stringify({ ...checkpoint, ownerId, tab: splitMobileTab, originMode: splitOriginMode }));
     } else sessionStorage.removeItem(SPLIT_CHECKPOINT_KEY);
   } catch {}
 }
@@ -5056,7 +5068,7 @@ async function restoreSplitWorkspace(epoch, ownerId, checkpoint, previousAskChat
     if (/^[0-9a-f-]{36}$/i.test(chatId || "")) await openSavedChat(chatId);
     if (isIdentityStale(epoch, ownerId) || controller.signal.aborted || isDualViewUnavailable() || state.view !== "home" ||
         getSplitBuildId() !== (saved?.strategy ? savedId : checkpoint.buildId)) return false;
-    changeSplitLayout(true, checkpoint.tab);
+    changeSplitLayout(true, checkpoint.tab, checkpoint.originMode || checkpoint.tab);
     return true;
   } catch { return false; }
   finally {
@@ -5064,7 +5076,7 @@ async function restoreSplitWorkspace(epoch, ownerId, checkpoint, previousAskChat
   }
 }
 
-function changeSplitLayout(open, tab) {
+function changeSplitLayout(open, tab, originMode) {
   if (open && (!splitViewEnabled || !state.currentUser)) return;
   if (open && isDualViewUnavailable()) {
     showToast(t("split.mobileUnavailable"), "info");
@@ -5078,12 +5090,14 @@ function changeSplitLayout(open, tab) {
   try {
     if (open) {
       splitMobileTab = tab === "ask" || tab === "build" ? tab : state.mode === "build" ? "build" : "ask";
+      splitOriginMode = originMode === "ask" || originMode === "build" ? originMode : state.mode === "build" ? "build" : "ask";
       splitUnread.ask = false;
       splitUnread.build = false;
       splitLastSeenAskCount = state.askMessages?.length || 0;
       splitLastSeenBuildVersion = splitWorkspace.state.snapshot?.version || 0;
       splitWorkspace.open();
     } else {
+      splitOriginMode = null;
       splitAskCollapsed = false;
       splitFollowInsertAfterCount = null;
       splitUnread.ask = false;
@@ -16407,6 +16421,7 @@ function clearUserScopedWorkspaceState() {
   if (typeof splitAskCollapsed !== "undefined") splitAskCollapsed = false;
   if (typeof splitFollowInsertAfterCount !== "undefined") splitFollowInsertAfterCount = null;
   if (typeof splitMobileTab !== "undefined") splitMobileTab = "ask";
+  if (typeof splitOriginMode !== "undefined") splitOriginMode = null;
   if (typeof splitUnread !== "undefined") {
     splitUnread.ask = false;
     splitUnread.build = false;
@@ -18958,9 +18973,11 @@ function openArchivePromptModal({ title, label, initialValue, confirmText = "", 
   }, 40);
 }
 
-function openArchiveConfirmModal({ title, message, confirmText = "", isDestructive = false, onConfirm }) {
+function openArchiveConfirmModal({ title, message, cancelText = "", confirmText = "", isDestructive = false, onConfirm }) {
   const isEn = getLanguage() === "en";
+  const defaultCancelText = cancelText || (isEn ? "Cancel" : "Ləğv et");
   const defaultConfirmText = confirmText || (isEn ? "Confirm" : "Təsdiq et");
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   document.querySelectorAll(".archive-modal-overlay").forEach((el) => el.remove());
   const overlay = element("div", "archive-modal-overlay");
   const card = element("div", "archive-modal-card");
@@ -18968,12 +18985,31 @@ function openArchiveConfirmModal({ title, message, confirmText = "", isDestructi
   card.setAttribute("aria-modal", "true");
 
   const titleEl = element("h2", "archive-modal-title", title);
+  titleEl.id = "archiveConfirmModalTitle";
   const descEl = element("p", "archive-modal-desc", message);
+  descEl.id = "archiveConfirmModalDesc";
+  card.setAttribute("aria-labelledby", titleEl.id);
+  card.setAttribute("aria-describedby", descEl.id);
+
+  const closeModal = (restoreFocus = true) => {
+    document.removeEventListener("keydown", onKeyDown);
+    overlay.remove();
+    if (restoreFocus && previousFocus?.isConnected) {
+      previousFocus.focus({ preventScroll: true });
+    }
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeModal(true);
+    }
+  };
 
   const actions = element("div", "archive-modal-actions");
-  const cancelBtn = button(isEn ? "Cancel" : "Ləğv et", "archive-modal-cancel", () => overlay.remove());
+  const cancelBtn = button(defaultCancelText, "archive-modal-cancel", () => closeModal(true));
   const confirmBtn = button(defaultConfirmText, `archive-modal-confirm${isDestructive ? " is-destructive" : ""}`, async () => {
-    overlay.remove();
+    closeModal(false);
     await onConfirm();
   });
 
@@ -18982,10 +19018,34 @@ function openArchiveConfirmModal({ title, message, confirmText = "", isDestructi
   overlay.appendChild(card);
 
   overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) overlay.remove();
+    if (e.target === overlay) closeModal(true);
   });
 
+  document.addEventListener("keydown", onKeyDown);
   document.body.appendChild(overlay);
+  requestAnimationFrame(() => cancelBtn.focus({ preventScroll: true }));
+}
+
+function openSplitCloseConfirmModal() {
+  const targetMode = splitOriginMode === "build" ? "build" : "ask";
+  openArchiveConfirmModal({
+    title: t("split.closeConfirmTitle"),
+    message: t("split.closeConfirmDesc"),
+    cancelText: t("split.closeConfirmCancel"),
+    confirmText: t("split.closeConfirmSubmit"),
+    onConfirm: () => {
+      changeSplitLayout(false);
+      setMode(targetMode);
+    },
+  });
+}
+
+function handleRailHomeClick() {
+  if (splitWorkspace.state.open && state.view === "home") {
+    openSplitCloseConfirmModal();
+    return;
+  }
+  navigateHome();
 }
 
 function createStrategyRowContextMenu(record) {
@@ -23220,7 +23280,7 @@ document.querySelector("#mobileNewButton")?.addEventListener("click", () => {
 });
 mobileMenuButton.addEventListener("click", () => (sidebar.classList.contains("is-open") ? closeSidebar() : openSidebar()));
 railMenuButton.addEventListener("click", () => (sidebar.classList.contains("is-open") ? closeSidebar() : openSidebar()));
-railHomeButton.addEventListener("click", navigateHome);
+railHomeButton.addEventListener("click", handleRailHomeClick);
 railStrategiesButton.addEventListener("click", () => {
   if (!state.currentUser) {
     closeSidebar();
@@ -23306,6 +23366,11 @@ if (recentCollapseToggle && recentSection) {
   });
 }
 homeNav.addEventListener("click", () => {
+  if (splitWorkspace.state.open && state.view === "home") {
+    closeSidebar();
+    openSplitCloseConfirmModal();
+    return;
+  }
   navigateHome();
   closeSidebar();
 });
