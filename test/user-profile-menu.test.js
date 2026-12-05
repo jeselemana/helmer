@@ -121,7 +121,7 @@ test("Settings: back control is in account navigation and restores the previous 
   const { TRANSLATIONS } = await import("../public/i18n.js");
 
   assert.ok(js.includes('back.id = "settingsBackBtn"'), "Back retains its existing ID");
-  assert.ok(js.includes('sidebar.append(profile, back, destinations)'), "Back belongs to the settings navigation");
+  assert.ok(js.includes('sidebar.append(profile, destinations, back)'), "Back belongs to the settings navigation");
   assert.ok(js.includes('state.view = state.previousView || "home";'), "Back restores the previous view or home");
   for (const language of ["az", "en"]) {
     assert.ok(TRANSLATIONS[language].settings.navigation.back, "Back to workspace is localized");

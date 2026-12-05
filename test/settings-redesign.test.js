@@ -11,7 +11,7 @@ test("Settings: shared account navigation exposes the selected page and retains 
   assert.ok(script.includes('renderExperienceHubPanel(content, isEn)'), "Personalization renders in the content column");
   assert.ok(script.includes('item.setAttribute("aria-current", "page")'), "The active destination is announced");
   assert.ok(script.includes('profile.setAttribute("aria-controls", content.id)'), "Profile card links to the existing account settings");
-  assert.ok(script.includes('sidebar.append(profile, back, destinations)'), "Profile, back, and destinations share the navigation");
+  assert.ok(script.includes('sidebar.append(profile, destinations, back)'), "Profile, destinations, and bottom back button share the navigation");
 
   // Guest sync banner and guest security/legal views
   assert.ok(script.includes("guest-sync-banner"), "guest-sync-banner is rendered for non-authenticated users");
@@ -66,7 +66,8 @@ test("Settings: Dark mode parity is fully implemented with high-contrast obsidia
   assert.ok(css.includes('[data-theme="dark"] .settings-panel'), "Dark mode settings panel styling is defined");
   const navigation = await fs.readFile(path.join(process.cwd(), "public/navigation.css"), "utf8");
   assert.match(navigation, /\.settings-sidebar\s*\{[^}]*--nav-active:/, "Settings shares the workspace navigation palette");
-  assert.match(navigation, /\.settings-sidebar \.nav-item\.is-active[^}]*var\(--nav-active\)/, "Active destination uses the shared navigation token");
+  assert.match(css, /\.settings-sidebar \.nav-item\.is-active\s*\{[^}]*var\(--settings-nav-active\)/, "Active destination uses soft neutral background token");
+  assert.match(css, /\.settings-sidebar \.nav-item\.is-active::before\s*\{\s*content:\s*none;\s*\}/, "Active destination removes the vertical blue indicator");
   assert.ok(css.includes('[data-theme="dark"] .guest-sync-banner'), "Dark mode guest banner styling is defined");
   assert.ok(css.includes('[data-theme="dark"] .experience-preview-card'), "Dark mode experience preview is defined");
   assert.match(css, /\.settings-security-row\s*\{[^}]*var\(--border-subtle\)/, "Security rows use the theme border token");

@@ -6,6 +6,7 @@ import { t as translate } from '../public/i18n.js';
 import { preparationEstimateForRoute, preparationEstimateForFaster, BuildEstimateRequestSchema, buildRoutingInput } from '../src/services/ai/build-estimate.js';
 const source = await readFile(new URL('../public/script.js', import.meta.url), 'utf8');
 const helpers = source.slice(source.indexOf('let buildEstimateTimer ='), source.indexOf('function renderIntake('));
+const modelLogoHelpers = source.slice(source.indexOf('function createModelProviderLogo('), source.indexOf('function createAskModelSelector('));
 const selectorSource = source.slice(source.indexOf('function createBuildModelSelector('), source.indexOf('function openMobileModelSheet('));
 const mobileEffortLabels = source.slice(source.indexOf('const MOBILE_EFFORT_LABELS ='), source.indexOf('function createMobileEffortTrigger('));
 function harness(t) {
@@ -24,6 +25,7 @@ function harness(t) {
     async function api(path,opts) { return new Promise(resolve=>window.requests.push({path,opts,resolve})); }
     ${helpers}
     ${mobileEffortLabels}
+    ${modelLogoHelpers}
     ${selectorSource}
     window.h={state,createBuildEstimateCard,refreshBuildEstimateCards,updateBuildEstimate,scheduleBuildEstimate,cancelBuildEstimate,createBuildModelSelector};
   `);

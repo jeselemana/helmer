@@ -2075,6 +2075,31 @@ function createAskAdvancedSettings(isEn) {
   return settings;
 }
 
+function createModelProviderLogo(provider) {
+  if (!provider) return null;
+  const wrap = element("span", `model-provider-logo model-provider-logo--${provider}`);
+  wrap.setAttribute("aria-hidden", "true");
+  if (provider === "gemini") {
+    const img = document.createElement("img");
+    img.src = "/google-gemini-icon.svg";
+    img.alt = "";
+    img.width = 16;
+    img.height = 16;
+    img.decoding = "async";
+    wrap.append(img);
+  }
+  return wrap;
+}
+
+function createThirdPartyModelsSectionHeader() {
+  const fragment = document.createDocumentFragment();
+  const divider = element("div", "model-picker-section-divider");
+  divider.setAttribute("role", "separator");
+  const label = element("div", "model-picker-section-label", t("ask.modelSheet.thirdPartyModels"));
+  fragment.append(divider, label);
+  return fragment;
+}
+
 function createAskModelSelector(isEn) {
   const menu = document.createElement("details");
   menu.className = "ask-model-selector-menu";
@@ -2121,7 +2146,7 @@ function createAskModelSelector(isEn) {
   const autoInfo = element("div", "ask-model-option-info");
   const autoTitleRow = element("div", "ask-model-title-row");
   autoTitleRow.append(
-    element("strong", "", "Ask")
+    element("strong", "", t("ask.modelSheet.autoTitle"))
   );
   autoInfo.append(
     autoTitleRow,
@@ -2129,14 +2154,19 @@ function createAskModelSelector(isEn) {
   );
   autoLeading.append(autoInfo);
   const check = element("span", "ask-model-check");
-  check.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+  check.setAttribute("aria-hidden", "true");
+  if (state.askModel !== ASK_SOL_MODEL) {
+    check.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+  } else {
+    check.hidden = true;
+  }
   autoOption.append(autoLeading, check);
 
   const performanceSlider = createAskPerformanceSlider(isEn);
 
   const advancedSettings = createAskAdvancedSettings(isEn);
   if (splitOpen) popover.append(element("p", "split-model-description", t("split.autoModel")), advancedSettings);
-  else popover.append(autoOption, createAskSolOption(), performanceSlider, advancedSettings);
+  else popover.append(autoOption, createThirdPartyModelsSectionHeader(), createAskSolOption(), performanceSlider, advancedSettings);
   menu.append(trigger, popover);
   menu.addEventListener("toggle", () => {
     if (!menu.open) advancedSettings.open = false;
@@ -2187,11 +2217,13 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
     return svg;
   };
 
-  const makeOption = (name, description, active, badgeEl = null, locked = false) => {
+  const makeOption = (name, description, active, badgeEl = null, locked = false, provider = null) => {
     const option = element("button", `ask-model-option${active ? " is-active" : ""}${locked ? " is-sign-in-required" : ""}`);
     option.type = "button";
     option.setAttribute("aria-pressed", String(active));
     const leading = element("div", "ask-model-option-leading");
+    const providerLogo = createModelProviderLogo(provider);
+    if (providerLogo) leading.append(providerLogo);
     const info = element("div", "ask-model-option-info");
     const titleRow = element("div", "ask-model-title-row");
     titleRow.append(element("strong", "", name));
@@ -2236,7 +2268,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   auto.dataset.model = "auto";
   auto.addEventListener("click", () => selectModel("auto"));
   const astraLocked = !state.currentUser;
-  const astra = makeOption("GPT-6.2 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked);
+  const astra = makeOption("GPT-6.2 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked, "openai");
   astra.dataset.model = "gpt-6.2-astra";
   astra.addEventListener("click", () => selectModel(BUILD_ASTRA_MODE));
 
@@ -2247,7 +2279,8 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
       : t("intake.neonUnavailable"),
     neonSelected,
     createPremiumModelChip(isEn),
-    astraLocked
+    astraLocked,
+    "gemini"
   );
   neon.dataset.model = "gemini-4-neon";
   neon.disabled = !NEON_MANUAL_SELECTION_ENABLED;
@@ -2369,7 +2402,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const advancedTrigger = element("summary", "ask-advanced-settings-trigger", isEn ? "Advanced Settings" : "Əlavə parametrlər");
   advancedSettings.append(advancedTrigger, searchCard);
 
-  popover.append(auto, astra, neon);
+  popover.append(auto, createThirdPartyModelsSectionHeader(), astra, neon);
   if (astraSelected) popover.append(effortControl);
   popover.append(advancedSettings);
   menu.append(trigger, popover);
@@ -2464,6 +2497,8 @@ function createAskSolOption(mobile = false) {
   option.setAttribute("aria-pressed", String(active));
   const isEn = getLanguage() === "en";
   const leading = element("div", mobile ? "mobile-model-card-leading" : "ask-model-option-leading");
+  const providerLogo = createModelProviderLogo("openai");
+  if (providerLogo) leading.append(providerLogo);
   const info = element("div", mobile ? "mobile-model-card-copy" : "ask-model-option-info");
   const titleRow = element("div", "ask-model-title-row");
   titleRow.append(
@@ -2475,7 +2510,14 @@ function createAskSolOption(mobile = false) {
     element("small", "", isEn ? "For complex everyday tasks" : "Gündəlik ağır işlər üçün"),
   );
   leading.append(info);
-  option.append(leading);
+  const check = element("span", mobile ? "mobile-model-card-check" : "ask-model-check");
+  check.setAttribute("aria-hidden", "true");
+  if (active) {
+    check.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="${mobile ? "2.5" : "2.4"}" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+  } else {
+    check.hidden = true;
+  }
+  option.append(leading, check);
   return option;
 }
 
@@ -2524,13 +2566,15 @@ function openMobileModelSheet(mode = "ask") {
         render();
       },
     });
-    for (const option of selector.querySelectorAll(".ask-model-option")) {
-      option.classList.replace("ask-model-option", "mobile-model-option-card");
-      option.querySelector(".ask-model-option-leading")?.classList.replace("ask-model-option-leading", "mobile-model-card-leading");
-      option.querySelector(".ask-model-option-badge")?.classList.replace("ask-model-option-badge", "mobile-model-card-icon");
-      option.querySelector(".ask-model-option-info")?.classList.replace("ask-model-option-info", "mobile-model-card-copy");
-      option.querySelector(".ask-model-check")?.classList.replace("ask-model-check", "mobile-model-card-check");
-      options.append(option);
+    for (const node of selector.querySelectorAll(".ask-model-option, .model-picker-section-divider, .model-picker-section-label")) {
+      if (node.classList.contains("ask-model-option")) {
+        node.classList.replace("ask-model-option", "mobile-model-option-card");
+        node.querySelector(".ask-model-option-leading")?.classList.replace("ask-model-option-leading", "mobile-model-card-leading");
+        node.querySelector(".ask-model-option-badge")?.classList.replace("ask-model-option-badge", "mobile-model-card-icon");
+        node.querySelector(".ask-model-option-info")?.classList.replace("ask-model-option-info", "mobile-model-card-copy");
+        node.querySelector(".ask-model-check")?.classList.replace("ask-model-check", "mobile-model-card-check");
+      }
+      options.append(node);
     }
     const effortControl = selector.querySelector(".build-effort-control");
     if (effortControl) options.append(effortControl);
@@ -2565,7 +2609,7 @@ function openMobileModelSheet(mode = "ask") {
   const autoCopy = element("div", "mobile-model-card-copy");
   const autoTitleRow = element("div", "ask-model-title-row");
   autoTitleRow.append(
-    element("strong", "", "Ask")
+    element("strong", "", t("ask.modelSheet.autoTitle"))
   );
   autoCopy.append(
     autoTitleRow,
@@ -2574,10 +2618,14 @@ function openMobileModelSheet(mode = "ask") {
   autoLeading.append(autoCopy);
   const check = element("span", "mobile-model-card-check");
   check.setAttribute("aria-hidden", "true");
-  check.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+  if (state.askModel !== ASK_SOL_MODEL) {
+    check.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+  } else {
+    check.hidden = true;
+  }
   autoCard.append(autoLeading, check);
 
-  options.append(autoCard);
+  options.append(autoCard, createThirdPartyModelsSectionHeader());
 
   const performanceSlider = createAskPerformanceSlider(isEn);
   options.append(createAskSolOption(true), performanceSlider, createAskAdvancedSettings(isEn));
@@ -2967,7 +3015,7 @@ function getAskMessageModelInfo(model) {
   return {
     isGemini: /^gemini-/i.test(model || ""),
     isTerra: model === "gpt-6.1-terra",
-    displayName: model === SPLIT_ASK_MODEL ? "Auto" : model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : model === ASK_DEFAULT_MODEL ? "GPT-6.1 Terra" : "Auto",
+    displayName: model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : "Auto",
   };
 }
 
@@ -7430,7 +7478,7 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
   const isResearch = message.type === "research" || Boolean(message.jobId);
 
   const modelRow = element("div", "ask-response-model-row");
-  const modelLabel = element("span", "ask-response-model-label", isEn ? "Mode:" : "Rejim:");
+  const modelLabel = element("span", "ask-response-model-label", "Model:");
   const modelName = element(
     "span",
     "ask-response-model-name",
@@ -18252,7 +18300,7 @@ function renderSettings() {
     item.append(settingsIcon(icon, "settings-nav-icon"), element("span", "", label));
     destinations.appendChild(item);
   }
-  sidebar.append(profile, back, destinations);
+  sidebar.append(profile, destinations, back);
 
   function createExperienceAccordion({ title, desc, badgeNode = null, isOpen = false, contentNode }) {
     const details = document.createElement("details");
