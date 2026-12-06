@@ -13,7 +13,7 @@ function harness(t, { guest = false } = {}) {
   t.after(() => window.close());
   window.eval(`
     ${section("function element(", "function setStatus(")}
-    ${section("let currentAskThinking", "let activeProfileDocClickCleanup")}
+    ${section("let currentAskThinking", "let activeProfileMenu")}
     ${section("function isIdentityStale(", "function connectToResearchJobStream(")}
     ${section("function createAskRequestOperation(", "// Shared by Ask send")}
     const mobileChatModelButton = document.querySelector("#mobileChatModelButton");

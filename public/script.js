@@ -11,7 +11,7 @@ import {
   setLanguage,
   formatDate as i18nFormatDate,
   TRANSLATIONS,
-} from "./i18n.js?v=8.13";
+} from "./i18n.js?v=8.14";
 
 const workspaceRoot = document.querySelector("#workspace");
 let workspace = workspaceRoot;
@@ -2644,299 +2644,244 @@ function openMobileModelSheet(mode = "ask") {
   });
 }
 
-let activeProfileDocClickCleanup = null;
+let activeProfileMenu = null;
+let finishProfileMenuClose = null;
 
-function closeUserProfileMenu() {
-  if (activeProfileDocClickCleanup) {
-    activeProfileDocClickCleanup();
-    activeProfileDocClickCleanup = null;
+function closeUserProfileMenu({ restoreFocus = true, immediate = false } = {}) {
+  const menu = activeProfileMenu;
+  if (!menu) {
+    if (immediate) finishProfileMenuClose?.();
+    return;
   }
+  activeProfileMenu = null;
+  menu.controller.abort();
+  if (menu.mobile) document.documentElement.classList.remove("profile-sheet-open");
+  menu.trigger.setAttribute("aria-expanded", "false");
+  menu.trigger.removeAttribute("aria-controls");
+  if (restoreFocus && menu.trigger.isConnected) menu.trigger.focus({ preventScroll: true });
+  menu.surface.inert = true;
+  menu.surface.setAttribute("aria-hidden", "true");
+  menu.surface.classList.remove("is-open");
+  menu.surface.classList.add("is-closing");
+  // A swipe may leave an inline transform on the sheet.
+  menu.dialog.style.transform = "";
 
-  const popover = document.querySelector("#profilePopoverMenu");
-  if (popover && !popover.hidden) {
-    popover.classList.remove("is-open");
-    popover.hidden = true;
-    popover.setAttribute("aria-hidden", "true");
-    popover.dataset.triggerId = "";
-    popover.replaceChildren();
-  }
-
-  const overlay = document.querySelector("#mobileProfileSheetOverlay");
-  if (overlay && !overlay.hidden && !overlay.classList.contains("is-closing")) {
-    overlay.classList.remove("is-open");
-    overlay.classList.add("is-closing");
-    document.body.style.overflow = "";
-
-    let cleanedUp = false;
-    const finishClose = () => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      overlay.hidden = true;
-      overlay.setAttribute("aria-hidden", "true");
-      overlay.classList.remove("is-closing");
-      overlay.replaceChildren();
-    };
-
-    const sheet = overlay.querySelector(".mobile-profile-sheet, .mobile-action-sheet");
-    if (sheet) {
-      sheet.addEventListener("transitionend", (e) => {
-        if (e.target === sheet && e.propertyName === "transform") {
-          finishClose();
-        }
-      }, { once: true });
-    }
-    setTimeout(finishClose, 250);
-  }
+  const finish = () => {
+    clearTimeout(timer);
+    menu.surface.hidden = true;
+    menu.surface.classList.remove("is-closing");
+    menu.surface.replaceChildren();
+    finishProfileMenuClose = null;
+  };
+  const timer = setTimeout(finish, menu.mobile ? 240 : 180);
+  finishProfileMenuClose = finish;
+  if (immediate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) finish();
 }
 
 function buildProfileMenuItems() {
-  const isEn = getLanguage() === "en";
   const user = state.currentUser;
+  const handle = user?.username?.trim().replace(/^@+/, "");
+  const accountType = t(user ? "settings.navigation.personalAccount" : "settings.navigation.guestAccount");
+  const name = user?.fullName?.trim() || handle || (user ? accountType : t("profileMenu.guestUser"));
+  const header = button("", "profile-menu-header", () => {
+    closeUserProfileMenu();
+    openSettings();
+  });
+  header.setAttribute("aria-label", t("profileMenu.openAccount", { name }));
 
-  // 1. Header: Avatar, Name, Plan status, and Right Arrow (">")
-  const headerBtn = element("div", "profile-menu-header");
-  headerBtn.setAttribute("role", "button");
-  headerBtn.setAttribute("tabindex", "0");
-  headerBtn.setAttribute("aria-label", t("profileMenu.profile") || (isEn ? "Profile" : "Profil"));
-
-  const avatarEl = element("div", "workspace-avatar profile-menu-avatar");
-  const avatarText = user
-    ? (user.fullName || user.username || "U")
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((part) => part[0]?.toLocaleUpperCase("az"))
-      .join("") || "H"
-    : "H";
-  avatarEl.textContent = avatarText;
-
-  const infoWrap = element("div", "profile-menu-info");
-  const nameEl = element(
-    "strong",
-    "profile-menu-name",
-    user ? (user.fullName || user.username) : (t("profileMenu.guestUser") || (isEn ? "Guest User" : "Qonaq İstifadəçi"))
-  );
-  infoWrap.append(nameEl);
-
-  if (user?.email) {
-    const emailEl = element("span", "profile-menu-email", user.email);
-    infoWrap.append(emailEl);
+  const initials = name.split(/\s+/).slice(0, 2)
+    .map((part) => Array.from(part)[0]).join("").toLocaleUpperCase(getLanguage());
+  const avatar = element("span", "workspace-avatar profile-menu-avatar", user ? initials : "H");
+  avatar.setAttribute("aria-hidden", "true");
+  if (/^https:\/\//i.test(user?.avatarUrl || "")) {
+    const photo = element("img", "profile-menu-photo");
+    photo.alt = "";
+    photo.hidden = true;
+    photo.referrerPolicy = "no-referrer";
+    const epoch = state.identityEpoch;
+    const expectedUserId = user.id;
+    photo.addEventListener("load", () => {
+      if (photo.isConnected && !isIdentityStale(epoch, expectedUserId)) photo.hidden = false;
+    }, { once: true });
+    photo.src = user.avatarUrl;
+    avatar.append(photo);
   }
 
-  const onHeaderNavigate = () => openSettings();
-  headerBtn.addEventListener("click", onHeaderNavigate);
-  headerBtn.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onHeaderNavigate();
-    }
-  });
-  headerBtn.append(avatarEl, infoWrap);
+  const info = element("span", "profile-menu-info");
+  const subtitle = handle ? `@${handle} · ${accountType}` : accountType;
+  const account = element("span", "profile-menu-account", subtitle);
+  account.id = "profileMenuAccount";
+  header.setAttribute("aria-describedby", account.id);
+  info.append(element("strong", "profile-menu-name", name), account);
+  header.append(avatar, info, settingsIcon("arrowUpRight", "profile-menu-trailing"));
 
-  // Helper for menu items (safe DOM, XSS protection per Rule 4)
-  const createItem = ({ iconSvg, label, onClick, hasChevron = false, isDanger = false, extraClass = "" }) => {
-    const itemBtn = button("", `profile-menu-item${isDanger ? " is-danger" : ""}${extraClass ? " " + extraClass : ""}`, (e) => {
-      e.stopPropagation();
+  const action = (label, icon, className, destination) => {
+    const control = typeof destination === "string" ? element("a", className) : button("", className);
+    if (typeof destination === "string") control.href = destination;
+    control.addEventListener("click", () => {
       closeUserProfileMenu();
-      onClick();
+      if (typeof destination === "function") destination();
     });
-    itemBtn.setAttribute("role", "menuitem");
-
-    const left = element("div", "profile-menu-item-left");
-    const iconWrap = element("span", "profile-menu-item-icon");
-    iconWrap.innerHTML = iconSvg;
-    const labelWrap = element("span", "profile-menu-item-label", label);
-    left.append(iconWrap, labelWrap);
-    itemBtn.appendChild(left);
-
-    if (hasChevron) {
-      const chev = element("span", "profile-menu-item-chevron");
-      chev.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
-      itemBtn.appendChild(chev);
-    }
-    return itemBtn;
+    control.append(settingsIcon(icon, "profile-menu-icon"), element("span", "", t(`profileMenu.${label}`)));
+    if (className === "profile-menu-row") control.append(settingsIcon("chevron", "profile-menu-trailing"));
+    return control;
   };
 
-  // Divider 1
-  const divider1 = element("div", "profile-menu-divider");
-  divider1.setAttribute("role", "separator");
+  const quickActions = element("div", "profile-menu-actions");
+  quickActions.append(
+    action("personalize", "sparkles", "profile-menu-card", () => openSettings("experience")),
+    action("security", "shield", "profile-menu-card", () => openSettings("security")),
+    action("support", "headphones", "profile-menu-card", "mailto:support@helmeros.com"),
+  );
 
-  // Section 1: Settings sections (Profile, Personalization, Security, Legal)
-  const section1 = element("div", "profile-menu-section profile-menu-section-1");
+  const secondary = element("div", "profile-menu-secondary");
+  const admin = action("adminTelemetry", "telemetry", "profile-menu-row", "/admin");
+  secondary.append(action("legalPrivacy", "legal", "profile-menu-row", () => openSettings("legal")));
 
-  const profileItem = createItem({
-    iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
-    label: t("profileMenu.profile") || (isEn ? "Profile" : "Profil"),
-    onClick: () => openSettings(),
-  });
+  const footer = element("div", "profile-menu-footer");
+  footer.append(action("signOut", "signOut", "profile-menu-sign-out", () => {
+    logout();
+    closeSidebar();
+  }));
 
-  const personalizationItem = createItem({
-    iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>`,
-    label: t("profileMenu.personalization") || (isEn ? "Personalization" : "Fərdiləşdirmə"),
-    onClick: () => openSettings("experience"),
-  });
-
-  const securityItem = createItem({
-    iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>`,
-    label: t("profileMenu.security") || (isEn ? "Security" : "Təhlükəsizlik"),
-    onClick: () => openSettings("security"),
-  });
-
-  const legalItem = createItem({
-    iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></svg>`,
-    label: t("profileMenu.legal") || (isEn ? "Legal" : "Hüquqi"),
-    onClick: () => openSettings("legal"),
-  });
-
-  section1.append(profileItem, personalizationItem, securityItem);
-
-  // Divider 2
-  const divider2 = element("div", "profile-menu-divider");
-  divider2.setAttribute("role", "separator");
-
-  // Section 2: Admin & Telemetry, Legal, Help
-  const section2 = element("div", "profile-menu-section profile-menu-section-2");
-
-  const isAdminUser = ["boss", "admin", "lalajesur"].includes(state.currentUser?.username?.toLowerCase()) ||
-    ["elemanajes@gmail.com", "lalajesur@gmail.com"].includes(state.currentUser?.email?.toLowerCase());
-  if (isAdminUser) {
-    const adminItem = createItem({
-      iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>`,
-      label: isEn ? "Admin & Telemetry" : "Admin & Telemetriya",
-      hasChevron: false,
-      onClick: () => {
-        window.location.href = "/admin";
-      },
-    });
-    section2.appendChild(adminItem);
-  }
-
-  const helpItem = createItem({
-    iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/><circle cx="12" cy="12" r="4"/></svg>`,
-    label: t("profileMenu.help") || (isEn ? "Help" : "Kömək"),
-    hasChevron: false,
-    onClick: () => {
-      openShortcutModal();
-      closeSidebar();
-    },
-  });
-  section2.append(legalItem, helpItem);
-
-  // Divider 3
-  const divider3 = element("div", "profile-menu-divider");
-  divider3.setAttribute("role", "separator");
-
-  // Section 3: Log out (no chevron)
-  const section3 = element("div", "profile-menu-section profile-menu-section-3");
-  const logoutItem = createItem({
-    iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>`,
-    label: t("profileMenu.logout") || (isEn ? "Log out" : "Çıxış"),
-    hasChevron: false,
-    isDanger: true,
-    onClick: () => {
-      logout();
-      closeSidebar();
-    },
-  });
-  section3.append(logoutItem);
-
-  const items = [headerBtn, divider1, section1, divider2, section2, divider3, section3];
-  return items;
+  const content = element("div", "profile-menu-content");
+  content.append(header, quickActions, secondary, footer);
+  return { content, secondary, admin };
 }
 
-function openUserProfileMenu(triggerEl) {
-  const isMobile = window.innerWidth <= 767;
+async function showProfileAdminLink(menu, secondary, admin, reposition) {
+  const user = state.currentUser;
+  if (!user?.emailVerified || (user.status && user.status !== "active") || user.scheduledDeletionAt) return;
+  const epoch = state.identityEpoch;
+  const expectedUserId = user.id;
+  try {
+    // This endpoint checks the server's admin allowlist before MFA verification.
+    await authRequest("/api/auth/admin-mfa/status", { signal: menu.controller.signal });
+    if (menu.controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) return;
+    secondary.prepend(admin);
+    reposition();
+  } catch {
+    // A denied or unavailable check leaves the Admin link hidden.
+  }
+}
 
-  if (isMobile) {
-    // Mobile Bottom Sheet
+function openUserProfileMenu(trigger) {
+  if (!trigger) return;
+  if (activeProfileMenu?.trigger === trigger) {
     closeUserProfileMenu();
+    return;
+  }
+  closeUserProfileMenu({ immediate: true });
+
+  const breakpoint = window.matchMedia("(max-width: 767px)");
+  const mobile = breakpoint.matches;
+  const surface = mobile ? mobileProfileSheetOverlay : profilePopoverMenu;
+  if (!surface) return;
+  if (mobile) {
     closeMobileBottomSheet();
     closeMobileModelSheet();
     closePlannerNotificationSheet();
-
-    const overlay = document.querySelector("#mobileProfileSheetOverlay");
-    if (!overlay) return;
-
-    overlay.replaceChildren();
-    overlay.hidden = false;
-    overlay.setAttribute("aria-hidden", "false");
-    overlay.classList.remove("is-closing");
-    document.body.style.overflow = "hidden";
-
-    const sheet = element("div", "mobile-action-sheet mobile-profile-sheet");
-    sheet.setAttribute("role", "dialog");
-    sheet.setAttribute("aria-modal", "true");
-    sheet.setAttribute("aria-label", t("profileMenu.ariaLabel") || "User Profile Menu");
-
-    // Drag area & handle
-    const dragArea = element("div", "mobile-sheet-drag-area");
-    dragArea.appendChild(element("div", "mobile-sheet-drag-handle"));
-
-    // Menu content container
-    const content = element("div", "profile-menu-content");
-    const items = buildProfileMenuItems();
-    content.append(...items);
-
-    sheet.append(dragArea, content);
-    overlay.appendChild(sheet);
-    attachSwipeDownToClose(sheet, closeUserProfileMenu);
-
-    requestAnimationFrame(() => {
-      overlay.classList.add("is-open");
-    });
-  } else {
-    // Desktop Popover
-    const popover = document.querySelector("#profilePopoverMenu");
-    if (!popover) return;
-
-    // Toggle off if already open for the same trigger
-    const triggerId = triggerEl?.id || "accountTrigger";
-    if (!popover.hidden && popover.dataset.triggerId === triggerId) {
-      closeUserProfileMenu();
-      return;
-    }
-
-    closeUserProfileMenu();
-
-    popover.dataset.triggerId = triggerId;
-    popover.replaceChildren();
-
-    const content = element("div", "profile-menu-content");
-    const items = buildProfileMenuItems();
-    content.append(...items);
-    popover.appendChild(content);
-
-    popover.hidden = false;
-    popover.setAttribute("aria-hidden", "false");
-
-    // Position popover floating above avatar trigger
-    const rect = triggerEl ? triggerEl.getBoundingClientRect() : { left: 14, top: window.innerHeight - 60, width: 260 };
-    const margin = 10;
-    const popoverWidth = 256;
-    const bottom = Math.max(margin, window.innerHeight - rect.top + margin);
-    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - popoverWidth - margin));
-
-    popover.style.bottom = `${bottom}px`;
-    popover.style.left = `${left}px`;
-    popover.style.width = `${popoverWidth}px`;
-
-    requestAnimationFrame(() => {
-      popover.classList.add("is-open");
-    });
-
-    // Outside click dismiss
-    setTimeout(() => {
-      const onDocClick = (e) => {
-        if (!popover.contains(e.target) && (!triggerEl || !triggerEl.contains(e.target))) {
-          closeUserProfileMenu();
-        }
-      };
-      document.addEventListener("click", onDocClick);
-      activeProfileDocClickCleanup = () => {
-        document.removeEventListener("click", onDocClick);
-      };
-    }, 10);
   }
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const dialog = mobile ? element("div", "mobile-action-sheet mobile-profile-sheet") : surface;
+  const menu = { trigger, surface, dialog, controller, mobile };
+  activeProfileMenu = menu;
+
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-label", t("profileMenu.ariaLabel"));
+  dialog.tabIndex = -1;
+  const { content, secondary, admin } = buildProfileMenuItems();
+  const header = content.querySelector(".profile-menu-header");
+  if (mobile) {
+    dialog.id = "mobileProfileSheet";
+    dialog.setAttribute("aria-modal", "true");
+    const handle = button("", "mobile-sheet-drag-area", () => closeUserProfileMenu());
+    handle.setAttribute("aria-label", t("common.close"));
+    handle.append(element("span", "mobile-sheet-drag-handle"));
+    dialog.append(handle, content);
+    surface.append(dialog);
+    attachSwipeDownToClose(dialog, closeUserProfileMenu);
+    handle.addEventListener("touchcancel", () => {
+      dialog.style.transition = "";
+      dialog.style.transform = "";
+    }, { signal });
+    document.documentElement.classList.add("profile-sheet-open");
+  } else {
+    surface.append(content);
+  }
+
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.setAttribute("aria-controls", mobile ? dialog.id : surface.id);
+  surface.inert = false;
+  surface.hidden = false;
+  surface.setAttribute("aria-hidden", "false");
+
+  const reposition = () => {
+    if (mobile) return;
+    const rect = trigger.getBoundingClientRect();
+    const margin = 10;
+    const above = rect.top - margin * 2;
+    const below = window.innerHeight - rect.bottom - margin * 2;
+    const height = content.offsetHeight + 2;
+    const placeAbove = height <= above || above >= below;
+    surface.style.maxHeight = `${Math.max(0, placeAbove ? above : below)}px`;
+    surface.style.top = placeAbove ? "auto" : `${Math.max(margin, rect.bottom + margin)}px`;
+    surface.style.bottom = placeAbove ? `${Math.max(margin, window.innerHeight - rect.top + margin)}px` : "auto";
+    surface.style.left = `${Math.max(margin, Math.min(rect.left, document.documentElement.clientWidth - surface.offsetWidth - margin))}px`;
+  };
+  reposition();
+  dialog.getBoundingClientRect();
+  surface.classList.add("is-open");
+  header.focus({ preventScroll: true });
+
+  window.addEventListener("resize", () => {
+    if (breakpoint.matches !== mobile || !trigger.getClientRects().length) {
+      closeUserProfileMenu({ immediate: true });
+    } else {
+      reposition();
+    }
+  }, { signal });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeUserProfileMenu();
+    } else if (mobile && event.key === "Tab") {
+      const controls = dialog.querySelectorAll("button, a[href]");
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  }, { capture: true, signal });
+
+  if (mobile) {
+    document.addEventListener("focusin", (event) => {
+      if (!dialog.contains(event.target)) header.focus({ preventScroll: true });
+    }, { signal });
+    surface.addEventListener("touchmove", (event) => {
+      if (event.target === surface) event.preventDefault();
+    }, { passive: false, signal });
+  } else {
+    document.addEventListener("click", (event) => {
+      if (!surface.contains(event.target) && !trigger.contains(event.target)) {
+        closeUserProfileMenu({ restoreFocus: !event.target.closest?.("a[href], button, input, select, textarea, [tabindex]") });
+      }
+    }, { signal });
+    document.addEventListener("focusin", (event) => {
+      if (!surface.contains(event.target) && event.target !== trigger) closeUserProfileMenu({ restoreFocus: false });
+    }, { signal });
+  }
+  showProfileAdminLink(menu, secondary, admin, reposition);
 }
 
 function escapeHtml(value) {
@@ -16992,7 +16937,7 @@ function clearUserScopedWorkspaceState() {
   closeSearchModal();
   if (typeof closeReleaseIntro === "function") closeReleaseIntro({ immediate: true });
   if (typeof closeLegalModal === "function") closeLegalModal();
-  if (typeof closeUserProfileMenu === "function") closeUserProfileMenu();
+  if (typeof closeUserProfileMenu === "function") closeUserProfileMenu({ restoreFocus: false, immediate: true });
   if (typeof closePlannerNotificationSheet === "function") closePlannerNotificationSheet();
   if (typeof hideRailArchivePopover === "function") hideRailArchivePopover(true);
   if (typeof stopBuildCountdown === "function") stopBuildCountdown();
@@ -17819,6 +17764,10 @@ const SETTINGS_ICONS = {
   trash: '<path d="M3 6h18m-2 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m-6 4v7m4-7v7"/>',
   warning: '<path d="m21.73 18-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4m0 4h.01"/>',
   chevron: '<path d="m9 18 6-6-6-6"/>',
+  arrowUpRight: '<path d="M7 17 17 7M7 7h10v10"/>',
+  signOut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14 5-5-5-5m5 5H9"/>',
+  headphones: '<path d="M3 14v-2a9 9 0 0 1 18 0v2M3 14a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4Zm13 0a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-4Z"/>',
+  telemetry: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 12h4l3 4 4-8 3 4h4"/>',
   reportFlag: '<path d="M5 21V4m0 1c5-4 9 4 14 0v10c-5 4-9-4-14 0"/>',
   reportTrademark: '<path d="M4 5h7l9 9-6 6-9-9V5Z"/><path d="M8.5 8.5h.01"/>',
   reportOther: '<path d="M5 12h.01m7 0h.01m7 0h.01" stroke-width="3"/>',
@@ -23221,6 +23170,7 @@ railModeToggleButton?.addEventListener("dblclick", (event) => {
 });
 
 function handleKeyboardShortcut(event) {
+  if (event.key === "Escape" && activeProfileMenu) return;
   if (dismissLegalReport || dismissAccountDeletion || document.querySelector(".settings-password-dialog[open]")) return;
   const memoryDialog = document.querySelector(".memory-summary-dialog[open]");
   if (memoryDialog) {

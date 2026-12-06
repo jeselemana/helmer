@@ -1,135 +1,192 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import path from "node:path";
-import { TRANSLATIONS } from "../public/i18n.js";
+import vm from "node:vm";
+import { setImmediate } from "node:timers/promises";
+import { JSDOM } from "jsdom";
+import { TRANSLATIONS, t } from "../public/i18n.js";
 
-test("index.html contains dedicated mobile profile sheet overlay and desktop popover container", async () => {
-  const html = await fs.readFile(path.join(process.cwd(), "public/index.html"), "utf8");
+const [html, script, css] = await Promise.all(
+  ["index.html", "script.js", "style.css"].map((file) =>
+    fs.readFile(new URL(`../public/${file}`, import.meta.url), "utf8")),
+);
 
-  assert.ok(html.includes('id="mobileProfileSheetOverlay"'), "mobileProfileSheetOverlay is present in index.html");
-  assert.ok(html.includes('id="profilePopoverMenu"'), "profilePopoverMenu is present in index.html");
+const user = {
+  id: "account-1",
+  fullName: "Test User",
+  username: "testuser",
+  emailVerified: true,
+  status: "active",
+};
+
+function profileMenu(tester, { mobile = false, language = "en", currentUser = user, authRequest = async () => {
+  throw new Error("NOT_FOUND");
+} } = {}) {
+  const dom = new JSDOM(html, { url: "https://helmer.test/workspace", runScripts: "outside-only" });
+  const { window } = dom;
+  const { document } = window;
+  window.matchMedia = (query) => ({ matches: query.includes("reduced-motion") || mobile });
+  const state = { currentUser, identityEpoch: 0 };
+  const calls = [];
+  const overlay = document.querySelector("#mobileProfileSheetOverlay");
+  const popover = document.querySelector("#profilePopoverMenu");
+  const context = dom.getInternalVMContext();
+  Object.assign(context, {
+    state,
+    authRequest,
+    mobileProfileSheetOverlay: overlay,
+    profilePopoverMenu: popover,
+    t: (key, params) => t(key, params, language),
+    getLanguage: () => language,
+    isIdentityStale: (epoch, id) => epoch !== state.identityEpoch || id !== state.currentUser?.id,
+    openSettings: (page = "account") => calls.push(page),
+    logout: () => calls.push("logout"),
+    closeSidebar: () => calls.push("closeSidebar"),
+    closeMobileBottomSheet() {},
+    closeMobileModelSheet() {},
+    closePlannerNotificationSheet() {},
+  });
+  const section = (start, end) => script.slice(script.indexOf(start), script.indexOf(end, script.indexOf(start)));
+  vm.runInContext([
+    section("function element(", "function setStatus("),
+    section("const SETTINGS_ICONS =", "const SETTINGS_DESTINATIONS ="),
+    section("function attachSwipeDownToClose(", "function closeMobileBottomSheet("),
+    section("let activeProfileMenu =", "function escapeHtml("),
+    section('mobileProfileSheetOverlay?.addEventListener("click"', 'mobileNotifSheetOverlay?.addEventListener("click"'),
+  ].join("\n"), context);
+  tester.after(() => window.close());
+  const trigger = document.querySelector(mobile ? "#accountButton" : "#railAccountButton");
+  const surface = mobile ? overlay : popover;
+  const open = () => context.openUserProfileMenu(trigger);
+  return { open, surface, trigger, document, window, state, calls };
+}
+
+test("profile menu renders localized account details, three equal-column actions, and a direct Support link", async (tester) => {
+  for (const language of Object.keys(TRANSLATIONS)) {
+    const { open, surface } = profileMenu(tester, { language });
+    open();
+    assert.equal(surface.getAttribute("aria-label"), t("profileMenu.ariaLabel", {}, language));
+    assert.equal(surface.querySelector(".profile-menu-name").textContent, user.fullName);
+    assert.equal(surface.querySelector(".profile-menu-account").textContent,
+      `@testuser · ${t("settings.navigation.personalAccount", {}, language)}`);
+    assert.equal(surface.querySelector(".profile-menu-avatar").textContent, "TU");
+    assert.deepEqual([...surface.querySelectorAll(".profile-menu-card")].map((node) => node.textContent),
+      ["personalize", "security", "support"].map((key) => TRANSLATIONS[language].profileMenu[key]));
+    assert.equal(surface.querySelector('a[href^="mailto:"]').getAttribute("href"), "mailto:support@helmeros.com");
+    assert.deepEqual([...surface.querySelectorAll(".profile-menu-row")].map((node) => node.textContent),
+      [TRANSLATIONS[language].profileMenu.legalPrivacy]);
+    assert.equal(surface.querySelector(".profile-menu-sign-out").textContent, TRANSLATIONS[language].profileMenu.signOut);
+  }
+  assert.match(css, /grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/);
 });
 
-test("i18n.js contains profileMenu translations in both AZ and EN", () => {
-  const azMenu = TRANSLATIONS.az.profileMenu;
-  const enMenu = TRANSLATIONS.en.profileMenu;
+test("profile menu reuses the account initials and prefers a loaded HTTPS avatar", (tester) => {
+  const { open, surface, window, state } = profileMenu(tester, {
+    currentUser: { ...user, username: undefined, avatarUrl: "https://images.example.test/avatar.png" },
+  });
+  open();
+  assert.equal(surface.querySelector(".profile-menu-account").textContent, "Personal account");
+  const photo = surface.querySelector("img");
+  assert.equal(photo.referrerPolicy, "no-referrer");
+  assert.equal(photo.hidden, true);
+  photo.dispatchEvent(new window.Event("load"));
+  assert.equal(photo.hidden, false);
+  state.currentUser = { ...user, avatarUrl: "javascript:alert(1)" };
+  open();
+  open();
+  assert.equal(surface.querySelector("img"), null);
+  assert.equal(surface.querySelector(".profile-menu-avatar").textContent, "TU");
+});
 
-  assert.ok(azMenu, "az.profileMenu is defined");
-  assert.ok(enMenu, "en.profileMenu is defined");
+test("Admin link uses the existing server eligibility check and ignores a stale account response", async (tester) => {
+  const checks = [];
+  const { open, surface, state, window } = profileMenu(tester, {
+    authRequest: (url, { signal }) => new Promise((resolve) => checks.push({ url, signal, resolve })),
+  });
+  open();
+  assert.equal(surface.querySelector('[href="/admin"]'), null);
+  assert.equal(checks[0].url, "/api/auth/admin-mfa/status");
+  checks[0].resolve({ enrolled: false, verified: false });
+  await setImmediate();
+  assert.equal(surface.querySelector(".profile-menu-row").getAttribute("href"), "/admin");
+  open();
+  assert.equal(checks[0].signal.aborted, true);
 
-  const requiredKeys = [
-    "personalization",
-    "profile",
-    "security",
-    "legal",
-    "help",
-    "logout",
-  ];
+  open();
+  state.identityEpoch++;
+  state.currentUser = { ...user, id: "account-2" };
+  checks[1].resolve({});
+  await setImmediate();
+  assert.equal(surface.querySelector('[href="/admin"]'), null);
+  window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+});
 
-  for (const key of requiredKeys) {
-    assert.ok(typeof azMenu[key] === "string" && azMenu[key].length > 0, `az.profileMenu.${key} is non-empty string`);
-    assert.ok(typeof enMenu[key] === "string" && enMenu[key].length > 0, `en.profileMenu.${key} is non-empty string`);
+test("both profile surfaces call existing Settings and logout handlers and close before navigation", (tester) => {
+  for (const mobile of [false, true]) {
+    const { open, surface, calls, trigger } = profileMenu(tester, { mobile });
+    for (const [selector, expected] of [
+      [".profile-menu-header", "account"],
+      [".profile-menu-card:nth-child(1)", "experience"],
+      [".profile-menu-card:nth-child(2)", "security"],
+      [".profile-menu-row", "legal"],
+      [".profile-menu-sign-out", "logout"],
+    ]) {
+      open();
+      assert.equal(trigger.getAttribute("aria-expanded"), "true");
+      surface.querySelector(selector).click();
+      assert.equal(surface.hidden, true);
+      assert.equal(trigger.getAttribute("aria-expanded"), "false");
+      assert.equal(calls[expected === "logout" ? calls.length - 2 : calls.length - 1], expected);
+    }
   }
 });
 
-test("script.js implements responsive profile menu (desktop popover vs mobile sheet) and excludes Upgrade plan", async () => {
-  const js = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-
-  // Function declarations
-  assert.ok(js.includes("function openUserProfileMenu"), "openUserProfileMenu is declared");
-  assert.ok(js.includes("function closeUserProfileMenu"), "closeUserProfileMenu is declared");
-  assert.ok(js.includes("function buildProfileMenuItems"), "buildProfileMenuItems is declared");
-
-  // Verify "Upgrade plan" is NOT added to profile menu items
-  const menuFnMatch = js.substring(
-    js.indexOf("function buildProfileMenuItems"),
-    js.indexOf("function openUserProfileMenu")
-  );
-  assert.ok(
-    !menuFnMatch.toLowerCase().includes("upgrade plan"),
-    "Upgrade plan must not be added to profile menu"
-  );
-  assert.ok(
-    !menuFnMatch.toLowerCase().includes("upgradeplan"),
-    "Upgrade plan must not be added to profile menu"
-  );
-
-  // Structure & elements in Header: Avatar, Name, chevron (Plan status omitted per user request)
-  assert.ok(menuFnMatch.includes("profile-menu-header"), "profile-menu-header is built");
-  assert.ok(menuFnMatch.includes("profile-menu-avatar"), "profile-menu-avatar is included in header");
-  assert.ok(menuFnMatch.includes("profile-menu-name"), "profile-menu-name is included in header");
-  assert.ok(!menuFnMatch.includes("profile-menu-plan"), "profile-menu-plan is omitted from header per request");
-  assert.ok(menuFnMatch.includes("headerBtn.append(avatarEl, infoWrap);"), "header cleanly renders avatar and user info without redundant chevron");
-
-  // Dividers
-  assert.ok(menuFnMatch.includes("profile-menu-divider"), "subtle dividers separate sections");
-
-  // Section 1: Settings sections (Profile, Personalization, Security, Legal)
-  assert.ok(menuFnMatch.includes("profile-menu-section-1"), "section 1 is present");
-  assert.ok(menuFnMatch.includes("profileMenu.profile"), "Profile item is wired in section 1");
-  assert.ok(menuFnMatch.includes("profileMenu.personalization"), "Personalization item is wired in section 1");
-  assert.ok(menuFnMatch.includes("profileMenu.security"), "Security item is wired in section 1");
-  assert.ok(menuFnMatch.includes("profileMenu.legal"), "Legal item is wired in section 1");
-
-  // Section 2: Help (">"), Log out (">")
-  assert.ok(menuFnMatch.includes("profile-menu-section-2"), "section 2 is present");
-  assert.ok(menuFnMatch.includes("profileMenu.help"), "Help item is wired in section 2");
-  assert.ok(menuFnMatch.includes("profileMenu.logout"), "Log out item is wired in section 2");
-
-  // Behavior: Wiring to bottom-left account triggers
-  assert.ok(js.includes("openUserProfileMenu(accountButton)"), "accountButton triggers openUserProfileMenu");
-  assert.ok(js.includes("openUserProfileMenu(railAccountButton)"), "railAccountButton triggers openUserProfileMenu");
-
-  // Behavior: Desktop outside click & Escape key
-  assert.ok(js.includes("closeUserProfileMenu()"), "closeUserProfileMenu is called on Escape and outside click");
-
-  // Behavior: Mobile bottom sheet swipe-down & backdrop click
-  assert.ok(js.includes("attachSwipeDownToClose(sheet, closeUserProfileMenu)"), "mobile bottom sheet attaches swipe-down gesture");
-  assert.ok(js.includes("mobileProfileSheetOverlay?.addEventListener(\"click\""), "tapping overlay closes profile sheet");
+test("profile surface handles Escape, outside clicks, focus cycling and mobile scroll lock cleanup", (tester) => {
+  for (const mobile of [false, true]) {
+    const { open, surface, document, window, trigger } = profileMenu(tester, { mobile });
+    document.body.style.overflow = "auto";
+    open();
+    assert.equal(document.activeElement.className, "profile-menu-header");
+    assert.equal(document.documentElement.classList.contains("profile-sheet-open"), mobile);
+    if (mobile) {
+      assert.equal(surface.querySelector('[role="dialog"]').getAttribute("aria-modal"), "true");
+      const first = surface.querySelector(".mobile-sheet-drag-area");
+      const last = surface.querySelector(".profile-menu-sign-out");
+      last.focus();
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", cancelable: true }));
+      assert.equal(document.activeElement, first);
+      document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true }));
+      assert.equal(document.activeElement, last);
+    }
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    assert.equal(surface.hidden, true);
+    assert.equal(document.activeElement, trigger);
+    assert.equal(document.documentElement.classList.contains("profile-sheet-open"), false);
+    assert.equal(document.body.style.overflow, "auto");
+    open();
+    (mobile ? surface : document.body).click();
+    assert.equal(surface.hidden, true);
+  }
 });
 
-test("style.css defines desktop popover, mobile sheet, dividers, and dark mode parity", async () => {
-  const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
-
-  // Desktop Popover styles
-  assert.ok(css.includes(".profile-popover-menu"), ".profile-popover-menu is defined");
-  assert.ok(css.includes(".profile-popover-menu.is-open"), ".profile-popover-menu.is-open is defined");
-  assert.ok(css.includes(".profile-popover-menu[hidden]"), ".profile-popover-menu[hidden] is styled");
-
-  // Mobile Bottom Sheet styles
-  assert.ok(css.includes(".mobile-profile-sheet-overlay"), ".mobile-profile-sheet-overlay is defined");
-  assert.ok(css.includes(".mobile-profile-sheet"), ".mobile-profile-sheet is defined");
-
-  // Header, items, dividers
-  assert.ok(css.includes(".profile-menu-header"), ".profile-menu-header is defined");
-  assert.ok(css.includes(".profile-menu-avatar"), ".profile-menu-avatar is defined");
-  assert.ok(css.includes(".profile-menu-plan"), ".profile-menu-plan is defined");
-  assert.ok(css.includes(".profile-menu-divider"), ".profile-menu-divider is defined");
-  assert.ok(css.includes(".profile-menu-item"), ".profile-menu-item is defined");
-  assert.ok(css.includes(".profile-menu-item.is-danger"), ".profile-menu-item.is-danger (logout) is defined");
-
-  // Dark mode parity
-  assert.ok(css.includes('[data-theme="dark"] .profile-popover-menu'), "Dark mode styling for popover exists");
-  assert.ok(css.includes('[data-theme="dark"] .profile-menu-item:hover'), "Dark mode hover styling for menu item exists");
-
-  assert.ok(!css.includes(".settings-tabs {"), "The legacy floating settings navigation is removed");
+test("profile menu keeps the existing profile triggers and independent keyboard shortcuts", () => {
+  assert.ok(script.includes("openUserProfileMenu(accountButton)"));
+  assert.ok(script.includes("openUserProfileMenu(railAccountButton)"));
+  assert.match(script, /keyboardShortcutsButton\?\.addEventListener[\s\S]+?openShortcutModal\(\)/);
+  assert.ok(!css.includes(".settings-tabs {"));
 });
 
-test("Settings: back control is in account navigation and restores the previous workspace view", async () => {
-  const js = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-  const { TRANSLATIONS } = await import("../public/i18n.js");
+test("Settings: back control is in account navigation and restores the previous workspace view", () => {
 
-  assert.ok(js.includes('back.id = "settingsBackBtn"'), "Back retains its existing ID");
-  assert.ok(js.includes('sidebar.append(profile, destinations, back)'), "Back belongs to the settings navigation");
-  assert.ok(js.includes('state.view = state.previousView || "home";'), "Back restores the previous view or home");
+  assert.ok(script.includes('back.id = "settingsBackBtn"'), "Back retains its existing ID");
+  assert.ok(script.includes('sidebar.append(profile, destinations, back)'), "Back belongs to the settings navigation");
+  assert.ok(script.includes('state.view = state.previousView || "home";'), "Back restores the previous view or home");
   for (const language of ["az", "en"]) {
     assert.ok(TRANSLATIONS[language].settings.navigation.back, "Back to workspace is localized");
   }
 });
 
-test("Profile icon tooltip and aria-label are localized in English and Azerbaijani", async () => {
-  const js = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
+test("Profile icon tooltip and aria-label are localized in English and Azerbaijani", () => {
 
   // Translation dictionaries have accountSettings and openAccountSettings
   assert.equal(TRANSLATIONS.az.nav.accountSettings, "Hesab tənzimləmələri");
@@ -138,21 +195,6 @@ test("Profile icon tooltip and aria-label are localized in English and Azerbaija
   assert.equal(TRANSLATIONS.en.nav.openAccountSettings, "Open account settings");
 
   // script.js syncNav sets data-tooltip and aria-label dynamically for railAccountButton
-  assert.ok(js.includes('railAccountButton.setAttribute("data-tooltip", t("nav.accountSettings")'), "railAccountButton data-tooltip is synced with i18n");
-  assert.ok(js.includes('railAccountButton.setAttribute("aria-label", t("nav.openAccountSettings")'), "railAccountButton aria-label is synced with i18n");
+  assert.ok(script.includes('railAccountButton.setAttribute("data-tooltip", t("nav.accountSettings")'), "railAccountButton data-tooltip is synced with i18n");
+  assert.ok(script.includes('railAccountButton.setAttribute("aria-label", t("nav.openAccountSettings")'), "railAccountButton aria-label is synced with i18n");
 });
-
-test("Profile menu: renders user email below profile name and omits legacy guest daily limits", async () => {
-  const js = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-  const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
-
-  // Email under profile name
-  assert.ok(js.includes("profile-menu-email"), "profile-menu-email is rendered");
-  assert.ok(css.includes(".profile-menu-email"), ".profile-menu-email styling is defined in style.css");
-
-  // Legacy guest daily limits section is removed from profile menu
-  assert.ok(!js.includes("profile-menu-limits"), "profile-menu-limits container is removed from guest profile menu");
-});
-
-
-

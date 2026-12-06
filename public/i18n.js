@@ -260,6 +260,12 @@ export const TRANSLATIONS = {
     // ── User Profile Menu ──────────────────────────────────────────────────
     profileMenu: {
       ariaLabel: "İstifadəçi profil menyusu",
+      openAccount: "{name} · Hesab tənzimləmələrini aç",
+      personalize: "Fərdiləşdir",
+      support: "Dəstək",
+      adminTelemetry: "Admin və telemetriya",
+      legalPrivacy: "Hüquq və məxfilik",
+      signOut: "Çıxış",
       personalization: "Fərdiləşdirmə",
       personalizationAz: "Fərdiləşdirmə",
       profile: "Profil",
@@ -1859,6 +1865,12 @@ export const TRANSLATIONS = {
     // ── User Profile Menu ──────────────────────────────────────────────────
     profileMenu: {
       ariaLabel: "User profile menu",
+      openAccount: "{name} · Open account settings",
+      personalize: "Personalize",
+      support: "Support",
+      adminTelemetry: "Admin & Telemetry",
+      legalPrivacy: "Legal & Privacy",
+      signOut: "Sign out",
       personalization: "Personalization",
       profile: "Profile",
       settings: "Settings",
