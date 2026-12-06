@@ -158,13 +158,8 @@ async function verifyLegalPage(type, html) {
     assert.ok(document.getElementById("article-6"));
     assert.ok(document.getElementById("madde-6"));
 
-    const support = document.getElementById("supportChatBubble");
-    support.click();
-    assert.equal(support.getAttribute("aria-expanded"), "true");
-    assert.equal(document.activeElement.id, "supportPopoverClose");
-    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
-    assert.equal(support.getAttribute("aria-expanded"), "false");
-    assert.equal(document.activeElement, support);
+    assert.equal(document.getElementById("supportChatBubble"), null);
+    assert.equal(document.getElementById("supportChatWidget"), null);
   } finally {
     delete globalThis.window;
     delete globalThis.document;

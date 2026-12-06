@@ -35,8 +35,7 @@ button { font: inherit; }
 .legal-header { border-bottom: 1px solid var(--border); }
 
 .legal-header-inner,
-.legal-main,
-.support-chat-widget {
+.legal-main {
   width: min(100% - 2 * var(--legal-gutter), var(--legal-width));
   margin-inline: auto;
 }
@@ -254,45 +253,6 @@ button { font: inherit; }
 .legal-details-list .legal-meta-item { display: grid; grid-template-columns: minmax(10rem, 1fr) 2fr; gap: .75rem; }
 .legal-doc-footer-meta p { margin: .35rem 0; }
 
-.support-chat-widget {
-  position: relative;
-  padding-block: .75rem 1.5rem;
-  border-top: 1px solid var(--border);
-}
-
-.support-chat-bubble, .support-copy-email-btn, .support-popover-close {
-  min-height: 44px;
-  padding: .25rem .5rem;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: .875rem;
-  cursor: pointer;
-}
-
-.support-chat-bubble { text-decoration: underline; text-underline-offset: .2em; }
-.support-chat-bubble:hover, .support-copy-email-btn:hover, .support-popover-close:hover { background: var(--bg-hover); }
-.support-chat-popover {
-  position: absolute;
-  z-index: 3;
-  inset: auto auto calc(100% + .5rem) 0;
-  width: min(21rem, 100%);
-  padding: 1rem;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-lg);
-}
-
-.support-popover-header, .support-popover-options { display: flex; gap: .5rem; }
-.support-popover-header { align-items: flex-start; justify-content: space-between; }
-.support-popover-close { min-width: 44px; }
-.support-popover-options, .support-email-text-wrap { display: grid; }
-.support-popover-subtitle { margin: .25rem 0 .75rem; color: var(--text-secondary); font-size: .875rem; }
-.support-email-option { color: var(--legal-link); font-size: .875rem; }
-.support-copy-email-btn { justify-self: start; border: 1px solid var(--border-strong); }
-
 @media (max-width: 49rem) {
   :root { scroll-padding-top: 4.5rem; }
 
@@ -369,7 +329,7 @@ button { font: inherit; }
   }
 
   body { font-size: 11pt; }
-  .legal-header, .legal-skip-link, .legal-toc, .support-chat-widget { display: none !important; }
+  .legal-header, .legal-skip-link, .legal-toc { display: none !important; }
   .legal-main, .legal-reading-column { width: auto; max-width: none; }
   .legal-layout { display: block; padding: 0; }
   .legal-hero { padding-block: 0 1rem; margin-bottom: 1.25rem; }

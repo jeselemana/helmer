@@ -649,7 +649,7 @@ test("workspace source overlays and planner reminder use account-scoped lifecycl
   assert.match(toast, /localStorage\.setItem\(dismissalKey/);
   assert.match(toast, /planner-visit-toast-close", dismiss/);
   assert.doesNotMatch(toast, /sessionStorage/);
-  assert.match(script, /autoContextAvailable = userSettings\.modelImprovement === true/);
+  assert.match(script, /available = state\.currentUser\?\.settings\?\.modelImprovement === true;[\s\S]*?askScope\.toggle\.disabled = !available/);
   assert.match(script, /if \(!isStreamingMsg && message\.content\) \{[\s\S]*?createAskMessageActions\(message, messageIndex, isEn\)/);
 });
 

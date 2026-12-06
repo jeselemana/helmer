@@ -249,15 +249,14 @@ test("7. Tone selection accepts professional, direct, creative, and executive wi
   }
 });
 
-test("8. Mobile styles and close button exist for model improvement popover", async () => {
-  const css = await fs.readFile(path.join(process.cwd(), "public", "style.css"), "utf8");
-  assert.ok(css.includes(".model-info-popover-close"), "CSS must define .model-info-popover-close");
-  assert.ok(css.includes("@media (max-width: 640px)"), "CSS must define mobile media query for 640px");
-  assert.ok(css.includes(".model-improvement-row"), "CSS must style the model improvement row");
-
+test("8. Model improvement details use a native disclosure alongside the labelled switch", async () => {
   const js = await fs.readFile(path.join(process.cwd(), "public", "script.js"), "utf8");
-  assert.ok(js.includes("model-info-popover-close"), "script.js must render close button for popover");
-  assert.ok(js.includes("modelInfoWrap.classList.remove(\"is-visible\")"), "script.js must wire close handler");
+  assert.match(js, /element\("details", "settings-security-model-info"\)/);
+  assert.match(js, /const modelInfoSummary = element\("summary"/);
+  assert.match(js, /modelInfo\.append\(modelInfoSummary,/);
+  assert.match(js, /modelToggle\.setAttribute\("role", "switch"\)/);
+  assert.match(js, /modelToggle\.setAttribute\("aria-labelledby", modelTitle.id\)/);
+  assert.match(js, /modelToggle\.setAttribute\("aria-describedby", modelDesc.id\)/);
 });
 
 test("9. Deactivating modelImprovement immediately scrubs existing learning interactions, purges training candidates, and rejects export", async (t) => {

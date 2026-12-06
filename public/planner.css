@@ -6,9 +6,9 @@
 }
 
 :is([data-theme="dark"], html.dark, body.dark) #workspace:has(.planner-view) {
-  --pl-surface: #171719;
-  --pl-ink: #f4f4f5;
-  --pl-muted: #ababaf;
+  --pl-surface: var(--bg-canvas);
+  --pl-ink: var(--text-primary);
+  --pl-muted: var(--text-secondary);
 }
 
 #workspace .planner-view {
@@ -50,10 +50,10 @@
   width: auto;
   height: 40px;
   padding: 4px;
-  border: 0;
+  border: var(--workspace-switch-border, 0);
   border-radius: 999px;
   gap: 2px;
-  background: var(--pl-soft);
+  background: var(--workspace-switch-track, var(--pl-soft));
 }
 
 #workspace .planner-view .archive-planner-option {
@@ -63,8 +63,8 @@
 }
 #workspace .planner-view .archive-planner-option.is-active {
   color: var(--pl-ink);
-  background: var(--pl-surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 9%);
+  background: var(--workspace-switch-active, var(--pl-surface));
+  box-shadow: var(--workspace-switch-shadow, 0 1px 2px rgb(0 0 0 / 9%));
 }
 #workspace .planner-view .archive-planner-option:hover { color: var(--pl-ink); }
 

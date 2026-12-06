@@ -16,8 +16,6 @@ test("Settings: shared account navigation exposes the selected page and retains 
   // Guest sync banner and guest security/legal views
   assert.ok(script.includes("guest-sync-banner"), "guest-sync-banner is rendered for non-authenticated users");
   assert.ok(script.includes("guest-sync-icon"), "guest-sync-icon is rendered");
-  assert.ok(script.includes("experience-mode-grid"), "workspace mode options grid is rendered");
-  assert.ok(script.includes("experience-mode-card"), "workspace mode option card is rendered");
   assert.ok(script.includes("settings-legal-list"), "legal list is rendered");
   assert.ok(script.includes("settings-legal-row"), "legal rows are rendered");
 
@@ -31,12 +29,13 @@ test("Settings: shared layout uses a desktop grid and compact mobile navigation"
   const html = await fs.readFile(path.join(process.cwd(), "public/index.html"), "utf8");
 
   assert.match(css, /\.settings-view\s*\{[^}]*grid-template-columns:[^}]*minmax/, "Settings has a two-column layout");
-  assert.match(css, /\.settings-sidebar > \.nav-item\.settings-back\s*\{[^}]*grid-row: 1;[^}]*justify-self: start;/, "Mobile puts Back above the profile and aligns it to the start");
-  assert.match(css, /\.mobile-settings-nav:not\(\[hidden\]\)\s*\{[^}]*flex: none;[^}]*width: max-content;[^}]*background: var\(--bg-rail\)/, "The mobile dock has its own space, fits its labels, and uses the workspace rail surface");
+  assert.match(css, /\.settings-sidebar > \.nav-item\.settings-back\s*\{[^}]*grid-row: 1;[^}]*justify-self: start;/, "Mobile puts Back at the start");
+  assert.match(css, /\.settings-sidebar \.settings-profile,\s*\.settings-sidebar \.settings-destinations\s*\{\s*display: none;\s*\}/, "Mobile hides the duplicate top profile card and desktop destinations");
+  assert.match(css, /\.mobile-settings-nav:not\(\[hidden\]\)\s*\{[^}]*flex: none;[^}]*width: 100%;[^}]*display: grid;[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);[^}]*env\(safe-area-inset-bottom[^}]*border-top: 1px solid var\(--border-subtle\);[^}]*border-radius: 0;/, "The mobile bottom tab bar is edge-to-edge, 4 equal columns, safe-area aware, and has a top border");
+  assert.match(css, /:where\(\[data-theme="dark"\], html\.dark\) \.mobile-settings-nav:not\(\[hidden\]\)\s*\{[^}]*background: #121316;/, "Dark mode bottom tab bar uses neutral obsidian surface");
   assert.match(css, /\.mobile-settings-destination\[aria-current="page"\]\s*\{\s*color: var\(--text-primary\);\s*\}/, "The current section uses primary text without a separate background");
-  assert.match(css, /\.mobile-settings-indicator\s*\{[^}]*width: 16px;[^}]*height: 2px;/, "The mobile dock matches the workspace underline");
-  assert.match(css, /--settings-dock-bottom:[^;]*env\(safe-area-inset-bottom/, "The dock sits above the safe area");
-  assert.match(css, /\.workspace-settings:has\(\+ \.mobile-settings-nav:not\(\[hidden\]\)\)\s*\{[^}]*flex: 1;[^}]*min-height: 0;[^}]*scroll-padding-bottom: 16px/, "Settings content scrolls within the space above the dock");
+  assert.doesNotMatch(css, /\.mobile-settings-indicator/, "The mobile tab bar does not render an underline indicator");
+  assert.match(css, /\.workspace-settings:has\(\+ \.mobile-settings-nav:not\(\[hidden\]\)\)\s*\{[^}]*flex: 1;[^}]*min-height: 0;[^}]*overflow-y: auto;[^}]*scroll-padding-bottom: 24px/, "Settings content scrolls within the space above the bottom tab bar");
   assert.match(html, /<meta name="viewport"[^>]*viewport-fit=cover/, "iOS exposes safe-area insets to the workspace");
 
   // Panel without archaic top gradient bar
@@ -46,8 +45,6 @@ test("Settings: shared layout uses a desktop grid and compact mobile navigation"
   // Guest & feature card components
   assert.ok(css.includes(".guest-sync-banner {"), ".guest-sync-banner styling is defined");
   assert.ok(css.includes(".guest-sync-icon {"), ".guest-sync-icon styling is defined");
-  assert.ok(css.includes(".experience-mode-options {"), ".experience-mode-options styling is defined");
-  assert.ok(css.includes(".experience-mode-option.is-selected {"), ".experience-mode-option selected state is defined");
   assert.ok(css.includes(".settings-security-row {"), ".settings-security-row styling is defined");
   assert.ok(css.includes(".settings-legal-list {"), ".settings-legal-list styling is defined");
 
@@ -70,9 +67,7 @@ test("Settings: Dark mode parity is fully implemented with high-contrast obsidia
   assert.match(css, /\.settings-sidebar \.nav-item\.is-active\s*\{[^}]*var\(--settings-nav-active\)/, "Active destination uses soft neutral background token");
   assert.match(css, /\.settings-sidebar \.nav-item\.is-active::before\s*\{\s*content:\s*none;\s*\}/, "Active destination removes the vertical blue indicator");
   assert.ok(css.includes('[data-theme="dark"] .guest-sync-banner'), "Dark mode guest banner styling is defined");
-  assert.ok(css.includes('[data-theme="dark"] .experience-preview-card'), "Dark mode experience preview is defined");
   assert.match(css, /\.settings-security-row\s*\{[^}]*var\(--border-subtle\)/, "Security rows use the theme border token");
-  assert.ok(css.includes('[data-theme="dark"] .experience-mode-option'), "Dark mode experience mode option is defined");
   assert.match(css, /\.settings-security-row\.is-destructive[^}]*var\(--theme-danger-ink/, "Delete account uses the theme danger token");
 });
 
@@ -102,44 +97,33 @@ test("Settings: Account displays the profile before editing and retains an indep
   }
 });
 
-test("Settings: Theme and Default Mode remain integrated in Personalization", async () => {
+test("Settings: Personalization keeps its three tab panels and account preferences connected", async () => {
   const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
   const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
+  const { TRANSLATIONS } = await import("../public/i18n.js");
+  const page = script.slice(script.indexOf("function renderExperienceHubPanel("), script.indexOf("const SETTINGS_ICONS"));
 
-  // Appearance & Surface Tone and Default Workspace Mode are integrated in Workspace & Interface section for both auth and guest
-  assert.ok(
-    script.includes("Appearance & Surface Tone") &&
-    script.includes("workspaceSection.append(modeBlock, themeBlock);"),
-    "Appearance & Surface Tone and Default Workspace Mode are rendered in Workspace & Interface section"
+  assert.match(page, /\["intelligence", "identity", "workspace"\]/);
+  assert.match(page, /tab\.setAttribute\("aria-controls", panel\.id\)/);
+  assert.match(page, /panel\.inert = !selected/);
+  assert.doesNotMatch(page, /scrollIntoView|IntersectionObserver|settings-panel/);
+  assert.match(page, /aiContent\.append\(memory, context\)/);
+  assert.match(page, /brandContent\.append\(profileBlock, toneBlock\)/);
+  assert.match(page, /workspacePreferences\.append\(autoSaveRow, plannerNotifRow\)/);
+  assert.equal(page.match(/const autoSaveRow = createSettingRow/g)?.length, 1);
+  assert.match(page, /setDefaultWorkspaceMode\(mode, \{ keepSettingsOpen: true \}\)/);
+  assert.match(page, /choice\.dataset\.themeChoice = theme/);
+  assert.match(page, /state\.currentUser\?\.settings\?\.modelImprovement === true/);
+  assert.match(page, /content\.inert = !isMasterEnabled/);
+  assert.match(css, /\.personalization-tabpanel:not\(\.is-active\)\s*\{[^}]*visibility: hidden/);
+  assert.match(css, /\.hero-mode-switcher:not\(\.personalization-segmented\),\s*\.ask-quick-actions-tray/);
+  assert.match(css, /\.personalization-preview\.is-light/);
+  assert.match(css, /\.personalization-preview\.is-dark/);
+  assert.equal(TRANSLATIONS.en.settings.experience.editorial.title, "Your Helmer.");
+  assert.deepEqual(
+    Object.keys(TRANSLATIONS.az.settings.experience.editorial),
+    Object.keys(TRANSLATIONS.en.settings.experience.editorial),
   );
-  assert.ok(
-    script.includes("aiSection.append(memoryHubBlock, autoSaveRow, scopesSubsection, plannerNotifRow);"),
-    "Strategy Auto-Save, Memory Hub, Scopes, and Planner Reminders are rendered in AI Intelligence & Memory section for authenticated users"
-  );
-  assert.ok(
-    script.includes("form.append(hubHeader, splitLayout);") &&
-    script.includes("experience-sync-info-btn"),
-    "Personalization heading, master switch, and section controls remain in the form"
-  );
-  assert.ok(
-    css.includes(".experience-section-block.is-master-disabled {") &&
-    script.includes('aiSection.classList.toggle("is-master-disabled", !isMasterEnabled);'),
-    "AI and Brand sections dim gracefully when AI personalization is deactivated"
-  );
-
-  // Default Workspace Mode in Experience tab should be open and unique
-  assert.ok(
-    script.includes('isEn ? "Default Workspace Mode" : "İlkin İş Rejimi"'),
-    "Default Workspace Mode block is configured"
-  );
-
-  // Verify there is only one declaration of Default Workspace Mode
-  const occurrences = (script.match(/isEn \? "Default Workspace Mode" : "İlkin İş Rejimi"/g) || []).length;
-  assert.equal(occurrences, 1, "Exactly one Default Workspace Mode block is defined");
-
-  assert.ok(!script.includes("Workspace Storage & Telemetry"), "Workspace Storage & Telemetry is removed from Settings");
-  assert.ok(!script.includes("detailsAccordion"), "No redundant separate details card is created");
-  assert.ok(!script.includes("buildThemeSelectorSection"), "Duplicate theme dropdown card is removed");
 });
 
 test("Settings: Security uses localized protection details and a password dialog", async () => {

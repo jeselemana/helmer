@@ -11,7 +11,7 @@ import {
   setLanguage,
   formatDate as i18nFormatDate,
   TRANSLATIONS,
-} from "./i18n.js?v=8.11";
+} from "./i18n.js?v=8.13";
 
 const workspaceRoot = document.querySelector("#workspace");
 let workspace = workspaceRoot;
@@ -4440,7 +4440,7 @@ function getDefaultWorkspaceMode() {
 
 let lastDefaultSavedTime = 0;
 
-async function setDefaultWorkspaceMode(mode) {
+async function setDefaultWorkspaceMode(mode, { keepSettingsOpen = false } = {}) {
   if (!['build', 'ask'].includes(mode)) return;
   lastDefaultSavedTime = Date.now();
 
@@ -4451,7 +4451,13 @@ async function setDefaultWorkspaceMode(mode) {
     localStorage.removeItem("helmer_default_mode");
   } catch { }
 
-  setMode(mode, { persistDefault: true });
+  if (keepSettingsOpen && state.view === "settings") {
+    state.mode = mode;
+    syncMode();
+    syncNav();
+  } else {
+    setMode(mode, { persistDefault: true });
+  }
 
   if (railModeToggleButton) {
     railModeToggleButton.classList.remove("is-default-saved");
@@ -4467,14 +4473,9 @@ async function setDefaultWorkspaceMode(mode) {
   const expectedUserId = state.currentUser?.id || null;
   if (state.currentUser) {
     try {
-      const currentSettings = state.currentUser.settings || {};
-      const payload = {
-        ...currentSettings,
-        defaultMode: mode,
-      };
       const data = await authRequest("/api/auth/settings", {
         method: "PATCH",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ defaultMode: mode }),
       });
       if (isIdentityStale(epoch, expectedUserId)) return;
       if (data?.user) {
@@ -4519,28 +4520,27 @@ function isAutoSaveStrategiesEnabled() {
   return true; // Default is ON (açıq)
 }
 
+function cacheAutoSaveStrategies(enabled) {
+  setCookie("helmer_auto_save_strategies", String(enabled));
+  try {
+    localStorage.setItem("helmer_auto_save_strategies", String(enabled));
+  } catch { }
+}
+
 async function setAutoSaveStrategies(enabled) {
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const boolVal = Boolean(enabled);
-  setCookie("helmer_auto_save_strategies", String(boolVal));
-  try {
-    localStorage.setItem("helmer_auto_save_strategies", String(boolVal));
-  } catch { }
+  cacheAutoSaveStrategies(boolVal);
 
   if (state.currentUser) {
     if (!state.currentUser.settings) state.currentUser.settings = {};
     state.currentUser.settings.autoSaveStrategies = boolVal;
 
     try {
-      const currentSettings = state.currentUser.settings || {};
-      const payload = {
-        ...currentSettings,
-        autoSaveStrategies: boolVal,
-      };
       const data = await authRequest("/api/auth/settings", {
         method: "PATCH",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ autoSaveStrategies: boolVal }),
       });
       if (isIdentityStale(epoch, expectedUserId)) return;
       if (data?.user) {
@@ -5670,6 +5670,7 @@ function render({ scrollToSavedAsk = false } = {}) {
   const focusedComposer = splitWorkspace.state.open && !changingSplitLayout ? splitComposerFocus() : null;
   const scrollPositions = [workspaceRoot.querySelector(".split-ask")?.scrollTop, workspaceRoot.querySelector(".split-build")?.scrollTop];
   paintSplitWorkspace = null;
+  closeComposerMenu?.();
   workspaceRoot.replaceChildren();
   workspaceRoot.className = "workspace";
   if (splitWorkspace.state.open) {
@@ -5838,6 +5839,136 @@ function appendPresetPrompt(input, prompt, onChange) {
   input.value = current ? `${current}\n\n${prompt}` : prompt;
   onChange();
   input.focus();
+}
+
+const composerMenuIcons = {
+  attach: '<path d="M9 12.5v3.25a3 3 0 0 0 6 0V6.5a4.5 4.5 0 0 0-9 0v9.25a6 6 0 0 0 12 0V8"/>',
+  plugins: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9M10 13h4"/>',
+  tasks: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-12 5 2 2 4-4"/>',
+  prompts: '<path d="M21 11.5a9 9 0 0 1-9 9 9 9 0 0 1-4-.94L3 21l1.44-5A9 9 0 1 1 21 11.5Z"/>',
+  chevron: '<path d="m9 18 6-6-6-6"/>',
+};
+
+function createComposerMenuIcon(name, small = false) {
+  const icon = element("span", small ? "ask-context-menu-chevron" : "ask-context-menu-option-icon");
+  icon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${composerMenuIcons[name]}</svg>`;
+  return icon;
+}
+
+function createComposerMenuOption(label, icon, onClick, isLocked = false) {
+  const option = button("", "ask-context-menu-option", onClick);
+  const copy = element("strong", "composer-menu-label", label);
+  if (isLocked) {
+    const lock = element("span", "guest-inline-lock");
+    lock.innerHTML = getGuestLockIconSvg(12);
+    copy.append(lock);
+  }
+  option.append(createComposerMenuIcon(icon), copy);
+  return option;
+}
+
+function appendComposerQuickActions(popover, ...actions) {
+  const availableActions = actions.filter(Boolean);
+  if (!availableActions.length) return;
+  popover.classList.toggle("has-multiple-actions", availableActions.length > 1);
+  const grid = element("div", "composer-menu-actions");
+  for (const action of availableActions) {
+    action.classList.add("composer-menu-action");
+    grid.append(action);
+  }
+  popover.append(grid, element("div", "ask-context-menu-divider composer-menu-divider"));
+}
+
+function createComposerMenuRow(label, icon, onClick, isLocked = false) {
+  const option = createComposerMenuOption(label, icon, onClick, isLocked);
+  option.classList.add("composer-menu-row");
+  if (!isLocked) option.append(createComposerMenuIcon("chevron", true));
+  return option;
+}
+
+function createComposerSplitAction(onSelect) {
+  const option = createSplitMenuOption(onSelect);
+  if (option) {
+    option.querySelector(".split-menu-label").textContent = isSplitMobileLayout() ? "Dual View" : "Split View";
+  }
+  return option;
+}
+
+let closeComposerMenu;
+
+function bindComposerQuickMenu(menu, trigger, popover, { resetPane, drawOpenPane }) {
+  menu.classList.add("composer-quick-menu");
+  const position = () => {
+    if (!menu.isConnected || window.innerWidth < 768) {
+      close();
+      return;
+    }
+    const composerGap = 6;
+    const edgeInset = 12;
+    const anchor = menu.getBoundingClientRect();
+    const composer = menu.closest(".ask-composer").getBoundingClientRect();
+    const pane = menu.closest(".split-pane")?.getBoundingClientRect();
+    const above = composer.top - Math.max(0, pane?.top ?? 0) - composerGap - edgeInset;
+    const below = Math.min(window.innerHeight, pane?.bottom ?? window.innerHeight) - composer.bottom - composerGap - edgeInset;
+    const prefersBelow = popover.classList.contains("is-downwards");
+    const preferredSpace = prefersBelow ? below : above;
+    const oppositeSpace = prefersBelow ? above : below;
+    const fitsPreferredSide = preferredSpace >= popover.scrollHeight + 2;
+    const openBelow = fitsPreferredSide || preferredSpace >= oppositeSpace ? prefersBelow : !prefersBelow;
+    const inset = openBelow ? composer.bottom - anchor.bottom : anchor.top - composer.top;
+    const rightEdge = Math.min(window.innerWidth, pane?.right ?? window.innerWidth);
+    popover.classList.toggle("opens-below", openBelow);
+    popover.style.setProperty("--composer-menu-offset", `${inset + composerGap}px`);
+    popover.style.setProperty("--composer-menu-height", `${Math.max(0, openBelow ? below : above)}px`);
+    popover.style.setProperty("--composer-menu-width", `${Math.max(0, rightEdge - anchor.left - edgeInset)}px`);
+  };
+  let listeners;
+  const close = () => {
+    menu.open = false;
+    resetPane();
+    listeners?.abort();
+    if (closeComposerMenu === close) closeComposerMenu = undefined;
+  };
+
+  trigger.addEventListener("click", (event) => {
+    if (event.defaultPrevented || window.innerWidth < 768) return;
+    event.preventDefault();
+    if (menu.open) close();
+    else menu.open = true;
+  });
+
+  menu.addEventListener("toggle", () => {
+    if (!menu.open || !menu.isConnected) {
+      close();
+      return;
+    }
+    if (window.innerWidth < 768) return;
+    if (closeComposerMenu === close) return;
+    closeComposerMenu?.();
+    closeComposerMenu = close;
+    drawOpenPane();
+    position();
+    listeners = new AbortController();
+    const { signal } = listeners;
+    document.addEventListener("pointerdown", (event) => {
+      if (!menu.contains(event.target)) close();
+    }, { signal });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      trigger.focus({ preventScroll: true });
+    }, { signal });
+    window.addEventListener("resize", position, { signal });
+  });
+  return close;
+}
+
+function focusComposerMenuItem(popover, selector) {
+  popover.scrollTop = 0;
+  popover.querySelector(selector)?.focus({ preventScroll: true });
 }
 
 function addPresetPromptPane(popover, mode, onSelect, onBack) {
@@ -6780,6 +6911,7 @@ function renderIntake() {
   let contextPane = "main";
   const drawBuildMenu = () => {
     contextPopover.replaceChildren();
+    contextPopover.classList.toggle("is-submenu", contextPane !== "main");
     if (typeof window !== "undefined" && window.innerWidth >= 768 && !splitWorkspace.state.open) {
       contextPopover.classList.add("is-downwards");
     } else {
@@ -6787,67 +6919,32 @@ function renderIntake() {
     }
     if (contextPane === "prompts") {
       addPresetPromptPane(contextPopover, "build", (prompt) => {
-        contextMenu.open = false;
-        contextPane = "main";
+        closeBuildMenu();
         appendPresetPrompt(textarea, prompt, resizeInput);
       }, () => {
         contextPane = "main";
         drawBuildMenu();
+        focusComposerMenuItem(contextPopover, '[data-context-pane="prompts"]');
       });
       return;
     }
-    const splitOption = createSplitMenuOption(() => { contextMenu.open = false; });
-    if (splitOption) contextPopover.append(splitOption);
-    const option = button("", "ask-context-menu-option group", () => {
+    const splitOption = createComposerSplitAction(() => closeBuildMenu());
+    appendComposerQuickActions(contextPopover, splitOption);
+    const option = createComposerMenuRow(isEn ? "Preset Prompts" : "Hazır sual", "prompts", () => {
       contextPane = "prompts";
       drawBuildMenu();
+      focusComposerMenuItem(contextPopover, ".ask-context-menu-back");
     });
-    option.type = "button";
-
-    const main = element("div", "ask-context-menu-option-main");
-    const icon = element("span", "ask-context-menu-option-icon");
-    icon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M13 8H7"/><path d="M17 12H7"/></svg>';
-    const copy = element("span", "ask-context-menu-option-copy");
-    copy.append(
-      element("strong", "", isEn ? "Prompt Templates" : "Hazır sual")
-    );
-    main.append(icon, copy);
-
-    const chevron = element("span", "ask-context-menu-chevron");
-    chevron.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
-
-    option.append(main, chevron);
-    contextPopover.appendChild(option);
+    option.dataset.contextPane = "prompts";
+    contextPopover.append(option);
   };
   drawBuildMenu();
   contextMenu.append(contextTrigger, contextPopover);
-  const closeBuildContextMenuOnPointer = (event) => {
-    const path = event.composedPath ? event.composedPath() : [];
-    if (path.includes(contextMenu) || contextMenu.contains(event.target)) return;
-    contextMenu.open = false;
-  };
-  const closeBuildContextMenuOnKeyDown = (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      contextMenu.open = false;
-      contextTrigger.focus?.();
-    }
-  };
-  contextMenu.addEventListener("toggle", () => {
-    if (contextMenu.open) {
-      drawBuildMenu();
-      setTimeout(() => {
-        document.addEventListener("pointerdown", closeBuildContextMenuOnPointer);
-        document.addEventListener("keydown", closeBuildContextMenuOnKeyDown);
-      }, 0);
-    } else {
-      document.removeEventListener("pointerdown", closeBuildContextMenuOnPointer);
-      document.removeEventListener("keydown", closeBuildContextMenuOnKeyDown);
-      contextPane = "main";
-      contextPopover.classList.remove("is-downwards");
-      drawBuildMenu();
-    }
+  const closeBuildMenu = bindComposerQuickMenu(contextMenu, contextTrigger, contextPopover, {
+    resetPane: () => { contextPane = "main"; },
+    drawOpenPane: () => {
+      if (contextPane === "main") drawBuildMenu();
+    },
   });
 
   form.append(contextMenu, label, textarea, composerActions);
@@ -8159,8 +8256,10 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   let contextPane = "main";
   let input;
   let resizeInput = () => { };
+  let closeAskMenu = () => { contextMenu.open = false; };
   const drawContextMenu = () => {
     contextPopover.replaceChildren();
+    contextPopover.classList.toggle("is-submenu", contextPane !== "main");
     if (!isChatActive && typeof window !== "undefined" && window.innerWidth >= 768 && !splitWorkspace.state.open) {
       contextPopover.classList.add("is-downwards");
     } else {
@@ -8181,147 +8280,87 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         return;
       }
 
-      if (!isDeepResearch) {
-        const splitOption = createSplitMenuOption(() => { contextMenu.open = false; });
-        if (splitOption) contextPopover.append(splitOption);
-        // 1. File Option (Fayl əlavə et) -> Direct action
-        const fileOption = button("", "ask-context-menu-option group ask-context-menu-option-file", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          contextMenu.open = false;
-          if (!state.currentUser) {
-            openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.file);
-            return;
-          }
-          fileInput.click();
-        });
-        fileOption.type = "button";
-        const fileMain = element("div", "ask-context-menu-option-main");
-        const fileLeading = element("span", "ask-context-menu-option-icon");
-        fileLeading.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
-        const fileCopy = element("span", "ask-context-menu-option-copy");
-        const fileTitle = element("strong", "");
-        fileTitle.append(element("span", "", isEn ? "Attach file" : "Fayl əlavə et"));
+      const splitOption = createComposerSplitAction(() => { closeAskMenu(); });
+      const fileOption = createComposerMenuOption(isEn ? "Attach" : "Fayl əlavə et", "attach", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeAskMenu();
         if (!state.currentUser) {
-          const lock = element("span", "guest-inline-lock");
-          lock.innerHTML = getGuestLockIconSvg(12);
-          fileTitle.appendChild(lock);
+          openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.file);
+          return;
         }
-        fileCopy.append(fileTitle);
-        fileMain.append(fileLeading, fileCopy);
-        const fileHint = element("span", "ask-context-menu-hint", "PDF · Doc");
-        fileOption.append(fileMain, fileHint);
-        contextPopover.appendChild(fileOption);
+        contextTrigger.focus({ preventScroll: true });
+        fileInput.click();
+      }, !state.currentUser);
 
-        // 2. Plugins (@ mention trigger)
-        if (state.currentUser) {
-          const pluginsOption = button("", "ask-context-menu-option group", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            contextMenu.open = false;
-            const activeInput = input || document.querySelector("#askInput");
-            if (activeInput && !activeInput.disabled) {
-              const pos = activeInput.selectionStart ?? activeInput.value.length;
-              const before = activeInput.value.slice(0, pos);
-              const after = activeInput.value.slice(pos);
-              const needsSpace = before.length > 0 && !/\s$/.test(before);
-              const insertText = needsSpace ? " @" : "@";
-              activeInput.value = before + insertText + after;
-              const nextPos = before.length + insertText.length;
-              requestAnimationFrame(() => {
-                activeInput.focus();
-                activeInput.setSelectionRange(nextPos, nextPos);
-                activeInput.dispatchEvent(new Event("input", { bubbles: true }));
-              });
-            }
-          });
-          pluginsOption.type = "button";
-          const pluginsMain = element("div", "ask-context-menu-option-main");
-          const pluginsIcon = element("span", "ask-context-menu-option-icon");
-          pluginsIcon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>';
-          const pluginsCopy = element("span", "ask-context-menu-option-copy");
-          pluginsCopy.append(element("strong", "", isEn ? "Plugins" : "Plaginlər"));
-          pluginsMain.append(pluginsIcon, pluginsCopy);
-          const pluginsHint = element("span", "ask-context-menu-badge", "@");
-          pluginsOption.append(pluginsMain, pluginsHint);
-          contextPopover.appendChild(pluginsOption);
-        }
-
-        contextPopover.appendChild(element("div", "ask-context-menu-divider"));
-      }
-
-      const addSubmenuOption = (title, pane, iconSvg, isLocked = false) => {
-        const btn = button("", "ask-context-menu-option group", (event) => {
+      let pluginsOption;
+      if (state.currentUser) {
+        pluginsOption = createComposerMenuOption(isEn ? "Plugins" : "Plaginlər", "plugins", (event) => {
           event.preventDefault();
           event.stopPropagation();
-          if (pane === "strategies" && !state.currentUser) {
-            contextMenu.open = false;
+          closeAskMenu();
+          const activeInput = input || document.querySelector("#askInput");
+          if (activeInput && !activeInput.disabled) {
+            const pos = activeInput.selectionStart ?? activeInput.value.length;
+            const before = activeInput.value.slice(0, pos);
+            const after = activeInput.value.slice(pos);
+            const needsSpace = before.length > 0 && !/\s$/.test(before);
+            const insertText = needsSpace ? " @" : "@";
+            activeInput.value = before + insertText + after;
+            const nextPos = before.length + insertText.length;
+            const epoch = state.identityEpoch;
+            const expectedUserId = state.currentUser.id;
+            requestAnimationFrame(() => {
+              if (isIdentityStale(epoch, expectedUserId) || !activeInput.isConnected) return;
+              activeInput.focus();
+              activeInput.setSelectionRange(nextPos, nextPos);
+              activeInput.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+          }
+        });
+      }
+      appendComposerQuickActions(contextPopover, fileOption, pluginsOption, splitOption);
+
+      const addSubmenuOption = (title, pane, isLocked = false) => {
+        const btn = createComposerMenuRow(title, pane, (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (pane === "archive" && !state.currentUser) {
+            closeAskMenu();
             openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.strategy);
             return;
           }
           if (pane === "tasks" && !state.currentUser) {
-            contextMenu.open = false;
+            closeAskMenu();
             openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.planner);
             return;
           }
           contextMenu.open = true;
           contextPane = pane;
           drawContextMenu();
+          focusComposerMenuItem(contextPopover, ".ask-context-menu-back");
           if (pane === "tasks" && state.currentUser && !state.plannerTasksLoaded) {
+            const epoch = state.identityEpoch;
+            const expectedUserId = state.currentUser.id;
             loadPlannerTasks().then(() => {
-              if (contextMenu.open && contextPane === "tasks") drawContextMenu();
+              if (isIdentityStale(epoch, expectedUserId) || !contextMenu.isConnected || !contextMenu.open || contextPane !== "tasks") return;
+              const backFocused = document.activeElement === contextPopover.querySelector(".ask-context-menu-back");
+              drawContextMenu();
+              if (backFocused) focusComposerMenuItem(contextPopover, ".ask-context-menu-back");
             });
           }
-        });
-        btn.type = "button";
-        const main = element("div", "ask-context-menu-option-main");
-        const icon = element("span", "ask-context-menu-option-icon");
-        icon.innerHTML = iconSvg;
-        const copy = element("span", "ask-context-menu-option-copy");
-        const titleEl = element("strong", "");
-        titleEl.append(element("span", "", title));
-        if (isLocked) {
-          const lock = element("span", "guest-inline-lock");
-          lock.innerHTML = getGuestLockIconSvg(12);
-          titleEl.appendChild(lock);
-        }
-        copy.append(titleEl);
-        main.append(icon, copy);
-
-        const chevron = element("span", "ask-context-menu-chevron");
-        chevron.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
-
-        btn.append(main, chevron);
-        contextPopover.appendChild(btn);
+        }, isLocked);
+        btn.dataset.contextPane = pane;
+        contextPopover.append(btn);
       };
 
-      // 3. Brif arxivi (Compass)
-      addSubmenuOption(
-        isEn ? "Brief Archive" : "Brif arxivi",
-        "strategies",
-        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
-        !state.currentUser
-      );
-
-      // 4. Planlaşdırılanlar (CheckSquare)
-      addSubmenuOption(
-        isEn ? "Planner Tasks" : "Planlaşdırılanlar",
-        "tasks",
-        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
-        !state.currentUser
-      );
-
-      // 5. Hazır sual (MessageSquareText)
+      addSubmenuOption(isEn ? "Brief Archive" : "Brif arxivi", "archive", !state.currentUser);
+      addSubmenuOption(isEn ? "Planner Tasks" : "Planlaşdırılanlar", "tasks", !state.currentUser);
       const promptTitle = selectedStrategy
         ? (isEn ? "Preset prompts" : "Hazır sual seç")
         : (isEn ? "Preset Prompts" : "Hazır sual");
-      addSubmenuOption(
-        promptTitle,
-        "prompts",
-        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M13 8H7"/><path d="M17 12H7"/></svg>'
-      );
+      addSubmenuOption(promptTitle, "prompts");
 
-      // 5. Clear Context (if selected)
       if (selectedStrategy || selectedBrief || selectedTask) {
         contextPopover.appendChild(element("div", "ask-context-menu-divider"));
         const clearBtn = button("", "ask-context-clear group", (event) => {
@@ -8330,7 +8369,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
           conv.briefId = "";
           conv.taskId = "";
           conv.promptHintStrategyId = "";
-          contextMenu.open = false;
+          closeAskMenu();
           render();
         });
         clearBtn.type = "button";
@@ -8347,21 +8386,24 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     }
     if (contextPane === "prompts") {
       addPresetPromptPane(contextPopover, "ask", (prompt) => {
-        contextMenu.open = false;
+        closeAskMenu();
         appendPresetPrompt(input, prompt, resizeInput);
       }, () => {
         contextPane = "main";
         drawContextMenu();
+        focusComposerMenuItem(contextPopover, '[data-context-pane="prompts"]');
       });
       return;
     }
-    const isStrategy = contextPane === "strategies";
+    const isStrategy = contextPane === "archive";
     const back = button("", "ask-context-menu-back", (event) => {
       event.preventDefault();
       event.stopPropagation();
       contextMenu.open = true;
+      const previousPane = contextPane;
       contextPane = "main";
       drawContextMenu();
+      focusComposerMenuItem(contextPopover, `[data-context-pane="${previousPane}"]`);
     });
     back.type = "button";
     back.setAttribute("aria-label", isEn ? "Back to context menu" : "Kontekst menyusuna qayıt");
@@ -8405,7 +8447,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
               conv.briefId = "";
               conv.promptHintStrategyId = entry.id;
             }
-            contextMenu.open = false;
+            closeAskMenu();
             render();
           });
           list.appendChild(item);
@@ -8422,7 +8464,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         item.append(element("span", "", entry.text || entry.title || ""), element("small", "", selected ? (isEn ? "Selected" : "Seçilib") : (entry.groupLabel || (isEn ? "General" : "Ümumi"))));
         item.addEventListener("click", () => {
           conv.taskId = entry.id;
-          contextMenu.open = false;
+          closeAskMenu();
           render();
         });
         list.appendChild(item);
@@ -8440,6 +8482,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       contextPane = "prompts";
       drawContextMenu();
       contextMenu.open = true;
+      if (window.innerWidth >= 768) focusComposerMenuItem(contextPopover, ".ask-context-menu-back");
     });
     promptCta.setAttribute("aria-label", isEn ? "Select prompt" : "Hazır sual seç");
     promptCta.insertAdjacentHTML("afterbegin", '<svg class="ask-preset-prompt-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 13V3M4 7l4-4 4 4" /></svg>');
@@ -8453,32 +8496,41 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     contextMenu.append(contextTrigger, contextPopover);
     contextSlot.appendChild(contextMenu);
   }
-  const closeContextMenuOnPointer = (event) => {
-    const path = event.composedPath ? event.composedPath() : [];
-    if (path.includes(contextMenu) || contextMenu.contains(event.target)) return;
-    contextMenu.open = false;
-  };
-  const closeContextMenuOnKeyDown = (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
+  if (!isDeepResearch) {
+    closeAskMenu = bindComposerQuickMenu(contextMenu, contextTrigger, contextPopover, {
+      resetPane: () => { contextPane = "main"; },
+      drawOpenPane: () => {
+        if (contextPane === "main") drawContextMenu();
+      },
+    });
+  } else {
+    const closeContextMenuOnPointer = (event) => {
+      const path = event.composedPath ? event.composedPath() : [];
+      if (path.includes(contextMenu) || contextMenu.contains(event.target)) return;
       contextMenu.open = false;
-      contextTrigger.focus?.();
-    }
-  };
-  contextMenu.addEventListener("toggle", () => {
-    if (contextMenu.open) {
-      setTimeout(() => {
-        document.addEventListener("pointerdown", closeContextMenuOnPointer);
-        document.addEventListener("keydown", closeContextMenuOnKeyDown);
-      }, 0);
-    } else {
-      document.removeEventListener("pointerdown", closeContextMenuOnPointer);
-      document.removeEventListener("keydown", closeContextMenuOnKeyDown);
-      contextPane = "main";
-      drawContextMenu();
-    }
-  });
+    };
+    const closeContextMenuOnKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        contextMenu.open = false;
+        contextTrigger.focus?.();
+      }
+    };
+    contextMenu.addEventListener("toggle", () => {
+      if (contextMenu.open) {
+        setTimeout(() => {
+          document.addEventListener("pointerdown", closeContextMenuOnPointer);
+          document.addEventListener("keydown", closeContextMenuOnKeyDown);
+        }, 0);
+      } else {
+        document.removeEventListener("pointerdown", closeContextMenuOnPointer);
+        document.removeEventListener("keydown", closeContextMenuOnKeyDown);
+        contextPane = "main";
+        drawContextMenu();
+      }
+    });
+  }
 
   const form = element("form", "ask-composer");
   const label = element("label", "sr-only", isDeepResearch ? (t("nav.deepResearch") || "Deep Research") : (isEn ? "Ask query" : "Ask sualı"));
@@ -16404,7 +16456,7 @@ function syncMemorySummaryViewport(dialog = document.querySelector(".memory-summ
 window.visualViewport?.addEventListener("resize", () => syncMemorySummaryViewport());
 window.visualViewport?.addEventListener("scroll", () => syncMemorySummaryViewport());
 
-function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
+function createMemorySummaryEntry({ isEn }) {
   const copy = (en, az) => isEn ? en : az;
   const language = isEn ? "en" : "az";
   const ownerId = state.currentUser.id;
@@ -16419,8 +16471,9 @@ function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
   dialog.setAttribute("aria-labelledby", "memory-summary-title");
   dialog.setAttribute("aria-describedby", "memory-summary-description");
 
-  const entry = button("", "experience-subsection memory-summary-entry", () => {
+  const entry = button("", "memory-summary-entry", () => {
     if (!isCurrent() || dialog.open) return;
+    returnFocus = entry;
     memorySummaryWorkspace.view = paint;
     syncMemorySummaryViewport(dialog);
     dialog.showModal();
@@ -16434,9 +16487,39 @@ function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
   });
   entry.setAttribute("aria-haspopup", "dialog");
   entry.setAttribute("aria-controls", dialog.id);
-  const entryCopy = element("span", "memory-summary-entry-copy");
-  entryCopy.append(element("strong", "experience-setting-title", titleText), element("span", "", description));
-  entry.append(settingsIcon("sparkles", "memory-summary-icon"), entryCopy, settingsIcon("chevron", "memory-summary-icon"));
+  const memoryCount = element("span", "personalization-memory-count");
+  const syncMemoryCount = () => {
+    const count = notes().length;
+    memoryCount.textContent = t(
+      count === 1 ? "settings.experience.editorial.memoryOne" : "settings.experience.editorial.memoryCount",
+      { count },
+      language,
+    );
+  };
+  syncMemoryCount();
+  const entryCopy = element("span", "personalization-memory-copy");
+  entryCopy.append(
+    element("strong", "", t("settings.experience.editorial.memoryTitle", {}, language)),
+    element("span", "", t("settings.experience.editorial.memoryDescription", {}, language)),
+  );
+  const entryFooter = element("span", "personalization-memory-footer");
+  const summaryLink = element("span", "personalization-memory-link", titleText);
+  summaryLink.append(settingsIcon("arrowRight", "personalization-icon"));
+  entryFooter.append(memoryCount, summaryLink);
+  entry.append(settingsIcon("sparkles", "personalization-icon"), entryCopy, entryFooter);
+
+  const migrationEntry = button("", "personalization-migration", () => launchImport(migrationEntry));
+  migrationEntry.setAttribute("aria-haspopup", "dialog");
+  migrationEntry.setAttribute("aria-controls", dialog.id);
+  const migrationCopy = element("span", "experience-setting-copy");
+  migrationCopy.append(
+    element("strong", "experience-setting-title", t("settings.experience.editorial.migrationTitle", {}, language)),
+    element("span", "experience-setting-desc", t("settings.experience.editorial.migrationDescription", {}, language)),
+  );
+  migrationEntry.append(
+    migrationCopy,
+    settingsIcon("chevron", "personalization-icon"),
+  );
 
   const header = element("header", "memory-summary-header");
   const heading = element("div", "memory-summary-heading");
@@ -16521,11 +16604,21 @@ function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
   });
 
   const actions = element("div", "memory-summary-actions");
-  const importLink = button(t("memoryImport.label", {}, language), "memory-summary-text-button", () => {
+  const importLink = button(t("memoryImport.label", {}, language), "memory-summary-text-button", () => launchImport(importLink));
+
+  function launchImport(trigger) {
     if (!isCurrent() || memorySummaryWorkspace.operation || memorySummaryWorkspace.cancelImport) return;
+    const direct = trigger === migrationEntry;
+    if (direct) {
+      if (dialog.open) return;
+      returnFocus = trigger;
+      memorySummaryWorkspace.view = paint;
+      syncMemorySummaryViewport(dialog);
+    }
     openImportMemoryModal({
       dialog,
-      trigger: importLink,
+      trigger,
+      onDismiss: direct ? () => dialog.close() : null,
       userSettings: settings(),
       onImport: (payload, onSaved, onMutationError) => runOperation({
         mutate: async (signal) => {
@@ -16553,7 +16646,11 @@ function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
         scroll.scrollTop = 0;
       },
     });
-  });
+    if (direct) {
+      dialog.showModal();
+      dialog.querySelector("#memory-import-title")?.focus({ preventScroll: true });
+    }
+  }
   const manage = button(copy("Manage memories", "Yaddaş qeydlərini idarə et"), "memory-summary-text-button", () => {
     notesView.hidden = !notesView.hidden;
     summaryView.hidden = !notesView.hidden;
@@ -16570,8 +16667,9 @@ function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
   footer.append(feedback, composer, actions);
   dialog.append(header, scroll, footer);
   const block = element("div", "memory-summary-entry-wrap");
-  block.append(entry, dialog);
+  block.append(entry, migrationEntry, dialog);
 
+  let returnFocus = entry;
   let shownSummary;
   let shownHash;
   let imported = false;
@@ -16590,9 +16688,10 @@ function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
     if (!isCurrent() || !entry.isConnected) return;
     if (imported) {
       renderSettings();
-      document.querySelector(".memory-summary-entry")?.focus({ preventScroll: true });
+      const selector = returnFocus === migrationEntry ? ".personalization-migration" : ".memory-summary-entry";
+      document.querySelector(selector)?.focus({ preventScroll: true });
     } else {
-      entry.focus({ preventScroll: true });
+      returnFocus.focus({ preventScroll: true });
     }
   });
 
@@ -16641,7 +16740,7 @@ function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
     if (shownHash !== memorySourceHash || !memoryList.hasChildNodes()) {
       shownHash = memorySourceHash;
       renderNotes();
-      onMemoriesChange(notes());
+      syncMemoryCount();
     }
 
     refresh.setAttribute("aria-disabled", String(Boolean(operation)));
@@ -17106,10 +17205,6 @@ function updateWorkspaceIdentity(user) {
   if (settingsProfile) updateSettingsProfile(settingsProfile);
   backgroundJobs = loadBackgroundJobs();
   const isEn = getLanguage() === "en";
-  const supportTooltip = document.querySelector(".support-chat-tooltip-text");
-  if (supportTooltip) {
-    supportTooltip.textContent = getSupportGreeting();
-  }
   if (!user) {
     workspaceAvatar.textContent = "H";
     railWorkspaceAvatar.textContent = "H";
@@ -17224,174 +17319,42 @@ function buildLanguageSelectorSection() {
   return row;
 }
 
-function getSupportGreeting() {
-  const name = getUserFirstName();
-  if (name) {
-    return t("supportBubble.greeting", { name });
-  }
-  return t("supportBubble.greetingGuest");
-}
-
-function buildSupportChatBubble() {
-  const isEn = getLanguage() === "en";
-  const widget = element("div", "support-chat-widget");
-
-  const tooltip = element("div", "support-chat-tooltip");
-  tooltip.setAttribute("role", "tooltip");
-
-  const tooltipText = element("span", "support-chat-tooltip-text");
-  tooltipText.textContent = getSupportGreeting();
-  tooltip.appendChild(tooltipText);
-
-  const popover = element("div", "support-chat-popover");
-  popover.setAttribute("role", "dialog");
-  popover.setAttribute("aria-label", t("supportBubble.popoverTitle") || (isEn ? "Help & Support" : "Kömək və Dəstək"));
-  popover.hidden = true;
-
-  const popoverHeader = element("div", "support-popover-header");
-  const titleWrap = element("div", "support-popover-title-wrap");
-  titleWrap.append(
-    element("strong", "support-popover-title", t("supportBubble.popoverTitle") || (isEn ? "Help & Support" : "Kömək və Dəstək")),
-    element("p", "support-popover-subtitle", t("supportBubble.popoverSubtitle") || (isEn ? "Get in touch with us for questions or feedback." : "Suallarınız və ya təklifləriniz üçün bizə yazın."))
-  );
-
-  const closeBtn = button("", "support-popover-close", (e) => {
-    e.stopPropagation();
-    closePopover();
-  });
-  closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", t("supportBubble.close") || (isEn ? "Close" : "Bağla"));
-  closeBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
-
-  popoverHeader.append(titleWrap, closeBtn);
-
-  const emailLink = element("a", "support-email-option");
-  emailLink.href = "mailto:support@helmeros.com";
-  emailLink.innerHTML = `
-    <div class="support-email-icon-wrap" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect width="20" height="16" x="2" y="4" rx="2"/>
-        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
-      </svg>
-    </div>
-    <div class="support-email-text-wrap">
-      <span class="support-email-label">${escapeHtml(t("supportBubble.emailOptionLabel") || (isEn ? "Send an email" : "E-poçt vasitəsilə yazın"))}</span>
-      <span class="support-email-address">support@helmeros.com</span>
-    </div>
-    <div class="support-email-arrow" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="9 18 15 12 9 6"/>
-      </svg>
-    </div>
-  `;
-
-  const copyBtn = button(t("supportBubble.copyEmail") || (isEn ? "Copy email" : "Ünvanı kopyala"), "support-copy-email-btn", async (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    try {
-      await navigator.clipboard.writeText("support@helmeros.com");
-      copyBtn.textContent = t("supportBubble.copied") || (isEn ? "Copied!" : "Kopyalandı!");
-      setTimeout(() => {
-        copyBtn.textContent = t("supportBubble.copyEmail") || (isEn ? "Copy email" : "Ünvanı kopyala");
-      }, 2000);
-    } catch { }
-  });
-  copyBtn.type = "button";
-
-  const optionsList = element("div", "support-popover-options");
-  optionsList.append(emailLink, copyBtn);
-
-  popover.append(popoverHeader, optionsList);
-
-  const bubble = button("", "support-chat-bubble", (e) => {
-    e.stopPropagation();
-    togglePopover();
-  });
-  bubble.type = "button";
-  bubble.setAttribute("aria-label", t("supportBubble.ariaLabel") || (isEn ? "Support & Contact" : "Kömək və Dəstək"));
-  bubble.setAttribute("aria-expanded", "false");
-  bubble.innerHTML = `
-    <svg class="support-chat-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
-    </svg>
-    <span class="support-chat-status-dot" aria-hidden="true"></span>
-  `;
-
-  function openPopover() {
-    popover.hidden = false;
-    bubble.setAttribute("aria-expanded", "true");
-    widget.classList.add("is-popover-open");
-  }
-
-  function closePopover() {
-    popover.hidden = true;
-    bubble.setAttribute("aria-expanded", "false");
-    widget.classList.remove("is-popover-open");
-  }
-
-  function togglePopover() {
-    if (popover.hidden) {
-      openPopover();
-    } else {
-      closePopover();
-    }
-  }
-
-  const handleOutsideClick = (e) => {
-    if (!widget.contains(e.target) && !popover.hidden) {
-      closePopover();
-    }
-  };
-  document.addEventListener("click", handleOutsideClick);
-
-  const handleKeyDown = (e) => {
-    if (e.key === "Escape" && !popover.hidden) {
-      closePopover();
-    }
-  };
-  document.addEventListener("keydown", handleKeyDown);
-
-  widget.append(tooltip, popover, bubble);
-  return widget;
-}
-
 function renderExperienceHubPanel(view, isEn) {
-  const panel = element("section", "settings-panel settings-experience-panel experience-hub-panel");
+  view.classList.add("settings-personalization");
+  const user = state.currentUser;
+  const userSettings = user?.settings || {};
+  const copy = (key, params) => t(`settings.experience.editorial.${key}`, params);
+  const form = element(user ? "form" : "section", "personalization-form");
 
-  const userSettings = state.currentUser?.settings || {};
   let currentTone = userSettings.tone || "professional";
-  let memoriesList = Array.isArray(userSettings.memories) ? [...userSettings.memories] : [];
-  let isMasterEnabled = state.currentUser ? userSettings.personalIntelligence === true : true;
+  let isMasterEnabled = user ? userSettings.personalIntelligence === true : true;
   let currentDefaultMode = userSettings.defaultMode || getCookie("helmer_default_mode") || state.mode || "build";
   let isAutoSave = isAutoSaveStrategiesEnabled();
   let isPlannerNotif = isPlannerNotificationsEnabled();
   let isAutoContext = userSettings.autoContext !== false;
   let isStrategyPersonalization = userSettings.strategyPersonalization !== false;
+  let syncSaveState = () => {};
 
   const toneOptions = [
     {
       id: "professional",
       name: isEn ? "Strategic & Analytical" : "Strateji və Analitik",
       desc: isEn ? "Data-backed market positioning, unit economics, and ROI-driven action plans." : "Məlumatlara əsaslanan mövqeləndirmə, vahid iqtisadiyyatı və ROI hədəfli planlar.",
-      icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>',
     },
     {
       id: "direct",
       name: isEn ? "Bold & High-Converting" : "Cəsarətli və Satış Yönümlü",
       desc: isEn ? "Punchy direct-response hooks, bold headlines, and uncompromising CTA triggers." : "Dəqiq çağırışlar, güclü başlıqlar və yüksək konversiyalı marketinq mətni.",
-      icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
     },
     {
       id: "creative",
       name: isEn ? "Storyteller & Creative" : "Yaradıcı və Hekayəçi",
       desc: isEn ? "Narrative-driven voice, emotional brand resonance, and lifestyle storytelling." : "Hekayə əsaslı brend dili, emosional bağ və cəlbedici brend hekayəsi.",
-      icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>',
     },
     {
       id: "executive",
       name: isEn ? "Executive & Concise" : "İcraçı və Qısa",
       desc: isEn ? "High-level bulleted summaries, action-item delegation, and zero marketing jargon." : "Yüksək səviyyəli xülasələr, konkret tapşırıqlar və lüzumsuz sözlərdən azad dil.",
-      icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>',
     },
   ];
 
@@ -17402,56 +17365,24 @@ function renderExperienceHubPanel(view, isEn) {
     || toneOptions[0];
   currentTone = currentToneObj.id;
 
-  const createSettingRow = (titleText, descText, controlNode, extraClass = "") => {
-    const row = element("div", `experience-setting-row${extraClass ? ` ${extraClass}` : ""}`);
-    const copy = element("div", "experience-setting-copy");
-    copy.append(
+  const createSettingRow = (titleText, descText, controlNode) => {
+    const row = element("div", "experience-setting-row");
+    const rowCopy = element("div", "experience-setting-copy");
+    rowCopy.append(
       element("strong", "experience-setting-title", titleText),
       element("p", "experience-setting-desc", descText)
     );
     const controlWrap = element("div", "experience-setting-control");
     controlWrap.appendChild(controlNode);
-    row.append(copy, controlWrap);
+    row.append(rowCopy, controlWrap);
     return row;
   };
 
-  const createSectionHeader = (titleText, descText, badgeNode = null) => {
-    const head = element("div", "experience-section-header");
-    const titleRow = element("div", "experience-section-title-row");
-    titleRow.appendChild(element("h2", "experience-section-title", titleText));
-    if (badgeNode) titleRow.appendChild(badgeNode);
-    head.appendChild(titleRow);
-    if (descText) head.appendChild(element("p", "experience-section-desc", descText));
-    return head;
-  };
-
-  const hubHeader = element("header", "experience-hub-header");
-  const heading = element("div", "experience-hub-heading");
-  heading.appendChild(element("h2", "", t("settings.tabs.experience")));
-
-  const summaryStrip = element("div", "experience-hub-summary");
-  const updateSummaryStrip = () => {
-    summaryStrip.replaceChildren();
-    const toneLabel = toneOptions.find((item) => item.id === currentTone)?.name || toneOptions[0].name;
-    const modeLabel = currentDefaultMode === "ask" ? "Ask Mode" : "Build Mode";
-    const parts = state.currentUser
-      ? [
-          isEn ? `${memoriesList.length} memories` : `${memoriesList.length} yaddaş`,
-          toneLabel,
-          modeLabel,
-        ]
-      : [toneLabel, modeLabel];
-    parts.forEach((text, index) => {
-      if (index > 0) summaryStrip.appendChild(element("span", "experience-hub-summary-dot", "·"));
-      summaryStrip.appendChild(element("span", "experience-hub-summary-pill", text));
-    });
-  };
-  updateSummaryStrip();
-  heading.appendChild(summaryStrip);
-
-  const headerRight = element("div", "experience-hub-controls");
-  const masterControlWrap = element("div", "experience-master-control");
-  const masterLabel = element("span", "experience-master-label", t("settings.experience.masterTitle"));
+  const header = element("header", "personalization-header");
+  header.append(
+    element("h1", "personalization-title", copy("title")),
+    element("p", "personalization-intro", copy("intro")),
+  );
 
   const syncInfoText = t("settings.experience.masterSyncNote") ||
     (isEn
@@ -17486,94 +17417,83 @@ function renderExperienceHubPanel(view, isEn) {
   });
   syncInfoWrap.append(syncInfoBtn, syncInfoPopover);
 
-  const masterToggle = element("button", "settings-toggle");
-  masterToggle.type = "button";
+  const masterToggle = button("", "settings-toggle");
   masterToggle.setAttribute("role", "switch");
-  masterToggle.setAttribute("aria-label", t("settings.experience.masterTitle"));
-  masterToggle.appendChild(element("span", "settings-toggle-thumb"));
-  masterControlWrap.append(masterLabel, syncInfoWrap, masterToggle);
-  headerRight.appendChild(masterControlWrap);
+  masterToggle.setAttribute("aria-label", copy("master"));
+  masterToggle.append(element("span", "settings-toggle-thumb"));
+  const masterActions = element("div", "personalization-master-actions");
+  masterActions.append(syncInfoWrap, masterToggle);
+  const masterRow = createSettingRow(copy("master"), copy("masterDescription"), masterActions);
+  form.append(header, masterRow);
 
-  let saveBtn = null;
-  let dirtyBadge = null;
-  let syncSaveState = () => {};
+  const toolbar = element("div", "personalization-toolbar");
+  const tabs = element("div", "hero-mode-switcher personalization-segmented personalization-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", t("settings.tabs.experience"));
+  toolbar.append(tabs);
 
-  if (state.currentUser) {
-    dirtyBadge = element(
-      "span",
-      "experience-unsaved-indicator",
-      t("settings.experience.unsavedChanges") || (isEn ? "Unsaved changes" : "Yadda saxlanılmamış dəyişikliklər var")
-    );
-    dirtyBadge.hidden = true;
-    saveBtn = button(t("settings.experience.saveBtn"), "primary-button experience-hub-save-btn");
-    saveBtn.type = "submit";
-    headerRight.append(dirtyBadge, saveBtn);
-  }
+  const panels = element("div", "personalization-panels");
+  const sections = ["intelligence", "identity", "workspace"].map((id) => {
+    const tab = button(copy(id), "hero-mode-pill");
+    tab.id = `personalization-tab-${id}`;
+    tab.setAttribute("role", "tab");
+    const panel = element("section", "personalization-tabpanel");
+    panel.id = `personalization-panel-${id}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tab.id);
+    panel.tabIndex = 0;
+    tab.setAttribute("aria-controls", panel.id);
+    tabs.append(tab);
+    panels.append(panel);
+    return { tab, panel };
+  });
+  const [aiSection, brandSection, workspaceSection] = sections.map(({ panel }) => panel);
 
-  hubHeader.append(heading, headerRight);
-
-  // Personalization section shortcuts and content.
-  const splitLayout = element("div", "experience-hub-layout");
-  const leftNav = element("nav", "experience-hub-nav");
-  leftNav.setAttribute("aria-label", isEn ? "Personalization sections" : "Fərdiləşdirmə bölmələri");
-
-  const navItems = [
-    {
-      id: "exp-sec-ai",
-      label: t("settings.experience.categories.ai.title") || (isEn ? "AI Intelligence & Memory" : "AI İntellekti və Yaddaş"),
-      icon: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3z"/></svg>',
-    },
-    {
-      id: "exp-sec-brand",
-      label: t("settings.experience.categories.brand.title") || (isEn ? "Brand & Business Identity" : "Brend və Biznes Kimliyi"),
-      icon: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>',
-    },
-    {
-      id: "exp-sec-workspace",
-      label: t("settings.experience.categories.workspace.title") || (isEn ? "Workspace & Interface" : "İş Mühiti və Görünüş"),
-      icon: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>',
-    },
-  ];
-
-  const navButtons = new Map();
-  const setActiveNav = (targetId) => {
-    navButtons.forEach((btn, id) => {
-      btn.classList.toggle("is-active", id === targetId);
-      btn.setAttribute("aria-current", id === targetId ? "location" : "false");
+  const activateTab = (index, focus = false) => {
+    tabs.style.setProperty("--selected-segment", index);
+    sections.forEach(({ tab, panel }, position) => {
+      const selected = index === position;
+      tab.classList.toggle("is-active", selected);
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      panel.classList.toggle("is-active", selected);
+      panel.inert = !selected;
+      panel.setAttribute("aria-hidden", String(!selected));
+      if (selected && focus) tab.focus({ preventScroll: true });
     });
   };
-
-  navItems.forEach((item, index) => {
-    const navBtn = button("", `experience-hub-nav-item${index === 0 ? " is-active" : ""}`, () => {
-      setActiveNav(item.id);
-      const target = document.getElementById(item.id);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  sections.forEach(({ tab }, index) => {
+    tab.addEventListener("click", () => activateTab(index));
+    tab.addEventListener("keydown", (event) => {
+      let target;
+      switch (event.key) {
+        case "ArrowLeft": target = (index + sections.length - 1) % sections.length; break;
+        case "ArrowRight": target = (index + 1) % sections.length; break;
+        case "Home": target = 0; break;
+        case "End": target = sections.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      activateTab(target, true);
     });
-    navBtn.type = "button";
-    navBtn.innerHTML = `<span class="experience-hub-nav-icon" aria-hidden="true">${item.icon}</span><span>${escapeHtml(item.label)}</span>`;
-    navButtons.set(item.id, navBtn);
-    leftNav.appendChild(navBtn);
   });
+  activateTab(0);
 
-  const rightContent = element("div", "experience-hub-content");
-  const mainSurface = element("div", "experience-hub-surface");
-
-  const aiSection = element("section", "experience-section-block");
-  aiSection.id = "exp-sec-ai";
-
-  const brandSection = element("section", "experience-section-block");
-  brandSection.id = "exp-sec-brand";
-
-  const workspaceSection = element("section", "experience-section-block");
-  workspaceSection.id = "exp-sec-workspace";
+  const aiContent = element("div", "personalization-tab-content");
+  const brandContent = element("div", "personalization-tab-content");
+  const workspaceContent = element("div", "personalization-tab-content");
+  aiSection.append(aiContent);
+  brandSection.append(brandContent);
+  workspaceSection.append(workspaceContent);
 
   const syncMasterToggle = () => {
     masterToggle.classList.toggle("is-active", isMasterEnabled);
     masterToggle.setAttribute("aria-checked", String(isMasterEnabled));
-    aiSection.classList.toggle("is-master-disabled", !isMasterEnabled);
-    brandSection.classList.toggle("is-master-disabled", !isMasterEnabled);
-    aiSection.setAttribute("aria-disabled", String(!isMasterEnabled));
-    brandSection.setAttribute("aria-disabled", String(!isMasterEnabled));
+    for (const content of [aiContent, brandContent]) {
+      content.classList.toggle("is-master-disabled", !isMasterEnabled);
+      content.inert = !isMasterEnabled;
+      content.setAttribute("aria-disabled", String(!isMasterEnabled));
+    }
   };
   syncMasterToggle();
 
@@ -17591,176 +17511,149 @@ function renderExperienceHubPanel(view, isEn) {
     });
   });
 
-  // --- Section 3: Workspace & Interface (shared Auth & Guest) ---
-  workspaceSection.appendChild(
-    createSectionHeader(
-      t("settings.experience.categories.workspace.title") || (isEn ? "Workspace & Interface" : "İş Mühiti və Görünüş"),
-      t("settings.experience.categories.workspace.desc") || (isEn ? "Default launch workspace and surface appearance tone." : "İlkin açılış rejimi və vizual rəng mövzusu.")
-    )
-  );
-
-  const modeBlock = element("div", "experience-subsection");
-  const modeSubHead = element("div", "experience-subsection-head");
-  modeSubHead.append(
-    element("strong", "experience-setting-title", isEn ? "Default Workspace Mode" : "İlkin İş Rejimi"),
-    element("p", "experience-setting-desc", isEn ? "Choose your default launch workspace when opening Helmer." : "Helmer açıldıqda hansı rejimdə başlamaq istədiyinizi seçin.")
-  );
-  const modeGrid = element("div", "experience-mode-options experience-tone-grid experience-mode-grid");
-  const defaultModeOptions = [
-    {
-      id: "build",
-      icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
-      name: "Build Mode",
-      desc: isEn ? "Start directly in structured multi-channel strategy generation mode on launch." : "Helmer açıldıqda birbaşa strukturlaşdırılmış marketinq strategiyası rejimi aktiv olsun.",
-    },
-    {
-      id: "ask",
-      icon: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-      name: "Ask Mode",
-      desc: isEn ? "Start directly in conversational AI sparring and ad-hoc strategic Q&A mode on launch." : "Helmer açıldıqda birbaşa interaktiv AI söhbət və operativ sual-cavab rejimi aktiv olsun.",
-    },
-  ];
-  defaultModeOptions.forEach((opt) => {
-    const card = element("button", `experience-mode-option experience-tone-card experience-mode-card${currentDefaultMode === opt.id ? " is-selected" : ""}`);
-    card.type = "button";
-    card.innerHTML = `
-      <div class="tone-card-top">
-        <span class="tone-card-icon-wrap">${opt.icon}</span>
-        <strong class="tone-card-title">${escapeHtml(opt.name)}</strong>
-        <span class="tone-card-check"></span>
-      </div>
-      <p class="tone-card-desc">${escapeHtml(opt.desc)}</p>
-    `;
-    card.addEventListener("click", () => {
-      currentDefaultMode = opt.id;
-      setDefaultWorkspaceMode(currentDefaultMode);
-      modeGrid.querySelectorAll(".experience-mode-card").forEach((c) => c.classList.remove("is-selected"));
-      card.classList.add("is-selected");
-      updateSummaryStrip();
+  const modeGroup = element("div", "hero-mode-switcher personalization-segmented");
+  modeGroup.setAttribute("role", "radiogroup");
+  modeGroup.setAttribute("aria-label", copy("defaultMode"));
+  ["ask", "build"].forEach((mode, index) => {
+    if (mode === currentDefaultMode) modeGroup.style.setProperty("--selected-segment", index);
+    const input = element("input", "personalization-radio");
+    input.type = "radio";
+    input.name = "personalizationDefaultMode";
+    input.value = mode;
+    input.checked = mode === currentDefaultMode;
+    const label = element("label", "hero-mode-pill");
+    label.append(input, element("span", "", mode === "ask" ? "Ask" : "Build"));
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      currentDefaultMode = mode;
+      modeGroup.style.setProperty("--selected-segment", index);
+      setDefaultWorkspaceMode(mode, { keepSettingsOpen: true });
       syncSaveState();
-      showToast(isEn ? `Default mode set to ${opt.name}.` : `İlkin rejim ${opt.name} olaraq təyin edildi.`);
     });
-    modeGrid.appendChild(card);
+    modeGroup.append(label);
   });
-  modeBlock.append(modeSubHead, modeGrid);
 
+  const themeBlock = element("section", "personalization-group");
+  const themeHeading = element("h2", "personalization-subtitle", copy("appearance"));
+  themeHeading.id = "personalization-appearance";
+  const themeGrid = element("div", "personalization-theme-grid");
+  themeGrid.setAttribute("role", "group");
+  themeGrid.setAttribute("aria-labelledby", themeHeading.id);
   const currentTheme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-  const themeBlock = element("div", "experience-subsection");
-  const themeSubHead = element("div", "experience-subsection-head");
-  themeSubHead.append(
-    element("strong", "experience-setting-title", isEn ? "Appearance & Surface Tone" : "Vizual Görünüş və Mövzu"),
-    element("p", "experience-setting-desc", isEn ? "Choose your workspace surface tone. Helmer adapts to high-contrast daylight or pure black obsidian." : "İş mühitinin rəng rejimini tənzimləyin. Helmer yüksək kontrastlı işıqlı və təmiz obsidian qaranlıq rejimi dəstəkləyir.")
-  );
-  const themeCardsGrid = element("div", "theme-cards-grid");
-  themeCardsGrid.innerHTML = `
-    <button type="button" class="theme-preview-card${currentTheme === "light" ? " is-active" : ""}" data-theme-choice="light">
-      <div class="theme-preview-canvas is-light" aria-hidden="true">
-        <div class="preview-mock-rail"></div>
-        <div class="preview-mock-body">
-          <div class="preview-mock-line"></div>
-          <div class="preview-mock-box"></div>
-        </div>
-      </div>
-      <div class="theme-card-caption">
-        <div class="theme-card-dot is-light"></div>
-        <strong>${escapeHtml(isEn ? "Light Mode" : "Açıq Rejim")}</strong>
-        <span class="theme-card-radio"></span>
-      </div>
-    </button>
-    <button type="button" class="theme-preview-card${currentTheme === "dark" ? " is-active" : ""}" data-theme-choice="dark">
-      <div class="theme-preview-canvas is-dark" aria-hidden="true">
-        <div class="preview-mock-rail"></div>
-        <div class="preview-mock-body">
-          <div class="preview-mock-line"></div>
-          <div class="preview-mock-box"></div>
-        </div>
-      </div>
-      <div class="theme-card-caption">
-        <div class="theme-card-dot is-dark"></div>
-        <strong>${escapeHtml(isEn ? "Dark Mode" : "Qaranlıq Rejim")}</strong>
-        <span class="theme-card-radio"></span>
-      </div>
-    </button>
-  `;
-  themeCardsGrid.querySelectorAll(".theme-preview-card").forEach((card) => {
-    card.addEventListener("click", () => {
-      const choice = card.dataset.themeChoice;
-      const root = document.documentElement;
-      root.dataset.theme = choice;
-      if (choice === "dark") root.classList.add("dark");
-      else root.classList.remove("dark");
-      try { localStorage.setItem("theme", choice); } catch { }
-      themeCardsGrid.querySelectorAll(".theme-preview-card").forEach((c) => {
-        c.classList.toggle("is-active", c.dataset.themeChoice === choice);
-      });
-      showToast(isEn ? `Theme set to ${choice === "dark" ? "Dark Mode" : "Light Mode"}.` : `Mövzu ${choice === "dark" ? "Qaranlıq" : "Açıq"} olaraq təyin edildi.`);
+  for (const theme of ["light", "dark"]) {
+    const active = currentTheme === theme;
+    const choice = button("", `personalization-theme${active ? " is-active" : ""}`, () => {
+      showToast(copy("themeNotice", { theme: copy(theme) }));
     });
-  });
-  themeBlock.append(themeSubHead, themeCardsGrid);
-  workspaceSection.append(modeBlock, themeBlock);
-
-  // --- Tone Selector (shared Auth & Guest) ---
-  const toneBlock = element("div", "experience-subsection");
-  const toneSubHead = element("div", "experience-subsection-head");
-  toneSubHead.append(
-    element("strong", "experience-setting-title", isEn ? "Brand Voice & Analytical Tone" : "Brend Səsi və Analitik Ton"),
-    element("p", "experience-setting-desc", isEn ? "Configure the communication style and directness of Helmer's outputs." : "Helmer-in çıxardığı nəticələrin üslubunu və tonunu müəyyən edin.")
+    choice.dataset.themeChoice = theme;
+    choice.setAttribute("aria-pressed", String(active));
+    const preview = element("span", `personalization-preview is-${theme}`);
+    preview.setAttribute("aria-hidden", "true");
+    const rail = element("span", "personalization-preview-rail");
+    const body = element("span", "personalization-preview-body");
+    body.append(...["heading", "line", "line", "composer"].map((part) =>
+      element("span", `personalization-preview-${part}`)));
+    preview.append(rail, body);
+    const caption = element("span", "personalization-theme-caption");
+    caption.append(element("span", "", copy(theme)), settingsIcon("memoryCheck", "personalization-icon"));
+    choice.append(preview, caption);
+    themeGrid.append(choice);
+  }
+  themeBlock.append(themeHeading, themeGrid);
+  const workspacePreferences = element("section", "personalization-group");
+  workspacePreferences.append(
+    element("h2", "personalization-label", copy("preferences")),
+    createSettingRow(copy("defaultMode"), copy("defaultModeDescription"), modeGroup),
   );
-  const toneGrid = element("div", "experience-tone-grid");
-  toneOptions.forEach((opt) => {
-    const card = element("button", `experience-tone-card${currentTone === opt.id ? " is-selected" : ""}`);
-    card.type = "button";
-    card.innerHTML = `
-      <div class="tone-card-top">
-        <span class="tone-card-icon-wrap">${opt.icon}</span>
-        <strong class="tone-card-title">${escapeHtml(opt.name)}</strong>
-        <span class="tone-card-check"></span>
-      </div>
-      <p class="tone-card-desc">${escapeHtml(opt.desc)}</p>
-    `;
-    card.addEventListener("click", () => {
-      currentTone = opt.id;
-      toneGrid.querySelectorAll(".experience-tone-card").forEach((c) => c.classList.remove("is-selected"));
-      card.classList.add("is-selected");
-      updateSummaryStrip();
+  workspaceContent.append(workspacePreferences, themeBlock);
+
+  const toneBlock = element("section", "personalization-group");
+  const toneHeading = element("h2", "personalization-subtitle", copy("style"));
+  toneHeading.id = "personalization-style";
+  const toneList = element("div", "personalization-tones");
+  toneList.setAttribute("role", "radiogroup");
+  toneList.setAttribute("aria-labelledby", toneHeading.id);
+  toneOptions.forEach(({ id, name, desc }) => {
+    const row = element("label", "personalization-tone");
+    const input = element("input", "personalization-radio");
+    input.type = "radio";
+    input.name = "personalizationTone";
+    input.value = id;
+    input.checked = currentTone === id;
+    const detail = element("span", "experience-setting-copy");
+    const description = element("span", "experience-setting-desc", desc);
+    description.id = `personalization-tone-description-${id}`;
+    input.setAttribute("aria-label", name);
+    input.setAttribute("aria-describedby", description.id);
+    detail.append(element("strong", "experience-setting-title", name), description);
+    const check = element("span", "personalization-tone-check");
+    check.append(settingsIcon("memoryCheck", "personalization-icon"));
+    row.append(input, detail, check);
+    toneList.append(row);
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      currentTone = id;
       syncSaveState();
     });
-    toneGrid.appendChild(card);
   });
-  toneBlock.append(toneSubHead, toneGrid);
+  toneBlock.append(toneHeading, element("p", "experience-setting-desc", copy("styleDescription")), toneList);
 
-  if (state.currentUser) {
-    const form = element("form", "settings-form experience-hub-form");
+  if (user) {
+    const saveActions = element("div", "personalization-save");
+    const dirtyBadge = element("span", "experience-unsaved-indicator", t("settings.experience.unsavedChanges"));
+    dirtyBadge.setAttribute("role", "status");
+    const saveBtn = button(t("settings.experience.saveBtn"), "personalization-save-button");
+    saveBtn.type = "submit";
+    saveActions.append(dirtyBadge, saveBtn);
+    toolbar.append(saveActions);
 
-    const memoryCountBadge = element("span", "experience-neutral-pill", isEn ? `${memoriesList.length} memories` : `${memoriesList.length} qeyd`);
-    aiSection.appendChild(
-      createSectionHeader(
-        t("settings.experience.categories.ai.title") || (isEn ? "AI Intelligence & Memory" : "AI İntellekti və Yaddaş"),
-        t("settings.experience.categories.ai.desc") || (isEn ? "Tailored AI responses, strategy auto-save, and persistent strategic memories." : "Fərdiləşdirilmiş AI cavabları, strategiyaların avtomatik saxlanılması və daimi yaddaş qeydləri."),
-        memoryCountBadge
-      )
-    );
+    const memory = element("section", "personalization-group");
+    memory.append(element("h2", "personalization-label", copy("memory")), createMemorySummaryEntry({ isEn }));
 
-    const memoryHubBlock = createMemorySummaryEntry({
-      isEn,
-      onMemoriesChange: (memories) => {
-        memoriesList = memories;
-        memoryCountBadge.textContent = isEn ? `${memories.length} memories` : `${memories.length} qeyd`;
-        updateSummaryStrip();
-      },
-    });
+    const context = element("section", "personalization-group");
+    context.append(element("h2", "personalization-label", copy("context")));
+    const scopeRow = (name, initialValue, onChange) => {
+      const toggle = button("", "settings-toggle");
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-label", name);
+      toggle.append(element("span", "settings-toggle-thumb"));
+      let active = initialValue;
+      const sync = () => {
+        const checked = !toggle.disabled && active;
+        toggle.classList.toggle("is-active", checked);
+        toggle.setAttribute("aria-checked", String(checked));
+      };
+      sync();
+      toggle.addEventListener("click", () => {
+        active = !active;
+        sync();
+        onChange(active);
+        syncSaveState();
+      });
+      return { toggle, sync };
+    };
+    const askScope = scopeRow("Ask", isAutoContext, (value) => { isAutoContext = value; });
+    const askRow = createSettingRow("Ask", "", askScope.toggle);
+    const askDescription = askRow.querySelector(".experience-setting-desc");
+    const syncAskAvailability = () => {
+      const available = state.currentUser?.settings?.modelImprovement === true;
+      askScope.toggle.disabled = !available;
+      askDescription.textContent = copy(available ? "askDescription" : "askUnavailable");
+      askScope.sync();
+    };
+    const buildScope = scopeRow("Build", isStrategyPersonalization, (value) => { isStrategyPersonalization = value; });
+    syncAskAvailability();
+    context.append(askRow, createSettingRow("Build", copy("buildDescription"), buildScope.toggle));
+    aiContent.append(memory, context);
 
-    // Strategy Auto-Save Row
-    let syncScopesAutoSave = null;
     const autoSaveToggle = element("button", "settings-toggle");
     autoSaveToggle.type = "button";
     autoSaveToggle.setAttribute("role", "switch");
-    autoSaveToggle.setAttribute("aria-label", t("settings.experience.autoSaveTitle") || (isEn ? "Strategy Auto-Save (Build Mode)" : "Strategiyaların Avtomatik Saxlanılması (Build)"));
+    autoSaveToggle.setAttribute("aria-label", t("settings.experience.scopeAutoSaveTitle"));
     autoSaveToggle.appendChild(element("span", "settings-toggle-thumb"));
     const syncAutoSaveToggle = () => {
       autoSaveToggle.classList.toggle("is-active", isAutoSave);
       autoSaveToggle.setAttribute("aria-checked", String(isAutoSave));
-      if (typeof syncScopesAutoSave === "function") syncScopesAutoSave(isAutoSave);
     };
     syncAutoSaveToggle();
     autoSaveToggle.addEventListener("click", () => {
@@ -17775,78 +17668,10 @@ function renderExperienceHubPanel(view, isEn) {
       );
     });
     const autoSaveRow = createSettingRow(
-      t("settings.experience.autoSaveTitle") || (isEn ? "Strategy Auto-Save (Build Mode)" : "Strategiyaların Avtomatik Saxlanılması (Build)"),
-      t("settings.experience.autoSaveToggleDesc") || (isEn ? "Automatically preserve newly generated strategies in your workspace archive upon completion." : "Build rejimində generasiya edilən hər yeni strategiya tamamlandıqda birbaşa arxivə əlavə edilsin."),
+      t("settings.experience.scopeAutoSaveTitle"),
+      t("settings.experience.scopeAutoSaveDesc"),
       autoSaveToggle
     );
-
-    // Activation Scopes Rows
-    const scopesSubsection = element("div", "experience-subsection experience-scopes-subsection");
-    const scopesSubHead = element("div", "experience-subsection-head");
-    scopesSubHead.append(
-      element("strong", "experience-setting-title", t("settings.experience.scopesTitle")),
-      element("p", "experience-setting-desc", t("settings.experience.scopesDesc"))
-    );
-    const scopesList = element("div", "experience-scopes-list");
-
-    const createScopeRow = (title, desc, initialVal, onToggle, disabled = false) => {
-      const toggle = element("button", "settings-toggle");
-      toggle.type = "button";
-      toggle.disabled = disabled;
-      toggle.setAttribute("role", "switch");
-      toggle.setAttribute("aria-label", title);
-      toggle.appendChild(element("span", "settings-toggle-thumb"));
-      let active = initialVal;
-      const sync = () => {
-        toggle.classList.toggle("is-active", active);
-        toggle.setAttribute("aria-checked", String(active));
-      };
-      sync();
-      toggle.addEventListener("click", () => {
-        active = !active;
-        sync();
-        onToggle(active);
-        syncSaveState();
-      });
-      const row = createSettingRow(title, desc, toggle, "experience-scope-row");
-      return {
-        row,
-        setValue: (val) => {
-          active = val;
-          sync();
-        },
-      };
-    };
-
-    const autoContextAvailable = userSettings.modelImprovement === true;
-    const askScope = createScopeRow(
-      "Ask",
-      autoContextAvailable
-        ? (isEn ? "Automatically uses relevant context from past chats and strategies." : "Keçmiş söhbətlər və strategiyalardan uyğun konteksti avtomatik seçir.")
-        : (isEn ? "Automatic context requires model improvement to be enabled." : "Avtomatik kontekst üçün modelin təkmilləşdirilməsi aktiv olmalıdır."),
-      autoContextAvailable && isAutoContext,
-      (value) => { isAutoContext = value; },
-      !autoContextAvailable
-    );
-    const buildScope = createScopeRow(
-      "Build",
-      isEn ? "Applies your brand profile and tone when generating and refining strategies." : "Yeni strategiya yaradarkən və dəqiqləşdirərkən yuxarıdakı brend profili və ton nəzərə alınır.",
-      isStrategyPersonalization,
-      (value) => { isStrategyPersonalization = value; }
-    );
-    const autoSaveScope = createScopeRow(
-      t("settings.experience.scopeAutoSaveTitle") || (isEn ? "Build Auto-Save" : "Build Arxivləmə"),
-      t("settings.experience.scopeAutoSaveDesc") || (isEn ? "Automatically saves and archives strategies generated in Build mode." : "Build rejimində hazırlanan strategiyaları avtomatik olaraq arxivə köçürür və saxlayır."),
-      isAutoSave,
-      (value) => {
-        isAutoSave = value;
-        syncAutoSaveToggle();
-        setAutoSaveStrategies(value);
-      }
-    );
-    syncScopesAutoSave = (val) => autoSaveScope.setValue(val);
-    scopesList.append(askScope.row, buildScope.row, autoSaveScope.row);
-    scopesSubsection.append(scopesSubHead, scopesList);
 
     // Planner Priority Reminders Row
     const plannerNotifToggle = element("button", "settings-toggle");
@@ -17859,11 +17684,11 @@ function renderExperienceHubPanel(view, isEn) {
       plannerNotifToggle.setAttribute("aria-checked", String(isPlannerNotif));
     };
     syncPlannerNotifToggle();
-    plannerNotifToggle.addEventListener("click", async () => {
+    plannerNotifToggle.addEventListener("click", () => {
       isPlannerNotif = !isPlannerNotif;
       syncPlannerNotifToggle();
       syncSaveState();
-      await setPlannerNotificationsEnabled(isPlannerNotif);
+      setPlannerNotificationsEnabled(isPlannerNotif);
     });
     const plannerNotifRow = createSettingRow(
       t("settings.experience.plannerNotifTitle") || (isEn ? "Planner Priority Reminders" : "Planlaşdırılanlar Xatırlatmaları"),
@@ -17871,22 +17696,9 @@ function renderExperienceHubPanel(view, isEn) {
       plannerNotifToggle
     );
 
-    aiSection.append(memoryHubBlock, autoSaveRow, scopesSubsection, plannerNotifRow);
+    workspacePreferences.append(autoSaveRow, plannerNotifRow);
 
-    // --- Section 2: Brand & Business Identity ---
-    brandSection.appendChild(
-      createSectionHeader(
-        t("settings.experience.categories.brand.title") || (isEn ? "Brand & Business Identity" : "Brend və Biznes Kimliyi"),
-        t("settings.experience.categories.brand.desc") || (isEn ? "Company facts, target market audience, and analytical response tone." : "Şirkət məlumatları, hədəf kütlə və analitik cavab tonu.")
-      )
-    );
-
-    const profileBlock = element("div", "experience-subsection");
-    const profileSubHead = element("div", "experience-subsection-head");
-    profileSubHead.append(
-      element("strong", "experience-setting-title", t("settings.experience.profileTitle")),
-      element("p", "experience-setting-desc", t("settings.experience.profileDesc"))
-    );
+    const profileBlock = element("section", "personalization-group");
     const profileGrid = element("div", "experience-grid-fields");
     profileGrid.append(
       settingsField(t("settings.experience.brandName"), "brandName", userSettings.brandName || "", "text", "organization", isEn ? "e.g. Helmer" : "Məs: Helmer"),
@@ -17897,13 +17709,8 @@ function renderExperienceHubPanel(view, isEn) {
     profileGrid.querySelectorAll("input").forEach((inputEl) => {
       inputEl.addEventListener("input", () => syncSaveState());
     });
-    profileBlock.append(profileSubHead, profileGrid);
-    brandSection.append(profileBlock, toneBlock);
-
-    mainSurface.append(aiSection, brandSection, workspaceSection);
-    rightContent.appendChild(mainSurface);
-    splitLayout.append(leftNav, rightContent);
-    form.append(hubHeader, splitLayout);
+    profileBlock.append(element("h2", "personalization-label", copy("profile")), profileGrid);
+    brandContent.append(profileBlock, toneBlock);
 
     const readSettings = () => {
       const formData = new FormData(form);
@@ -17928,9 +17735,8 @@ function renderExperienceHubPanel(view, isEn) {
     syncSaveState = () => {
       const hasChanges = JSON.stringify(readSettings()) !== savedSettings;
       dirtyBadge.hidden = !hasChanges;
-      saveBtn.hidden = !hasChanges && !saving;
+      saveActions.classList.toggle("is-visible", hasChanges || saving);
       saveBtn.disabled = !hasChanges || saving;
-      saveBtn.classList.toggle("is-dirty", hasChanges);
       saveBtn.textContent = saving ? (isEn ? "Saving…" : "Saxlanılır…") : t("settings.experience.saveBtn");
     };
     syncSaveState();
@@ -17952,8 +17758,9 @@ function renderExperienceHubPanel(view, isEn) {
         });
         if (isIdentityStale(epoch, expectedUserId)) return;
         updateWorkspaceIdentity(data.user);
-        await setAutoSaveStrategies(isAutoSave);
         if (isIdentityStale(epoch, expectedUserId)) return;
+        syncAskAvailability();
+        cacheAutoSaveStrategies(isAutoSave);
         setCookie("helmer_default_mode", currentDefaultMode);
         try {
           localStorage.removeItem("helmer_default_mode");
@@ -17973,85 +17780,27 @@ function renderExperienceHubPanel(view, isEn) {
         }
       }
     });
-    panel.appendChild(form);
   } else {
-    aiSection.appendChild(
-      createSectionHeader(
-        t("settings.experience.categories.ai.title") || (isEn ? "AI Intelligence & Memory" : "AI İntellekti və Yaddaş"),
-        t("settings.experience.categories.ai.desc") || (isEn ? "Tailored AI responses, strategy auto-save, and persistent strategic memories." : "Fərdiləşdirilmiş AI cavabları, strategiyaların avtomatik saxlanılması və daimi yaddaş qeydləri.")
-      )
+    const guestMemory = element("section", "personalization-group personalization-guest");
+    guestMemory.append(
+      element("h2", "personalization-label", copy("memory")),
+      element("h3", "personalization-subtitle", copy("guestMemoryTitle")),
+      element("p", "experience-setting-desc", copy("guestMemoryDescription")),
     );
+    const guestActions = element("div", "personalization-guest-actions");
+    const signUp = element("a", "personalization-save-button", copy("signUp"));
+    signUp.href = "/signup?returnTo=/workspace";
+    const login = element("a", "personalization-guest-login", copy("logIn"));
+    login.href = "/login?returnTo=/workspace";
+    guestActions.append(signUp, login);
+    guestMemory.append(guestActions);
+    aiContent.append(guestMemory);
 
-    const guestExpCard = element("div", "experience-preview-card");
-    guestExpCard.innerHTML = `
-      <div class="experience-preview-header">
-        <span class="experience-preview-badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3z"/>
-          </svg>
-        </span>
-        <div class="experience-preview-text">
-          <strong>${escapeHtml(isEn ? "Personalized Brand Brain & Long-Term Memory" : "Fərdiləşdirilmiş Brend Yaddaşı")}</strong>
-          <p>${escapeHtml(isEn ? "Save your industry, target audience, and strategic constraints once. Helmer uses persistent context across all campaigns without repeating prompts." : "Sənayenizi, hədəf auditoriyanızı və brend qaydalarınızı bir dəfə qeyd edin. Helmer hər dəfə təkrar yazmadan bütün strategiyalarda bu kontekstdən istifadə edəcək.")}</p>
-        </div>
-      </div>
-      <div class="experience-preview-features">
-        <div class="preview-feature-item"><span class="preview-feature-bullet">✓</span>${escapeHtml(isEn ? "Persistent business profile facts" : "Daimi biznes faktları və profili")}</div>
-        <div class="preview-feature-item"><span class="preview-feature-bullet">✓</span>${escapeHtml(isEn ? "Target ICP and persona memory" : "Hədəf kütlə və persona yaddaşı")}</div>
-        <div class="preview-feature-item"><span class="preview-feature-bullet">✓</span>${escapeHtml(isEn ? "Cross-session strategic context" : "Sessiyalararası strateji kontekst")}</div>
-        <div class="preview-feature-item"><span class="preview-feature-bullet">✓</span>${escapeHtml(isEn ? "Brand voice style enforcement" : "Brend tonu və üslub dəqiqliyi")}</div>
-      </div>
-    `;
-
-    const guestExpCta = element("div", "guest-sync-banner");
-    const guestExpLeft = element("div", "guest-sync-left");
-    guestExpLeft.innerHTML = `
-      <div class="guest-sync-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M19 18a3.5 3.5 0 0 0 0-7h-1A5 5 0 0 0 8 8a3.5 3.5 0 0 0-1 6.8V18"/>
-          <polyline points="13 14 16 11 19 14"/>
-          <line x1="16" y1="11" x2="16" y2="21"/>
-        </svg>
-      </div>
-      <div class="guest-sync-text">
-        <strong>${escapeHtml(isEn ? "Unlock Multi-Project Memory Hub" : "Çoxlayihəli Yaddaş Mərkəzini Açın")}</strong>
-        <p>${escapeHtml(isEn ? "Create a free cloud account to save up to 50 strategic memories, custom instructions, and persona rules." : "50-dək strateji yaddaş qeydi, xüsusi təlimatlar və qaydalar saxlamaq üçün pulsuz hesab açın.")}</p>
-      </div>
-    `;
-    const guestExpActions = element("div", "guest-sync-actions");
-    guestExpActions.append(
-      button(isEn ? "Create account" : "Hesab yarat", "primary-button", () => { window.location.href = "/signup?returnTo=/workspace"; }),
-      button(isEn ? "Log in" : "Daxil ol", "secondary-button", () => { window.location.href = "/login?returnTo=/workspace"; })
-    );
-    guestExpCta.append(guestExpLeft, guestExpActions);
-    aiSection.append(guestExpCard, guestExpCta);
-
-    brandSection.appendChild(
-      createSectionHeader(
-        t("settings.experience.categories.brand.title") || (isEn ? "Brand & Business Identity" : "Brend və Biznes Kimliyi"),
-        t("settings.experience.categories.brand.desc") || (isEn ? "Company facts, target market audience, and analytical response tone." : "Şirkət məlumatları, hədəf kütlə və analitik cavab tonu.")
-      )
-    );
-    brandSection.appendChild(toneBlock);
-
-    mainSurface.append(aiSection, brandSection, workspaceSection);
-    rightContent.appendChild(mainSurface);
-    splitLayout.append(leftNav, rightContent);
-    panel.append(hubHeader, splitLayout);
+    brandContent.append(toneBlock);
   }
 
-  if (typeof IntersectionObserver !== "undefined") {
-    const sectionObserver = new IntersectionObserver(
-      (entries) => {
-        const visible = entries.find((entry) => entry.isIntersecting);
-        if (visible?.target?.id) setActiveNav(visible.target.id);
-      },
-      { rootMargin: "-15% 0px -65% 0px", threshold: 0.01 }
-    );
-    [aiSection, brandSection, workspaceSection].forEach((sec) => sectionObserver.observe(sec));
-  }
-
-  view.appendChild(panel);
+  form.append(toolbar, panels);
+  view.append(form);
 }
 
 const SETTINGS_ICONS = {
@@ -18125,12 +17874,10 @@ function selectSettingsPage(page) {
 
 const mobileSettingsNav = element("nav", "mobile-settings-nav");
 mobileSettingsNav.hidden = true;
-const mobileSettingsIndicator = element("span", "mobile-settings-indicator");
-mobileSettingsIndicator.setAttribute("aria-hidden", "true");
-const mobileSettingsButtons = new Map(SETTINGS_DESTINATIONS.filter(([page]) => page !== "account").map(([page]) => {
+const mobileSettingsButtons = new Map(SETTINGS_DESTINATIONS.map(([page, , icon]) => {
   const control = button("", "mobile-settings-destination", () => selectSettingsPage(page));
   control.setAttribute("aria-controls", "accountSettingsContent");
-  control.append(element("span"));
+  control.append(settingsIcon(icon, "mobile-settings-icon"), element("span", "mobile-settings-label"));
   mobileSettingsNav.append(control);
   return [page, control];
 }));
@@ -18138,37 +17885,18 @@ workspaceRoot.after(mobileSettingsNav);
 
 function syncMobileSettingsNavigation() {
   mobileSettingsNav.hidden = state.view !== "settings";
-  if (mobileSettingsNav.hidden) {
-    mobileSettingsIndicator.remove();
-    return;
-  }
+  if (mobileSettingsNav.hidden) return;
 
   mobileSettingsNav.setAttribute("aria-label", t("settings.navigation.label"));
   const active = mobileSettingsButtons.get(state.settingsTab);
   for (const [page, labelKey] of SETTINGS_DESTINATIONS) {
     const control = mobileSettingsButtons.get(page);
     if (!control) continue;
-    const label = t(labelKey);
-    if (control.firstElementChild.textContent !== label) control.firstElementChild.textContent = label;
+    const label = t(page === "account" ? "settings.navigation.mobileAccount" : labelKey);
+    const labelNode = control.lastElementChild;
+    if (labelNode.textContent !== label) labelNode.textContent = label;
     if (control === active) control.setAttribute("aria-current", "page");
     else control.removeAttribute("aria-current");
-  }
-
-  if (active === mobileSettingsIndicator.parentElement) return;
-  const previous = mobileSettingsIndicator.getClientRects()[0];
-  mobileSettingsIndicator.getAnimations().forEach((animation) => animation.cancel());
-  if (!active) {
-    mobileSettingsIndicator.remove();
-    return;
-  }
-
-  active.append(mobileSettingsIndicator);
-  if (previous && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    const distance = previous.left - mobileSettingsIndicator.getBoundingClientRect().left;
-    mobileSettingsIndicator.animate(
-      [{ transform: `translateX(${distance}px)` }, { transform: "translateX(0)" }],
-      { duration: 220, easing: "cubic-bezier(.2, .75, .3, 1)" },
-    );
   }
 }
 
@@ -18237,12 +17965,29 @@ function syncSettingsRail() {
 
 desktopSettings.addEventListener("change", syncSettingsRail);
 
-function securitySettingRow(icon, title, description, action, tag = "div") {
-  const row = element(tag, "settings-security-row");
+function securitySettingRow(title, description, action, { tag = "div", rowId, onClick } = {}) {
+  const row = tag === "button"
+    ? button("", "settings-security-row", onClick)
+    : element(tag, "settings-security-row");
   const copy = element("span", "settings-security-copy");
   copy.append(element("strong", "", title), element("span", "settings-security-description", description));
-  row.append(settingsIcon(icon), copy, action);
+  if (rowId) {
+    copy.firstElementChild.id = `security-${rowId}`;
+    copy.lastElementChild.id = `${copy.firstElementChild.id}-description`;
+    row.setAttribute("aria-labelledby", copy.firstElementChild.id);
+    row.setAttribute("aria-describedby", copy.lastElementChild.id);
+  }
+  row.append(copy, action);
   return row;
+}
+
+function securitySettingsSection(key) {
+  const section = element("section", "settings-security-section");
+  const heading = element("h2", "settings-security-label", t(`settings.security.${key}`));
+  heading.id = `settings-security-${key}`;
+  section.setAttribute("aria-labelledby", heading.id);
+  section.append(heading);
+  return section;
 }
 
 function closeSettingsPasswordDialog(dialog = document.querySelector(".settings-password-dialog[open]")) {
@@ -18273,9 +18018,9 @@ function createSettingsPasswordDialog(isEn) {
   const message = element("div", "settings-password-message");
   message.setAttribute("aria-live", "polite");
   const actions = element("div", "settings-security-actions");
-  const save = button(t("settings.security.changePasswordBtn"), "primary-button");
+  const save = button(t("settings.security.changePasswordBtn"), "security-button security-button-primary");
   save.type = "submit";
-  actions.append(button(isEn ? "Cancel" : "İmtina et", "secondary-button", dismiss), save);
+  actions.append(button(isEn ? "Cancel" : "İmtina et", "security-button", dismiss), save);
   form.append(
     message,
     currentPassword,
@@ -18329,12 +18074,44 @@ function createSettingsPasswordDialog(isEn) {
 
 function updateSettingsProfile(profile) {
   const user = state.currentUser;
+  const normalizedUsername = user?.username?.trim().replace(/^@+/, "") || "";
+  const handle = normalizedUsername ? `@${normalizedUsername}` : "";
   const name = (user?.fullName || user?.username || "").trim() || t("settings.navigation.guestName");
   const initials = user
     ? name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toLocaleUpperCase(getLanguage())
     : "G";
-  profile.querySelector(".workspace-avatar").textContent = initials;
+  const avatar = profile.querySelector(".workspace-avatar");
+  const initialsEl = avatar?.querySelector(".settings-profile-initials");
+  if (initialsEl) initialsEl.textContent = initials;
+  else if (avatar) avatar.textContent = initials;
+
+  if (avatar) {
+    const photoUrl = /^https:\/\//i.test(user?.avatarUrl || "") ? user.avatarUrl : null;
+    const existingPhoto = avatar.querySelector(".settings-profile-photo");
+    if ((existingPhoto?.getAttribute("src") ?? null) !== photoUrl) {
+      existingPhoto?.remove();
+      if (photoUrl) {
+        const nextPhoto = element("img", "settings-profile-photo");
+        nextPhoto.alt = "";
+        nextPhoto.hidden = true;
+        nextPhoto.referrerPolicy = "no-referrer";
+        const epoch = state.identityEpoch;
+        const expectedUserId = user.id;
+        nextPhoto.addEventListener("load", () => {
+          if (nextPhoto.isConnected && !isIdentityStale(epoch, expectedUserId)) nextPhoto.hidden = false;
+        }, { once: true });
+        nextPhoto.src = photoUrl;
+        avatar.append(nextPhoto);
+      }
+    }
+  }
+
   profile.querySelector(".settings-profile-name").textContent = name;
+  const usernameEl = profile.querySelector(".settings-profile-username");
+  if (usernameEl) {
+    usernameEl.textContent = handle ? `(${handle})` : "";
+    usernameEl.hidden = !handle;
+  }
   profile.querySelector(".settings-profile-type").textContent = t(user ? "settings.navigation.personalAccount" : "settings.navigation.guestAccount");
 }
 
@@ -18762,9 +18539,15 @@ function renderSettings() {
   profile.title = profileLabel;
   const avatar = element("span", "workspace-avatar");
   avatar.setAttribute("aria-hidden", "true");
+  avatar.append(element("span", "settings-profile-initials"));
   const profileCopy = element("span", "settings-profile-copy");
-  profileCopy.append(
+  const profileTitle = element("span", "settings-profile-title");
+  profileTitle.append(
     element("span", "settings-profile-name"),
+    element("span", "settings-profile-username")
+  );
+  profileCopy.append(
+    profileTitle,
     element("span", "settings-profile-type"),
     element("span", "sr-only", profileLabel)
   );
@@ -18848,19 +18631,23 @@ function renderSettings() {
   } else if (state.settingsTab === "experience") {
     renderExperienceHubPanel(content, isEn);
   } else if (state.settingsTab === "security") {
-    const panel = element("section", "settings-panel settings-security-panel");
-    panel.append(
-      element("h2", "", t("settings.security.title")),
-      element("p", "settings-panel-intro", t("settings.security.intro"))
+    content.classList.add("settings-content-security");
+    const header = element("header", "settings-security-header");
+    header.append(
+      element("h1", "settings-security-title", t("settings.security.title")),
+      element("p", "settings-security-intro", t("settings.security.intro"))
     );
+    const authentication = securitySettingsSection("authentication");
+    const dataPrivacy = securitySettingsSection("dataPrivacy");
+    const accountActions = securitySettingsSection("accountActions");
+    content.append(header, authentication, dataPrivacy, accountActions);
 
     const securityDetails = element("details", "settings-security-details");
     const securitySummary = securitySettingRow(
-      "shield",
       t("settings.security.protectionTitle"),
       t("settings.security.protectionDesc"),
       settingsIcon("chevron", "settings-security-chevron"),
-      "summary"
+      { tag: "summary", rowId: "protection" }
     );
     const protectionList = element("dl", "settings-security-protection");
     for (const key of ["connection", "sessionSafety", "dataControl"]) {
@@ -18875,69 +18662,26 @@ function renderSettings() {
     const modelRow = element("div", "settings-security-row model-improvement-row");
     const modelCopy = element("div", "settings-security-copy");
 
-    const modelHeaderRow = element("div", "model-improvement-header-row");
     const modelTitle = element("strong", "", t("settings.security.modelImprovementTitle"));
-
-    const modelInfoWrap = element("div", "model-info-wrap");
-    const modelInfoBtn = element("button", "model-improvement-info-btn");
-    modelInfoBtn.type = "button";
-    modelInfoBtn.setAttribute("aria-label", t("settings.security.modelImprovementInfoBtn"));
-    modelInfoBtn.innerHTML = `
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="10"/>
-        <path d="M12 16v-4"/>
-        <path d="M12 8h.01"/>
-      </svg>
-    `;
-
-    const modelInfoPopover = element("div", "model-info-popover");
-    modelInfoPopover.setAttribute("role", "tooltip");
-    modelInfoPopover.innerHTML = `
-      <div class="model-info-popover-arrow" aria-hidden="true"></div>
-      <div class="model-info-popover-content">
-        <p class="model-info-popover-text">${escapeHtml(t("settings.security.modelImprovementInfoDetails"))}</p>
-        <button type="button" class="model-info-popover-close" aria-label="${escapeHtml(isEn ? "Close info" : "Məlumatı bağla")}">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
-      </div>
-    `;
-
-    const modelInfoCloseBtn = modelInfoPopover.querySelector(".model-info-popover-close");
-    if (modelInfoCloseBtn) {
-      modelInfoCloseBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        modelInfoWrap.classList.remove("is-visible");
-      });
-    }
-
-    modelInfoWrap.append(modelInfoBtn, modelInfoPopover);
-
-    // Support mobile touch / tap toggle as well as hover
-    modelInfoBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      modelInfoWrap.classList.toggle("is-visible");
-    });
-    document.addEventListener("click", (e) => {
-      if (!modelInfoWrap.contains(e.target)) {
-        modelInfoWrap.classList.remove("is-visible");
-      }
-    });
-
-    modelHeaderRow.append(modelTitle, modelInfoWrap);
-
+    modelTitle.id = "security-model-title";
     const modelDesc = element("p", "", t("settings.security.modelImprovementDesc"));
-    modelCopy.append(modelHeaderRow, modelDesc);
+    modelDesc.id = "security-model-description";
+    const modelInfo = element("details", "settings-security-model-info");
+    const modelInfoKey = state.currentUser ? "modelImprovementInfoDetails" : "guestModelImprovementInfoDetails";
+    const modelInfoSummary = element("summary", "", t("settings.security.modelImprovementInfoBtn"));
+    modelInfoSummary.append(settingsIcon("chevron", "settings-security-chevron"));
+    modelInfo.append(modelInfoSummary, element("p", "", t(`settings.security.${modelInfoKey}`)));
+    modelCopy.append(modelTitle, modelDesc, modelInfo);
 
-    const modelToggle = element("button", `settings-toggle${isModelActive ? " is-active" : ""}`);
-    modelToggle.type = "button";
+    const modelToggle = button("", `settings-security-switch${isModelActive ? " is-active" : ""}`);
     modelToggle.setAttribute("role", "switch");
-    modelToggle.setAttribute("aria-label", t("settings.security.modelImprovementTitle"));
+    modelToggle.setAttribute("aria-labelledby", modelTitle.id);
+    modelToggle.setAttribute("aria-describedby", modelDesc.id);
     modelToggle.setAttribute("aria-checked", String(isModelActive));
     modelToggle.disabled = !isPersonalIntelligenceActive();
-    modelToggle.appendChild(element("span", "settings-toggle-thumb"));
+    const modelTrack = element("span", "settings-security-switch-track");
+    modelTrack.append(element("span", "settings-security-switch-thumb"));
+    modelToggle.append(modelTrack);
 
     modelToggle.addEventListener("click", async () => {
       const nextState = !isModelImprovementActive();
@@ -18951,10 +18695,11 @@ function renderSettings() {
       modelToggle.disabled = !isPersonalIntelligenceActive();
     });
 
-    modelRow.append(settingsIcon("sliders"), modelCopy, modelToggle);
+    modelRow.append(modelCopy, modelToggle);
+    dataPrivacy.append(securityDetails, modelRow);
 
     if (!state.currentUser) {
-      const resetBtn = button(isEn ? "Reset Local Session" : "Lokal sessiyanı sıfırla", "secondary-button", async () => {
+      const resetBtn = button(isEn ? "Reset Local Session" : "Lokal sessiyanı sıfırla", "security-button", async () => {
         if (confirm(isEn ? "Reset local guest data and refresh workspace?" : "Lokal məlumatları sıfırlamaq və səhifəni yeniləmək istəyirsiniz?")) {
           const epoch = state.identityEpoch;
           const expectedUserId = state.currentUser?.id || null;
@@ -18972,20 +18717,18 @@ function renderSettings() {
       });
       const guestActions = element("div", "settings-security-actions");
       guestActions.append(
-        button(isEn ? "Create account" : "Hesab yarat", "primary-button", () => { window.location.href = "/signup?returnTo=/workspace"; }),
-        button(isEn ? "Log in" : "Daxil ol", "secondary-button", () => { window.location.href = "/login?returnTo=/workspace"; })
+        button(isEn ? "Create account" : "Hesab yarat", "security-button security-button-outlined", () => { window.location.href = "/signup?returnTo=/workspace"; }),
+        button(isEn ? "Log in" : "Daxil ol", "security-button", () => { window.location.href = "/login?returnTo=/workspace"; })
       );
-      panel.append(
+      authentication.append(
         securitySettingRow(
-          "monitor",
           isEn ? "Guest Local Sandbox Controls" : "Qonaq Mühiti İdarəetməsi",
           isEn ? "Reset this browser's isolated local memory and purge session cookies immediately." : "Bu brauzerdəki lokal yaddaşı və sessiya kukilərini dərhal sıfırlayın.",
           resetBtn
-        ),
-        securityDetails,
-        modelRow,
+        )
+      );
+      accountActions.append(
         securitySettingRow(
-          "shield",
           isEn ? "Secure your workspace with an account" : "İş mühitinizi hesabla qoruyun",
           isEn ? "Create an account to enable Argon2id password protection and multi-device session security." : "Şifrə mühafizəsi və çoxcihazlı təhlükəsizlik üçün hesab yaradın.",
           guestActions
@@ -18993,9 +18736,11 @@ function renderSettings() {
       );
     } else {
       const passwordDialog = createSettingsPasswordDialog(isEn);
-      const changePassword = button(t("settings.security.openPasswordBtn"), "secondary-button", () => passwordDialog.showModal());
+      const changePassword = button(t("settings.security.openPasswordBtn"), "security-button security-button-outlined", () => {
+        changePassword.focus({ preventScroll: true });
+        passwordDialog.showModal();
+      });
       const passwordRow = securitySettingRow(
-        "key",
         t("settings.security.passwordTitle"),
         t("settings.security.passwordDesc"),
         changePassword
@@ -19003,7 +18748,7 @@ function renderSettings() {
 
       const logoutOtherBtn = button(
         isEn ? "Sign out other devices" : "Digər cihazlardan çıxış",
-        "secondary-button",
+        "security-button",
         async () => {
           const epoch = state.identityEpoch;
           const expectedUserId = state.currentUser?.id || null;
@@ -19021,16 +18766,15 @@ function renderSettings() {
         }
       );
       const sessionsRow = securitySettingRow(
-        "monitor",
         t("settings.security.sessionsTitle"),
         t("settings.security.sessionsDesc"),
         logoutOtherBtn
       );
       const signOutRow = securitySettingRow(
-        "logout",
         t("settings.security.signOutTitle"),
         t("settings.security.signOutDesc"),
-        button(t("settings.security.signOutBtn"), "secondary-button", logout)
+        settingsIcon("logout"),
+        { tag: "button", rowId: "sign-out", onClick: logout }
       );
 
       const isPendingDeletion = state.currentUser?.status === "pending_deletion" || Boolean(state.currentUser?.scheduledDeletionAt);
@@ -19039,7 +18783,7 @@ function renderSettings() {
         const schedDate = state.currentUser.scheduledDeletionAt
           ? new Date(state.currentUser.scheduledDeletionAt).toLocaleDateString(isEn ? "en-US" : "az-AZ", { day: "numeric", month: "long", year: "numeric" })
           : (isEn ? "in 14 days" : "14 gün sonra");
-        const cancelDeletionBtn = button(isEn ? "Cancel deletion" : "Silinməni ləğv et", "secondary-button experience-restore-btn", async () => {
+        const cancelDeletionBtn = button(isEn ? "Cancel deletion" : "Silinməni ləğv et", "security-button security-button-outlined", async () => {
           const epoch = state.identityEpoch;
           const expectedUserId = state.currentUser?.id || null;
           cancelDeletionBtn.disabled = true;
@@ -19058,7 +18802,6 @@ function renderSettings() {
           }
         });
         deleteAccountRow = securitySettingRow(
-          "warning",
           isEn ? "Account deletion pending" : "Hesabın silinməsi gözlənilir",
           isEn
             ? `Your account is scheduled for deletion on ${schedDate}. You can cancel deletion anytime before this date.`
@@ -19068,17 +18811,18 @@ function renderSettings() {
         deleteAccountRow.classList.add("is-pending");
       } else {
         deleteAccountRow = securitySettingRow(
-          "trash",
           t("settings.security.deleteAccountTitle"),
           t("settings.security.deleteAccountDesc"),
-          button(t("settings.security.deleteAccountBtn"), "danger-button", openDeleteAccountModal)
+          settingsIcon("chevron"),
+          { tag: "button", rowId: "delete-account", onClick: openDeleteAccountModal }
         );
         deleteAccountRow.classList.add("is-destructive");
       }
 
-      panel.append(passwordRow, sessionsRow, securityDetails, modelRow, signOutRow, deleteAccountRow, passwordDialog);
+      authentication.append(passwordRow, sessionsRow);
+      accountActions.append(signOutRow, deleteAccountRow);
+      content.append(passwordDialog);
     }
-    content.appendChild(panel);
   } else {
     content.classList.add("settings-content-legal");
 
@@ -19130,9 +18874,15 @@ function renderSettings() {
       element("p", "settings-legal-report-description", t("settings.legal.reportDesc")),
       reportButton
     );
-    content.append(header, documents, reporting);
+
+    const support = element("div", "settings-legal-support");
+    const supportLink = element("a", "settings-legal-support-link", t("settings.legal.contactSupport"));
+    supportLink.href = "mailto:support@helmeros.com";
+    supportLink.append(settingsIcon("arrowRight", "settings-legal-arrow"));
+    support.append(supportLink);
+
+    content.append(header, documents, reporting, support);
   }
-  view.appendChild(buildSupportChatBubble());
   workspace.appendChild(view);
   syncMobileKeyboard();
 }
@@ -19164,12 +18914,36 @@ function formatArchiveDate(value) {
   return isEn ? `${month} ${day}, ${date.getFullYear()}` : `${day} ${month} ${date.getFullYear()}`;
 }
 
-function closeAllArchiveMenus() {
-  document.querySelectorAll(".archive-context-menu, .archive-sort-menu").forEach((m) => {
-    m.hidden = true;
+function closeAllArchiveMenus(restoreFocus = false) {
+  document.querySelectorAll(".archive-context-menu:not([hidden]), .archive-sort-menu:not([hidden])").forEach((menu) => {
+    const trigger = menu.previousElementSibling;
+    if (restoreFocus || menu.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+    trigger.setAttribute("aria-expanded", "false");
+    menu.inert = true;
+    menu.hidden = true;
   });
-  document.querySelectorAll(".archive-more-btn.is-active").forEach((b) => {
-    b.classList.remove("is-active");
+}
+
+function bindArchiveMenu(trigger, menu) {
+  trigger.setAttribute("aria-expanded", "false");
+  menu.hidden = true;
+  menu.inert = true;
+  trigger.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const shouldOpen = menu.hidden;
+    closeAllArchiveMenus();
+    if (!shouldOpen) return;
+
+    const bounds = trigger.getBoundingClientRect();
+    const spaceAbove = bounds.top;
+    const spaceBelow = document.documentElement.clientHeight - bounds.bottom;
+    menu.hidden = false;
+    menu.style.removeProperty("max-height");
+    const opensAbove = spaceBelow < menu.scrollHeight + 12 && spaceAbove > spaceBelow;
+    menu.classList.toggle("opens-above", opensAbove);
+    menu.style.maxHeight = `${Math.max(0, (opensAbove ? spaceAbove : spaceBelow) - 12)}px`;
+    menu.inert = false;
+    trigger.setAttribute("aria-expanded", "true");
   });
 }
 
@@ -19185,7 +18959,7 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    closeAllArchiveMenus();
+    closeAllArchiveMenus(true);
     document.querySelectorAll(".settings-lang-dropdown[open]").forEach((d) => d.removeAttribute("open"));
   }
 });
@@ -19316,18 +19090,16 @@ function handleRailHomeClick() {
 function createStrategyRowContextMenu(record) {
   const isEn = getLanguage() === "en";
   const menu = element("div", "archive-context-menu");
-  menu.hidden = true;
 
-  const openItem = button("", "archive-menu-item", (e) => {
+  const openItem = button(isEn ? "Open" : "Aç", "archive-menu-item", (e) => {
     e.stopPropagation();
-    menu.hidden = true;
+    closeAllArchiveMenus(true);
     openSavedStrategy(record.id);
   });
-  openItem.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg><span>${isEn ? "Open" : "Aç"}</span>`;
 
-  const renameItem = button("", "archive-menu-item", (e) => {
+  const renameItem = button(isEn ? "Rename" : "Adını dəyiş", "archive-menu-item", (e) => {
     e.stopPropagation();
-    menu.hidden = true;
+    closeAllArchiveMenus(true);
     openArchivePromptModal({
       title: isEn ? "Rename strategy" : "Adını dəyiş",
       label: isEn ? "Strategy name" : "Strategiya adı",
@@ -19346,6 +19118,7 @@ function createStrategyRowContextMenu(record) {
             state.strategy.title = newTitle;
           }
           await loadSavedStrategies();
+          if (isIdentityStale(epoch, expectedUserId)) return;
           showToast(isEn ? "Strategy renamed ✓" : "Strategiyanın adı dəyişdirildi ✓");
         } catch (error) {
           if (isIdentityStale(epoch, expectedUserId)) return;
@@ -19354,37 +19127,35 @@ function createStrategyRowContextMenu(record) {
       },
     });
   });
-  renameItem.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>${isEn ? "Rename" : "Adını dəyiş"}</span>`;
 
-  const duplicateItem = button("", "archive-menu-item", async (e) => {
+  const duplicateItem = button(isEn ? "Duplicate" : "Dublikat yarat", "archive-menu-item", async (e) => {
     e.stopPropagation();
-    menu.hidden = true;
+    closeAllArchiveMenus(true);
     const epoch = state.identityEpoch;
     const expectedUserId = state.currentUser?.id || null;
     try {
       await api(`/api/strategy/${record.id}/duplicate`, { method: "POST" });
       if (isIdentityStale(epoch, expectedUserId)) return;
       await loadSavedStrategies();
+      if (isIdentityStale(epoch, expectedUserId)) return;
       showToast(isEn ? "Strategy duplicated ✓" : "Strategiyanın dublikatı yaradıldı ✓");
     } catch (error) {
       if (isIdentityStale(epoch, expectedUserId)) return;
       showToast(error.message || (isEn ? "Unable to duplicate strategy." : "Dublikat yaratmaq mümkün olmadı."), "error");
     }
   });
-  duplicateItem.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${isEn ? "Duplicate" : "Dublikat yarat"}</span>`;
 
-  const saveItem = button("", "archive-menu-item", (e) => {
+  const saveItem = button(isEn ? "Archive / Saved" : "Arxivlə / Yadda saxla", "archive-menu-item", (e) => {
     e.stopPropagation();
-    menu.hidden = true;
+    closeAllArchiveMenus(true);
     showToast(isEn ? "Strategy already preserved in Archive ✓" : "Strategiya artıq arxivdə saxlanılıb ✓");
   });
-  saveItem.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg><span>${isEn ? "Archive / Saved" : "Arxivlə / Yadda saxla"}</span>`;
 
   const divider = element("div", "archive-menu-divider");
 
-  const deleteItem = button("", "archive-menu-item is-destructive", (e) => {
+  const deleteItem = button(isEn ? "Delete" : "Sil", "archive-menu-item is-destructive", (e) => {
     e.stopPropagation();
-    menu.hidden = true;
+    closeAllArchiveMenus(true);
     openArchiveConfirmModal({
       title: isEn ? "Delete strategy" : "Strategiyanı sil",
       message: isEn
@@ -19402,14 +19173,15 @@ function createStrategyRowContextMenu(record) {
             resetStrategy();
           }
           await loadSavedStrategies();
+          if (isIdentityStale(epoch, expectedUserId)) return;
           showToast(isEn ? "Strategy deleted from Archive." : "Strategiya arxivdən silindi.");
         } catch (error) {
+          if (isIdentityStale(epoch, expectedUserId)) return;
           showToast(error.message || (isEn ? "Unable to delete strategy." : "Strategiyanı silmək mümkün olmadı."), "error");
         }
       },
     });
   });
-  deleteItem.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span>${isEn ? "Delete" : "Sil"}</span>`;
 
   menu.append(openItem, renameItem, duplicateItem, saveItem, divider, deleteItem);
   return menu;
@@ -19704,32 +19476,37 @@ function renderArchivePlannerSwitch(activeView = "archive") {
   return switchWrap;
 }
 
+function createArchiveOpenButton(title, onOpen) {
+  const trigger = button("", "archive-row-open", onOpen);
+  trigger.setAttribute("aria-label", title);
+  trigger.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>`;
+  return trigger;
+}
+
 function renderStrategyList() {
   const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-list");
   workspace.replaceChildren();
 
   const view = element("section", "strategies-view");
-  const heading = element("div", "archive-header");
-  const copy = element("div", "archive-header-copy");
-  copy.append(
-    element("h1", "archive-title", isEn ? "Archive" : "Arxiv"),
-    element("p", "archive-subtitle", isEn ? "Manage and organize your strategic roadmaps" : "Strategiyalarını və saxladığın işləri idarə et")
+  const toolbar = element("div", "archive-toolbar");
+  toolbar.appendChild(renderArchivePlannerSwitch("archive"));
+
+  const heading = element("header", "archive-header");
+  heading.append(
+    element("h1", "archive-title", t("archive.workspaceTitle")),
+    element("p", "archive-subtitle", t("archive.workspaceSubtitle"))
   );
-  const switchEl = renderArchivePlannerSwitch("archive");
-  heading.append(copy, switchEl);
-  view.appendChild(heading);
+  view.append(toolbar, heading);
 
   if (!state.currentUser) {
-    const locked = element("div", "archive-guest-locked-card");
-    locked.innerHTML = `
-      <div class="archive-guest-locked-icon">
-        <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-      </div>
-      <h2 class="archive-guest-locked-title">${isEn ? "Registration Required" : "Qeydiyyat Tələb Olunur"}</h2>
-      <p class="archive-guest-locked-text">${escapeHtml(getGuestRestrictionNotice(GUEST_RESTRICTION_NOTICES.strategy, isEn))}</p>
-      <a href="/signup?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}" class="archive-guest-locked-btn">${isEn ? "Sign Up" : "Qeydiyyatdan keç"}</a>
-    `;
+    const locked = element("div", "archive-guest-notice");
+    const signUp = element("a", "archive-guest-signup", isEn ? "Sign Up" : "Qeydiyyatdan keç");
+    signUp.href = `/signup?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
+    locked.append(
+      element("p", "archive-guest-locked-text", getGuestRestrictionNotice(GUEST_RESTRICTION_NOTICES.strategy, isEn)),
+      signUp,
+    );
     view.appendChild(locked);
     workspace.appendChild(view);
     return;
@@ -19748,24 +19525,28 @@ function renderStrategyList() {
     );
     view.appendChild(empty);
   } else {
-    // Toolbar with simple editorial tabs on left and Sort on right
-    const toolbar = element("div", "archive-toolbar");
-
     const tabs = element("div", "archive-tabs");
     let currentFilterKey = "all";
+    const selectFilter = (key) => {
+      currentFilterKey = key;
+      for (const item of tabs.children) {
+        item.setAttribute("aria-pressed", String(item.dataset.filter === key));
+      }
+    };
     const filterTabsConfig = [
       { key: "all", label: isEn ? "All" : "Hamısı" },
       { key: "recent", label: isEn ? "Recent" : "Son" },
       { key: "saved", label: isEn ? "Saved" : "Yadda saxlanmış" },
     ];
-    filterTabsConfig.forEach(({ key, label }, index) => {
-      const tabBtn = button(label, `archive-tab${index === 0 ? " is-active" : ""}`, () => {
-        currentFilterKey = key;
-        [...tabs.children].forEach((item) => item.classList.toggle("is-active", item === tabBtn));
-        drawRows();
+    filterTabsConfig.forEach(({ key, label }) => {
+      const tabBtn = button(label, "archive-tab", () => {
+        selectFilter(key);
+        updateRows();
       });
+      tabBtn.dataset.filter = key;
       tabs.appendChild(tabBtn);
     });
+    selectFilter(currentFilterKey);
 
     let currentSort = "newest";
     const sortLabels = {
@@ -19775,68 +19556,62 @@ function renderStrategyList() {
     };
     const sortWrap = element("div", "archive-sort-wrap");
     const sortBtn = button("", "archive-sort-btn");
-    const sortLabelSpan = element("span", "archive-sort-label", sortLabels[currentSort]);
-    const sortChevron = element("span", "archive-sort-chevron");
-    sortChevron.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
-    sortBtn.append(sortLabelSpan, sortChevron);
+    const labelSortButton = () => {
+      const label = `${isEn ? "Sort strategies" : "Strategiyaları sırala"} · ${sortLabels[currentSort]}`;
+      sortBtn.setAttribute("aria-label", label);
+      sortBtn.title = label;
+    };
+    labelSortButton();
+    sortBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 20V4m-4 4 4-4 4 4m4-4v16m-4-4 4 4 4-4"/></svg>`;
 
     const sortMenu = element("div", "archive-sort-menu");
-    sortMenu.hidden = true;
-    [
-      { key: "newest", label: isEn ? "Most Recent" : "Son yenilənən" },
-      { key: "oldest", label: isEn ? "Oldest First" : "Ən köhnə" },
-      { key: "alphabetical", label: isEn ? "Alphabetical (A–Z)" : "Əlifba sırası" },
-    ].forEach((opt) => {
-      const optBtn = button(opt.label, `archive-sort-option${opt.key === currentSort ? " is-selected" : ""}`, (e) => {
+    for (const [key, label] of Object.entries(sortLabels)) {
+      const optBtn = button(label, "archive-sort-option", (e) => {
         e.stopPropagation();
-        currentSort = opt.key;
-        sortLabelSpan.textContent = opt.label;
-        [...sortMenu.children].forEach((c) => c.classList.remove("is-selected"));
-        optBtn.classList.add("is-selected");
-        sortMenu.hidden = true;
-        drawRows();
+        currentSort = key;
+        labelSortButton();
+        for (const option of sortMenu.children) {
+          option.setAttribute("aria-pressed", String(option === optBtn));
+        }
+        closeAllArchiveMenus(true);
+        updateRows();
       });
+      optBtn.setAttribute("aria-pressed", String(key === currentSort));
       sortMenu.appendChild(optBtn);
-    });
+    }
 
-    sortBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const wasHidden = sortMenu.hidden;
-      closeAllArchiveMenus();
-      sortMenu.hidden = !wasHidden;
-    });
-
+    bindArchiveMenu(sortBtn, sortMenu);
     sortWrap.append(sortBtn, sortMenu);
-    toolbar.append(tabs, sortWrap);
 
-    const controlsSection = element("div", "archive-controls-section");
-    controlsSection.append(toolbar);
-    view.appendChild(controlsSection);
+    const searchLabel = isEn ? "Search strategies" : "Strategiyalarda axtar";
+    const searchIcon = `<svg class="archive-search-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>`;
+    const searchBtn = button("", "archive-search-btn", () => search.focus());
+    searchBtn.innerHTML = searchIcon;
+    searchBtn.setAttribute("aria-label", searchLabel);
+    searchBtn.title = searchLabel;
 
-    // Floating compact bottom dock: Search + "Build something new" button
-    const dock = element("div", "archive-bottom-dock");
-    dock.setAttribute("role", "toolbar");
-    dock.setAttribute("aria-label", isEn ? "Archive actions" : "Arxiv əməliyyatları");
+    const searchWrap = element("div", "archive-search-wrap");
+    searchWrap.setAttribute("role", "search");
+    searchWrap.innerHTML = searchIcon;
 
-    const searchWrap = element("div", "archive-dock-search-wrap");
-    searchWrap.innerHTML = `<svg class="archive-dock-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
-
-    const search = element("input", "archive-search-input archive-dock-search-input");
+    const search = element("input", "archive-search-input");
     search.type = "search";
-    search.placeholder = isEn ? "Search strategies…" : "Strategiyalarda axtar…";
-    search.setAttribute("aria-label", isEn ? "Search strategies" : "Strategiyalarda axtar");
+    search.placeholder = isEn ? "Search strategies…" : "Strategiya axtar…";
+    search.setAttribute("aria-label", searchLabel);
     searchWrap.appendChild(search);
 
     search.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && search.value) {
         e.stopPropagation();
         search.value = "";
-        drawRows();
+        updateRows();
       }
     });
 
-    dock.append(searchWrap);
-    view.appendChild(dock);
+    const tools = element("div", "archive-toolbar-tools");
+    tools.append(sortWrap, searchBtn);
+    toolbar.appendChild(tools);
+    view.appendChild(tabs);
 
     const list = element("div", "strategy-library");
 
@@ -19850,9 +19625,7 @@ function renderStrategyList() {
         matchingBgJobs.forEach((job) => {
           const isGenerating = job.status === "generating";
           const isError = job.status === "error";
-          const row = element("article", `strategy-library-row ${isGenerating ? "library-row-progress" : isError ? "library-row-error" : ""}`);
-          row.setAttribute("role", "button");
-          row.setAttribute("tabindex", "0");
+          const row = element("article", "strategy-library-row");
 
           const briefTitle = job.brief ? (job.brief.length > 70 ? job.brief.slice(0, 70) + "…" : job.brief) : (isEn ? "New Strategy" : "Yeni Strategiya");
           const subtitle = isGenerating
@@ -19861,30 +19634,15 @@ function renderStrategyList() {
               ? (job.error || (isEn ? "An error occurred during generation." : "Generasiya zamanı xəta baş verdi."))
               : (firstSentences(job.strategy?.summary || job.brief, 1));
 
-          // Top Header (Title + Chevron)
-          const rowHeader = element("div", "archive-row-header");
-          rowHeader.append(
-            element("h2", "archive-row-title", isGenerating ? briefTitle : (job.strategy?.title || briefTitle))
-          );
-          if (!isError) {
-            const chevron = element("span", "archive-chevron-icon");
-            chevron.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
-            rowHeader.appendChild(chevron);
-          }
-
-          const descEl = element("p", "archive-row-desc", subtitle);
-
-          // Footer (Date · Version + Status + Actions)
-          const rowFooter = element("div", "archive-row-footer");
+          const title = isGenerating ? briefTitle : (job.strategy?.title || briefTitle);
+          const copy = element("div", "archive-row-copy");
           const metaLine = element("div", "archive-row-meta-line");
+          const startedAt = element("span", "", `${isEn ? "Started " : "Başladı "}${formatArchiveDate(job.startedAt)} · ${isGenerating ? (isEn ? "Background" : "Arxa planda") : isError ? (isEn ? "Error" : "Xəta") : "v1"}`);
+          const status = isGenerating ? (isEn ? "Generating" : "Hazırlanır") : isError ? (isEn ? "Error" : "Xəta") : (isEn ? "Ready" : "Hazırdır");
+          metaLine.append(startedAt, element("span", isError ? "archive-row-status is-error" : "archive-row-status", status));
+          copy.append(element("h2", "archive-row-title", title), element("p", "archive-row-desc", subtitle), metaLine);
+          row.append(copy);
 
-          const dateVer = element("span", "archive-row-date-ver", `${isEn ? "Started " : "Başladı "}${formatArchiveDate(job.startedAt)} · ${isGenerating ? (isEn ? "Background" : "Arxa planda") : isError ? (isEn ? "Error" : "Xəta") : "v1"}`);
-          const statusEl = element("div", `archive-row-status ${isGenerating ? "is-generating" : isError ? "is-error" : ""}`);
-          const dot = element("span", "archive-status-dot");
-          statusEl.append(dot, document.createTextNode(isGenerating ? (isEn ? "Generating" : "Hazırlanır") : isError ? (isEn ? "Error" : "Xəta") : (isEn ? "Ready" : "Hazırdır")));
-          metaLine.append(dateVer, statusEl);
-
-          const actionsWrap = element("div", "archive-row-actions");
           if (isError) {
             const retryBtn = button(isEn ? "Retry" : "Yoxla", "bg-job-retry-btn", (e) => {
               e.stopPropagation();
@@ -19898,20 +19656,11 @@ function renderStrategyList() {
               removeBackgroundJob(job.id);
               render();
             });
-            actionsWrap.append(retryBtn, deleteBtn);
-          }
-
-          rowFooter.append(metaLine, actionsWrap);
-          row.append(rowHeader, descEl, rowFooter);
-
-          if (!isError) {
-            row.addEventListener("click", () => openBackgroundJob(job.id));
-            row.addEventListener("keydown", (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                openBackgroundJob(job.id);
-              }
-            });
+            const actions = element("div", "archive-job-actions");
+            actions.append(retryBtn, deleteBtn);
+            copy.append(actions);
+          } else {
+            row.append(createArchiveOpenButton(title, () => openBackgroundJob(job.id)));
           }
 
           list.appendChild(row);
@@ -19947,9 +19696,8 @@ function renderStrategyList() {
             : (isEn ? "No strategies match this filter." : "Bu filter üçün uyğun strategiya yoxdur.")),
           button(isEn ? "Clear filters" : "Filterləri təmizlə", "archive-clear-filters-btn", () => {
             search.value = "";
-            currentFilterKey = "all";
-            [...tabs.children].forEach((item, i) => item.classList.toggle("is-active", i === 0));
-            drawRows();
+            selectFilter("all");
+            updateRows();
             search.focus();
           })
         );
@@ -19957,40 +19705,34 @@ function renderStrategyList() {
         return;
       }
 
+      let previousDay;
       records.forEach((record) => {
-        const row = element("article", "strategy-library-row");
-        row.setAttribute("role", "button");
-        row.setAttribute("tabindex", "0");
-        row.setAttribute("aria-label", `${record.title}, ${formatArchiveDate(record.updatedAt)}`);
-
-        row.addEventListener("click", () => openSavedStrategy(record.id));
-        row.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            openSavedStrategy(record.id);
+        const recordDate = record.updatedAt || record.createdAt;
+        const dateLabel = formatArchiveDate(recordDate);
+        if (currentSort !== "alphabetical" && recordDate) {
+          const day = new Date(recordDate).toDateString();
+          if (day !== "Invalid Date" && day !== previousDay) {
+            const dateHeading = element("p", "archive-date-heading", dateLabel);
+            dateHeading.setAttribute("aria-hidden", "true");
+            list.appendChild(dateHeading);
           }
-        });
+          previousDay = day;
+        }
 
-        // Top Header: Title + Chevron
-        const rowHeader = element("div", "archive-row-header");
-        const titleEl = element("h2", "archive-row-title", record.title);
-        const chevron = element("span", "archive-chevron-icon");
-        chevron.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
-        rowHeader.append(titleEl, chevron);
-
-        // Body: Description
-        const descEl = element("p", "archive-row-desc", firstSentences(record.strategy?.summary || record.brief, 1));
-
-        // Footer: Date · Version + Status + Context Menu
-        const rowFooter = element("div", "archive-row-footer");
+        const row = element("article", "strategy-library-row");
+        const copy = element("div", "archive-row-copy");
         const metaLine = element("div", "archive-row-meta-line");
-        metaLine.setAttribute("title", `${formatDate(record.updatedAt)} · ${isEn ? "Version " : "Versiya "}${record.versionCount || 1}`);
+        metaLine.title = `${formatDate(recordDate)} · ${isEn ? "Version " : "Versiya "}${record.versionCount || 1}`;
+        metaLine.append(
+          element("span", "", `${dateLabel} · v${record.versionCount || 1}`),
+          element("span", "archive-row-status", isEn ? "Ready" : "Hazırdır"),
+        );
 
-        const dateVer = element("span", "archive-row-date-ver", `${formatArchiveDate(record.updatedAt)} · v${record.versionCount || 1}`);
-        const status = element("div", "archive-row-status");
-        const dot = element("span", "archive-status-dot");
-        status.append(dot, document.createTextNode(isEn ? "Ready" : "Hazırdır"));
-        metaLine.append(dateVer, status);
+        const title = element("h2", "archive-row-title", record.title);
+        const preview = firstSentences(record.strategy?.summary || record.brief, 1);
+        copy.append(title);
+        if (preview) copy.append(element("p", "archive-row-desc", preview));
+        copy.append(metaLine);
 
         const actionsWrap = element("div", "archive-row-actions");
         const moreBtn = button("", "archive-more-btn");
@@ -19999,27 +19741,25 @@ function renderStrategyList() {
 
         const contextMenu = createStrategyRowContextMenu(record);
 
-        moreBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const wasHidden = contextMenu.hidden;
-          closeAllArchiveMenus();
-          if (wasHidden) {
-            contextMenu.hidden = false;
-            moreBtn.classList.add("is-active");
-          }
-        });
-
+        bindArchiveMenu(moreBtn, contextMenu);
         actionsWrap.append(moreBtn, contextMenu);
-        rowFooter.append(metaLine, actionsWrap);
-
-        row.append(rowHeader, descEl, rowFooter);
+        row.append(copy, createArchiveOpenButton(record.title, () => openSavedStrategy(record.id)), actionsWrap);
         list.appendChild(row);
       });
     };
 
-    search.addEventListener("input", drawRows);
+    let resultsAnimation;
+    const updateRows = () => {
+      closeAllArchiveMenus();
+      drawRows();
+      resultsAnimation?.cancel();
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        resultsAnimation = list.animate([{ opacity: 0.72 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+      }
+    };
+    search.addEventListener("input", updateRows);
     drawRows();
-    view.appendChild(list);
+    view.append(list, searchWrap);
   }
   workspace.appendChild(view);
 }
@@ -22326,11 +22066,14 @@ function openPersonalizationConsentModal(onAccept, parent = null) {
 }
 
 let dismissLegalReport = null;
+let dismissAccountDeletion = null;
 
 function closeLegalModal() {
   dismissLegalReport?.(false);
   const overlay = document.querySelector("#legalModalOverlay");
-  if (overlay) {
+  if (dismissAccountDeletion) {
+    dismissAccountDeletion();
+  } else if (overlay && !overlay.hidden) {
     overlay.hidden = true;
     overlay.replaceChildren();
   }
@@ -22343,101 +22086,96 @@ function openDeleteAccountModal() {
   if (!overlay) return;
 
   overlay.replaceChildren();
+  const trigger = document.querySelector('button[aria-labelledby="security-delete-account"]');
   const card = element("div", "legal-modal-card delete-account-modal-card");
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.setAttribute("aria-labelledby", "delete-account-modal-title");
 
   const header = element("header", "legal-modal-header");
   const titleGroup = element("div", "legal-modal-title-group");
-  titleGroup.append(
-    element("h2", "", isEn ? "Confirm Account Deletion" : "Hesabın silinməsini təsdiqləyirsiniz?"),
-    element("p", "", isEn ? "14-day security grace period" : "14 günlük təhlükəsizlik və gözləmə müddəti")
-  );
+  const title = element("h2", "", isEn ? "Confirm account deletion" : "Hesabın silinməsini təsdiqləyirsiniz?");
+  title.id = "delete-account-modal-title";
+  titleGroup.append(title, element("p", "", isEn ? "14-day recovery period" : "14 günlük bərpa müddəti"));
 
-  const closeBtn = button("✕", "legal-modal-close", closeLegalModal);
+  const closeBtn = button("", "legal-modal-close", closeLegalModal);
   closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.append(settingsIcon("close"));
   header.append(titleGroup, closeBtn);
 
   const body = element("div", "legal-modal-body delete-account-modal-body");
-  body.innerHTML = isEn ? `
-    <div class="delete-account-callout">
-      <div class="delete-callout-icon">${settingsIcon("warning").outerHTML}</div>
-      <div class="delete-callout-copy">
-        <strong>Your account will not be erased immediately.</strong> A 14-day security grace period applies.
-      </div>
-    </div>
-    <div class="delete-rules-container">
-      <div class="delete-rule-item">
-        <span class="delete-rule-bullet">1</span>
-        <div>
-          <strong>Immediate Deactivation:</strong>
-          <p>Your current session will end immediately and your account will enter a protected 14-day deactivation state.</p>
-        </div>
-      </div>
-      <div class="delete-rule-item">
-        <span class="delete-rule-bullet">2</span>
-        <div>
-          <strong>Effortless 14-Day Restoration:</strong>
-          <p>If you change your mind, simply sign in within 14 days to cancel deletion and restore your full workspace.</p>
-        </div>
-      </div>
-      <div class="delete-rule-item">
-        <span class="delete-rule-bullet">3</span>
-        <div>
-          <strong>Permanent Erasure After 14 Days:</strong>
-          <p>If you do not sign in within 14 days, all strategies, chat histories, planner tasks, and account data will be permanently wiped.</p>
-        </div>
-      </div>
-    </div>
-  ` : `
-    <div class="delete-account-callout">
-      <div class="delete-callout-icon">${settingsIcon("warning").outerHTML}</div>
-      <div class="delete-callout-copy">
-        <strong>Hesabınız dərhal silinmir.</strong> 14 günlük təhlükəsiz gözləmə müddəti tətbiq olunur.
-      </div>
-    </div>
-    <div class="delete-rules-container">
-      <div class="delete-rule-item">
-        <span class="delete-rule-bullet">1</span>
-        <div>
-          <strong>Dərhal deaktivasiya:</strong>
-          <p>Təsdiq etdiyiniz an cari sessiyanız bağlanacaq və hesabınız təhlükəsiz gözləmə rejiminə keçəcək.</p>
-        </div>
-      </div>
-      <div class="delete-rule-item">
-        <span class="delete-rule-bullet">2</span>
-        <div>
-          <strong>14 gün ərzində avtomatik bərpa:</strong>
-          <p>14 gün ərzində fikrinizi dəyişsəniz, sadəcə hesabınıza yenidən daxil olmaqla silinməni ləğv edə və hesabınızı tam bərpa edə bilərsiniz.</p>
-        </div>
-      </div>
-      <div class="delete-rule-item">
-        <span class="delete-rule-bullet">3</span>
-        <div>
-          <strong>14 gündən sonra dönməz silinmə:</strong>
-          <p>14 gün ərzində heç bir giriş edilməzsə, bütün marketinq strategiyalarınız, çatlar, planlaşdırıcı qeydləriniz və profiliniz birdəfəlik silinəcək.</p>
-        </div>
-      </div>
-    </div>
-  `;
+  const rules = element("ul", "delete-rules-container");
+  const steps = isEn ? [
+    ["Immediate deactivation", "Your current session will end immediately and your account will enter a protected 14-day deactivation state."],
+    ["Recovery within 14 days", "Sign in within 14 days to cancel deletion and restore your workspace."],
+    ["Permanent deletion after 14 days", "If you do not sign in within 14 days, all strategies, chat histories, planner tasks, and account data will be permanently deleted."],
+  ] : [
+    ["Dərhal deaktivasiya", "Təsdiq etdiyiniz an cari sessiyanız bağlanacaq və hesabınız təhlükəsiz gözləmə rejiminə keçəcək."],
+    ["14 gün ərzində bərpa", "Silinməni ləğv etmək və iş mühitinizi bərpa etmək üçün 14 gün ərzində hesabınıza yenidən daxil olun."],
+    ["14 gündən sonra birdəfəlik silinmə", "Bu müddətdə hesabınıza daxil olmasanız, strategiyalarınız, çatlarınız, planlaşdırıcı qeydləriniz və hesab məlumatlarınız birdəfəlik silinəcək."],
+  ];
+  for (const [label, description] of steps) {
+    const item = element("li", "delete-rule-item");
+    item.append(element("strong", "", label), element("p", "", description));
+    rules.append(item);
+  }
+  body.append(rules);
 
-  const footer = element("div", "legal-modal-footer delete-modal-footer");
-  const cancelBtn = button(isEn ? "Cancel" : "İmtina et", "secondary-button", closeLegalModal);
-  const confirmBtn = button(isEn ? "Yes, submit deletion request" : "Bəli, silinmə sorğusu göndər", "danger-button delete-confirm-btn", async () => {
+  const footer = element("div", "legal-modal-footer delete-modal-footer settings-security-actions");
+  const cancelBtn = button(isEn ? "Cancel" : "İmtina et", "security-button", closeLegalModal);
+  const confirmBtn = button(isEn ? "Yes, submit deletion request" : "Bəli, silinmə sorğusu göndər", "security-button security-button-outlined security-button-destructive", async () => {
     confirmBtn.disabled = true;
     confirmBtn.textContent = isEn ? "Requesting deletion…" : "Silinmə tələb edilir…";
     const epoch = state.identityEpoch;
     const expectedUserId = state.currentUser?.id || null;
     try {
-      const deletionProof = await window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(state.currentUser || {}, "microsoftProfileEmail") });
+      card.inert = true;
+      const reauthentication = window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(state.currentUser || {}, "microsoftProfileEmail") });
+      const password = document.querySelector("#helmer-reauth-pw");
+      const reauthOverlay = password?.closest(".modal-backdrop");
+      if (reauthOverlay) {
+        reauthOverlay.classList.add("security-reauth-overlay");
+        const reauthCard = reauthOverlay.querySelector(".modal-card");
+        const reauthTitle = reauthCard.querySelector("h3");
+        reauthTitle.id = "security-reauth-title";
+        reauthCard.setAttribute("role", "dialog");
+        reauthCard.setAttribute("aria-modal", "true");
+        reauthCard.setAttribute("aria-labelledby", reauthTitle.id);
+        password.setAttribute("aria-label", password.placeholder);
+        password.focus({ preventScroll: true });
+
+        reauthOverlay.addEventListener("keydown", (event) => {
+          if (!reauthOverlay.isConnected) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            reauthOverlay.querySelector("#helmer-reauth-cancel").click();
+          }
+          if (event.key !== "Tab") return;
+          const controls = Array.from(reauthCard.querySelectorAll("input, button:not(:disabled), iframe"))
+            .filter((control) => control.getClientRects().length);
+          const edge = event.shiftKey ? controls[0] : controls.at(-1);
+          if (document.activeElement === edge) {
+            event.preventDefault();
+            (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+          }
+        });
+      }
+      const deletionProof = await reauthentication;
       if (isIdentityStale(epoch, expectedUserId)) return;
+      card.inert = false;
+      cancelBtn.focus({ preventScroll: true });
       await authRequest("/api/auth/account/delete-request", { method: "POST", body: JSON.stringify(deletionProof) });
       if (isIdentityStale(epoch, expectedUserId)) return;
       closeLegalModal();
       showToast(isEn ? "Your account has entered the 14-day deletion grace period." : "Hesabınız 14 günlük silinmə rejiminə keçirildi. 14 gün ərzində daxil olmasanız, hesabınız birdəfəlik silinəcək.", "info");
       window.dispatchEvent(new CustomEvent("helmer:auth-required"));
     } catch (err) {
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      card.inert = false;
       showToast(err.message || (isEn ? "An error occurred." : "Xəta baş verdi."), "error");
       confirmBtn.disabled = false;
       confirmBtn.textContent = isEn ? "Yes, submit deletion request" : "Bəli, silinmə sorğusu göndər";
+      confirmBtn.focus({ preventScroll: true });
     }
   });
 
@@ -22446,6 +22184,37 @@ function openDeleteAccountModal() {
   overlay.appendChild(card);
   overlay.hidden = false;
   document.body.style.overflow = "hidden";
+  cancelBtn.focus({ preventScroll: true });
+
+  card.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeLegalModal();
+    }
+    if (event.key !== "Tab") return;
+    const last = confirmBtn.disabled ? cancelBtn : confirmBtn;
+    if (event.shiftKey && document.activeElement === closeBtn) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      closeBtn.focus();
+    }
+  });
+
+  dismissAccountDeletion = () => {
+    dismissAccountDeletion = null;
+    card.inert = true;
+    overlay.hidden = true;
+    trigger?.focus({ preventScroll: true });
+    const transitions = overlay.getAnimations().filter((animation) => animation.transitionProperty === "opacity");
+    if (transitions.length) {
+      void Promise.allSettled(transitions.map((animation) => animation.finished)).then(() => card.remove());
+    } else {
+      card.remove();
+    }
+  };
 }
 
 function openLegalReportModal({ messageContent = "", model = "", settingsTrigger = document.activeElement } = {}) {
@@ -22800,7 +22569,7 @@ function checkSensitiveData(txt) {
   return null;
 }
 
-function openImportMemoryModal({ dialog, trigger, userSettings, onImport, onDone }) {
+function openImportMemoryModal({ dialog, trigger, userSettings, onImport, onDone, onDismiss }) {
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const copy = (key, params) => t(`memoryImport.${key}`, params);
@@ -22826,6 +22595,10 @@ function openImportMemoryModal({ dialog, trigger, userSettings, onImport, onDone
     if (saving) return;
     if (stage === 4) onDone();
     cleanup();
+    if (onDismiss) {
+      onDismiss();
+      return;
+    }
     if (dialog.open && !isIdentityStale(epoch, expectedUserId)) {
       (trigger.disabled ? dialog.querySelector(".memory-summary-scroll") : trigger)?.focus({ preventScroll: true });
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -23062,7 +22835,7 @@ function openImportMemoryModal({ dialog, trigger, userSettings, onImport, onDone
     progress.setAttribute("aria-label", copy("step", { step: stage }));
     dots.forEach((dot, index) => { dot.dataset.state = index + 1 === stage ? "current" : index + 1 < stage ? "passed" : "next"; });
     back.disabled = stage === 4 || saving;
-    back.setAttribute("aria-label", copy(stage === 1 ? "returnToSummary" : "back"));
+    back.setAttribute("aria-label", copy(stage === 1 ? (onDismiss ? "close" : "returnToSummary") : "back"));
     close.disabled = saving;
     primary.hidden = pending;
     primary.disabled = false;
@@ -23448,7 +23221,7 @@ railModeToggleButton?.addEventListener("dblclick", (event) => {
 });
 
 function handleKeyboardShortcut(event) {
-  if (dismissLegalReport) return;
+  if (dismissLegalReport || dismissAccountDeletion || document.querySelector(".settings-password-dialog[open]")) return;
   const memoryDialog = document.querySelector(".memory-summary-dialog[open]");
   if (memoryDialog) {
     if (event.key === "Escape" && !event.isComposing) {

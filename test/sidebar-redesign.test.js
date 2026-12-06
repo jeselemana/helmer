@@ -38,10 +38,6 @@ test("style.css: single panel navigation layout attaches sidebar to left boundar
     "refinement dock centers accurately relative to sidebar-width"
   );
   assert.ok(
-    css.includes("body.sidebar-open .archive-bottom-dock {\n  left: calc(var(--sidebar-width) + (100vw - var(--sidebar-width)) / 2);\n}"),
-    "archive bottom dock centers accurately relative to sidebar-width"
-  );
-  assert.ok(
     css.includes("body.sidebar-open .planner-composer-card {\n  left: calc(50% + var(--sidebar-width) / 2);\n  width: min(760px, calc(100vw - var(--sidebar-width) - 64px));\n}"),
     "planner composer card centers accurately relative to sidebar-width"
   );

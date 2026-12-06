@@ -419,105 +419,10 @@ function setLang(lang) {
   scheduleReadingPositionUpdate();
 }
 
-function initSupportChat() {
-  const widget = document.getElementById("supportChatWidget");
-  const bubble = document.getElementById("supportChatBubble");
-  const popover = document.getElementById("supportChatPopover");
-  const closeBtn = document.getElementById("supportPopoverClose");
-  const copyBtn = document.getElementById("supportCopyEmailBtn");
-  const popoverTitle = document.getElementById("supportPopoverTitle");
-  const popoverSubtitle = document.getElementById("supportPopoverSubtitle");
-  const emailLabel = document.getElementById("supportEmailLabel");
-  if (!widget || !bubble || !popover) return;
-
-  let currentUserName = "";
-
-  const updateSupportChat = () => {
-    const isEn = currentLang === "en";
-    if (popoverTitle) popoverTitle.textContent = isEn ? "Help & Support" : "Kömək və Dəstək";
-    if (popoverSubtitle) popoverSubtitle.textContent = isEn ? "Write to us with your questions or feedback." : "Suallarınız və ya təklifləriniz üçün bizə yazın.";
-    if (emailLabel) emailLabel.textContent = isEn ? "Send an email" : "E-poçt vasitəsilə yazın";
-    if (copyBtn && copyBtn.dataset.copied !== "true") {
-      copyBtn.textContent = isEn ? "Copy email address" : "Ünvanı kopyala";
-    }
-    const label = isEn ? "Help & Support" : "Kömək və Dəstək";
-    bubble.textContent = label;
-    popover.setAttribute("aria-label", label);
-    closeBtn?.setAttribute("aria-label", isEn ? "Close" : "Bağla");
-    if (currentUserName && popoverSubtitle) {
-      popoverSubtitle.textContent = isEn
-        ? `Hi ${currentUserName}, write to us with your questions or feedback.`
-        : `Salam ${currentUserName}, suallarınız və ya təklifləriniz üçün bizə yazın.`;
-    }
-  };
-
-  const openPopover = () => {
-    popover.hidden = false;
-    bubble.setAttribute("aria-expanded", "true");
-    closeBtn?.focus();
-  };
-
-  const closePopover = () => {
-    const focusWasInPopover = popover.contains(document.activeElement);
-    popover.hidden = true;
-    bubble.setAttribute("aria-expanded", "false");
-    if (focusWasInPopover) bubble.focus();
-  };
-
-  bubble.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (popover.hidden) openPopover();
-    else closePopover();
-  });
-
-  closeBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    closePopover();
-  });
-
-  copyBtn?.addEventListener("click", () => {
-    const isEn = currentLang === "en";
-    navigator.clipboard?.writeText("support@helmeros.com").catch(() => {});
-    copyBtn.dataset.copied = "true";
-    copyBtn.textContent = isEn ? "Copied!" : "Kopyalandı!";
-    setTimeout(() => {
-      copyBtn.dataset.copied = "false";
-      copyBtn.textContent = currentLang === "en" ? "Copy email address" : "Ünvanı kopyala";
-    }, 2000);
-  });
-
-  document.addEventListener("click", (e) => {
-    if (!popover.hidden && !widget.contains(e.target)) closePopover();
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !popover.hidden) closePopover();
-  });
-
-  window.addEventListener("helmer:language-change", updateSupportChat);
-  updateSupportChat();
-
-  fetch("/api/auth/me")
-    .then((r) => (r.ok ? r.json() : null))
-    .then((data) => {
-      if (data?.user) {
-        if (data.user.fullName) {
-          currentUserName = data.user.fullName.trim().split(/\s+/)[0];
-        } else if (data.user.username) {
-          const u = data.user.username.trim();
-          currentUserName = u.charAt(0).toUpperCase() + u.slice(1);
-        }
-        updateSupportChat();
-      }
-    })
-    .catch(() => {});
-}
-
 document.getElementById("btnAz")?.addEventListener("click", () => setLang("az"));
 document.getElementById("btnEn")?.addEventListener("click", () => setLang("en"));
 
 renderDocument(currentLang);
-initSupportChat();
 document.addEventListener("DOMContentLoaded", syncThemeLabel, { once: true });
 window.addEventListener("helmer:theme-change", syncThemeLabel);
 window.addEventListener("storage", syncThemeLabel);
