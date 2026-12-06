@@ -180,6 +180,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   const meJson = await refreshedMe.json();
   assert.equal(meJson.user.settings.personalIntelligence, true);
   assert.equal(meJson.user.settings.defaultMode, "ask");
+  assert.equal(meJson.user.createdAt, (await users.findById(meJson.user.id)).createdAt);
 
   const importRes = await fetch(`${base}/api/auth/settings/import-memory`, {
     method: "POST",
@@ -648,7 +649,9 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   const profileJson = await profileGet.json();
   assert.equal(profileJson.user.email, "oauth.user@example.com");
   assert.equal(profileJson.user.hasGoogleAuth, true);
-  assert.equal((await users.findById(profileJson.user.id)).registrationAcceptance.method, "google-pkce");
+  const originalUser = await users.findById(profileJson.user.id);
+  assert.equal(originalUser.registrationAcceptance.method, "google-pkce");
+  assert.equal(profileJson.user.createdAt, originalUser.createdAt);
 
   const profilePatch = await fetch(`${base}/api/auth/profile`, {
     method: "PATCH",
@@ -663,6 +666,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   const patchedUser = (await profilePatch.json()).user;
   assert.equal(patchedUser.fullName, "Updated OAuth Leader");
   assert.equal(patchedUser.username, "oauth_leader");
+  assert.equal(patchedUser.createdAt, originalUser.createdAt);
 
   // 6. Verify POST /api/auth/logout-all revokes other sessions while keeping current session active
   const secondSessionId = hashOpaqueToken("second_device_raw_token_1234567890");

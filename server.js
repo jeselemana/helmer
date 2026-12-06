@@ -568,6 +568,7 @@ app.use("/api/auth", createAuthRouter({
   telemetryService,
   cleanupQueue,
   researchJobStore,
+  hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId),
 }));
 
 app.use("/api/auth/admin-mfa", createAdminMfaRouter({

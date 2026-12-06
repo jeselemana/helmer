@@ -218,3 +218,117 @@
 @media (max-width: 767px) {
   #sidebar .sidebar-mode-switch { display: none; }
 }
+
+.rail-settings {
+  display: none;
+}
+
+@media (width > 860px) {
+  #appShell > .navigation-rail.is-settings-rail > :is(.rail-menu, .rail-nav, #navigationHide),
+  #appShell:has(> .navigation-rail.is-settings-rail) .settings-view > .settings-sidebar {
+    display: none;
+  }
+
+  #appShell:has(> .navigation-rail.is-settings-rail) .settings-view {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #appShell > .navigation-rail.is-settings-rail {
+    align-items: flex-start;
+    padding-inline: calc((var(--rail-width) - 39px) / 2);
+  }
+
+  #appShell > .navigation-rail.is-settings-rail .rail-profile-button {
+    margin-inline-start: 2px;
+  }
+
+  #appShell > .navigation-rail.is-settings-expanded {
+    width: var(--sidebar-width);
+    background: var(--nav-surface);
+    border-right-color: var(--nav-border);
+  }
+
+  .is-settings-rail .rail-settings,
+  .rail-settings-links {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    gap: 4px;
+  }
+
+  .rail-settings-links {
+    margin-top: 8px;
+  }
+
+  .rail-settings-label {
+    display: none;
+  }
+
+  .rail-settings-button .settings-nav-icon {
+    flex-shrink: 0;
+  }
+
+  #appShell > .navigation-rail .rail-settings-button:hover,
+  #appShell > .navigation-rail .rail-settings-button[aria-current="page"] {
+    background: color-mix(in srgb, var(--nav-text) 9%, transparent);
+    color: var(--nav-text);
+  }
+
+  #appShell > .navigation-rail .rail-settings-button:active {
+    background: color-mix(in srgb, var(--nav-text) 14%, transparent);
+  }
+
+  #appShell > .navigation-rail.is-settings-expanded .rail-settings-button {
+    justify-content: flex-start;
+    flex-shrink: 0;
+    gap: 10px;
+    width: 100%;
+    padding-inline: 9px;
+  }
+
+  .is-settings-expanded .rail-settings-label {
+    display: block;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rail-settings-button[aria-current="page"] .rail-settings-label {
+    font-weight: 600;
+  }
+
+  #appShell > .navigation-rail.is-settings-expanded .rail-settings-button::after {
+    content: none;
+  }
+
+  .rail-settings-toggle[aria-expanded="true"] svg {
+    transform: scaleX(-1);
+  }
+}
+
+@media (width > 860px) and (prefers-reduced-motion: no-preference) {
+  #appShell:not(.navigation-hidden) > .navigation-rail.is-settings-rail {
+    transition: width 160ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 160ms ease, border-color 160ms ease;
+  }
+
+  .is-settings-rail .rail-settings,
+  .is-returning-to-workspace > .rail-nav,
+  .is-returning-to-workspace > .rail-menu,
+  .is-settings-expanded .rail-settings-label {
+    animation: rail-context-enter 150ms ease-out;
+  }
+
+  @keyframes rail-context-enter {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+
+@media (width > 860px) and (prefers-reduced-motion: reduce) {
+  #appShell > .navigation-rail .rail-settings-button {
+    transition: none;
+  }
+}

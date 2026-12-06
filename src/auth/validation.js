@@ -274,6 +274,11 @@ export const AddMemoryItemSchema = z.object({
   category: z.enum(["business", "audience", "preference", "constraint", "general"]).optional().default("general"),
 }).strict();
 
+export const UpdateMemoryNotesSchema = z.object({
+  sourceHash: z.string().regex(/^[a-f0-9]{32}$/),
+  memories: z.array(UserMemoryItemSchema).max(50),
+}).strict();
+
 export const MemorySummaryRequestSchema = z.object({
   force: z.boolean().optional().default(false),
   language: z.enum(["az", "en"]).optional(),

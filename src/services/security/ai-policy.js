@@ -180,7 +180,7 @@ function normalizeRequestPath(path) {
   return String(path || '').replace(/\/{2,}/g, '/');
 }
 
-const memorySummaryRoute = /^\/api\/auth\/settings\/memory-summary\/?$/i;
+const privateMemoryGenerationRoute = /^\/api\/auth\/settings\/(?:memory-summary|analyze-memory-import)\/?$/i;
 
 export function isAiRequest(req) {
   const reqPath = normalizeRequestPath(req.path);
@@ -188,7 +188,7 @@ export function isAiRequest(req) {
     /^\/api\/ask(?:\/research)?\/?$/i.test(reqPath) ||
     /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream|refine|[^/]+\/refine)\/?$/i.test(reqPath) ||
     /^\/api\/planner\/(?:summarize|prioritize)\/?$/i.test(reqPath) ||
-    memorySummaryRoute.test(reqPath)
+    privateMemoryGenerationRoute.test(reqPath)
   );
 }
 
@@ -373,8 +373,8 @@ export class AiPolicy {
   middleware() {
     return async (req, res, next) => {
       const reqPath = normalizeRequestPath(req.path);
-      const isMemorySummary = req.method === 'POST' && memorySummaryRoute.test(reqPath);
-      if (!isMemorySummary && !/^\/api\/(?:ask|strategy|planner|user|artifacts)(?:\/|$)/i.test(reqPath)) return next();
+      const isPrivateMemoryGeneration = req.method === 'POST' && privateMemoryGenerationRoute.test(reqPath);
+      if (!isPrivateMemoryGeneration && !/^\/api\/(?:ask|strategy|planner|user|artifacts)(?:\/|$)/i.test(reqPath)) return next();
       if (req.user?.status && req.user.status !== 'active') return res.status(403).json({ code: 'ACCOUNT_UNAVAILABLE', error: 'Hesab aktiv deyil.' });
       if (req.user && !hasVerifiedWorkspaceIdentity(req.user)) return res.status(403).json({ code: 'EMAIL_VERIFICATION_REQUIRED', error: 'E-poçtunu təsdiqlə.' });
       const previousAuthorization = req.securityContext?.assertAuthorized;
@@ -386,7 +386,7 @@ export class AiPolicy {
           await Promise.all([this.assertEnabled(options), req.securityContext.assertLease?.(options), previousAuthorization?.(options)]);
         };
       }
-      if (guest && (isMemorySummary || /^\/api\/(?:user|artifacts)(?:\/|$)/i.test(reqPath) || /^\/api\/ask\/research(?:\/|$)/i.test(reqPath))) return res.status(401).json({ code: 'AUTH_REQUIRED' });
+      if (guest && (isPrivateMemoryGeneration || /^\/api\/(?:user|artifacts)(?:\/|$)/i.test(reqPath) || /^\/api\/ask\/research(?:\/|$)/i.test(reqPath))) return res.status(401).json({ code: 'AUTH_REQUIRED' });
       if (guest) {
         let notice;
         if (/^\/api\/planner(?:\/|$)/i.test(reqPath)) notice = GUEST_RESTRICTION_NOTICES.planner;
@@ -526,7 +526,7 @@ export class AiPolicy {
         if (this.env.NODE_ENV === 'production') {
           return res.status(503).json({ code: 'EXECUTION_UNAVAILABLE', error: 'Sorğu icra edilə bilmədi.' });
         }
-        const requiresRequestKey = isAsk || isResearch || isMemorySummary;
+        const requiresRequestKey = isAsk || isResearch || isPrivateMemoryGeneration;
         const askKey = requiresRequestKey && req.get?.('Idempotency-Key');
         if (requiresRequestKey && !/^[A-Za-z0-9_-]{16,100}$/.test(askKey || '')) {
           return res.status(400).json({ code: 'IDEMPOTENCY_KEY_REQUIRED', error: 'Etibarlı sorğu açarı tələb olunur.' });
@@ -731,8 +731,8 @@ export class AiPolicy {
         req.securityContext.operationFingerprint = fingerprint;
         const json = res.json.bind(res);
         res.json = body => {
-          // The summary is already stored with the owner. Do not duplicate private memories in a replay record.
-          if (!isMemorySummary && res.statusCode >= 200 && res.statusCode < 300 && !replayResult) replayResult = { status: res.statusCode, body };
+          // Keep private summaries and unconfirmed import candidates out of replay records.
+          if (!isPrivateMemoryGeneration && res.statusCode >= 200 && res.statusCode < 300 && !replayResult) replayResult = { status: res.statusCode, body };
           return json(body);
         };
         const actor = req.ownerId, ip = this.ipKey(req);

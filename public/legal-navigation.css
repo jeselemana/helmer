@@ -1,0 +1,15 @@
+/* The navigation listeners restrict this transition to Settings ↔ a legal document. */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+
+  ::view-transition {
+    pointer-events: none;
+  }
+
+  ::view-transition-group(root) {
+    animation-duration: 150ms;
+    animation-timing-function: ease-out;
+  }
+}

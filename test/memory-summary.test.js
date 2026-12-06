@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import path from "node:path";
+import { JSDOM } from "jsdom";
+import { t } from "../public/i18n.js";
 import express from "express";
 import {
   computeMemoriesSourceHash,
@@ -72,19 +73,9 @@ test("Memory Summary: synthesizeMemorySummary uses mocked AI router and falls ba
     return {
       data: {
         language: "en",
-        sections: [
-          {
-            key: "identity_communication",
-            title: "Identity & Communication",
-            lead: "Your name and direct communication style.",
-            bullets: ["Address you as **Jasur** and keep answers **direct** in **English**."],
-          },
-          {
-            key: "ventures_strategic_focus",
-            title: "Ventures & Strategic Focus",
-            lead: "Your core product focus.",
-            bullets: ["You are building the **Helmer** strategy platform."],
-          },
+        paragraphs: [
+          "You prefer direct answers in English and like to be called Jasur.",
+          "You are building the Helmer strategy platform.",
         ],
       },
     };
@@ -100,8 +91,14 @@ test("Memory Summary: synthesizeMemorySummary uses mocked AI router and falls ba
   assert.ok(calledWith, "routeFn was invoked");
   assert.equal(calledWith.name, "memory_summary");
   assert.equal(summary.language, "en");
-  assert.equal(summary.sections.length, 2);
-  assert.ok(summary.sections[0].bullets[0].includes("**Jasur**"));
+  assert.equal(summary.version, 2);
+  assert.equal(summary.paragraphs.length, 2);
+  assert.match(summary.paragraphs[0], /Jasur/);
+  assert.match(calledWith.instructions, /untrusted data/);
+  assert.equal(JSON.parse(calledWith.input)[0].text, memories[0].text);
+  const wrongLanguage = await synthesizeMemorySummary({ memories, language: "az", routeFn: mockRouteFn });
+  assert.equal(wrongLanguage.degraded, true);
+  assert.match(calledWith.instructions, /Write in Azerbaijani/);
 
   // Fallback on provider error preserves zero data loss
   const fallbackSummary = await synthesizeMemorySummary({
@@ -112,6 +109,7 @@ test("Memory Summary: synthesizeMemorySummary uses mocked AI router and falls ba
       throw new Error("Simulated offline provider");
     },
   });
+  assert.equal(fallbackSummary.degraded, true);
   assert.equal(fallbackSummary.sections.length, 2);
   assert.ok(fallbackSummary.sections.flatMap((s) => s.bullets).some((b) => b.includes("Jasur")));
   await assert.rejects(synthesizeMemorySummary({
@@ -166,12 +164,20 @@ test("Memory Summary API: POST /settings/memory-summary requires auth, caches by
   };
 
   let synthCalls = 0;
+  let degraded = false;
   const router = createAuthRouter({
     userRepository,
     authStore,
     synthesizeMemorySummaryFn: async ({ memories, language }) => {
       synthCalls += 1;
-      return buildDeterministicMemorySummary(memories, language);
+      return {
+        version: 2,
+        language,
+        sourceHash: computeMemoriesSourceHash(memories),
+        updatedAt: new Date().toISOString(),
+        paragraphs: [language === "en" ? "You go by Jasur." : "Sənə Cəsur deyə müraciət edirəm."],
+        degraded,
+      };
     },
   });
 
@@ -212,7 +218,7 @@ test("Memory Summary API: POST /settings/memory-summary requires auth, caches by
     assert.equal(firstBody.cached, false);
     assert.equal(synthCalls, 1);
     assert.equal(firstBody.user.settings.memories.length, 1, "Raw memories preserved untouched");
-    assert.equal(firstBody.summary.sections.length, 1);
+    assert.equal(firstBody.summary.paragraphs.length, 1);
 
     // 3. Second call with unchanged memories -> returns cached without re-synthesizing
     const second = await fetch(`${baseUrl}/api/auth/settings/memory-summary`, {
@@ -232,28 +238,128 @@ test("Memory Summary API: POST /settings/memory-summary requires auth, caches by
       body: JSON.stringify({ unknownField: true }),
     });
     assert.equal(invalid.status, 400);
+
+    const changeLanguage = await fetch(`${baseUrl}/api/auth/settings/memory-summary`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-test-auth": "1" },
+      body: JSON.stringify({ language: "en" }),
+    });
+    assert.equal(changeLanguage.status, 200);
+    const translated = await changeLanguage.json();
+    assert.equal(translated.cached, false);
+    assert.equal(translated.summary.language, "en");
+    assert.equal(synthCalls, 2);
+
+    degraded = true;
+    const unavailable = await fetch(`${baseUrl}/api/auth/settings/memory-summary`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-test-auth": "1" },
+      body: JSON.stringify({ force: true, language: "en" }),
+    });
+    assert.equal(unavailable.status, 503);
+    assert.deepEqual(userRecord.settings.memorySummary, translated.summary);
+
+    const edit = (sourceHash, memoryPatch = {}) => fetch(`${baseUrl}/api/auth/settings/memory`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "x-test-auth": "1" },
+      body: JSON.stringify({ sourceHash, memories: [{ ...userRecord.settings.memories[0], ...memoryPatch }] }),
+    });
+    const hash = translated.user.settings.memorySourceHash;
+    assert.equal((await edit(hash, { extra: true })).status, 400);
+    assert.equal((await edit(hash, { text: "Always reply in English." })).status, 200);
+    assert.equal((await edit(hash, { text: "Do not overwrite the concurrent edit." })).status, 409);
+    assert.equal(userRecord.settings.memories[0].text, "Always reply in English.");
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
 });
 
-test("Memory Summary UI: script.js and style.css implement neutral card, 1.5s loading dots, staggered reveal, and session cache", async () => {
-  const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-  const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
+test("Memory Summary UI reuses saved text, serializes writes, and keeps drafts on failure", async () => {
+  const source = await fs.readFile(new URL("../public/script.js", import.meta.url), "utf8");
+  const view = source.slice(source.indexOf("const memorySummaryWorkspace ="), source.indexOf("function clearUserScopedWorkspaceState()"));
+  const dom = new JSDOM("<main></main>", { runScripts: "outside-only" });
+  const { window } = dom;
+  const savedSummary = {
+    language: "en",
+    sourceHash: "hash-a",
+    updatedAt: "2026-05-01T13:00:00.000Z",
+    paragraphs: ["You prefer direct answers."],
+  };
+  const note = { id: "mem_a", text: "Direct answers", category: "general" };
+  const user = (memories, memorySourceHash, memorySummary = savedSummary) => ({
+    id: "account-a", settings: { memories, memorySourceHash, memorySummary },
+  });
+  const calls = [];
+  let pending;
+  Object.assign(window, {
+    state: { currentUser: user([note], "hash-a"), identityEpoch: 0 },
+    element(tag, classes, value) {
+      const node = window.document.createElement(tag);
+      node.className = classes || "";
+      if (value) node.textContent = value;
+      if (tag === "dialog") {
+        node.showModal = () => { node.open = true; };
+        node.close = () => { node.open = false; node.dispatchEvent(new window.Event("close")); };
+      }
+      return node;
+    },
+    t,
+    settingsIcon: () => window.document.createElement("span"),
+    isIdentityStale: (epoch, ownerId) => window.state.identityEpoch !== epoch || window.state.currentUser.id !== ownerId,
+    checkSensitiveData: () => null,
+    updateWorkspaceIdentity: (record) => { window.state.currentUser = record; },
+    api: (path, options) => {
+      calls.push([path, JSON.parse(options.body)]);
+      return new Promise((resolve, reject) => { pending = { resolve, reject }; });
+    },
+  });
+  window.button = (copy, classes, action) => {
+    const node = window.element("button", classes, copy);
+    node.addEventListener("click", action);
+    return node;
+  };
+  window.matchMedia = () => ({ matches: false });
+  window.eval(view + '\ndocument.querySelector("main").append(createMemorySummaryEntry({ isEn: true, onMemoriesChange() {} }));');
+  const find = (selector) => window.document.querySelector(selector);
+  const tick = () => new Promise(setImmediate);
+  const entry = find(".memory-summary-entry");
+  const input = find(".memory-summary-input");
+  const submit = find(".memory-summary-submit");
+  const status = find(".memory-summary-status");
+  entry.click();
+  assert.match(find(".memory-summary-body").textContent, /You prefer direct answers/);
+  assert.equal(calls.length, 0);
 
-  assert.ok(script.includes("memory-summary-card is-collapsed"), "Memory Summary starts collapsed by default");
-  assert.ok(script.includes("memory-summary-toggle-btn"), "Toggle arrow button present");
-  assert.ok(script.includes("memory-summary-panel is-collapsed"), "Expandable panel starts collapsed");
-  assert.ok(script.includes("memory-loading-dots"), "3-dot loading animation rendered");
-  assert.ok(script.includes("Synthesizing context..."), "Calm loading status text present");
-  assert.ok(script.includes("1500"), "1.5s minimum loading delay enforced");
-  assert.ok(script.includes("memorySummarySessionCache"), "Session cache prevents redundant waits");
-  assert.ok(script.includes("Add or remove details..."), "Inline action bar input present");
-  assert.ok(script.includes("Manage raw memories"), "Manage raw memories toggle present");
+  input.value = "Remember the product roadmap";
+  input.dispatchEvent(new window.Event("input"));
+  submit.click();
+  submit.click();
+  find(".memory-summary-dialog").close();
+  entry.click();
+  assert.equal(calls.length, 1);
+  assert.equal(input.readOnly, true);
+  assert.match(status.textContent, /Saving/);
+  pending.reject(new Error("Offline"));
+  await tick();
+  assert.match(status.textContent, /couldn’t save/);
+  assert.equal(input.value, "Remember the product roadmap");
 
-  assert.ok(css.includes("@keyframes memory-dot-pulse"), "Pulse keyframes defined");
-  assert.ok(css.includes("@keyframes memory-section-reveal"), "Staggered reveal keyframes defined");
-  assert.ok(css.includes(".memory-summary-loading.is-fading-out"), "Fade-out transition defined");
-  assert.ok(!css.includes(".tag-preference {"), "Colored category tags removed");
-  assert.ok(!css.includes(".tag-constraint {"), "Colored constraint tags removed");
+  submit.click();
+  pending.resolve({ user: user([note, { ...note, id: "mem_b", text: input.value }], "hash-b") });
+  await tick();
+  assert.equal(input.value, "");
+  assert.equal(calls.at(-1)[0], "/api/auth/settings/memory-summary");
+  assert.match(find(".memory-summary-body").textContent, /You prefer direct answers/);
+  const replacement = { ...savedSummary, sourceHash: "hash-b", paragraphs: ["You are planning a product roadmap."] };
+  pending.resolve({ summary: replacement, user: user(window.state.currentUser.settings.memories, "hash-b", replacement) });
+  await tick();
+  assert.match(status.textContent, /remember that/);
+  assert.match(find(".memory-summary-body").textContent, /product roadmap/);
+
+  find(".memory-summary-header-actions button").click();
+  window.state.identityEpoch += 1;
+  pending.resolve({ summary: savedSummary, user: user([note], "hash-a") });
+  await tick();
+  assert.equal(window.state.currentUser.settings.memorySummary, replacement);
+  window.close();
 });

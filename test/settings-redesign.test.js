@@ -32,9 +32,11 @@ test("Settings: shared layout uses a desktop grid and compact mobile navigation"
 
   assert.match(css, /\.settings-view\s*\{[^}]*grid-template-columns:[^}]*minmax/, "Settings has a two-column layout");
   assert.match(css, /\.settings-sidebar > \.nav-item\.settings-back\s*\{[^}]*grid-row: 1;[^}]*justify-self: start;/, "Mobile puts Back above the profile and aligns it to the start");
-  assert.match(css, /\.settings-sidebar \.settings-destinations\s*\{[^}]*position: fixed;[^}]*repeat\(3,/, "Mobile fixes the three destination controls in a single row");
+  assert.match(css, /\.mobile-settings-nav:not\(\[hidden\]\)\s*\{[^}]*flex: none;[^}]*width: max-content;[^}]*background: var\(--bg-rail\)/, "The mobile dock has its own space, fits its labels, and uses the workspace rail surface");
+  assert.match(css, /\.mobile-settings-destination\[aria-current="page"\]\s*\{\s*color: var\(--text-primary\);\s*\}/, "The current section uses primary text without a separate background");
+  assert.match(css, /\.mobile-settings-indicator\s*\{[^}]*width: 16px;[^}]*height: 2px;/, "The mobile dock matches the workspace underline");
   assert.match(css, /--settings-dock-bottom:[^;]*env\(safe-area-inset-bottom/, "The dock sits above the safe area");
-  assert.match(css, /scroll-padding-bottom: var\(--settings-dock-clearance\)/, "Focused controls scroll clear of the dock");
+  assert.match(css, /\.workspace-settings:has\(\+ \.mobile-settings-nav:not\(\[hidden\]\)\)\s*\{[^}]*flex: 1;[^}]*min-height: 0;[^}]*scroll-padding-bottom: 16px/, "Settings content scrolls within the space above the dock");
   assert.match(html, /<meta name="viewport"[^>]*viewport-fit=cover/, "iOS exposes safe-area insets to the workspace");
 
   // Panel without archaic top gradient bar
@@ -48,7 +50,6 @@ test("Settings: shared layout uses a desktop grid and compact mobile navigation"
   assert.ok(css.includes(".experience-mode-option.is-selected {"), ".experience-mode-option selected state is defined");
   assert.ok(css.includes(".settings-security-row {"), ".settings-security-row styling is defined");
   assert.ok(css.includes(".settings-legal-list {"), ".settings-legal-list styling is defined");
-  assert.ok(css.includes(".settings-legal-card {"), ".settings-legal-card styling is defined");
 
   // Accordion smooth rotation
   assert.ok(css.includes(".experience-chevron {"), ".experience-chevron styling is defined");
@@ -71,30 +72,39 @@ test("Settings: Dark mode parity is fully implemented with high-contrast obsidia
   assert.ok(css.includes('[data-theme="dark"] .guest-sync-banner'), "Dark mode guest banner styling is defined");
   assert.ok(css.includes('[data-theme="dark"] .experience-preview-card'), "Dark mode experience preview is defined");
   assert.match(css, /\.settings-security-row\s*\{[^}]*var\(--border-subtle\)/, "Security rows use the theme border token");
-  assert.ok(css.includes('[data-theme="dark"] .settings-legal-card'), "Dark mode legal card is defined");
   assert.ok(css.includes('[data-theme="dark"] .experience-mode-option'), "Dark mode experience mode option is defined");
   assert.match(css, /\.settings-security-row\.is-destructive[^}]*var\(--theme-danger-ink/, "Delete account uses the theme danger token");
 });
 
-test("Settings: Profile Card is open by default with arrow on right, Theme is collapsed by default, Default Mode is open by default", async () => {
+test("Settings: Account displays the profile before editing and retains an independent language selector", async () => {
   const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
   const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
+  const { TRANSLATIONS } = await import("../public/i18n.js");
+  const account = script.slice(script.indexOf("function buildAccountPanel("), script.indexOf("function renderSettings()"));
 
-  // Single Profile Card with arrow on the right side and open details by default
-  assert.ok(script.includes('profileCard = document.createElement("details");'), "Profile card is an accordion details element");
-  assert.ok(script.includes('profileCard.className = "account-profile-card experience-accordion";'), "Profile card has accordion classes");
-  assert.ok(script.includes("profileCard.open = true;"), "Profile card is open by default (open = true)");
-  assert.ok(script.includes("account-profile-summary"), "Summary contains profile header");
-  assert.ok(script.includes("account-profile-avatar"), "Avatar initial is rendered in summary");
-  assert.ok(script.includes("account-profile-name"), "User name is rendered in summary");
-  assert.ok(script.includes("account-profile-role"), "Email / workspace role is rendered in summary");
-  assert.ok(script.includes("experience-chevron"), "Chevron arrow is on the right side of the summary");
-  assert.ok(script.includes("account-profile-body"), "Details body container exists inside profile card");
+  assert.match(account, /workspace-avatar account-profile-avatar/);
+  assert.match(account, /account-profile-username/);
+  assert.match(account, /account-email-row/);
+  assert.match(account, /aria-expanded", "false"/);
+  assert.match(account, /editor\.inert = true/);
+  assert.match(account, /panel\.append\(editor, status, information, pending, preferences\)/);
+  assert.doesNotMatch(account, /experience-accordion|account-badge|Synced/);
+  assert.match(css, /\.account-profile-editor\.is-open\s*\{[^}]*grid-template-rows: 1fr/);
 
-  // CSS rules for single profileCard accordion
-  assert.ok(css.includes(".account-profile-summary {"), "CSS rules for account-profile-summary exist");
-  assert.ok(css.includes(".account-profile-card .experience-accordion-icon {"), "CSS positions chevron arrow on the right");
-  assert.ok(css.includes(".account-profile-body {"), "CSS rules for account-profile-body exist");
+  assert.equal(TRANSLATIONS.en.settings.account.title, "Your account.");
+  assert.match(account, /element\("h1", "account-page-title"/);
+  assert.match(css, /\.account-page-title\s*\{[^}]*font-size: clamp\(44px,[^;]*48px\)/);
+  for (const lang of ["az", "en"]) {
+    assert.equal(TRANSLATIONS[lang].settings.account.membershipMonths.length, 12);
+    for (const key of ["description", "information", "emailAddress", "memberSince", "preferences", "notAvailable", "editProfile", "cancel", "saveBtn", "verificationCode", "resendCode"]) {
+      assert.ok(TRANSLATIONS[lang].settings.account[key], `${lang} has localized ${key} copy`);
+    }
+  }
+});
+
+test("Settings: Theme and Default Mode remain integrated in Personalization", async () => {
+  const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
+  const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
 
   // Appearance & Surface Tone and Default Workspace Mode are integrated in Workspace & Interface section for both auth and guest
   assert.ok(
@@ -127,11 +137,6 @@ test("Settings: Profile Card is open by default with arrow on right, Theme is co
   const occurrences = (script.match(/isEn \? "Default Workspace Mode" : "İlkin İş Rejimi"/g) || []).length;
   assert.equal(occurrences, 1, "Exactly one Default Workspace Mode block is defined");
 
-  // In Account tab: Profile Card -> Language selector (Storage diagnostics removed)
-  const profileIndex = script.indexOf("panel.appendChild(profileCard);");
-  const langIndex = script.indexOf("panel.appendChild(buildLanguageSelectorSection());");
-  assert.ok(profileIndex !== -1 && langIndex !== -1, "Profile and Language components are appended in Account tab");
-  assert.ok(profileIndex < langIndex, "Order in Account is: Profile Card -> Language selector");
   assert.ok(!script.includes("Workspace Storage & Telemetry"), "Workspace Storage & Telemetry is removed from Settings");
   assert.ok(!script.includes("detailsAccordion"), "No redundant separate details card is created");
   assert.ok(!script.includes("buildThemeSelectorSection"), "Duplicate theme dropdown card is removed");
@@ -150,14 +155,27 @@ test("Settings: Security uses localized protection details and a password dialog
 
   assert.ok(script.includes('element("dialog", "legal-modal-card settings-password-dialog")'), "Password form uses a native dialog");
   assert.ok(script.includes("passwordDialog.showModal()"), "Change password opens the dialog");
+});
 
-  // Legal & Policy tab removed redundant contact card in favor of floating support widget
-  assert.ok(!script.includes("settings-legal-contact-card"), "Contact card container is removed from Legal tab");
+test("Settings: Legal & privacy presents linked documents and a separate reporting action", async () => {
+  const script = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
+  const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
+  const { TRANSLATIONS } = await import("../public/i18n.js");
+  const page = script.slice(script.indexOf('content.classList.add("settings-content-legal")'), script.indexOf("function formatArchiveDate"));
 
-  // CSS defines contact card and mobile responsiveness
-  assert.ok(css.includes(".settings-legal-contact-card {"), "CSS defines .settings-legal-contact-card");
-  assert.ok(css.includes(".legal-contact-email-btn {"), "CSS defines .legal-contact-email-btn");
-  assert.ok(css.includes('[data-theme="dark"] .settings-legal-contact-card'), "Dark mode defines legal contact card");
+  assert.match(page, /element\("h1", "settings-legal-title"/);
+  assert.match(page, /\["terms", "\/terms", "document"\], \["privacy", "\/privacy", "shield"\]/);
+  assert.match(page, /element\("a", "settings-legal-row"\)/);
+  assert.match(page, /openLegalReportModal\(\{ settingsTrigger: reportButton \}\)/);
+  assert.doesNotMatch(page, /settings-panel|settings-legal-contact-card/);
+  assert.match(css, /\.settings-legal-list li\s*\{[^}]*border-bottom: 1px solid var\(--border-subtle\)/);
+  assert.match(css, /\.settings-legal-report-button\s*\{[^}]*background: var\(--text-primary\)/);
+  assert.equal(TRANSLATIONS.en.settings.legal.title, "Legal & privacy.");
+  for (const lang of ["az", "en"]) {
+    const { documents, reporting, reportAction, report } = TRANSLATIONS[lang].settings.legal;
+    assert.ok(documents && reporting && reportAction);
+    assert.equal(report.categories.length, 5);
+  }
 });
 
 test("Buttons: primary buttons use deep navy blue in light mode and white in dark mode", async () => {

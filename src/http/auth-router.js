@@ -20,6 +20,7 @@ import {
   ImportMemoryPayloadSchema,
   LoginSchema,
   MemorySummaryRequestSchema,
+  UpdateMemoryNotesSchema,
   OnboardingSchema,
   ResetPasswordSchema,
   SignupSchema,
@@ -35,6 +36,15 @@ import { verifyTurnstileToken } from "../auth/turnstile.js";
 import { createMicrosoftOidc } from "../auth/microsoft-oidc.js";
 import { invalidateUserContextCache } from "../services/ai/personal-context.js";
 import { computeMemoriesSourceHash, synthesizeMemorySummary } from "../services/ai/memory-summary-service.js";
+import {
+  analyzeMemoryImport,
+  ConfirmMemoryImportSchema,
+  isSafeImportText,
+  MemoryImportAnalysisSchema,
+  memoryImportSnapshot,
+  normalizeImportedMemory,
+  verifyMemoryImportSelection,
+} from "../services/ai/memory-import-service.js";
 import { assertExecutionAuthorized, createExecutionController } from "../services/security/execution-control.js";
 import {
   SESSION_TTL_SECONDS,
@@ -208,6 +218,7 @@ export function publicUser(user) {
       tone: typeof settings.tone === "string" ? settings.tone : "professional",
       customInstructions: typeof settings.customInstructions === "string" ? settings.customInstructions : "",
       memories: Array.isArray(settings.memories) ? settings.memories : [],
+      memorySourceHash: computeMemoriesSourceHash(settings.memories),
       memorySummary: settings.memorySummary && typeof settings.memorySummary === "object" ? settings.memorySummary : null,
       autoContext: settings.autoContext !== false,
       strategyPersonalization: settings.strategyPersonalization !== false,
@@ -307,7 +318,8 @@ async function startSession(req, res, authStore, user) {
   return sessionId;
 }
 
-export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, microsoftEnv = process.env, microsoftFetcher = undefined, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary }) {
+export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, microsoftEnv = process.env, microsoftFetcher = undefined, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary, memoryImportRouteFn, hasActiveJobForOwner = () => false }) {
+  const memoryImportSecret = process.env.AUTH_SECRET || process.env.SESSION_SECRET || randomBytes(32);
   const telemetryRepository = telemetryService?.repository;
   const purgeExpired = () => userRepository.purgeExpiredAccounts({
     strategyRepository,
@@ -1654,6 +1666,28 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     })
   );
 
+  router.patch(
+    "/settings/memory",
+    limit(authStore, "settings-memory-update", 30, 15 * 60, (req) => req.user?.id, { perAccount: true }),
+    asyncRoute(async (req, res) => {
+      if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
+      const payload = parseBody(UpdateMemoryNotesSchema, req.body);
+      res.set("Cache-Control", "private, no-store");
+      const { user, result } = await userRepository.updateSettingsAtomically(req.user.id, (settings, currentUser) => {
+        if (currentUser.status !== "active" || currentUser.scheduledDeletionAt ||
+            currentUser.authVersion !== req.user.authVersion ||
+            currentUser.privacyEpoch !== req.user.privacyEpoch ||
+            computeMemoriesSourceHash(settings.memories) !== payload.sourceHash) {
+          return { modified: false, result: false };
+        }
+        return { settings: { memories: payload.memories }, result: true };
+      });
+      if (!user || result !== true) return res.status(409).json({ code: "MEMORIES_CHANGED", error: "Yaddaş dəyişib. Yenidən cəhd edin." });
+      invalidateUserContextCache(req.user.id);
+      return res.json({ user: publicUser(user) });
+    })
+  );
+
   router.delete(
     "/settings/memory/:id",
     limit(authStore, "settings-memory-delete", 60, 15 * 60, (req) => req.user?.id),
@@ -1695,11 +1729,120 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
   }));
 
   router.post(
+    "/settings/analyze-memory-import",
+    limit(authStore, "settings-memory-analysis", 20, 15 * 60),
+    limit(authStore, "settings-memory-analysis", 10, 15 * 60, (req) => req.user?.id, { perAccount: true }),
+    asyncRoute(async (req, res) => {
+      if (!req.user) return res.status(401).json({ code: "AUTH_REQUIRED" });
+      res.set("Cache-Control", "private, no-store");
+      if (!/^[A-Za-z0-9_-]{16,100}$/.test(req.get("Idempotency-Key") || "")) {
+        return res.status(400).json({ code: "IDEMPOTENCY_KEY_REQUIRED" });
+      }
+      const { text } = parseBody(MemoryImportAnalysisSchema, req.body);
+      if (await hasActiveJobForOwner(req.user.id)) return res.status(429).json({ code: "EXECUTION_BUSY" });
+
+      const controller = createExecutionController();
+      const onRequestClose = () => { if (!req.complete) controller.abort(); };
+      const onResponseClose = () => { if (!res.writableEnded) controller.abort(); };
+      req.on("close", onRequestClose);
+      res.on("close", onResponseClose);
+      try {
+        if (req.aborted || res.destroyed) return;
+        await assertExecutionAuthorized(controller.signal);
+        const user = await userRepository.findById(req.user.id, { force: true });
+        if (!user || user.status !== "active" || user.scheduledDeletionAt || user.authVersion !== req.user.authVersion) {
+          return res.status(403).json({ code: "ACCOUNT_UNAVAILABLE" });
+        }
+        const result = await analyzeMemoryImport({
+          text, user, sessionId: req.auth?.sessionId, secret: memoryImportSecret,
+          signal: controller.signal, routeFn: memoryImportRouteFn,
+        });
+        if (res.destroyed || res.writableEnded) return;
+        await assertExecutionAuthorized(controller.signal);
+        return res.json(result);
+      } catch (error) {
+        if (res.destroyed || res.writableEnded) return;
+        if (error.code === "AUTH_REQUIRED") return res.status(401).json({ code: error.code });
+        if (error.code === "DAILY_BUDGET_EXCEEDED") return res.status(429).json({ code: error.code });
+        console.error("Memory import analysis failed", { name: error.name, code: error.code });
+        return res.status(503).json({ code: "MEMORY_ANALYSIS_UNAVAILABLE" });
+      } finally {
+        req.off("close", onRequestClose);
+        res.off("close", onResponseClose);
+      }
+    })
+  );
+
+  router.post(
     "/settings/import-memory",
     limit(authStore, "settings-memory-import", 10, 15 * 60, (req) => req.user?.id),
     asyncRoute(async (req, res) => {
     if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
+    res.set("Cache-Control", "private, no-store");
+    if (Object.hasOwn(req.body ?? {}, "selection")) {
+      const payload = parseBody(ConfirmMemoryImportSchema, req.body);
+      const { selection, snapshot, expiresAt, enablePersonalIntelligence } = payload;
+      if (!verifyMemoryImportSelection({
+        secret: memoryImportSecret, userId: req.user.id, sessionId: req.auth?.sessionId, snapshot, expiresAt, selection,
+      })) {
+        return res.status(409).json({ code: "MEMORY_REVIEW_EXPIRED" });
+      }
+
+      // Derive note IDs from the exact confirmed selection so a lost HTTP response can be retried safely.
+      const receipt = createHash("sha256")
+        .update(JSON.stringify([enablePersonalIntelligence === true, selection.map(({ signature }) => signature).sort()]))
+        .digest("hex");
+      const noteId = (signature) => `mem_${createHash("sha256").update(receipt + signature).digest("hex").slice(0, 32)}`;
+      const { user, result } = await userRepository.updateSettingsAtomically(req.user.id, (currentSettings, currentUser) => {
+        if (currentUser.status !== "active" || currentUser.scheduledDeletionAt || currentUser.authVersion !== req.user.authVersion) {
+          return { modified: false, result: "MEMORIES_CHANGED" };
+        }
+        const current = currentSettings.memories || [];
+        if (memoryImportSnapshot(currentUser) !== snapshot) {
+          const alreadySaved = (enablePersonalIntelligence !== true || currentSettings.personalIntelligence === true) &&
+            selection.some(({ candidate }) => candidate.kind === "memory") &&
+            selection.every(({ candidate, signature }) => candidate.kind === "memory"
+              ? current.some((note) => note.id === noteId(signature) && note.text === candidate.text && note.category === candidate.category)
+              : currentSettings[candidate.kind] === candidate.text);
+          return { modified: false, result: alreadySaved ? selection.length : "MEMORIES_CHANGED" };
+        }
+        const seen = new Set(current.map((note) => normalizeImportedMemory(note.text)));
+        const additions = [];
+        const profile = Object.create(null);
+        for (const { candidate: { kind, text, category }, signature } of selection) {
+          if (kind !== "memory") {
+            profile[kind] = text;
+            continue;
+          }
+          const key = normalizeImportedMemory(text);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          additions.push({ id: noteId(signature), text, category, createdAt: new Date().toISOString() });
+        }
+        if (additions.length + current.length > 50) return { modified: false, result: "LIMIT_REACHED" };
+        const importedCount = additions.length + Object.keys(profile).length;
+        if (!importedCount) return { modified: false, result: "MEMORIES_CHANGED" };
+        // All values have already been checked before signing. Validate again before writing profile fields.
+        const validated = ImportMemoryPayloadSchema.pick({
+          brandName: true, industry: true, primaryMarket: true, targetAudience: true, tone: true, customInstructions: true,
+        }).safeParse(profile);
+        if (!validated.success) return { modified: false, result: "VALIDATION_ERROR" };
+        const settings = Object.fromEntries(Object.keys(profile).map((key) => [key, validated.data[key]]));
+        if (enablePersonalIntelligence === true) settings.personalIntelligence = true;
+        if (additions.length) settings.memories = [...additions, ...current];
+        return { settings, result: importedCount };
+      });
+      if (!user) return res.status(404).json({ code: "USER_NOT_FOUND" });
+      if (typeof result !== "number") return res.status(409).json({ code: result || "MEMORIES_CHANGED" });
+      invalidateUserContextCache(req.user.id);
+      return res.json({ ok: true, importedCount: result, user: publicUser(user) });
+    }
+
     const payload = parseBody(ImportMemoryPayloadSchema, req.body);
+    if (![payload.brandName, payload.industry, payload.primaryMarket, payload.targetAudience, payload.customInstructions,
+      ...payload.memories.map((note) => note.text)].every(isSafeImportText)) {
+      return res.status(400).json({ code: "VALIDATION_ERROR" });
+    }
 
     const now = new Date().toISOString();
     const importedMemories = (payload.memories || []).map((m) => ({
@@ -1711,14 +1854,20 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
 
     const buildMergedSettings = (currentSettings) => {
       const currentMemories = Array.isArray(currentSettings.memories) ? currentSettings.memories : [];
-      let finalMemories = [];
-      if (payload.mergeMode === "replace") {
-        finalMemories = importedMemories.slice(0, 50);
-      } else {
-        const existingTexts = new Set(currentMemories.map((m) => m.text.trim().toLowerCase()));
-        const newItems = importedMemories.filter((m) => !existingTexts.has(m.text.trim().toLowerCase()));
-        finalMemories = [...newItems, ...currentMemories].slice(0, 50);
+      const retained = payload.mergeMode === "replace" ? [] : currentMemories;
+      const existingTexts = new Set(retained.map((m) => normalizeImportedMemory(m.text)));
+      const existingIds = new Set(retained.map((m) => m.id));
+      const newItems = [];
+      for (const memory of importedMemories) {
+        const key = normalizeImportedMemory(memory.text);
+        if (existingTexts.has(key)) continue;
+        existingTexts.add(key);
+        const id = existingIds.has(memory.id) ? `mem_${randomUUID()}` : memory.id;
+        existingIds.add(id);
+        newItems.push({ ...memory, id });
       }
+      if (newItems.length + retained.length > 50) return null;
+      const finalMemories = [...newItems, ...retained];
 
       return {
         personalIntelligence: payload.enablePersonalIntelligence === true || currentSettings.personalIntelligence === true,
@@ -1728,27 +1877,33 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         targetAudience: payload.targetAudience !== undefined && payload.targetAudience !== "" ? payload.targetAudience : (currentSettings.targetAudience || ""),
         tone: payload.tone || currentSettings.tone || "professional",
         customInstructions: payload.customInstructions !== undefined && payload.customInstructions !== ""
-          ? (payload.mergeMode === "merge" && currentSettings.customInstructions && currentSettings.customInstructions !== payload.customInstructions
-              ? `${currentSettings.customInstructions}\n\n${payload.customInstructions}`.slice(0, 2000)
+          ? (payload.mergeMode === "merge" && currentSettings.customInstructions
+              ? (currentSettings.customInstructions.split("\n\n").includes(payload.customInstructions)
+                  ? currentSettings.customInstructions
+                  : `${currentSettings.customInstructions}\n\n${payload.customInstructions}`.slice(0, 2000))
               : payload.customInstructions)
           : (currentSettings.customInstructions || ""),
         memories: finalMemories,
       };
     };
 
-    const updated = typeof userRepository.updateSettingsAtomically === "function"
-      ? (await userRepository.updateSettingsAtomically(req.user.id, (currentSettings) => ({
-          settings: buildMergedSettings(currentSettings),
-        }))).user
-      : await userRepository.update(req.user.id, {
-          settings: buildMergedSettings(req.user.settings && typeof req.user.settings === "object" ? req.user.settings : {}),
-        });
+    const merge = (currentSettings) => {
+      const existing = new Set((currentSettings.memories || []).map((m) => normalizeImportedMemory(m.text)));
+      const settings = buildMergedSettings(currentSettings);
+      if (!settings) return { modified: false, result: null };
+      const importedCount = settings.memories.filter((note) => !existing.has(normalizeImportedMemory(note.text))).length;
+      return { settings, result: importedCount };
+    };
+    const outcome = await userRepository.updateSettingsAtomically(req.user.id, merge);
+    const updated = outcome?.user;
+    if (!updated) return res.status(404).json({ code: "USER_NOT_FOUND" });
+    if (outcome.result === null) return res.status(409).json({ code: "LIMIT_REACHED" });
     const totalMemories = Array.isArray(updated?.settings?.memories) ? updated.settings.memories.length : 0;
     invalidateUserContextCache(req.user.id);
 
     return res.status(200).json({
       ok: true,
-      importedCount: importedMemories.length,
+      importedCount: outcome.result,
       totalMemories,
       user: publicUser(updated),
     });
@@ -1774,7 +1929,8 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         ? currentSettings.memorySummary
         : null;
 
-      if (!payload.force && existingSummary && existingSummary.sourceHash === sourceHash) {
+      const language = payload.language || (currentSettings.language === "en" ? "en" : "az");
+      if (!payload.force && existingSummary?.sourceHash === sourceHash && existingSummary.language === language) {
         return res.status(200).json({
           summary: existingSummary,
           cached: true,
@@ -1790,12 +1946,15 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       try {
         const summary = await synthesizeMemorySummaryFn({
           memories: currentMemories,
-          language: payload.language || (currentSettings.language === "en" ? "en" : "az"),
+          language,
           ownerId: req.user.id,
           signal: controller.signal,
         });
         if (res.destroyed || res.writableEnded) return;
         await assertExecutionAuthorized(controller.signal);
+        if (summary.degraded) {
+          return res.status(503).json({ code: "MEMORY_SUMMARY_UNAVAILABLE", error: "Yaddaş icmalı hazırda yenilənə bilmir." });
+        }
         req.securityContext?.markMutationPending?.();
         const { user, result } = await userRepository.updateSettingsAtomically(req.user.id, (settings, currentUser) => {
           if (currentUser.status !== "active" || currentUser.scheduledDeletionAt ||

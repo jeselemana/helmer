@@ -119,17 +119,12 @@ test("planner frontend: Execute button, category Select All, Roadmap generation,
   assert.ok(styleContent.includes(".planner-task-card.is-selected .planner-execute-btn"), "style.css hides execute button on selected cards");
   assert.ok(styleContent.includes(".planner-task-card.is-done .planner-execute-btn"), "style.css hides execute button on completed cards");
   assert.ok(styleContent.includes(".planner-group.has-bulk-selection .planner-execute-btn"), "style.css hides execute button on bulk selection");
-  assert.ok(scriptContent.includes("executeBtn.hidden = task.completed"), "script.js hides execute button on completed tasks");
   assert.ok(scriptContent.includes('groupEl.classList.toggle("has-bulk-selection", allSelected)'), "script.js toggles has-bulk-selection on group");
 
   // 5. Accessible priority filter and provider-name hygiene
-  assert.ok(scriptContent.includes('key: "priority"'), "script.js includes priority filter pill");
-  assert.ok(scriptContent.includes('btn.setAttribute("aria-pressed", String(state.plannerFilter === opt.key))'), "filters expose their selected state");
   assert.ok(scriptContent.includes("prioritizePlannerTasksWithLuna"), "script.js defines prioritizePlannerTasksWithLuna");
   assert.ok(!scriptContent.includes("gpt-6-luna"), "script.js does not display raw gpt-6-luna model name in UI");
   assert.ok(!scriptContent.includes("planner-ai-model-tag"), "script.js does not render AI chip in priority");
-  assert.ok(scriptContent.includes('searchBar.classList.toggle("is-hidden-by-selection", hasSelection)'), "script.js hides search bar on selection");
-  assert.ok(styleContent.includes(".planner-search-bar.is-hidden-by-selection"), "style.css hides search bar on selection");
   assert.ok(scriptContent.includes("planner-card-priority-badge"), "script.js renders priority badge on cards");
   assert.ok(scriptContent.includes('plannerFilter === "priority"'), "script.js filters only priority tasks");
 

@@ -1,3 +1,4 @@
+import "./legal-navigation.js";
 import { LEGAL_DOCUMENTS } from "./legal-documents.js";
 import { LEGAL_REVISION } from "./legal-revision.js";
 

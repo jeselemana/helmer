@@ -1,3 +1,4 @@
+import "./legal-navigation.js";
 import { createDocumentExport, createExcelExport, createSpreadsheetExport, exportStrategyToPDF } from "./exporters.js";
 import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, initializeAuthentication, logout } from "./auth.js?v=1.1";
@@ -10,7 +11,7 @@ import {
   setLanguage,
   formatDate as i18nFormatDate,
   TRANSLATIONS,
-} from "./i18n.js?v=8.8";
+} from "./i18n.js?v=8.11";
 
 const workspaceRoot = document.querySelector("#workspace");
 let workspace = workspaceRoot;
@@ -18,6 +19,8 @@ const sidebar = document.querySelector("#sidebar");
 const mobileOverlay = document.querySelector("#mobileOverlay");
 const mobileMenuButton = document.querySelector("#mobileMenuButton");
 const mobileNewButton = document.querySelector("#mobileNewButton");
+const navigationRail = document.querySelector(".navigation-rail");
+const desktopSettings = window.matchMedia("(width > 860px)");
 const railMenuButton = document.querySelector("#railMenuButton");
 const railHomeButton = document.querySelector("#railHomeButton");
 const railSearchButton = document.querySelector("#railSearchButton");
@@ -118,17 +121,18 @@ const guideModalOverlay = document.querySelector("#guideModalOverlay");
 const profilePopoverMenu = document.querySelector("#profilePopoverMenu");
 
 function openSettings(tab = "account") {
+  if (desktopSettings.matches || tab !== "account" || settingsTabFromLocation()) pushSettingsLocation(tab);
   if (state.view !== "settings") {
     state.previousView = state.view;
   }
   state.view = "settings";
   state.settingsTab = tab;
-  syncNav();
   render();
   closeSidebar();
   if (typeof closeUserProfileMenu === "function") {
     closeUserProfileMenu();
   }
+  if (isSettingsRailActive()) settingsRailButtons.get(tab)?.focus({ preventScroll: true });
 }
 
 function getKeyboardShortcuts() {
@@ -2719,17 +2723,7 @@ function buildProfileMenuItems() {
     infoWrap.append(emailEl);
   }
 
-  const onHeaderNavigate = () => {
-    if (state.view !== "settings") {
-      state.previousView = state.view;
-    }
-    state.view = "settings";
-    state.settingsTab = "account";
-    syncNav();
-    render();
-    closeSidebar();
-    closeUserProfileMenu();
-  };
+  const onHeaderNavigate = () => openSettings();
   headerBtn.addEventListener("click", onHeaderNavigate);
   headerBtn.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
@@ -2773,61 +2767,25 @@ function buildProfileMenuItems() {
   const profileItem = createItem({
     iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
     label: t("profileMenu.profile") || (isEn ? "Profile" : "Profil"),
-    onClick: () => {
-      if (state.view !== "settings") {
-        state.previousView = state.view;
-      }
-      state.view = "settings";
-      state.settingsTab = "account";
-      syncNav();
-      render();
-      closeSidebar();
-    },
+    onClick: () => openSettings(),
   });
 
   const personalizationItem = createItem({
     iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>`,
     label: t("profileMenu.personalization") || (isEn ? "Personalization" : "Fərdiləşdirmə"),
-    onClick: () => {
-      if (state.view !== "settings") {
-        state.previousView = state.view;
-      }
-      state.view = "settings";
-      state.settingsTab = "experience";
-      syncNav();
-      render();
-      closeSidebar();
-    },
+    onClick: () => openSettings("experience"),
   });
 
   const securityItem = createItem({
     iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>`,
     label: t("profileMenu.security") || (isEn ? "Security" : "Təhlükəsizlik"),
-    onClick: () => {
-      if (state.view !== "settings") {
-        state.previousView = state.view;
-      }
-      state.view = "settings";
-      state.settingsTab = "security";
-      syncNav();
-      render();
-      closeSidebar();
-    },
+    onClick: () => openSettings("security"),
   });
 
   const legalItem = createItem({
     iconSvg: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></svg>`,
     label: t("profileMenu.legal") || (isEn ? "Legal" : "Hüquqi"),
-    onClick: () => {
-      if (state.view !== "settings") {
-        state.previousView = state.view;
-      }
-      state.view = "settings";
-      state.settingsTab = "legal";
-      syncNav();
-      render();
-      closeSidebar();
-    },
+    onClick: () => openSettings("legal"),
   });
 
   section1.append(profileItem, personalizationItem, securityItem);
@@ -3216,6 +3174,12 @@ const state = {
   savedChats: [],
   plannerTasks: [],
   plannerTasksLoaded: false,
+  plannerLoadStatus: "idle",
+  plannerLoadSequence: 0,
+  plannerTaskRevision: 0,
+  plannerCapturePending: false,
+  plannerReminderSaving: false,
+  plannerPendingTaskIds: new Set(),
   plannerFilter: "active",
   plannerCollapsedGroups: new Set(["Ümumi"]),
   plannerSelectedTaskIds: new Set(),
@@ -4121,7 +4085,11 @@ function closeSidebar() {
   railMenuButton.setAttribute("aria-expanded", "false");
   const mobileMenuSpan = mobileMenuButton?.querySelector("span");
   if (mobileMenuSpan) mobileMenuSpan.textContent = "☰";
-  if (restoreFocus) (window.matchMedia("(max-width: 820px)").matches ? mobileMenuButton : railMenuButton)?.focus();
+  if (restoreFocus) {
+    const menu = isSettingsRailActive() ? settingsRailToggle
+      : window.matchMedia("(max-width: 820px)").matches ? mobileMenuButton : railMenuButton;
+    menu?.focus();
+  }
 }
 
 function syncLanguageControls() {
@@ -4225,10 +4193,7 @@ function syncNav() {
     const isEn = getLanguage() === "en";
     accountButton.setAttribute("aria-label", t("nav.openAccountSettings") || (isEn ? "Open account settings" : "Hesab tənzimləmələrini aç"));
   }
-  const railNavEl = document.querySelector(".navigation-rail");
-  if (railNavEl) {
-    railNavEl.setAttribute("aria-label", t("nav.quickNavAria"));
-  }
+  syncSettingsRail();
   const sidebarEl = document.querySelector("#sidebar");
   if (sidebarEl) {
     sidebarEl.setAttribute("aria-label", t("nav.mainNavAria"));
@@ -4644,7 +4609,34 @@ function syncWorkspaceRoute(view, { replace = false } = {}) {
   if (currentPath === DEEP_RESEARCH_ROUTE_PATH) {
     const method = replace ? "replaceState" : "pushState";
     window.history[method]({ view }, "", "/");
+  } else if (view !== "settings" && settingsTabFromLocation()) {
+    window.history.pushState({ settingsReturnView: view }, "", "/");
   }
+}
+
+function settingsTabFromLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get("view");
+  if (view === "limits" || view === "deep-research" || window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) return null;
+  if (view !== "settings" && view !== "profile" && !["/settings", "/profile"].includes(window.location.pathname)) return null;
+  const tab = params.get("tab");
+  return isRailSettingsTab(tab) ? tab : "account";
+}
+
+function pushSettingsLocation(tab) {
+  const currentTab = settingsTabFromLocation();
+  if (currentTab === tab) return;
+  if (!currentTab) {
+    window.history.replaceState({ ...window.history.state, settingsReturnView: state.view }, "");
+  }
+  const previousView = state.view === "settings" ? state.previousView : state.view;
+  window.history.pushState({ settingsPreviousView: previousView }, "", `/settings?tab=${tab}`);
+}
+
+function restoreSettingsLocation(tab, previousView = "home") {
+  state.view = "settings";
+  state.settingsTab = tab;
+  state.previousView = previousView;
 }
 
 let deepResearchHistoryPollTimer = null;
@@ -5704,6 +5696,7 @@ function render({ scrollToSavedAsk = false } = {}) {
     }
   }
   syncWorkspaceEntrance();
+  syncMobileSettingsNavigation();
   syncMobileKeyboard();
 }
 
@@ -7582,7 +7575,11 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
     event.preventDefault();
     event.stopPropagation();
     moreMenu.open = false;
-    openLegalReportModal({ messageContent: message.content, model: isResearch ? "Deep Research" : msgModelInfo.displayName });
+    openLegalReportModal({
+      messageContent: message.content,
+      model: isResearch ? "Deep Research" : msgModelInfo.displayName,
+      settingsTrigger: moreTrigger,
+    });
   });
   reportBtn.type = "button";
   reportBtn.innerHTML = `
@@ -16344,65 +16341,512 @@ function renderRecentList() {
   });
 }
 
-const memorySummarySessionCache = {
-  userId: null,
-  fingerprint: null,
-  summary: null,
-  loaded: false,
-  abortController: null,
+const memorySummaryWorkspace = {
+  operation: null,
+  view: null,
+  feedback: null,
+  attempted: null,
+  cancelImport: null,
 };
 
-function computeClientMemoriesFingerprint(memories) {
-  if (!Array.isArray(memories) || !memories.length) return "empty";
-  return memories
-    .filter((m) => m && typeof m.text === "string" && m.text.trim())
-    .map((m) => `${String(m.id || "")}:${String(m.category || "general")}:${m.text.trim()}`)
-    .sort()
-    .join("|");
+function clearMemorySummaryWorkspace() {
+  memorySummaryWorkspace.operation?.controller.abort();
+  memorySummaryWorkspace.cancelImport?.();
+  Object.assign(memorySummaryWorkspace, { operation: null, view: null, feedback: null, attempted: null });
+  const dialog = document.querySelector(".memory-summary-dialog");
+  if (!dialog) return;
+  const nested = [...dialog.querySelectorAll("dialog[open]")].reverse();
+  nested.forEach((child) => child.close());
+  if (dialog.open) dialog.close();
+  dialog.replaceChildren();
 }
 
-function appendFormattedMemoryBullet(container, rawText) {
-  const text = String(rawText || "");
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
-  parts.forEach((part) => {
-    if (!part) return;
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      const strong = document.createElement("strong");
-      strong.textContent = part.slice(2, -2);
-      container.appendChild(strong);
-    } else {
-      container.appendChild(document.createTextNode(part));
-    }
+function memorySummaryParagraphs(summary) {
+  if (Array.isArray(summary?.paragraphs)) return summary.paragraphs;
+  const sections = Array.isArray(summary?.sections) ? summary.sections : [];
+  return sections.flatMap((section) => {
+    const bullets = Array.isArray(section?.bullets) ? section.bullets : [];
+    const sentences = bullets.map((bullet) => {
+      const text = String(bullet).replace(/\*\*([^*]+)\*\*/g, "$1").trim();
+      return text && !/[.!?…]$/.test(text) ? `${text}.` : text;
+    }).filter(Boolean);
+    return sentences.length ? [sentences.join(" ")] : [];
   });
 }
 
-function formatRelativeMemoryTime(isoString, isEn) {
-  if (!isoString) return isEn ? "Updated just now" : "İndicə yeniləndi";
-  const ts = Date.parse(isoString);
-  if (!Number.isFinite(ts)) return isEn ? "Updated just now" : "İndicə yeniləndi";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return isEn ? "Updated just now" : "İndicə yeniləndi";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return isEn ? `Updated ${diffMin}m ago` : `${diffMin} dəq əvvəl yeniləndi`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return isEn ? `Updated ${diffHr}h ago` : `${diffHr} saat əvvəl yeniləndi`;
-  const diffDays = Math.floor(diffHr / 24);
-  return isEn ? `Updated ${diffDays}d ago` : `${diffDays} gün əvvəl yeniləndi`;
+function formatMemorySummaryTime(timestamp, isEn) {
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  if (!minutes) return isEn ? "Updated just now" : "İndicə yeniləndi";
+  if (minutes < 60) return isEn ? `Updated ${minutes}m ago` : `${minutes} dəq əvvəl yeniləndi`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return isEn ? `Updated ${hours}h ago` : `${hours} saat əvvəl yeniləndi`;
+  const days = Math.floor(hours / 24);
+  return isEn ? `Updated ${days}d ago` : `${days} gün əvvəl yeniləndi`;
+}
+
+function openMemorySubdialog(dialog, parent) {
+  parent.appendChild(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.showModal();
+}
+
+function syncMemorySummaryViewport(dialog = document.querySelector(".memory-summary-dialog[open]")) {
+  if (!dialog) return;
+  const viewport = window.visualViewport;
+  if (!viewport || viewport.scale !== 1) {
+    dialog.style.removeProperty("--memory-viewport-height");
+    dialog.style.removeProperty("--memory-viewport-top");
+    return;
+  }
+  dialog.style.setProperty("--memory-viewport-height", `${viewport.height}px`);
+  dialog.style.setProperty("--memory-viewport-top", `${viewport.offsetTop}px`);
+}
+window.visualViewport?.addEventListener("resize", () => syncMemorySummaryViewport());
+window.visualViewport?.addEventListener("scroll", () => syncMemorySummaryViewport());
+
+function createMemorySummaryEntry({ isEn, onMemoriesChange }) {
+  const copy = (en, az) => isEn ? en : az;
+  const language = isEn ? "en" : "az";
+  const ownerId = state.currentUser.id;
+  const identityEpoch = state.identityEpoch;
+  const isCurrent = () => !isIdentityStale(identityEpoch, ownerId);
+  const settings = () => state.currentUser?.settings || {};
+  const notes = () => settings().memories || [];
+  const titleText = copy("Memory Summary", "Yaddaş icmalı");
+  const description = copy("What Helmer knows about you.", "Helmer-in sənin haqqında bildikləri.");
+  const dialog = element("dialog", "memory-summary-dialog");
+  dialog.id = "memory-summary-dialog";
+  dialog.setAttribute("aria-labelledby", "memory-summary-title");
+  dialog.setAttribute("aria-describedby", "memory-summary-description");
+
+  const entry = button("", "experience-subsection memory-summary-entry", () => {
+    if (!isCurrent() || dialog.open) return;
+    memorySummaryWorkspace.view = paint;
+    syncMemorySummaryViewport(dialog);
+    dialog.showModal();
+    paint();
+    const { memorySummary, memorySourceHash } = settings();
+    const attemptKey = `${language}:${memorySourceHash}`;
+    if (notes().length && memorySummaryWorkspace.attempted !== attemptKey &&
+        (memorySummary?.sourceHash !== memorySourceHash || memorySummary?.language !== language)) {
+      loadSummary();
+    }
+  });
+  entry.setAttribute("aria-haspopup", "dialog");
+  entry.setAttribute("aria-controls", dialog.id);
+  const entryCopy = element("span", "memory-summary-entry-copy");
+  entryCopy.append(element("strong", "experience-setting-title", titleText), element("span", "", description));
+  entry.append(settingsIcon("sparkles", "memory-summary-icon"), entryCopy, settingsIcon("chevron", "memory-summary-icon"));
+
+  const header = element("header", "memory-summary-header");
+  const heading = element("div", "memory-summary-heading");
+  const title = element("h2", "", titleText);
+  title.id = "memory-summary-title";
+  const subtitle = element("p", "", description);
+  subtitle.id = "memory-summary-description";
+  heading.append(title, subtitle);
+  const headerActions = element("div", "memory-summary-header-actions");
+  const refresh = button("", "memory-summary-icon-button", () => loadSummary(true));
+  refresh.title = copy("Refresh summary", "İcmalı yenilə");
+  refresh.setAttribute("aria-label", refresh.title);
+  refresh.append(settingsIcon("memoryRefresh", "memory-summary-icon"));
+  const close = button("", "memory-summary-icon-button", () => dialog.close());
+  close.setAttribute("autofocus", "");
+  close.setAttribute("aria-label", copy("Close", "Bağla"));
+  close.append(settingsIcon("close", "memory-summary-icon"));
+  headerActions.append(refresh, close);
+  header.append(heading, headerActions);
+
+  const scroll = element("div", "memory-summary-scroll");
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-labelledby", title.id);
+  const summaryView = element("div", "memory-summary-reading");
+  const updated = element("time", "memory-summary-updated");
+  const updatedLine = element("div", "memory-summary-updated-line");
+  updatedLine.append(settingsIcon("sparkles", "memory-summary-icon"), updated);
+  const summaryBody = element("div", "memory-summary-body");
+  summaryView.append(updatedLine, summaryBody);
+
+  const notesView = element("section", "memory-summary-notes");
+  notesView.id = "memory-summary-notes";
+  notesView.hidden = true;
+  const notesHeading = element("h3", "", copy("Memory notes", "Yaddaş qeydləri"));
+  notesHeading.tabIndex = -1;
+  const notesControls = element("fieldset", "memory-summary-notes-controls");
+  const memoryList = element("div", "experience-memory-list");
+  const addLink = button(copy("Add a note", "Qeyd əlavə et"), "memory-summary-text-button", () => input.focus());
+  const clearLink = button(copy("Clear all memories", "Bütün yaddaşı təmizlə"), "danger-text-button", () => {
+    if (confirm(copy("Are you sure you want to delete all stored memories?", "Bütün yaddaş qeydlərini silmək istədiyindən əminsən?"))) {
+      saveNotes([], copy("I cleared your memory notes.", "Yaddaş qeydlərini sildim."));
+    }
+  });
+  const notesActions = element("div", "memory-summary-actions");
+  notesActions.append(addLink, clearLink);
+  notesControls.append(memoryList, notesActions);
+  notesView.append(notesHeading, notesControls);
+  scroll.append(summaryView, notesView);
+
+  const footer = element("footer", "memory-summary-footer");
+  const feedback = element("div", "memory-summary-feedback");
+  const pendingRequest = element("p", "memory-summary-request");
+  const status = element("p", "memory-summary-status");
+  status.setAttribute("role", "status");
+  const indicator = element("span", "memory-summary-indicator");
+  indicator.setAttribute("aria-hidden", "true");
+  feedback.append(pendingRequest, indicator, status);
+  const composer = element("div", "memory-summary-composer");
+  const input = element("textarea", "memory-summary-input");
+  input.rows = 1;
+  input.maxLength = 500;
+  input.placeholder = copy("Add or remove a detail...", "Detal əlavə et və ya sil...");
+  input.setAttribute("aria-label", copy("Add or remove a detail", "Detal əlavə et və ya sil"));
+  const submit = button("", "memory-summary-submit", submitDetail);
+  submit.setAttribute("aria-label", copy("Send memory request", "Yaddaş sorğusunu göndər"));
+  submit.append(settingsIcon("memorySend", "memory-summary-icon"));
+  composer.append(input, submit);
+  input.addEventListener("input", () => {
+    if (memorySummaryWorkspace.feedback?.inputError) {
+      memorySummaryWorkspace.feedback = null;
+      paint();
+    } else {
+      syncInput();
+    }
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      submitDetail();
+    }
+  });
+
+  const actions = element("div", "memory-summary-actions");
+  const importLink = button(t("memoryImport.label", {}, language), "memory-summary-text-button", () => {
+    if (!isCurrent() || memorySummaryWorkspace.operation || memorySummaryWorkspace.cancelImport) return;
+    openImportMemoryModal({
+      dialog,
+      trigger: importLink,
+      userSettings: settings(),
+      onImport: (payload, onSaved, onMutationError) => runOperation({
+        mutate: async (signal) => {
+          const result = await api("/api/auth/settings/import-memory", {
+            method: "POST", body: JSON.stringify(payload), signal,
+          });
+          if (result?.ok !== true || !Number.isSafeInteger(result.importedCount) || result.importedCount < 1) {
+            throw new Error("Unexpected memory import response");
+          }
+          return result;
+        },
+        onSaved: (result) => {
+          imported = true;
+          onSaved(result);
+        },
+        onMutationError,
+        skipUnchangedSummary: true,
+        reply: t("memoryImport.saved", {}, language),
+      }),
+      onDone: () => {
+        notesView.hidden = true;
+        summaryView.hidden = false;
+        manage.setAttribute("aria-pressed", "false");
+        manage.textContent = copy("Manage memories", "Yaddaş qeydlərini idarə et");
+        scroll.scrollTop = 0;
+      },
+    });
+  });
+  const manage = button(copy("Manage memories", "Yaddaş qeydlərini idarə et"), "memory-summary-text-button", () => {
+    notesView.hidden = !notesView.hidden;
+    summaryView.hidden = !notesView.hidden;
+    manage.setAttribute("aria-pressed", String(!notesView.hidden));
+    manage.textContent = notesView.hidden
+      ? copy("Manage memories", "Yaddaş qeydlərini idarə et")
+      : copy("Back to summary", "İcmala qayıt");
+    scroll.scrollTop = 0;
+    if (!notesView.hidden) notesHeading.focus({ preventScroll: true });
+  });
+  manage.setAttribute("aria-pressed", "false");
+  manage.setAttribute("aria-controls", notesView.id);
+  actions.append(importLink, manage);
+  footer.append(feedback, composer, actions);
+  dialog.append(header, scroll, footer);
+  const block = element("div", "memory-summary-entry-wrap");
+  block.append(entry, dialog);
+
+  let shownSummary;
+  let shownHash;
+  let imported = false;
+  let backdropDown = false;
+
+  dialog.addEventListener("pointerdown", (event) => { backdropDown = event.target === dialog; });
+  dialog.addEventListener("click", (event) => {
+    if (backdropDown && event.target === dialog) {
+      if (memorySummaryWorkspace.cancelImport) dialog.querySelector(".memory-import-close")?.click();
+      else dialog.close();
+    }
+    backdropDown = false;
+  });
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    if (!isCurrent() || !entry.isConnected) return;
+    if (imported) {
+      renderSettings();
+      document.querySelector(".memory-summary-entry")?.focus({ preventScroll: true });
+    } else {
+      entry.focus({ preventScroll: true });
+    }
+  });
+
+  function syncInput() {
+    const busy = Boolean(memorySummaryWorkspace.operation);
+    input.readOnly = busy;
+    if (dialog.open) {
+      input.style.height = "auto";
+      input.style.height = `${input.scrollHeight}px`;
+    }
+    submit.disabled = busy || !input.value.trim();
+  }
+
+  function paint() {
+    if (!isCurrent() || !entry.isConnected) return;
+    const { operation, feedback: latestFeedback } = memorySummaryWorkspace;
+    const result = latestFeedback?.language === language ? latestFeedback : null;
+    const { memorySummary, memorySourceHash } = settings();
+    const summary = memorySummary?.language === language ? memorySummary : null;
+    const changed = shownSummary !== summary;
+    const paragraphs = memorySummaryParagraphs(summary);
+    const empty = !notes().length
+      ? copy("Tell me what you’d like me to remember.", "Nəyi yadda saxlamağımı istədiyini yaz.")
+      : copy("I can put your saved memories into a summary.", "Yaddaş qeydlərini icmalda birləşdirə bilərəm.");
+    if (changed || (!paragraphs.length && shownHash !== memorySourceHash)) {
+      summaryBody.replaceChildren(...(paragraphs.length
+        ? paragraphs.map((paragraph) => element("p", "", paragraph))
+        : [element("p", "memory-summary-empty", empty)]));
+      if (dialog.open && changed && shownSummary !== undefined && paragraphs.length) {
+        summaryBody.animate?.([{ opacity: 0.55 }, { opacity: 1 }], {
+          duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 160,
+          easing: "ease-out",
+        });
+      }
+    }
+    shownSummary = summary;
+    const timestamp = Date.parse(summary?.updatedAt);
+    updatedLine.hidden = !Number.isFinite(timestamp);
+    if (!updatedLine.hidden) {
+      updated.dateTime = summary.updatedAt;
+      updated.title = new Intl.DateTimeFormat(language, {
+        day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
+      }).format(timestamp);
+      updated.textContent = formatMemorySummaryTime(timestamp, isEn);
+    }
+    if (shownHash !== memorySourceHash || !memoryList.hasChildNodes()) {
+      shownHash = memorySourceHash;
+      renderNotes();
+      onMemoriesChange(notes());
+    }
+
+    refresh.setAttribute("aria-disabled", String(Boolean(operation)));
+    refresh.classList.toggle("is-refreshing", operation?.phase === "summary");
+    importLink.disabled = Boolean(operation);
+    notesControls.disabled = Boolean(operation);
+    summaryBody.setAttribute("aria-busy", String(operation?.phase === "summary"));
+    indicator.hidden = !operation;
+    const request = operation?.request || result?.request || "";
+    pendingRequest.hidden = !request;
+    if (pendingRequest.textContent !== request) pendingRequest.textContent = request;
+    const message = operation?.phase === "saving"
+      ? copy("Saving your change…", "Dəyişikliyi saxlayıram…")
+      : operation ? copy("Updating your summary…", "Yaddaş icmalını hazırlayıram…") : result?.message || "";
+    if (status.textContent !== message) status.textContent = message;
+    feedback.hidden = !message && !request;
+    feedback.classList.toggle("has-error", Boolean(!operation && result?.error));
+    composer.classList.toggle("has-error", Boolean(!operation && result?.inputError));
+    input.setAttribute("aria-invalid", String(Boolean(!operation && result?.inputError)));
+    syncInput();
+  }
+
+  function notify(message, { inputError = false, request = "" } = {}) {
+    memorySummaryWorkspace.feedback = { language, message, error: true, inputError, request };
+    paint();
+  }
+
+  async function runOperation({ mutate, onSaved, onMutationError, skipUnchangedSummary = false, reply, request = "", force = false } = {}) {
+    if (!isCurrent() || memorySummaryWorkspace.operation) return false;
+    const controller = new AbortController();
+    const operation = { controller, phase: mutate ? "saving" : "summary", request };
+    memorySummaryWorkspace.operation = operation;
+    memorySummaryWorkspace.feedback = null;
+    const isActive = () => isCurrent() && memorySummaryWorkspace.operation === operation;
+    const repaint = () => memorySummaryWorkspace.view?.();
+    let saved = false;
+    try {
+      repaint();
+      if (mutate) {
+        const previousHash = settings().memorySourceHash;
+        const result = await mutate(controller.signal);
+        if (!isActive()) return false;
+        if (!result?.user || result.user.id !== ownerId) throw new Error("Unexpected memory response");
+        updateWorkspaceIdentity(result.user);
+        saved = true;
+        onSaved?.(result);
+        if (skipUnchangedSummary && previousHash === settings().memorySourceHash) {
+          memorySummaryWorkspace.feedback = { language, message: reply };
+          return true;
+        }
+        operation.phase = "summary";
+        repaint();
+      }
+      memorySummaryWorkspace.attempted = `${language}:${settings().memorySourceHash}`;
+      const result = await api("/api/auth/settings/memory-summary", {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({ force, language }),
+        signal: controller.signal,
+      });
+      if (!isActive()) return false;
+      if (!result?.summary || result.user?.id !== ownerId ||
+          result.summary.sourceHash !== result.user.settings?.memorySourceHash ||
+          result.summary.language !== language) throw new Error("Unexpected memory summary");
+      updateWorkspaceIdentity(result.user);
+      memorySummaryWorkspace.feedback = {
+        language,
+        request,
+        message: reply || (force ? copy("Your summary is up to date.", "Yaddaş icmalın aktualdır.") : ""),
+      };
+      return true;
+    } catch (error) {
+      if (!isActive()) return false;
+      if (!saved) onMutationError?.(error);
+      const conflict = error?.code === "MEMORIES_CHANGED";
+      memorySummaryWorkspace.feedback = {
+        language,
+        request, error: true, inputError: Boolean(request && !saved),
+        message: saved
+          ? copy("I saved your change, but couldn’t update the summary. Try refreshing.", "Dəyişikliyi saxladım, amma icmalı yeniləyə bilmədim. İcmalı yenidən yeniləməyə çalış.")
+          : conflict
+            ? copy("Your memories changed elsewhere. Refresh before trying again.", "Yaddaş qeydləri başqa yerdə dəyişib. Yenidən cəhd etməzdən əvvəl icmalı yenilə.")
+            : mutate
+              ? copy("I couldn’t save your change. Try again.", "Dəyişikliyi saxlaya bilmədim. Yenidən cəhd et.")
+              : copy("I couldn’t update your summary. Try refreshing.", "İcmalı yeniləyə bilmədim. Yenidən cəhd et."),
+      };
+      return saved;
+    } finally {
+      if (isActive()) {
+        memorySummaryWorkspace.operation = null;
+        repaint();
+      }
+    }
+  }
+
+  function loadSummary(force = false) {
+    return runOperation({ force });
+  }
+
+  function saveNotes(memories, reply, options = {}) {
+    return runOperation({
+      mutate: (signal) => api("/api/auth/settings/memory", {
+        method: "PATCH",
+        body: JSON.stringify({ sourceHash: shownHash, memories }),
+        signal,
+      }),
+      reply,
+      ...options,
+    });
+  }
+
+  function submitDetail() {
+    const request = input.value.trim();
+    if (!isCurrent() || !request || memorySummaryWorkspace.operation) return;
+    if (checkSensitiveData(request)) {
+      notify(copy("This detail contains sensitive information.", "Bu detalda həssas məlumat var."), { inputError: true });
+      return;
+    }
+    const clearInput = () => { input.value = ""; };
+    const remove = request.match(/^(?:remove|delete|forget|sil|çıxar)(?:\s*[:\-]\s*|\s+)(.+)$/i)
+      || request.match(/^(.+?)\s+(?:yaddaşdan sil|yaddan çıxar)[.!?]?$/iu);
+    if (remove) {
+      const needle = remove[1].trim().toLocaleLowerCase("az");
+      const remaining = notes().filter((note) => !note.text.toLocaleLowerCase("az").includes(needle));
+      if (!needle || remaining.length === notes().length) {
+        notify(copy("I couldn’t find a matching note to remove.", "Silmək üçün uyğun qeyd tapa bilmədim."), { inputError: true });
+        return;
+      }
+      saveNotes(remaining, copy("I removed the matching notes.", "Uyğun qeydləri sildim."), { request, onSaved: clearInput });
+      return;
+    }
+    if (notes().length >= 50) {
+      notify(copy("You can save up to 50 memory notes.", "50-dək yaddaş qeydi saxlaya bilərsən."), { inputError: true });
+      return;
+    }
+    runOperation({
+      mutate: (signal) => api("/api/auth/settings/memory", {
+        method: "POST",
+        body: JSON.stringify({ text: request, category: "general" }),
+        signal,
+      }),
+      reply: copy("I’ll remember that.", "Bunu yadda saxladım."),
+      request,
+      onSaved: clearInput,
+    });
+  }
+
+  function renderNotes() {
+    const rows = notes().map((note) => {
+      const row = element("div", "experience-memory-item");
+      const edit = button(copy("Edit", "Düzəliş et"), "memory-summary-text-button", () => {
+        const editor = element("textarea", "settings-input memory-summary-note-editor");
+        editor.value = note.text;
+        editor.maxLength = 500;
+        editor.rows = 2;
+        editor.setAttribute("aria-label", copy("Edit note", "Qeydə düzəliş et"));
+        const save = button(copy("Save", "Saxla"), "memory-summary-text-button", () => {
+          const text = editor.value.trim();
+          if (!text) return;
+          if (checkSensitiveData(text)) {
+            notify(copy("This detail contains sensitive information.", "Bu detalda həssas məlumat var."));
+            return;
+          }
+          saveNotes(notes().map((item) => item.id === note.id ? { ...item, text } : item),
+            copy("I updated your note.", "Qeydini yenilədim."),
+            { onSaved: () => { renderNotes(); notesHeading.focus({ preventScroll: true }); } });
+        });
+        const cancel = button(copy("Cancel", "Ləğv et"), "memory-summary-text-button", () => {
+          row.classList.remove("is-editing");
+          row.replaceChildren(noteText, rowActions);
+          edit.focus();
+        });
+        const editActions = element("div", "memory-summary-note-actions");
+        editActions.append(save, cancel);
+        row.classList.add("is-editing");
+        row.replaceChildren(editor, editActions);
+        editor.focus();
+      });
+      const remove = button("", "memory-summary-icon-button", () => {
+        saveNotes(notes().filter((item) => item.id !== note.id), copy("I removed your note.", "Qeydini sildim."),
+          { onSaved: () => notesHeading.focus({ preventScroll: true }) });
+      });
+      remove.title = copy("Delete note", "Qeydi sil");
+      remove.setAttribute("aria-label", remove.title);
+      remove.append(settingsIcon("trash", "memory-summary-icon"));
+      const noteText = element("span", "memory-text", note.text);
+      const rowActions = element("div", "memory-summary-note-actions");
+      rowActions.append(edit, remove);
+      row.append(noteText, rowActions);
+      return row;
+    });
+    memoryList.replaceChildren(...(rows.length ? rows : [
+      element("p", "memory-summary-empty", copy("You haven’t saved any notes yet.", "Hələ yaddaş qeydi saxlamamısan.")),
+    ]));
+    clearLink.hidden = !rows.length;
+  }
+
+  memorySummaryWorkspace.view = paint;
+  return block;
 }
 
 function clearUserScopedWorkspaceState() {
   state.identityEpoch = (state.identityEpoch || 0) + 1;
   cancelMobileAskScroll();
-  if (typeof memorySummarySessionCache !== "undefined" && memorySummarySessionCache) {
-    if (memorySummarySessionCache.abortController) {
-      memorySummarySessionCache.abortController.abort();
-      memorySummarySessionCache.abortController = null;
-    }
-    memorySummarySessionCache.userId = null;
-    memorySummarySessionCache.fingerprint = null;
-    memorySummarySessionCache.summary = null;
-    memorySummarySessionCache.loaded = false;
-  }
+  if (typeof clearMemorySummaryWorkspace === "function") clearMemorySummaryWorkspace();
   if (typeof closeSettingsPasswordDialog === "function") closeSettingsPasswordDialog();
   if (typeof splitViewportCleanup === "function") {
     splitViewportCleanup();
@@ -16595,6 +17039,12 @@ function clearUserScopedWorkspaceState() {
   state.plannerTasks = [];
   state.plannerTasksLoaded = false;
   state.plannerFilter = "active";
+  state.plannerLoadStatus = "idle";
+  state.plannerLoadSequence = 0;
+  state.plannerTaskRevision = 0;
+  state.plannerCapturePending = false;
+  state.plannerReminderSaving = false;
+  state.plannerPendingTaskIds = new Set();
   state.plannerCollapsedGroups = new Set(["Ümumi"]);
   if (state.plannerSelectedTaskIds?.clear) {
     state.plannerSelectedTaskIds.clear();
@@ -16708,73 +17158,69 @@ function settingsMessage(form, message, tone = "error") {
   node.textContent = message;
 }
 
+let accountLanguageDraft = null;
+
 function buildLanguageSelectorSection() {
   const currentLang = getLanguage();
-  const isEn = currentLang === "en";
   const row = element("div", "settings-lang-row");
-
-  const info = element("div", "settings-lang-info");
-  const label = element("span", "settings-lang-label", t("settings.languageSelector.title") || (isEn ? "Interface Language" : "İnterfeys dili"));
-  const hint = element("span", "settings-lang-hint", t("settings.languageSelector.intro") || (isEn ? "Choose your preferred language for Helmer." : "Helmer üçün istifadə etmək istədiyiniz dili seçin."));
-  info.append(label, hint);
-
+  const label = element("span", "settings-lang-label", t("settings.languageSelector.title"));
+  label.id = "accountLanguageLabel";
+  const hint = element("p", "settings-lang-hint", t("settings.languageSelector.hint"));
+  const copy = element("div", "settings-lang-info");
+  copy.append(label, hint);
   const dropdown = element("details", "settings-lang-dropdown");
   const trigger = element("summary", "settings-lang-trigger");
-  trigger.setAttribute("aria-haspopup", "listbox");
-  trigger.setAttribute("aria-label", isEn ? "Select interface language" : "İnterfeys dilini seçin");
-
-  const currLabel = currentLang === "en" ? "English" : "Azərbaycan dili";
-
-  trigger.innerHTML = `
-    <span class="settings-lang-curr-name">${escapeHtml(currLabel)}</span>
-    <svg class="settings-lang-chevron" viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true">
-      <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
-    </svg>
-  `;
+  const current = element("span", "settings-lang-curr-name", t(`settings.languageSelector.${currentLang}`));
+  current.id = "accountLanguageValue";
+  trigger.setAttribute("aria-labelledby", `${label.id} ${current.id}`);
+  trigger.append(current, settingsIcon("chevron", "settings-lang-chevron"));
 
   const menu = element("div", "settings-lang-menu");
-  menu.setAttribute("role", "listbox");
-
-  const languages = [
-    { code: "az", name: "Azərbaycan dili" },
-    { code: "en", name: "English" },
-  ];
-
-  languages.forEach((item) => {
-    const isSelected = currentLang === item.code;
-    const opt = button("", `settings-lang-option${isSelected ? " is-selected" : ""}`, async () => {
-      dropdown.removeAttribute("open");
-      if (getLanguage() === item.code) return;
-      setLanguage(item.code, true);
-      if (state.currentUser) {
-        try {
-          await authRequest("/api/auth/settings", { method: "PATCH", body: JSON.stringify({ language: item.code }) });
-        } catch { }
+  for (const code of ["az", "en"]) {
+    const selected = currentLang === code;
+    const option = button("", `settings-lang-option${selected ? " is-selected" : ""}`, async () => {
+      dropdown.open = false;
+      trigger.focus({ preventScroll: true });
+      if (getLanguage() === code) return;
+      const epoch = state.identityEpoch;
+      const expectedUserId = state.currentUser?.id || null;
+      const form = row.closest(".settings-account-panel")?.querySelector(".account-profile-editor.is-open form");
+      accountLanguageDraft = form ? { epoch, expectedUserId, values: new FormData(form) } : null;
+      try {
+        // Changing the locale synchronously rebuilds settings.
+        setLanguage(code, true);
+      } finally {
+        accountLanguageDraft = null;
       }
-      showToast(t("settings.languageSelector.toastChanged", {}, item.code) || (item.code === "en" ? "Interface language updated." : "İnterfeys dili dəyişdirildi."), "success");
+      workspace.querySelector(".settings-account-panel .settings-lang-trigger")?.focus({ preventScroll: true });
+      if (expectedUserId) {
+        try {
+          await authRequest("/api/auth/settings", { method: "PATCH", body: JSON.stringify({ language: code }) });
+        } catch { }
+        if (isIdentityStale(epoch, expectedUserId)) return;
+      }
+      showToast(t("settings.languageSelector.toastChanged", {}, code), "success");
     });
-    opt.type = "button";
-    opt.setAttribute("role", "option");
-    opt.setAttribute("aria-selected", String(isSelected));
-    opt.innerHTML = `
-      <span class="settings-lang-opt-name">${escapeHtml(item.name)}</span>
-      ${isSelected ? `<svg class="settings-lang-check" viewBox="0 0 20 20" width="15" height="15" fill="currentColor" aria-hidden="true">
-        <path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" />
-      </svg>` : ""}
-    `;
-    menu.appendChild(opt);
-  });
-
-  dropdown.append(trigger, menu);
-
-  const handleDropdownClose = (evt) => {
-    if (dropdown.hasAttribute("open") && !dropdown.contains(evt.target)) {
-      dropdown.removeAttribute("open");
+    option.lang = code;
+    option.append(element("span", "settings-lang-opt-name", t(`settings.languageSelector.${code}`)));
+    if (selected) {
+      option.setAttribute("aria-current", "true");
+      option.append(settingsIcon("memoryCheck", "settings-lang-check"));
     }
-  };
-  document.addEventListener("click", handleDropdownClose);
+    menu.append(option);
+  }
 
-  row.append(info, dropdown);
+  dropdown.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && dropdown.open) {
+      dropdown.open = false;
+      trigger.focus({ preventScroll: true });
+    }
+  });
+  dropdown.addEventListener("focusout", (event) => {
+    if (!dropdown.contains(event.relatedTarget)) dropdown.open = false;
+  });
+  dropdown.append(trigger, menu);
+  row.append(copy, dropdown);
   return row;
 }
 
@@ -17295,502 +17741,14 @@ function renderExperienceHubPanel(view, isEn) {
       )
     );
 
-    // Memory Summary (Synthesized from raw memories with zero data loss; collapsed by default)
-    const memoryHubBlock = element("div", "experience-subsection experience-memory-hub memory-summary-card is-collapsed");
-    let isMemorySummaryOpen = false;
-    const memoryHeader = element("div", "memory-summary-header");
-    const memoryHeaderLeft = element("div", "memory-summary-header-left");
-    const memoryTitleEl = element("strong", "experience-setting-title memory-summary-title", "Memory Summary");
-    const memoryUpdatedEl = element(
-      "span",
-      "memory-summary-updated",
-      formatRelativeMemoryTime(
-        (memorySummarySessionCache.userId === state.currentUser?.id && memorySummarySessionCache.summary?.updatedAt)
-          || state.currentUser?.settings?.memorySummary?.updatedAt,
-        isEn
-      )
-    );
-    memoryHeaderLeft.append(memoryTitleEl, memoryUpdatedEl);
-
-    const memoryHeaderActions = element("div", "memory-summary-header-actions");
-    const refreshSummaryBtn = button("", "memory-summary-icon-btn", (event) => {
-      event.stopPropagation();
-      if (!isMemorySummaryOpen) {
-        setMemorySummaryOpen(true);
-      }
-      loadMemorySummary({ force: true, animate: true });
+    const memoryHubBlock = createMemorySummaryEntry({
+      isEn,
+      onMemoriesChange: (memories) => {
+        memoriesList = memories;
+        memoryCountBadge.textContent = isEn ? `${memories.length} memories` : `${memories.length} qeyd`;
+        updateSummaryStrip();
+      },
     });
-    refreshSummaryBtn.type = "button";
-    refreshSummaryBtn.setAttribute("aria-label", isEn ? "Refresh memory summary" : "Yaddaş icmalını yenilə");
-    refreshSummaryBtn.title = isEn ? "Refresh summary" : "İcmalı yenilə";
-    refreshSummaryBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
-
-    const importMemoryHeaderBtn = button(isEn ? "Import from other AI" : "Başqa AI-dan köçür", "memory-summary-ghost-btn", (event) => {
-      event.stopPropagation();
-      openImportMemoryModal({
-        userSettings: state.currentUser?.settings || {},
-        onImportSuccess: (updatedUser) => {
-          updateWorkspaceIdentity(updatedUser);
-          memorySummarySessionCache.loaded = false;
-          memorySummarySessionCache.fingerprint = null;
-          renderSettings();
-        },
-      });
-    });
-    importMemoryHeaderBtn.type = "button";
-
-    const memoryPanel = element("div", "memory-summary-panel is-collapsed");
-    const toggleSummaryBtn = button("", "memory-summary-icon-btn memory-summary-toggle-btn", (event) => {
-      event.stopPropagation();
-      setMemorySummaryOpen(!isMemorySummaryOpen);
-    });
-    toggleSummaryBtn.type = "button";
-    toggleSummaryBtn.setAttribute("aria-expanded", "false");
-    toggleSummaryBtn.setAttribute("aria-label", isEn ? "Toggle Memory Summary" : "Memory Summary pəncərəsini aç/bağla");
-    toggleSummaryBtn.title = isEn ? "Expand Memory Summary" : "Memory Summary-ni aç";
-    toggleSummaryBtn.innerHTML = '<svg class="experience-chevron memory-summary-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
-
-    const setMemorySummaryOpen = (open) => {
-      isMemorySummaryOpen = Boolean(open);
-      memoryHubBlock.classList.toggle("is-expanded", isMemorySummaryOpen);
-      memoryHubBlock.classList.toggle("is-collapsed", !isMemorySummaryOpen);
-      memoryPanel.classList.toggle("is-collapsed", !isMemorySummaryOpen);
-      toggleSummaryBtn.setAttribute("aria-expanded", String(isMemorySummaryOpen));
-      toggleSummaryBtn.title = isMemorySummaryOpen
-        ? (isEn ? "Collapse Memory Summary" : "Memory Summary-ni bağla")
-        : (isEn ? "Expand Memory Summary" : "Memory Summary-ni aç");
-      if (isMemorySummaryOpen) {
-        loadMemorySummary({ force: false, animate: true });
-      }
-    };
-
-    memoryHeaderLeft.addEventListener("click", () => {
-      setMemorySummaryOpen(!isMemorySummaryOpen);
-    });
-    memoryHeaderActions.append(refreshSummaryBtn, importMemoryHeaderBtn, toggleSummaryBtn);
-    memoryHeader.append(memoryHeaderLeft, memoryHeaderActions);
-
-    const memorySummaryBody = element("div", "memory-summary-body");
-
-    const renderSummarySections = (summary, { animateReveal = false } = {}) => {
-      memorySummaryBody.replaceChildren();
-      memoryUpdatedEl.textContent = formatRelativeMemoryTime(summary?.updatedAt, isEn);
-
-      const sections = Array.isArray(summary?.sections)
-        ? summary.sections.filter((sec) => sec && Array.isArray(sec.bullets) && sec.bullets.length > 0)
-        : [];
-
-      if (!sections.length) {
-        const emptyState = element("div", "memory-summary-empty");
-        emptyState.appendChild(
-          element(
-            "p",
-            "memory-summary-empty-text",
-            isEn
-              ? "No context stored yet. Add details below to build your Memory Summary."
-              : "Hələ yaddaş qeydi yoxdur. Memory Summary yaratmaq üçün aşağıdan detal əlavə edin."
-          )
-        );
-        memorySummaryBody.appendChild(emptyState);
-        return;
-      }
-
-      const sectionsList = element("div", "memory-summary-sections");
-      sections.forEach((sec, index) => {
-        const sectionEl = element("section", "memory-summary-section");
-        if (animateReveal) {
-          sectionEl.classList.add("is-revealing");
-          sectionEl.style.animationDelay = `${index * 70}ms`;
-        }
-        const headingEl = element("h4", "memory-summary-section-title", sec.title);
-        const leadEl = element("p", "memory-summary-section-lead", sec.lead);
-        const ul = element("ul", "memory-summary-bullets");
-        sec.bullets.forEach((bulletText) => {
-          const li = element("li", "memory-summary-bullet");
-          appendFormattedMemoryBullet(li, bulletText);
-          ul.appendChild(li);
-        });
-        sectionEl.append(headingEl, leadEl, ul);
-        sectionsList.appendChild(sectionEl);
-      });
-      memorySummaryBody.appendChild(sectionsList);
-    };
-
-    const renderSummaryLoading = () => {
-      memorySummaryBody.replaceChildren();
-      const loadingWrap = element("div", "memory-summary-loading");
-      loadingWrap.setAttribute("role", "status");
-      loadingWrap.setAttribute("aria-live", "polite");
-      const dots = element("span", "memory-loading-dots");
-      dots.setAttribute("aria-hidden", "true");
-      dots.append(
-        element("span", "memory-loading-dot"),
-        element("span", "memory-loading-dot"),
-        element("span", "memory-loading-dot")
-      );
-      const statusText = element(
-        "span",
-        "memory-loading-status",
-        isEn ? "Synthesizing context..." : "Yaddaş icmalı hazırlanır..."
-      );
-      loadingWrap.append(dots, statusText);
-      memorySummaryBody.appendChild(loadingWrap);
-      return loadingWrap;
-    };
-
-    const loadMemorySummary = async ({ force = false, animate = true } = {}) => {
-      const epoch = state.identityEpoch || 0;
-      const expectedUserId = state.currentUser?.id || null;
-      if (!expectedUserId) return;
-
-      const currentFingerprint = computeClientMemoriesFingerprint(memoriesList);
-      if (
-        !force
-        && memorySummarySessionCache.loaded
-        && memorySummarySessionCache.userId === expectedUserId
-        && memorySummarySessionCache.fingerprint === currentFingerprint
-        && memorySummarySessionCache.summary
-      ) {
-        renderSummarySections(memorySummarySessionCache.summary, { animateReveal: false });
-        return;
-      }
-
-      if (memorySummarySessionCache.abortController) {
-        memorySummarySessionCache.abortController.abort();
-      }
-      const controller = new AbortController();
-      memorySummarySessionCache.abortController = controller;
-
-      const loadingEl = animate ? renderSummaryLoading() : null;
-      const minDelayMs = animate ? 1500 : 0;
-      const delayPromise = minDelayMs > 0
-        ? new Promise((resolve) => setTimeout(resolve, minDelayMs))
-        : Promise.resolve();
-
-      const fetchPromise = api("/api/auth/settings/memory-summary", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({
-          force: Boolean(force),
-          language: isEn ? "en" : "az",
-        }),
-        signal: controller.signal,
-      }).catch((err) => {
-        if (err?.name === "AbortError") return { aborted: true };
-        return { error: err };
-      });
-
-      const [result] = await Promise.all([fetchPromise, delayPromise]);
-      if (result?.aborted || isIdentityStale(epoch, expectedUserId) || !memorySummaryBody.isConnected) {
-        return;
-      }
-
-      const summary = result?.summary || state.currentUser?.settings?.memorySummary || { sections: [], updatedAt: new Date().toISOString() };
-      if (result?.user) {
-        updateWorkspaceIdentity(result.user);
-      }
-
-      memorySummarySessionCache.userId = expectedUserId;
-      memorySummarySessionCache.fingerprint = currentFingerprint;
-      memorySummarySessionCache.summary = summary;
-      memorySummarySessionCache.loaded = true;
-
-      if (loadingEl && loadingEl.isConnected) {
-        loadingEl.classList.add("is-fading-out");
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        if (isIdentityStale(epoch, expectedUserId) || !memorySummaryBody.isConnected) return;
-      }
-
-      renderSummarySections(summary, { animateReveal: animate });
-    };
-
-    const syncMemoriesAndResynthesize = async (nextMemories) => {
-      const epoch = state.identityEpoch || 0;
-      const expectedUserId = state.currentUser?.id || null;
-      memoriesList = nextMemories;
-      renderMemories();
-      try {
-        const res = await api("/api/auth/settings", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ memories: memoriesList }),
-        });
-        if (isIdentityStale(epoch, expectedUserId)) return;
-        if (res?.user) updateWorkspaceIdentity(res.user);
-      } catch (err) {
-        if (!isIdentityStale(epoch, expectedUserId)) {
-          showToast(err?.message || (isEn ? "Failed to save memory." : "Yaddaş saxlanılmadı."), "error");
-        }
-        return;
-      }
-      await loadMemorySummary({ force: true, animate: true });
-    };
-
-    // Bottom Inline Action Bar
-    const inlineActionBar = element("div", "memory-summary-action-bar");
-    const inlineInputRow = element("div", "memory-summary-inline-form");
-    const inlineDetailInput = element("input", "settings-input memory-summary-inline-input");
-    inlineDetailInput.type = "text";
-    inlineDetailInput.maxLength = 500;
-    inlineDetailInput.placeholder = isEn ? "Add or remove details..." : "Detal əlavə et və ya sil...";
-    inlineDetailInput.setAttribute("aria-label", isEn ? "Add or remove details" : "Detal əlavə et və ya sil");
-
-    const submitInlineDetail = async () => {
-      const raw = inlineDetailInput.value.trim();
-      if (!raw) return;
-      const sensitiveWarning = checkSensitiveData(raw);
-      if (sensitiveWarning) {
-        showToast(sensitiveWarning, "error");
-        return;
-      }
-
-      const removeMatch = raw.match(/^(?:remove|delete|forget|sil|çıxar)\s*[:\-]?\s*(.+)$/i);
-      if (removeMatch && removeMatch[1]) {
-        const needle = removeMatch[1].trim().toLocaleLowerCase("az");
-        const remaining = memoriesList.filter((m) => !String(m.text || "").toLocaleLowerCase("az").includes(needle));
-        if (remaining.length === memoriesList.length) {
-          showToast(isEn ? "No matching memory found to remove." : "Silinəcək uyğun yaddaş qeydi tapılmadı.", "info");
-          return;
-        }
-        inlineDetailInput.value = "";
-        await syncMemoriesAndResynthesize(remaining);
-        return;
-      }
-
-      if (memoriesList.length >= 50) {
-        showToast(isEn ? "Maximum 50 memory entries allowed." : "Maksimum 50 yaddaş qeydi saxlanıla bilər.", "error");
-        return;
-      }
-
-      const epoch = state.identityEpoch || 0;
-      const expectedUserId = state.currentUser?.id || null;
-      inlineDetailInput.disabled = true;
-      inlineSubmitBtn.disabled = true;
-      try {
-        const res = await api("/api/auth/settings/memory", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: raw, category: "general" }),
-        });
-        if (isIdentityStale(epoch, expectedUserId)) return;
-        inlineDetailInput.value = "";
-        if (res?.user) {
-          updateWorkspaceIdentity(res.user);
-          memoriesList = Array.isArray(res.user.settings?.memories) ? [...res.user.settings.memories] : memoriesList;
-        } else if (res?.memory) {
-          memoriesList = [res.memory, ...memoriesList];
-        }
-        renderMemories();
-        await loadMemorySummary({ force: true, animate: true });
-      } catch (err) {
-        if (!isIdentityStale(epoch, expectedUserId)) {
-          showToast(err?.message || (isEn ? "Could not update memory." : "Yaddaş yenilənmədi."), "error");
-        }
-      } finally {
-        inlineDetailInput.disabled = false;
-        inlineSubmitBtn.disabled = false;
-      }
-    };
-
-    const inlineSubmitBtn = button("", "memory-summary-submit-btn", () => {
-      submitInlineDetail();
-    });
-    inlineSubmitBtn.type = "button";
-    inlineSubmitBtn.setAttribute("aria-label", isEn ? "Submit memory detail" : "Detalı göndər");
-    inlineSubmitBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
-
-    inlineDetailInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        submitInlineDetail();
-      }
-    });
-
-    inlineInputRow.append(inlineDetailInput, inlineSubmitBtn);
-
-    let isRawMemoriesOpen = false;
-    const rawMemoriesDrawer = element("div", "memory-raw-drawer is-collapsed");
-    const manageRawBtn = button(
-      isEn ? "Manage raw memories" : "Xam yaddaşları idarə et",
-      "memory-manage-raw-btn",
-      () => {
-        isRawMemoriesOpen = !isRawMemoriesOpen;
-        rawMemoriesDrawer.classList.toggle("is-collapsed", !isRawMemoriesOpen);
-        manageRawBtn.setAttribute("aria-expanded", String(isRawMemoriesOpen));
-      }
-    );
-    manageRawBtn.type = "button";
-    manageRawBtn.setAttribute("aria-expanded", "false");
-
-    const inlineFooterMeta = element("div", "memory-summary-action-meta");
-    inlineFooterMeta.append(manageRawBtn);
-    inlineActionBar.append(inlineInputRow, inlineFooterMeta);
-
-    // Raw Memories Drawer (Source of Truth management — neutral monochrome UI)
-    const memoryWrapper = element("div", "experience-memory-wrapper");
-    const memoryListContainer = element("div", "experience-memory-list");
-    let editingMemoryId = null;
-
-    const renderMemories = () => {
-      memoryListContainer.replaceChildren();
-      memoryCountBadge.textContent = isEn ? `${memoriesList.length} memories` : `${memoriesList.length} qeyd`;
-      updateSummaryStrip();
-
-      if (!memoriesList.length) {
-        memoryListContainer.appendChild(
-          element("p", "experience-memory-empty", isEn ? "No raw memory entries stored yet." : "Hələ heç bir xam yaddaş qeydi saxlanılmayıb.")
-        );
-        return;
-      }
-
-      memoriesList.forEach((mem) => {
-        const item = element("div", "experience-memory-item");
-
-        if (editingMemoryId === mem.id) {
-          item.classList.add("is-editing");
-          const editRow = element("div", "memory-inline-edit-row");
-          const editInput = element("input", "settings-input memory-inline-edit-input");
-          editInput.type = "text";
-          editInput.maxLength = 500;
-          editInput.value = mem.text || "";
-          editInput.setAttribute("aria-label", t("settings.experience.editMemory") || (isEn ? "Edit memory entry" : "Yaddaş qeydinə düzəliş et"));
-
-          const saveEditBtn = button(t("settings.experience.saveEdit") || (isEn ? "Save" : "Saxla"), "memory-summary-ghost-btn memory-inline-save-btn", () => {
-            const updatedText = editInput.value.trim();
-            if (!updatedText) return;
-            const sensitiveWarning = checkSensitiveData(updatedText);
-            if (sensitiveWarning) {
-              showToast(sensitiveWarning, "error");
-              return;
-            }
-            const nextList = memoriesList.map((m) => (m.id === mem.id ? { ...m, text: updatedText } : m));
-            editingMemoryId = null;
-            syncMemoriesAndResynthesize(nextList);
-          });
-          saveEditBtn.type = "button";
-
-          const cancelEditBtn = button(t("settings.experience.cancelEdit") || (isEn ? "Cancel" : "Ləğv et"), "memory-summary-ghost-btn memory-inline-cancel-btn", () => {
-            editingMemoryId = null;
-            renderMemories();
-          });
-          cancelEditBtn.type = "button";
-
-          editRow.append(editInput, saveEditBtn, cancelEditBtn);
-          item.appendChild(editRow);
-          memoryListContainer.appendChild(item);
-          window.requestAnimationFrame(() => editInput.focus());
-          return;
-        }
-
-        const contentWrap = element("div", "memory-item-content");
-        const textSpan = element("span", "memory-text", mem.text);
-        contentWrap.append(textSpan);
-
-        const rowActions = element("div", "memory-item-actions");
-        const editBtn = button("", "memory-action-btn memory-edit-btn", () => {
-          editingMemoryId = mem.id;
-          renderMemories();
-        });
-        editBtn.type = "button";
-        editBtn.setAttribute("aria-label", t("settings.experience.editMemory") || (isEn ? "Edit memory entry" : "Yaddaş qeydinə düzəliş et"));
-        editBtn.title = t("settings.experience.editMemory") || (isEn ? "Edit memory" : "Düzəliş et");
-        editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-
-        const delBtn = button("", "memory-action-btn memory-delete-btn", () => {
-          const nextList = memoriesList.filter((m) => m.id !== mem.id);
-          syncMemoriesAndResynthesize(nextList);
-        });
-        delBtn.type = "button";
-        delBtn.setAttribute("aria-label", isEn ? "Delete memory entry" : "Yaddaş qeydini sil");
-        delBtn.title = isEn ? "Delete memory" : "Yaddaş qeydini sil";
-        delBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="m6 7 1 13h10l1-13"/><path d="M9 7V4h6v3"/></svg>';
-
-        rowActions.append(editBtn, delBtn);
-        item.append(contentWrap, rowActions);
-        memoryListContainer.appendChild(item);
-      });
-    };
-    renderMemories();
-
-    const memoryComposer = element("div", "experience-memory-composer is-collapsed");
-    const composerHeading = element("div", "experience-memory-composer-heading");
-    const composerHeadingCopy = element("div", "experience-memory-composer-heading-copy");
-    composerHeadingCopy.append(
-      element("span", "experience-memory-composer-title", isEn ? "New memory entry" : "Yeni yaddaş qeydi"),
-      element("span", "experience-memory-composer-hint", isEn ? "Keep it concise and factual for best results" : "Model üçün qısa və konkret saxlayın")
-    );
-    const setMemoryComposerOpen = (isOpen) => {
-      memoryComposer.classList.toggle("is-open", isOpen);
-      memoryComposer.classList.toggle("is-collapsed", !isOpen);
-      composerToggle.setAttribute("aria-expanded", String(isOpen));
-    };
-    const composerToggle = button("", "memory-composer-toggle", () => setMemoryComposerOpen(false));
-    composerToggle.type = "button";
-    composerToggle.setAttribute("aria-label", isEn ? "Close composer" : "Yaddaş qeydini bağla");
-    composerToggle.setAttribute("aria-expanded", "false");
-    composerToggle.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
-    composerHeading.append(composerHeadingCopy, composerToggle);
-
-    const addMemoryRow = element("div", "experience-add-memory-row");
-    const memoryInput = element("input", "settings-input");
-    memoryInput.type = "text";
-    memoryInput.placeholder = isEn ? "Add new fact... e.g. We only work with B2B SaaS companies" : "Yeni fakt əlavə et... məs. Biz yalnız B2B şirkətlərlə işləyirik";
-    memoryInput.maxLength = 500;
-    memoryInput.setAttribute("aria-label", isEn ? "New memory fact" : "Yeni yaddaş qeydi");
-
-    const addMemoryBtn = button(isEn ? "Save memory" : "Yaddaşı saxla", "memory-summary-ghost-btn experience-add-btn", () => {
-      const text = memoryInput.value.trim();
-      if (!text) return;
-      const sensitiveWarning = checkSensitiveData(text);
-      if (sensitiveWarning) {
-        showToast(sensitiveWarning, "error");
-        return;
-      }
-      if (memoriesList.length >= 50) {
-        showToast(isEn ? "Maximum 50 memory entries allowed." : "Maksimum 50 yaddaş qeydi saxlanıla bilər.", "error");
-        return;
-      }
-      const nextList = [
-        {
-          id: `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-          text,
-          category: "general",
-          createdAt: new Date().toISOString(),
-        },
-        ...memoriesList,
-      ];
-      memoryInput.value = "";
-      setMemoryComposerOpen(false);
-      syncMemoriesAndResynthesize(nextList);
-    });
-    addMemoryBtn.type = "button";
-
-    addMemoryRow.append(memoryInput, addMemoryBtn);
-    memoryComposer.append(composerHeading, addMemoryRow);
-
-    const memoryActionArea = element("div", "experience-memory-action-area");
-    const memoryPrimaryActions = element("div", "experience-memory-primary-actions");
-    const addMemoryActionBtn = button(isEn ? "+ Add memory" : "+ Yaddaş əlavə et", "memory-summary-ghost-btn memory-add-action-btn", () => {
-      setMemoryComposerOpen(true);
-      window.requestAnimationFrame(() => memoryInput.focus());
-    });
-    addMemoryActionBtn.type = "button";
-    memoryPrimaryActions.append(addMemoryActionBtn);
-
-    const clearMemoriesBtn = button(isEn ? "Clear all memories" : "Bütün yaddaşı təmizlə", "danger-text-button", () => {
-      if (confirm(isEn ? "Are you sure you want to delete all stored memories?" : "Bütün yaddaş qeydlərini silmək istədiyinizdən əminsiniz?")) {
-        editingMemoryId = null;
-        syncMemoriesAndResynthesize([]);
-      }
-    });
-    clearMemoriesBtn.type = "button";
-    memoryActionArea.append(memoryPrimaryActions, clearMemoriesBtn);
-
-    memoryWrapper.append(memoryListContainer, memoryComposer, memoryActionArea);
-    rawMemoriesDrawer.append(memoryWrapper);
-
-    memoryPanel.append(memorySummaryBody, inlineActionBar, rawMemoriesDrawer);
-    memoryHubBlock.append(memoryHeader, memoryPanel);
 
     // Strategy Auto-Save Row
     let syncScopesAutoSave = null;
@@ -17990,7 +17948,7 @@ function renderExperienceHubPanel(view, isEn) {
       try {
         const data = await authRequest("/api/auth/settings", {
           method: "PATCH",
-          body: JSON.stringify({ ...settings, memories: memoriesList }),
+          body: JSON.stringify(settings),
         });
         if (isIdentityStale(epoch, expectedUserId)) return;
         updateWorkspaceIdentity(data.user);
@@ -18098,8 +18056,12 @@ function renderExperienceHubPanel(view, isEn) {
 
 const SETTINGS_ICONS = {
   back: '<path d="m12 19-7-7 7-7m-7 7h14"/>',
+  panel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18m4-12 3 3-3 3"/>',
+  account: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
   legal: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1ZM2 16l3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1ZM7 21h10M12 3v18M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+  document: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h8"/>',
+  arrowRight: '<path d="M5 12h14m-7-7 7 7-7 7"/>',
   key: '<path d="M2 18v3h3l4-4h3l2-2v-2l.7-.7a5.5 5.5 0 1 0-3-3L2 18Z"/><path d="M16.5 7.5h.01"/>',
   monitor: '<path d="M12 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4"/><path d="M10 17v4m-3 0h5"/><rect x="16" y="13" width="6" height="8" rx="1"/>',
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.68-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
@@ -18108,6 +18070,15 @@ const SETTINGS_ICONS = {
   trash: '<path d="M3 6h18m-2 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m-6 4v7m4-7v7"/>',
   warning: '<path d="m21.73 18-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4m0 4h.01"/>',
   chevron: '<path d="m9 18 6-6-6-6"/>',
+  reportFlag: '<path d="M5 21V4m0 1c5-4 9 4 14 0v10c-5 4-9-4-14 0"/>',
+  reportTrademark: '<path d="M4 5h7l9 9-6 6-9-9V5Z"/><path d="M8.5 8.5h.01"/>',
+  reportOther: '<path d="M5 12h.01m7 0h.01m7 0h.01" stroke-width="3"/>',
+  reportInfo: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+  memoryCheck: '<path d="m5 12 4 4L19 6"/>',
+  memoryCopy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  memoryChat: '<path d="M8 17H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-5l-5 4v-4Z"/><path d="M8 9h8m-8 4h5"/>',
+  memoryRefresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M4.9 8a8 8 0 0 1 13.2-2L20 8M4 16l1.9 2a8 8 0 0 0 13.2-2"/>',
+  memorySend: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
   close: '<path d="m18 6-12 12M6 6l12 12"/>',
 };
 
@@ -18117,6 +18088,154 @@ function settingsIcon(name, className = "settings-security-icon") {
   icon.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${SETTINGS_ICONS[name]}</svg>`;
   return icon;
 }
+
+const SETTINGS_DESTINATIONS = [
+  ["account", "settings.tabs.account", "account"],
+  ["experience", "settings.tabs.experience", "sparkles"],
+  ["security", "settings.tabs.security", "shield"],
+  ["legal", "profileMenu.legal", "legal"],
+];
+
+function isRailSettingsTab(tab) {
+  return SETTINGS_DESTINATIONS.some(([page]) => page === tab);
+}
+
+function isSettingsRailActive() {
+  return desktopSettings.matches && state.view === "settings" && isRailSettingsTab(state.settingsTab);
+}
+
+function leaveSettings() {
+  state.view = state.previousView || "home";
+  render();
+}
+
+function selectSettingsPage(page) {
+  if (state.settingsTab === page) return;
+  if (desktopSettings.matches || page !== "account" || settingsTabFromLocation()) pushSettingsLocation(page);
+  state.settingsTab = page;
+  syncSettingsRail();
+  renderSettings();
+  syncMobileSettingsNavigation();
+  const nextView = workspace.querySelector(".settings-view");
+  nextView.scrollIntoView({ block: "start", behavior: "instant" });
+  const current = isSettingsRailActive() ? settingsRailButtons.get(page) :
+    mobileSettingsButtons.get(page) || nextView.querySelector('.settings-sidebar [aria-current="page"]');
+  current.focus({ preventScroll: true });
+}
+
+const mobileSettingsNav = element("nav", "mobile-settings-nav");
+mobileSettingsNav.hidden = true;
+const mobileSettingsIndicator = element("span", "mobile-settings-indicator");
+mobileSettingsIndicator.setAttribute("aria-hidden", "true");
+const mobileSettingsButtons = new Map(SETTINGS_DESTINATIONS.filter(([page]) => page !== "account").map(([page]) => {
+  const control = button("", "mobile-settings-destination", () => selectSettingsPage(page));
+  control.setAttribute("aria-controls", "accountSettingsContent");
+  control.append(element("span"));
+  mobileSettingsNav.append(control);
+  return [page, control];
+}));
+workspaceRoot.after(mobileSettingsNav);
+
+function syncMobileSettingsNavigation() {
+  mobileSettingsNav.hidden = state.view !== "settings";
+  if (mobileSettingsNav.hidden) {
+    mobileSettingsIndicator.remove();
+    return;
+  }
+
+  mobileSettingsNav.setAttribute("aria-label", t("settings.navigation.label"));
+  const active = mobileSettingsButtons.get(state.settingsTab);
+  for (const [page, labelKey] of SETTINGS_DESTINATIONS) {
+    const control = mobileSettingsButtons.get(page);
+    if (!control) continue;
+    const label = t(labelKey);
+    if (control.firstElementChild.textContent !== label) control.firstElementChild.textContent = label;
+    if (control === active) control.setAttribute("aria-current", "page");
+    else control.removeAttribute("aria-current");
+  }
+
+  if (active === mobileSettingsIndicator.parentElement) return;
+  const previous = mobileSettingsIndicator.getClientRects()[0];
+  mobileSettingsIndicator.getAnimations().forEach((animation) => animation.cancel());
+  if (!active) {
+    mobileSettingsIndicator.remove();
+    return;
+  }
+
+  active.append(mobileSettingsIndicator);
+  if (previous && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const distance = previous.left - mobileSettingsIndicator.getBoundingClientRect().left;
+    mobileSettingsIndicator.animate(
+      [{ transform: `translateX(${distance}px)` }, { transform: "translateX(0)" }],
+      { duration: 220, easing: "cubic-bezier(.2, .75, .3, 1)" },
+    );
+  }
+}
+
+const settingsRail = document.querySelector("#railSettings");
+const settingsRailLinks = element("div", "rail-settings-links");
+settingsRailLinks.id = "railSettingsLinks";
+
+function settingsRailButton(icon, handler) {
+  const control = button("", "rail-button rail-settings-button", handler);
+  control.append(settingsIcon(icon, "settings-nav-icon"), element("span", "rail-settings-label"));
+  return control;
+}
+
+function setSettingsRailLabel(control, label, text = label) {
+  if (control.getAttribute("aria-label") === label) return;
+  control.setAttribute("aria-label", label);
+  control.dataset.tooltip = label;
+  control.lastElementChild.textContent = text;
+}
+
+function setSettingsRailExpanded(expanded) {
+  navigationRail.classList.toggle("is-settings-expanded", expanded);
+  settingsRailToggle.setAttribute("aria-expanded", String(expanded));
+  const isEn = getLanguage() === "en";
+  const label = isEn
+    ? (expanded ? "Collapse settings navigation" : "Expand settings navigation")
+    : (expanded ? "Parametrlər naviqasiyasını yığ" : "Parametrlər naviqasiyasını genişləndir");
+  setSettingsRailLabel(settingsRailToggle, label, isEn ? "Settings" : "Parametrlər");
+}
+
+const settingsRailToggle = settingsRailButton("panel", () => {
+  setSettingsRailExpanded(!navigationRail.classList.contains("is-settings-expanded"));
+});
+settingsRailToggle.classList.add("rail-settings-toggle");
+settingsRailToggle.setAttribute("aria-controls", settingsRailLinks.id);
+const settingsRailBack = settingsRailButton("back", () => {
+  leaveSettings();
+  railMenuButton.focus({ preventScroll: true });
+});
+const settingsRailButtons = new Map(SETTINGS_DESTINATIONS.map(([page, , icon]) => {
+  const control = settingsRailButton(icon, () => selectSettingsPage(page));
+  control.setAttribute("aria-controls", "accountSettingsContent");
+  return [page, control];
+}));
+settingsRailLinks.append(settingsRailBack, ...settingsRailButtons.values());
+settingsRail.append(settingsRailToggle, settingsRailLinks);
+
+function syncSettingsRail() {
+  const active = isSettingsRailActive();
+  const wasActive = navigationRail.classList.contains("is-settings-rail");
+  if (active !== wasActive) {
+    navigationRail.classList.toggle("is-settings-rail", active);
+    navigationRail.classList.toggle("is-returning-to-workspace", !active && desktopSettings.matches);
+  }
+  navigationRail.setAttribute("aria-label", t(active ? "settings.navigation.label" : "nav.quickNavAria"));
+  setSettingsRailExpanded(active && navigationRail.classList.contains("is-settings-expanded"));
+  if (!active) return;
+  setSettingsRailLabel(settingsRailBack, t("settings.navigation.back"));
+  for (const [page, labelKey] of SETTINGS_DESTINATIONS) {
+    const control = settingsRailButtons.get(page);
+    setSettingsRailLabel(control, t(labelKey));
+    if (page === state.settingsTab) control.setAttribute("aria-current", "page");
+    else control.removeAttribute("aria-current");
+  }
+}
+
+desktopSettings.addEventListener("change", syncSettingsRail);
 
 function securitySettingRow(icon, title, description, action, tag = "div") {
   const row = element(tag, "settings-security-row");
@@ -18251,6 +18370,379 @@ window.visualViewport?.addEventListener("resize", syncMobileKeyboard);
 workspaceRoot.addEventListener("focusin", syncMobileKeyboard);
 workspaceRoot.addEventListener("focusout", () => queueMicrotask(syncMobileKeyboard));
 
+function buildGuestAccountActions() {
+  const guestCard = element("div", "guest-sync-banner");
+  const guestLeft = element("div", "guest-sync-left");
+  guestLeft.innerHTML = `
+    <div class="guest-sync-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M19 18a3.5 3.5 0 0 0 0-7h-1A5 5 0 0 0 8 8a3.5 3.5 0 0 0-1 6.8V18"/>
+        <polyline points="13 14 16 11 19 14"/>
+        <line x1="16" y1="11" x2="16" y2="21"/>
+      </svg>
+    </div>
+    <div class="guest-sync-text">
+      <h3>${escapeHtml(t("settings.account.guestSyncTitle"))}</h3>
+      <p>${escapeHtml(t("settings.account.guestSyncDescription"))}</p>
+    </div>
+  `;
+  const guestActions = element("div", "guest-sync-actions");
+  guestActions.append(
+    button(t("settings.account.guestSignup"), "primary-button", () => { window.location.href = "/signup?returnTo=/workspace"; }),
+    button(t("settings.account.guestLogin"), "secondary-button", () => { window.location.href = "/login?returnTo=/workspace"; })
+  );
+  guestCard.append(guestLeft, guestActions);
+  return guestCard;
+}
+
+function buildAccountEmailVerification(email, onVerified, setBusy) {
+  const section = element("div", "account-email-verification");
+  const form = element("form", "settings-form pending-email-verify-form");
+  const codeField = settingsField(t("settings.account.verificationCode"), "code", "", "text", "one-time-code");
+  const code = codeField.querySelector("input");
+  code.maxLength = 6;
+  code.inputMode = "numeric";
+  code.pattern = "[0-9]{6}";
+  code.required = true;
+
+  const confirm = button(t("settings.account.confirmEmail"), "primary-button account-button");
+  confirm.type = "submit";
+  const resend = button(t("settings.account.resendCode"), "secondary-button account-button", () => verify(true));
+  const actions = element("div", "account-form-actions");
+  actions.append(confirm, resend);
+  const message = element("p", "settings-form-message");
+  message.setAttribute("role", "status");
+  message.hidden = true;
+  form.append(message, codeField, actions);
+
+  async function verify(resending) {
+    if (confirm.disabled) return;
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    setBusy(true);
+    confirm.disabled = resend.disabled = true;
+    code.readOnly = true;
+    message.hidden = true;
+    try {
+      if (resending) {
+        await authRequest("/api/auth/email-verification/resend", {
+          method: "POST",
+          body: JSON.stringify({ email }),
+        });
+        if (isIdentityStale(epoch, expectedUserId)) return;
+        settingsMessage(form, t("settings.account.codeResent"), "success");
+        message.hidden = false;
+      } else {
+        const result = await authRequest("/api/auth/email-verification/confirm", {
+          method: "POST",
+          body: JSON.stringify({ email, code: code.value.trim() }),
+        });
+        if (isIdentityStale(epoch, expectedUserId)) return;
+        onVerified(result.user);
+      }
+    } catch (error) {
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      settingsMessage(form, error.message);
+      message.hidden = false;
+    } finally {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        setBusy(false);
+        code.readOnly = false;
+        confirm.disabled = resend.disabled = false;
+      }
+    }
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (form.checkValidity()) void verify(false);
+  });
+  section.append(
+    element("strong", "", t("settings.account.verifyNewEmail", { email })),
+    element("p", "account-verification-hint", t("settings.account.verificationHint")),
+    form,
+  );
+  return section;
+}
+
+function buildAccountPanel() {
+  const panel = element("section", "settings-account-panel");
+  const heading = element("h1", "account-page-title", t("settings.account.title"));
+  heading.id = "accountPageTitle";
+  panel.setAttribute("aria-labelledby", heading.id);
+  const intro = element("header", "account-page-header");
+  intro.append(heading, element("p", "account-page-description", t("settings.account.description")));
+
+  const profile = element("div", "account-profile");
+  const avatar = element("span", "workspace-avatar account-profile-avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  const avatarInitials = element("span");
+  avatar.append(avatarInitials);
+  let photo = null;
+  const identity = element("div", "account-profile-identity");
+  const name = element("strong", "account-profile-name");
+  const username = element("span", "account-profile-username");
+  const type = element("p", "account-profile-type");
+  const title = element("div", "account-profile-title");
+  title.append(name, username);
+  identity.append(title, type);
+  profile.append(avatar, identity);
+  panel.append(intro, profile);
+
+  function renderIdentity(user, handle) {
+    const displayName = user?.fullName?.trim() || handle || t("settings.navigation.guestName");
+    const initials = displayName.split(/\s+/).slice(0, 2)
+      .map((part) => Array.from(part)[0]).join("").toLocaleUpperCase("az");
+    avatarInitials.textContent = user ? initials : "H";
+    const photoUrl = /^https:\/\//i.test(user?.avatarUrl || "") ? user.avatarUrl : null;
+    // Keep the loaded photo in place while updating the account details.
+    if ((photo?.getAttribute("src") ?? null) !== photoUrl) {
+      photo?.remove();
+      photo = null;
+      if (photoUrl) {
+        const nextPhoto = element("img", "account-profile-photo");
+        nextPhoto.alt = "";
+        nextPhoto.hidden = true;
+        nextPhoto.referrerPolicy = "no-referrer";
+        const epoch = state.identityEpoch;
+        const expectedUserId = user.id;
+        nextPhoto.addEventListener("load", () => {
+          if (nextPhoto.isConnected && !isIdentityStale(epoch, expectedUserId)) nextPhoto.hidden = false;
+        }, { once: true });
+        nextPhoto.src = photoUrl;
+        avatar.append(nextPhoto);
+        photo = nextPhoto;
+      }
+    }
+    name.textContent = displayName;
+    username.textContent = handle ? `(${handle})` : "";
+    username.title = username.textContent;
+    type.textContent = t(user ? "settings.navigation.personalAccount" : "settings.navigation.guestAccount");
+  }
+
+  const language = buildLanguageSelectorSection();
+  const preferences = element("section", "account-section account-preferences");
+  preferences.append(element("h2", "account-section-title", t("settings.account.preferences")), language);
+  const user = state.currentUser;
+  if (!user) {
+    renderIdentity(user, "");
+    panel.append(buildGuestAccountActions(), preferences);
+    return panel;
+  }
+
+  const information = element("section", "account-section account-information");
+  const fields = element("dl", "account-information-list");
+  function addInformationRow(labelKey, rowClass = "") {
+    const row = element("div", `account-information-row ${rowClass}`.trim());
+    const label = element("dt", "account-information-label", t(labelKey));
+    const value = element("dd", "account-information-value");
+    row.append(label, value);
+    fields.append(row);
+    return { label, value };
+  }
+  const usernameRow = addInformationRow("settings.account.username");
+  const emailRow = addInformationRow("settings.account.emailAddress", "account-email-row");
+  const membershipRow = addInformationRow("settings.account.memberSince");
+  information.append(element("h2", "account-section-title", t("settings.account.information")), fields);
+
+  const editor = element("div", "account-profile-editor");
+  editor.id = "accountProfileEditor";
+  editor.inert = true;
+  const editorInner = element("div", "account-profile-editor-inner");
+  editor.append(editorInner);
+  const pending = element("div", "account-pending-email");
+  const status = element("p", "account-profile-status");
+  status.setAttribute("role", "status");
+  panel.append(editor, status, information, pending, preferences);
+
+  const edit = button(t("settings.account.editProfile"), "secondary-button account-button account-edit-button", () => openEditor());
+  edit.setAttribute("aria-controls", editor.id);
+  edit.setAttribute("aria-expanded", "false");
+  profile.append(edit);
+
+  function animateAccountUpdate() {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (const target of [identity, fields]) {
+      target.animate([{ opacity: 0.78 }, { opacity: 1 }], { duration: 160, easing: "ease-out" });
+    }
+  }
+
+  function renderAccount(currentUser) {
+    const normalizedUsername = currentUser.username?.trim().replace(/^@+/, "");
+    const handle = normalizedUsername ? `@${normalizedUsername}` : "";
+    const unavailable = t("settings.account.notAvailable");
+    renderIdentity(currentUser, handle);
+    usernameRow.value.textContent = handle || unavailable;
+    const microsoftEmailOnly = currentUser.email === null && Object.hasOwn(currentUser, "microsoftProfileEmail");
+    emailRow.label.textContent = t(microsoftEmailOnly ? "settings.account.microsoftEmail" : "settings.account.emailAddress");
+    emailRow.value.textContent = (microsoftEmailOnly ? currentUser.microsoftProfileEmail : currentUser.email)
+      || t(microsoftEmailOnly ? "settings.account.microsoftNoEmail" : "settings.account.noEmail");
+
+    const createdAt = typeof currentUser.createdAt === "string" && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(currentUser.createdAt)
+      ? new Date(currentUser.createdAt)
+      : null;
+    if (createdAt && Number.isFinite(createdAt.getTime())) {
+      const date = element("time", "", t("settings.account.memberSinceDate", {
+        month: t(`settings.account.membershipMonths.${createdAt.getUTCMonth()}`),
+        year: createdAt.getUTCFullYear(),
+      }));
+      date.dateTime = createdAt.toISOString().slice(0, 7);
+      membershipRow.value.replaceChildren(date);
+    } else {
+      membershipRow.value.textContent = unavailable;
+    }
+
+    pending.replaceChildren();
+    if (currentUser.pendingEmail) {
+      pending.append(buildAccountEmailVerification(currentUser.pendingEmail, (updatedUser) => {
+        updateWorkspaceIdentity(updatedUser);
+        if (!panel.isConnected) return;
+        renderAccount(updatedUser);
+        edit.focus({ preventScroll: true });
+        status.textContent = t("settings.account.emailVerified");
+        animateAccountUpdate();
+      }, (busy) => {
+        edit.disabled = busy;
+        language.inert = busy;
+      }));
+    }
+  }
+
+  function closeEditor() {
+    edit.setAttribute("aria-expanded", "false");
+    edit.focus({ preventScroll: true });
+    editor.inert = true;
+    pending.inert = false;
+    editor.classList.remove("is-open");
+  }
+
+  function openEditor(values) {
+    if (!editor.inert) {
+      editor.querySelector('[name="fullName"]').focus();
+      return;
+    }
+    const profileUser = state.currentUser;
+    const microsoftEmailOnly = profileUser.email === null && Object.hasOwn(profileUser, "microsoftProfileEmail");
+    const form = element("form", "settings-form account-settings-form");
+    const nameField = settingsField(t("settings.account.fullName"), "fullName", profileUser.fullName, "text", "name");
+    const usernameField = settingsField(t("settings.account.username"), "username", profileUser.username, "text", "username");
+    const emailField = settingsField(t(microsoftEmailOnly ? "settings.account.contactEmail" : "settings.account.email"),
+      "email", profileUser.email, "email", "email");
+    const fullNameInput = nameField.querySelector("input");
+    const usernameInput = usernameField.querySelector("input");
+    const emailInput = emailField.querySelector("input");
+    emailInput.required = !microsoftEmailOnly;
+    emailInput.maxLength = 254;
+    usernameInput.autocapitalize = "none";
+    usernameInput.spellcheck = false;
+
+    const errorMessage = element("p", "settings-form-message");
+    errorMessage.setAttribute("role", "alert");
+    errorMessage.hidden = true;
+    const save = button(t("settings.account.saveBtn"), "primary-button account-button");
+    save.type = "submit";
+    const cancel = button(t("settings.account.cancel"), "secondary-button account-button", closeEditor);
+    const actions = element("div", "account-form-actions");
+    actions.append(save, cancel);
+    form.append(nameField, usernameField, emailField, errorMessage, actions);
+    const inputs = [fullNameInput, usernameInput, emailInput];
+    if (values) inputs.forEach((input) => { input.value = values.get(input.name); });
+
+    function getPayload() {
+      const fullName = fullNameInput.value.trim();
+      const username = usernameInput.value.trim().replace(/^@+/, "").toLowerCase();
+      const email = emailInput.value.trim().toLowerCase();
+      const originalUsername = (profileUser.username || "").trim().replace(/^@+/, "").toLowerCase();
+      const originalEmail = (profileUser.email || "").trim().toLowerCase();
+      const changed = fullName !== profileUser.fullName?.trim() || username !== originalUsername || email !== originalEmail;
+
+      // The API remains authoritative for username availability, reserved names and email verification.
+      const validName = fullName.length >= 2 && fullName.length <= 80;
+      const validUsername = /^[a-z0-9_][a-z0-9._]{1,28}[a-z0-9_]$/.test(username) && !username.includes("..");
+      const validEmail = emailInput.validity.valid && (!email ||
+        /^(?:[a-z0-9_'+-]+\.)*[a-z0-9_'+-]*[a-z0-9_+-]@(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/.test(email));
+      if (!changed || !validName || !validUsername || !validEmail) return null;
+      return microsoftEmailOnly && !email ? { fullName, username } : { fullName, username, email };
+    }
+
+    let saving = false;
+    form.addEventListener("input", () => {
+      errorMessage.hidden = true;
+      save.disabled = !getPayload();
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (saving || editor.inert) return;
+      const payload = getPayload();
+      if (!payload) return;
+      const epoch = state.identityEpoch;
+      const expectedUserId = state.currentUser?.id || null;
+      saving = true;
+      edit.disabled = save.disabled = cancel.disabled = true;
+      language.inert = true;
+      inputs.forEach((input) => { input.readOnly = true; });
+      form.setAttribute("aria-busy", "true");
+      save.textContent = t("settings.account.saving");
+      errorMessage.hidden = true;
+      try {
+        const emailChanged = (payload.email || "") !== (profileUser.email || "").trim().toLowerCase();
+        if (emailChanged && window.helmerSecurity?.reauthenticate) {
+          const proof = await window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(profileUser, "microsoftProfileEmail") });
+          if (isIdentityStale(epoch, expectedUserId)) return;
+          Object.assign(payload, proof);
+        }
+        const data = await authRequest("/api/auth/account", {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        if (isIdentityStale(epoch, expectedUserId)) return;
+        updateWorkspaceIdentity(data.user);
+        if (!panel.isConnected) return;
+        renderAccount(data.user);
+        edit.disabled = false;
+        closeEditor();
+        status.textContent = data.user.pendingEmail && emailChanged
+          ? t("settings.account.codeSent", { email: data.user.pendingEmail })
+          : t("settings.account.successToast");
+        animateAccountUpdate();
+      } catch (error) {
+        if (isIdentityStale(epoch, expectedUserId)) return;
+        settingsMessage(form, error.message);
+        errorMessage.hidden = false;
+      } finally {
+        if (!isIdentityStale(epoch, expectedUserId)) {
+          saving = false;
+          edit.disabled = cancel.disabled = false;
+          language.inert = false;
+          inputs.forEach((input) => { input.readOnly = false; });
+          form.removeAttribute("aria-busy");
+          save.textContent = t("settings.account.saveBtn");
+          save.disabled = !getPayload();
+        }
+      }
+    });
+    form.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !saving) closeEditor();
+    });
+
+    status.textContent = "";
+    save.disabled = !getPayload();
+    editorInner.replaceChildren(form);
+    editor.inert = false;
+    pending.inert = true;
+    editor.classList.add("is-open");
+    edit.setAttribute("aria-expanded", "true");
+    if (!values) fullNameInput.focus({ preventScroll: true });
+  }
+
+  renderAccount(user);
+  if (accountLanguageDraft && !isIdentityStale(accountLanguageDraft.epoch, accountLanguageDraft.expectedUserId)) {
+    openEditor(accountLanguageDraft.values);
+  }
+  return panel;
+}
+
 function renderSettings() {
   const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-settings");
@@ -18264,16 +18756,7 @@ function renderSettings() {
 
   if (!state.settingsTab) state.settingsTab = "account";
 
-  const selectPage = (page) => {
-    if (state.settingsTab === page) return;
-    state.settingsTab = page;
-    renderSettings();
-    const nextView = workspace.querySelector(".settings-view");
-    nextView.scrollIntoView({ block: "start", behavior: "instant" });
-    nextView.querySelector('.settings-sidebar [aria-current="page"]').focus({ preventScroll: true });
-  };
-
-  const profile = button("", "settings-profile", () => selectPage("account"));
+  const profile = button("", "settings-profile", () => selectSettingsPage("account"));
   profile.setAttribute("aria-controls", content.id);
   const profileLabel = t("profileMenu.profile");
   profile.title = profileLabel;
@@ -18289,11 +18772,7 @@ function renderSettings() {
   if (state.settingsTab === "account") profile.setAttribute("aria-current", "page");
   updateSettingsProfile(profile);
 
-  const back = button("", "nav-item settings-back", () => {
-    state.view = state.previousView || "home";
-    syncNav();
-    render();
-  });
+  const back = button("", "nav-item settings-back", leaveSettings);
   back.id = "settingsBackBtn";
   back.setAttribute("aria-label", t("settings.navigation.back"));
   back.append(
@@ -18303,16 +18782,13 @@ function renderSettings() {
   );
 
   const destinations = element("div", "settings-destinations");
-  for (const [page, label, icon] of [
-    ["experience", t("settings.tabs.experience"), "sparkles"],
-    ["security", t("settings.tabs.security"), "shield"],
-    ["legal", t("profileMenu.legal"), "legal"],
-  ]) {
+  for (const [page, labelKey, icon] of SETTINGS_DESTINATIONS) {
+    if (page === "account") continue;
     const current = state.settingsTab === page;
-    const item = button("", `nav-item${current ? " is-active" : ""}`, () => selectPage(page));
+    const item = button("", `nav-item${current ? " is-active" : ""}`, () => selectSettingsPage(page));
     item.setAttribute("aria-controls", content.id);
     if (current) item.setAttribute("aria-current", "page");
-    item.append(settingsIcon(icon, "settings-nav-icon"), element("span", "", label));
+    item.append(settingsIcon(icon, "settings-nav-icon"), element("span", "", t(labelKey)));
     destinations.appendChild(item);
   }
   sidebar.append(profile, destinations, back);
@@ -18367,225 +18843,8 @@ function renderSettings() {
 
   let panel;
   if (state.settingsTab === "account") {
-    panel = element("section", "settings-panel settings-account-panel");
-    panel.append(
-      element("h2", "", state.currentUser ? t("settings.account.title") : (isEn ? "Account & Workspace" : "Hesab və İş Mühiti")),
-      element("p", "settings-panel-intro", state.currentUser ? t("settings.account.intro") : (isEn ? "Manage your profile, workspace preferences, and device synchronization." : "Profilinizi, iş mühiti parametrlərini və cihazlararası sinxronizasiyanı idarə edin."))
-    );
-
-    // Profile Identity Card with collapsible details via arrow on the right
-    const avatarInitial = state.currentUser ? (state.currentUser.fullName || state.currentUser.username || "U")[0].toUpperCase() : "G";
-    const userName = state.currentUser ? (state.currentUser.fullName || state.currentUser.username) : (isEn ? "Guest Workspace" : "Qonaq İş Mühiti");
-    const userRole = state.currentUser ? state.currentUser.email : (isEn ? "Local browser sandbox · Device isolated" : "Lokal brauzer mühiti · Bu cihaza bağlı");
-
-    const profileCard = document.createElement("details");
-    profileCard.className = "account-profile-card experience-accordion";
-    profileCard.open = true;
-
-    const profileSummary = element("summary", "account-profile-summary");
-    profileSummary.innerHTML = `
-      <div class="account-profile-avatar" aria-hidden="true">${escapeHtml(avatarInitial)}</div>
-      <div class="account-profile-details">
-        <div class="account-profile-title-row">
-          <strong class="account-profile-name">${escapeHtml(userName)}</strong>
-          <span class="account-badge ${state.currentUser ? "is-verified" : "is-guest"}">${state.currentUser ? (isEn ? "✓ Synced" : "✓ Bulud Hesabı") : (isEn ? "○ Guest" : "○ Qonaq")}</span>
-        </div>
-        <p class="account-profile-role">${escapeHtml(userRole)}</p>
-      </div>
-      <span class="experience-accordion-icon" aria-hidden="true">
-        <svg class="experience-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="6 9 12 15 18 9"/>
-        </svg>
-      </span>
-    `;
-
-    const profileBody = element("div", "account-profile-body experience-accordion-content");
-
-    if (state.currentUser) {
-      const form = element("form", "settings-form account-settings-form");
-      const microsoftEmailOnly = state.currentUser.email === null && Object.hasOwn(state.currentUser, "microsoftProfileEmail");
-      const emailField = microsoftEmailOnly
-        ? settingsField(
-            isEn ? "Microsoft email (unverified in Helmer)" : "Microsoft e-poçtu (Helmer-də təsdiqlənməyib)",
-            "email", state.currentUser.microsoftProfileEmail, "email", "off",
-            isEn ? "Microsoft provided no address" : "Microsoft ünvan bildirmədi",
-          )
-        : settingsField(t("settings.account.email"), "email", state.currentUser.email, "email", "email");
-      if (microsoftEmailOnly) {
-        const input = emailField.querySelector("input");
-        input.readOnly = true;
-        input.removeAttribute("name");
-      }
-      form.append(
-        settingsField(t("settings.account.fullName"), "fullName", state.currentUser.fullName, "text", "name"),
-        settingsField(t("settings.account.username"), "username", state.currentUser.username, "text", "username"),
-        emailField,
-      );
-      if (microsoftEmailOnly) {
-        form.append(settingsField(
-          isEn ? "Contact email (optional)" : "Əlaqə e-poçtu (istəyə bağlı)",
-          "email", "", "email", "email",
-        ));
-      }
-      const save = button(t("settings.account.saveBtn"), "primary-button");
-      save.type = "submit";
-      form.appendChild(save);
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        save.disabled = true;
-        save.textContent = isEn ? "Saving…" : "Saxlanılır…";
-        const epoch = state.identityEpoch;
-        const expectedUserId = state.currentUser?.id || null;
-        try {
-          const payload = Object.fromEntries(new FormData(form));
-          if (microsoftEmailOnly && !String(payload.email || "").trim()) delete payload.email;
-          const emailChanged = String(payload.email || "").trim().toLowerCase() !== String(state.currentUser?.email || "").trim().toLowerCase();
-          if (emailChanged && window.helmerSecurity?.reauthenticate) {
-            const proof = await window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(state.currentUser || {}, "microsoftProfileEmail") });
-            if (isIdentityStale(epoch, expectedUserId)) return;
-            Object.assign(payload, proof);
-          }
-          const data = await authRequest("/api/auth/account", {
-            method: "PATCH",
-            body: JSON.stringify(payload),
-          });
-          if (isIdentityStale(epoch, expectedUserId)) return;
-          updateWorkspaceIdentity(data.user);
-          if (data.user?.pendingEmail) {
-            settingsMessage(
-              form,
-              isEn
-                ? `Verification code sent to ${data.user.pendingEmail}. Confirm below to complete the email change.`
-                : `${data.user.pendingEmail} ünvanına təsdiq kodu göndərildi. Dəyişikliyi tamamlamaq üçün kodu aşağıda daxil edin.`,
-              "success"
-            );
-            renderSettings();
-            return;
-          }
-          settingsMessage(form, isEn ? "Account information updated." : "Hesab məlumatları yeniləndi.", "success");
-        } catch (error) {
-          if (isIdentityStale(epoch, expectedUserId)) return;
-          settingsMessage(form, error.message);
-        } finally {
-          if (!isIdentityStale(epoch, expectedUserId)) {
-            save.disabled = false;
-            save.textContent = t("settings.account.saveBtn");
-          }
-        }
-      });
-      profileBody.appendChild(form);
-
-      if (state.currentUser.pendingEmail) {
-        const pendingBox = element("div", "pending-email-verification-box");
-        pendingBox.style.cssText = "margin-top:16px;padding:14px 16px;border-radius:12px;border:1px solid var(--border-subtle,#e2e8f0);background:var(--bg-subtle,rgba(79,110,232,0.06));";
-        const pendingTitle = element(
-          "strong",
-          "",
-          isEn
-            ? `Verify new email: ${state.currentUser.pendingEmail}`
-            : `Yeni e-poçtu təsdiqlə: ${state.currentUser.pendingEmail}`
-        );
-        const pendingHint = element(
-          "p",
-          "",
-          isEn
-            ? "Enter the 6-digit verification code sent to your new email address."
-            : "Yeni e-poçt ünvanınıza göndərilən 6 rəqəmli təsdiq kodunu daxil edin."
-        );
-        pendingHint.style.cssText = "margin:4px 0 10px;font-size:13px;color:var(--text-secondary,#64748b);";
-        const verifyForm = element("form", "settings-form pending-email-verify-form");
-        const codeField = settingsField(isEn ? "6-Digit Code" : "6 rəqəmli kod", "code", "", "text", "one-time-code");
-        const codeInput = codeField.querySelector("input");
-        if (codeInput) {
-          codeInput.maxLength = 6;
-          codeInput.inputMode = "numeric";
-          codeInput.pattern = "[0-9]{6}";
-          codeInput.placeholder = "123456";
-        }
-        const actionsRow = element("div", "pending-email-actions");
-        actionsRow.style.cssText = "display:flex;gap:10px;align-items:center;margin-top:8px;";
-        const confirmBtn = button(isEn ? "Confirm Email" : "E-poçtu təsdiqlə", "primary-button");
-        confirmBtn.type = "submit";
-        const resendBtn = button(isEn ? "Resend code" : "Kodu yenidən göndər", "secondary-button", async () => {
-          const epoch = state.identityEpoch;
-          const expectedUserId = state.currentUser?.id || null;
-          resendBtn.disabled = true;
-          try {
-            await authRequest("/api/auth/email-verification/resend", {
-              method: "POST",
-              body: JSON.stringify({ email: state.currentUser.pendingEmail }),
-            });
-            if (isIdentityStale(epoch, expectedUserId)) return;
-            settingsMessage(verifyForm, isEn ? "Verification code resent." : "Təsdiq kodu yenidən göndərildi.", "success");
-          } catch (err) {
-            if (isIdentityStale(epoch, expectedUserId)) return;
-            settingsMessage(verifyForm, err.message);
-          } finally {
-            if (!isIdentityStale(epoch, expectedUserId)) resendBtn.disabled = false;
-          }
-        });
-        resendBtn.type = "button";
-        actionsRow.append(confirmBtn, resendBtn);
-        verifyForm.append(codeField, actionsRow);
-        verifyForm.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const epoch = state.identityEpoch;
-          const expectedUserId = state.currentUser?.id || null;
-          confirmBtn.disabled = true;
-          try {
-            const res = await authRequest("/api/auth/email-verification/confirm", {
-              method: "POST",
-              body: JSON.stringify({
-                email: state.currentUser.pendingEmail,
-                code: String(verifyForm.code?.value || "").trim(),
-              }),
-            });
-            if (isIdentityStale(epoch, expectedUserId)) return;
-            updateWorkspaceIdentity(res.user);
-            showToast(isEn ? "Email address updated and verified." : "E-poçt ünvanı təsdiqləndi və yeniləndi.", "success");
-            renderSettings();
-          } catch (err) {
-            if (isIdentityStale(epoch, expectedUserId)) return;
-            settingsMessage(verifyForm, err.message);
-            confirmBtn.disabled = false;
-          }
-        });
-        pendingBox.append(pendingTitle, pendingHint, verifyForm);
-        profileBody.appendChild(pendingBox);
-      }
-    } else {
-      const guestCard = element("div", "guest-sync-banner");
-      const guestLeft = element("div", "guest-sync-left");
-      guestLeft.innerHTML = `
-        <div class="guest-sync-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M19 18a3.5 3.5 0 0 0 0-7h-1A5 5 0 0 0 8 8a3.5 3.5 0 0 0-1 6.8V18"/>
-            <polyline points="13 14 16 11 19 14"/>
-            <line x1="16" y1="11" x2="16" y2="21"/>
-          </svg>
-        </div>
-        <div class="guest-sync-text">
-          <h3>${escapeHtml(isEn ? "Cloud Strategy Vault & Device Sync" : "Bulud Strategiya Arxivi və Sinxronizasiya")}</h3>
-          <p>${escapeHtml(isEn ? "Your campaigns, personas, and custom instructions are saved in this browser. Create a free account to back them up securely and access your work anywhere." : "Hazırladığınız marketinq strategiyaları, brend təlimatları və qeydləriniz bu brauzerdə saxlanılır. Keçmişinizi itirməmək və istənilən cihazdan daxil olmaq üçün pulsuz hesab açın.")}</p>
-        </div>
-      `;
-      const guestActions = element("div", "guest-sync-actions");
-      guestActions.append(
-        button(isEn ? "Create account" : "Hesab yarat", "primary-button", () => { window.location.href = "/signup?returnTo=/workspace"; }),
-        button(isEn ? "Log in" : "Daxil ol", "secondary-button", () => { window.location.href = "/login?returnTo=/workspace"; })
-      );
-      guestCard.append(guestLeft, guestActions);
-      profileBody.appendChild(guestCard);
-    }
-
-    profileCard.append(profileSummary, profileBody);
-    panel.appendChild(profileCard);
-
-    // Language Selector Card
-    panel.appendChild(buildLanguageSelectorSection());
-
-    content.appendChild(panel);
-
+    content.classList.add("settings-content-account");
+    content.appendChild(buildAccountPanel());
   } else if (state.settingsTab === "experience") {
     renderExperienceHubPanel(content, isEn);
   } else if (state.settingsTab === "security") {
@@ -18821,51 +19080,57 @@ function renderSettings() {
     }
     content.appendChild(panel);
   } else {
-    const panel = element("section", "settings-panel settings-legal-panel");
-    panel.append(
-      element("h2", "", t("settings.legal.title")),
-      element("p", "settings-panel-intro", t("settings.legal.intro"))
+    content.classList.add("settings-content-legal");
+
+    const header = element("header", "settings-legal-header");
+    header.append(
+      element("h1", "settings-legal-title", t("settings.legal.title")),
+      element("p", "settings-legal-intro", t("settings.legal.intro"))
     );
 
-    const docsList = element("div", "settings-legal-list");
+    const documents = element("section", "settings-legal-documents");
+    const documentsHeading = element("h2", "settings-legal-label", t("settings.legal.documents"));
+    documentsHeading.id = "settingsLegalDocumentsTitle";
+    documents.setAttribute("aria-labelledby", documentsHeading.id);
+    const docsList = element("ul", "settings-legal-list");
+    for (const [key, href, icon] of [["terms", "/terms", "document"], ["privacy", "/privacy", "shield"]]) {
+      const item = element("li");
+      const row = element("a", "settings-legal-row");
+      row.href = href;
+      const title = element("strong", "", t(`settings.legal.${key}Title`));
+      const description = element("span", "", t(`settings.legal.${key}Desc`));
+      title.id = `settingsLegal-${key}-title`;
+      description.id = `settingsLegal-${key}-description`;
+      row.setAttribute("aria-labelledby", title.id);
+      row.setAttribute("aria-describedby", description.id);
+      const copy = element("span", "settings-legal-copy");
+      copy.append(title, description);
+      row.append(
+        settingsIcon(icon, "settings-legal-document-icon"),
+        copy,
+        settingsIcon("arrowRight", "settings-legal-arrow")
+      );
+      item.append(row);
+      docsList.append(item);
+    }
+    documents.append(documentsHeading, docsList);
 
-    const termsRow = element("div", "settings-legal-row");
-    const termsInfo = element("div");
-    termsInfo.append(
-      element("strong", "", t("settings.legal.termsTitle")),
-      element("p", "", t("settings.legal.termsDesc"))
+    const reporting = element("section", "settings-legal-reporting");
+    const reportTitle = element("h2", "", t("settings.legal.reportTitle"));
+    reportTitle.id = "settingsLegalReportingTitle";
+    reporting.setAttribute("aria-labelledby", reportTitle.id);
+    const reportButton = button(t("settings.legal.reportAction"), "settings-legal-report-button", () => {
+      openLegalReportModal({ settingsTrigger: reportButton });
+    });
+    reportButton.setAttribute("aria-haspopup", "dialog");
+    reportButton.append(settingsIcon("arrowRight", "settings-legal-arrow"));
+    reporting.append(
+      element("p", "settings-legal-label", t("settings.legal.reporting")),
+      reportTitle,
+      element("p", "settings-legal-report-description", t("settings.legal.reportDesc")),
+      reportButton
     );
-    const termsNavLink = element("a", "secondary-button", isEn ? "View Terms →" : "Baxış keçir →");
-    termsNavLink.href = "/terms";
-    termsNavLink.style.display = "inline-flex";
-    termsNavLink.style.alignItems = "center";
-    termsNavLink.style.textDecoration = "none";
-    termsRow.append(termsInfo, termsNavLink);
-
-    const privacyRow = element("div", "settings-legal-row");
-    const privacyInfo = element("div");
-    privacyInfo.append(
-      element("strong", "", t("settings.legal.privacyTitle")),
-      element("p", "", t("settings.legal.privacyDesc"))
-    );
-    const privacyNavLink = element("a", "secondary-button", isEn ? "View Policy →" : "Baxış keçir →");
-    privacyNavLink.href = "/privacy";
-    privacyNavLink.style.display = "inline-flex";
-    privacyNavLink.style.alignItems = "center";
-    privacyNavLink.style.textDecoration = "none";
-    privacyRow.append(privacyInfo, privacyNavLink);
-
-    const reportRow = element("div", "settings-legal-row");
-    const reportInfo = element("div");
-    reportInfo.append(
-      element("strong", "", t("settings.legal.reportTitle")),
-      element("p", "", t("settings.legal.reportDesc"))
-    );
-    reportRow.append(reportInfo, button(isEn ? "Report issue →" : "Problem bildir →", "secondary-button", () => openLegalReportModal()));
-
-    docsList.append(termsRow, privacyRow, reportRow);
-    panel.appendChild(docsList);
-    content.appendChild(panel);
+    content.append(header, documents, reporting);
   }
   view.appendChild(buildSupportChatBubble());
   workspace.appendChild(view);
@@ -19386,10 +19651,9 @@ function setupRailArchiveHover() {
 }
 
 function renderArchivePlannerSwitch(activeView = "archive") {
-  const isEn = getLanguage() === "en";
   const switchWrap = element("div", "archive-planner-switch");
   switchWrap.setAttribute("role", "tablist");
-  switchWrap.setAttribute("aria-label", isEn ? "Workspace views" : "İş sahələri");
+  switchWrap.setAttribute("aria-label", t("planner.workspaceViews"));
 
   const archiveBtn = button("", `archive-planner-option${activeView === "archive" ? " is-active" : ""}`, () => {
     if (!state.currentUser) {
@@ -19406,7 +19670,7 @@ function renderArchivePlannerSwitch(activeView = "archive") {
   archiveBtn.type = "button";
   archiveBtn.setAttribute("role", "tab");
   archiveBtn.setAttribute("aria-selected", String(activeView === "archive"));
-  archiveBtn.append(element("span", "", isEn ? "Archive" : "Arxiv"));
+  archiveBtn.append(element("span", "", t("planner.labels.archive")));
   if (!state.currentUser) {
     const lock = element("span", "guest-inline-lock");
     lock.innerHTML = getGuestLockIconSvg(11);
@@ -19429,7 +19693,7 @@ function renderArchivePlannerSwitch(activeView = "archive") {
   plannerBtn.type = "button";
   plannerBtn.setAttribute("role", "tab");
   plannerBtn.setAttribute("aria-selected", String(activeView === "planner"));
-  plannerBtn.append(element("span", "", isEn ? "Planner" : "Planlaşdırılanlar"));
+  plannerBtn.append(element("span", "", t("planner.title")));
   if (!state.currentUser) {
     const lock = element("span", "guest-inline-lock");
     lock.innerHTML = getGuestLockIconSvg(11);
@@ -19793,17 +20057,29 @@ async function loadPlannerTasks() {
   }
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  const sequence = ++state.plannerLoadSequence;
+  const revision = state.plannerTaskRevision;
+  const notifyPlanner = () => workspace.querySelector(".planner-view")?.dispatchEvent(new Event("helmer:planner-tasks"));
+  state.plannerLoadStatus = "loading";
+  if (state.view === "planner") notifyPlanner();
   try {
     const data = await authRequest("/api/planner");
-    if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
+    if (isIdentityStale(epoch, expectedUserId) || sequence !== state.plannerLoadSequence) return;
+    // A mutation landed while the list was loading. Read again before replacing the local list.
+    if (revision !== state.plannerTaskRevision) return loadPlannerTasks();
     state.plannerTasks = Array.isArray(data.tasks) ? data.tasks : [];
     state.plannerTasksLoaded = true;
+    state.plannerLoadStatus = "ready";
     updatePlannerBadge();
     checkAndShowPlannerVisitNotification();
-    if (state.view === "planner" || ((state.view === "home" || state.view === "workspace") && state.mode === "ask" && !state.askLoading && (state.askTaskId || (state.askSubMode !== "deep-research" && !state.askMessages.length && !state.askDraft)))) {
+    if (state.view === "planner") notifyPlanner();
+    else if ((state.view === "home" || state.view === "workspace") && state.mode === "ask" && !state.askLoading && (state.askTaskId || (state.askSubMode !== "deep-research" && !state.askMessages.length && !state.askDraft))) {
       render();
     }
   } catch (error) {
+    if (isIdentityStale(epoch, expectedUserId) || sequence !== state.plannerLoadSequence) return;
+    state.plannerLoadStatus = "error";
+    if (state.view === "planner") notifyPlanner();
     console.error("Failed to load planner tasks:", error);
   }
 }
@@ -19829,26 +20105,26 @@ function isPlannerNotificationsEnabled() {
 }
 
 async function setPlannerNotificationsEnabled(enabled) {
-  const isEn = getLanguage() === "en";
-  localStorage.setItem("helmer_planner_notif_enabled", enabled ? "true" : "false");
-  if (state.currentUser) {
-    if (!state.currentUser.settings) state.currentUser.settings = {};
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  if (!expectedUserId || state.plannerReminderSaving) return;
+  state.plannerReminderSaving = true;
+  try {
+    await authRequest("/api/auth/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ plannerNotifications: enabled }),
+    });
+    if (isIdentityStale(epoch, expectedUserId)) return;
+    state.currentUser.settings ??= {};
     state.currentUser.settings.plannerNotifications = enabled;
-    try {
-      await authRequest("/api/auth/settings", {
-        method: "PATCH",
-        body: JSON.stringify({ plannerNotifications: enabled }),
-      });
-    } catch (err) {
-      console.error("Failed to update planner notification settings:", err);
-    }
+    try { localStorage.setItem("helmer_planner_notif_enabled", String(enabled)); } catch {}
+    showToast(t(enabled ? "planner.notifEnabledToast" : "planner.notifDisabledToast"), "info");
+  } catch {
+    if (isIdentityStale(epoch, expectedUserId)) return;
+    showToast(t("planner.reminderSaveError"), "error");
+  } finally {
+    if (!isIdentityStale(epoch, expectedUserId)) state.plannerReminderSaving = false;
   }
-  showToast(
-    enabled
-      ? (t("planner.notifEnabledToast") || (isEn ? "Planner notifications enabled" : "Planlaşdırılanlar bildirişləri aktiv edildi"))
-      : (t("planner.notifDisabledToast") || (isEn ? "Planner notifications disabled" : "Planlaşdırılanlar bildirişləri deaktiv edildi")),
-    "info"
-  );
 }
 
 function isPlannerNotificationSnoozed() {
@@ -20136,10 +20412,18 @@ function openPlannerNotificationSheet(anchorBtn) {
 
   const body = element("div", "mobile-sheet-body mobile-notif-sheet-body");
 
+  toggleBtn.setAttribute("aria-checked", String(isPlannerNotificationsEnabled()));
   toggleBtn.addEventListener("click", async () => {
-    const nextState = !isPlannerNotificationsEnabled();
-    toggleBtn.classList.toggle("is-active", nextState);
-    await setPlannerNotificationsEnabled(nextState);
+    if (state.plannerReminderSaving) return;
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    toggleBtn.disabled = true;
+    await setPlannerNotificationsEnabled(!isPlannerNotificationsEnabled());
+    if (isIdentityStale(epoch, expectedUserId) || !body.isConnected) return;
+    const enabled = isPlannerNotificationsEnabled();
+    toggleBtn.classList.toggle("is-active", enabled);
+    toggleBtn.setAttribute("aria-checked", String(enabled));
+    toggleBtn.disabled = false;
     renderPlannerNotificationContent(body, closePlannerNotificationSheet);
   });
   toggleWrap.append(toggleLabel, toggleBtn);
@@ -20201,10 +20485,18 @@ function togglePlannerNotificationPopover(anchorBtn) {
     anchorBtn.classList.remove("is-active");
   };
 
+  toggleBtn.setAttribute("aria-checked", String(isPlannerNotificationsEnabled()));
   toggleBtn.addEventListener("click", async () => {
-    const nextState = !isPlannerNotificationsEnabled();
-    toggleBtn.classList.toggle("is-active", nextState);
-    await setPlannerNotificationsEnabled(nextState);
+    if (state.plannerReminderSaving) return;
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    toggleBtn.disabled = true;
+    await setPlannerNotificationsEnabled(!isPlannerNotificationsEnabled());
+    if (isIdentityStale(epoch, expectedUserId) || !body.isConnected) return;
+    const enabled = isPlannerNotificationsEnabled();
+    toggleBtn.classList.toggle("is-active", enabled);
+    toggleBtn.setAttribute("aria-checked", String(enabled));
+    toggleBtn.disabled = false;
     renderPlannerNotificationContent(body, closePopover);
   });
   toggleWrap.append(toggleLabel, toggleBtn);
@@ -20332,13 +20624,6 @@ async function prioritizePlannerTasksWithLuna({ forceRefresh = false } = {}) {
   const expectedUserId = state.currentUser?.id || null;
 
   try {
-    showToast(
-      isEn
-        ? "AI is analyzing tasks to isolate priorities…"
-        : "Tapşırıqlar təhlil edilir və prioritetlər ayrılır…",
-      "info"
-    );
-
     const activeTasks = state.plannerTasks.filter((t) => !t.completed);
     const targetTaskIds = (activeTasks.length > 0 ? activeTasks : state.plannerTasks).map((t) => t.id);
 
@@ -20353,13 +20638,18 @@ async function prioritizePlannerTasksWithLuna({ forceRefresh = false } = {}) {
     if (isIdentityStale(epoch, expectedUserId)) return state.plannerTasks;
 
     if (res && Array.isArray(res.tasks)) {
-      state.plannerTasks = res.tasks;
+      const returnedTasks = new Map(res.tasks.map((task) => [task.id, task]));
+      state.plannerTasks.forEach((task) => {
+        const updated = returnedTasks.get(task.id);
+        if (!updated) return;
+        task.isPriority = updated.isPriority;
+        task.priority = updated.priority;
+      });
+      state.plannerTaskRevision++;
       updatePlannerBadge();
       const count = res.count !== undefined ? res.count : state.plannerTasks.filter((t) => t.isPriority || t.priority === "high").length;
       showToast(
-        isEn
-          ? `Separated ${count} priority task${count === 1 ? "" : "s"} ✓`
-          : `${count} prioritet tapşırıq ayrıldı ✓`,
+        t("planner.prioritizeSuccess", { count }),
         "success"
       );
     }
@@ -20368,7 +20658,7 @@ async function prioritizePlannerTasksWithLuna({ forceRefresh = false } = {}) {
     if (isIdentityStale(epoch, expectedUserId)) return state.plannerTasks;
     console.error("Planner prioritization failed:", err);
     showToast(
-      err.message || (isEn ? "Failed to prioritize tasks" : "Prioritetləri ayırmaq mümkün olmadı"),
+      t("planner.prioritizeError"),
       "error"
     );
     return state.plannerTasks;
@@ -20386,14 +20676,9 @@ function renderPlannerView() {
 
   const view = element("section", "planner-view");
 
-  // Workspace header
   const headerRow = element("header", "planner-header-row");
   const headerText = element("div", "planner-header-text");
-  headerText.append(
-    element("span", "section-kicker", isEn ? "Workspace" : "İş sahəsi"),
-    element("h1", "", t("planner.title")),
-    element("p", "", isEn ? "Turn strategic intent into your next move." : "Strategiyanı konkret icra addımlarına çevir.")
-  );
+  headerText.append(element("span", "planner-view-label", t("planner.title")));
 
   const headerActions = element("div", "planner-header-actions");
   const switchEl = renderArchivePlannerSwitch("planner");
@@ -20402,21 +20687,16 @@ function renderPlannerView() {
     togglePlannerNotificationPopover(notifBtn);
   });
   notifBtn.type = "button";
-  notifBtn.setAttribute("aria-label", t("planner.notifications") || (isEn ? "Notifications" : "Bildirişlər"));
-  notifBtn.setAttribute("title", t("planner.notificationsTooltip") || (isEn ? "Planner notifications" : "Planlaşdırılanlar bildirişləri"));
+  notifBtn.setAttribute("aria-label", t("planner.notifications"));
+  notifBtn.setAttribute("title", t("planner.notificationsTooltip"));
   notifBtn.innerHTML = `
     <svg class="planner-notif-bell-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
       <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
     </svg>
   `;
-  const urgentTasks = getUrgentPlannerTasks();
-  if (urgentTasks.length > 0) {
-    const badge = element("span", "planner-notif-badge");
-    badge.textContent = urgentTasks.length > 9 ? "9+" : String(urgentTasks.length);
-    notifBtn.appendChild(badge);
-  }
-  headerActions.append(switchEl, notifBtn);
+  headerActions.appendChild(switchEl);
+  if (state.currentUser) headerActions.appendChild(notifBtn);
 
   headerRow.append(headerText, headerActions);
   view.appendChild(headerRow);
@@ -20427,65 +20707,72 @@ function renderPlannerView() {
       <div class="archive-guest-locked-icon">
         <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
       </div>
-      <h2 class="archive-guest-locked-title">${isEn ? "Registration Required" : "Qeydiyyat Tələb Olunur"}</h2>
+      <h2 class="archive-guest-locked-title">${t("planner.registrationRequired")}</h2>
       <p class="archive-guest-locked-text">${escapeHtml(getGuestRestrictionNotice(GUEST_RESTRICTION_NOTICES.planner, isEn))}</p>
-      <a href="/signup?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}" class="archive-guest-locked-btn">${isEn ? "Sign Up" : "Qeydiyyatdan keç"}</a>
+      <a href="/signup?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}" class="archive-guest-locked-btn">${t("planner.signUp")}</a>
     `;
     view.appendChild(locked);
     workspace.appendChild(view);
     return;
   }
 
-  const overview = element("div", "planner-overview");
-  overview.setAttribute("aria-label", isEn ? "Execution overview" : "İcra göstəriciləri");
+  const overview = element("section", "planner-overview");
+  overview.setAttribute("aria-label", t("planner.progress"));
+  const progressPanel = element("div", "planner-progress-panel");
+  const progressHeading = element("div", "planner-progress-heading");
+  const progressPercent = element("strong", "planner-progress-percent");
+  progressHeading.append(progressPercent, element("span", "planner-progress-label", t("planner.progress")));
+  const progress = element("div", "planner-progress-track");
+  progress.setAttribute("role", "progressbar");
+  progress.setAttribute("aria-label", t("planner.progress"));
+  progress.setAttribute("aria-valuemin", "0");
+  progress.setAttribute("aria-valuemax", "100");
+  const fill = element("span", "planner-progress-fill");
+  progress.appendChild(fill);
+  const progressCaption = element("span", "planner-progress-caption");
+  const progressDetail = element("div", "planner-progress-detail");
+  progressDetail.append(progress, progressCaption);
+  progressPanel.append(progressHeading, progressDetail);
+  const metrics = element("div", "planner-metrics");
+  const metricValues = ["active", "priority", "completed"].map((key) => {
+    const metric = element("div", "planner-metric");
+    const value = element("strong", "planner-metric-value");
+    metric.append(value, element("span", "planner-metric-label", t(`planner.labels.${key}`)));
+    metrics.appendChild(metric);
+    return value;
+  });
+  overview.append(progressPanel, metrics);
 
   const capture = element("section", "planner-capture");
   capture.setAttribute("aria-labelledby", "planner-capture-title");
-  const captureTitle = element("h2", "planner-capture-title");
+  const captureTitle = element("h1", "planner-capture-title", t("planner.heroTitle"));
   captureTitle.id = "planner-capture-title";
-  const captureContext = element("p", "planner-capture-context");
-  capture.append(captureTitle, overview, captureContext);
+  const captureContext = element("p", "planner-capture-context", t("planner.heroSubtitle"));
+  capture.append(captureTitle, captureContext);
   view.appendChild(capture);
 
   // Inline capture keeps planning and execution in the same workspace.
   const composer = element("form", "planner-composer-card");
-  const taskInput = element("input", "planner-composer-input");
-  taskInput.type = "text";
-  taskInput.placeholder = isEn ? "Ask Helmer to add anything" : "Helmer-dən istədiyini əlavə etməsini istə";
+  const taskInput = element("textarea", "planner-composer-input");
+  taskInput.rows = 1;
+  taskInput.maxLength = 1000;
+  taskInput.placeholder = t("planner.capturePlaceholder");
   taskInput.required = true;
-  taskInput.setAttribute("aria-label", isEn ? "New task" : "Yeni tapşırıq");
+  taskInput.setAttribute("aria-label", t("planner.newTask"));
 
   const composerBottom = element("div", "planner-composer-bottom");
-
-  const plannerGroupOptions = isEn ? [
-    "Today",
-    "Next 48 Hours",
-    "Next 72 Hours",
-    "Next 7 Days",
-    "Next 14 Days",
-    "Next 30 Days",
-    "Next 60 Days",
-    "General Tasks",
-  ] : [
-    "Bu gün",
-    "Növbəti 48 saat",
-    "Növbəti 72 saat",
-    "Növbəti 7 gün",
-    "Növbəti 14 gün",
-    "Növbəti 30 gün",
-    "Növbəti 60 gün",
-    "Ümumi",
-  ];
+  const plannerGroupOptions = ["today", "hours48", "hours72", "days7", "days14", "days30", "days60", "general"];
+  const timeframe = (key) => t(`planner.timeframes.${key}`);
 
   const selectPill = element("div", "planner-time-select-pill");
-  const selectLabel = element("span", "planner-select-label", plannerGroupOptions[0]);
+  const selectLabel = element("span", "planner-select-label", timeframe(plannerGroupOptions[0]));
   const groupSelect = document.createElement("select");
   groupSelect.className = "planner-select-native";
-  groupSelect.setAttribute("aria-label", isEn ? "Task timeframe" : "Tapşırığın zaman aralığı");
+  groupSelect.setAttribute("aria-label", t("planner.timeframeLabel"));
   plannerGroupOptions.forEach((opt) => {
     const option = document.createElement("option");
-    option.value = opt;
-    option.textContent = opt;
+    option.value = timeframe(opt);
+    option.textContent = option.value;
     groupSelect.appendChild(option);
   });
   groupSelect.addEventListener("change", () => {
@@ -20518,21 +20805,54 @@ function renderPlannerView() {
 
   const submitBtn = button("", "planner-submit-btn");
   submitBtn.type = "submit";
-  submitBtn.setAttribute("aria-label", isEn ? "Add task" : "Tapşırığı əlavə et");
+  submitBtn.setAttribute("aria-label", t("planner.addButton"));
   submitBtn.innerHTML = `
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>
     </svg>
   `;
 
-  composerBottom.append(selectPill, submitBtn);
+  const composerStatus = element("span", "planner-composer-status");
+  composerStatus.id = "planner-composer-status";
+  composerStatus.setAttribute("role", "status");
+  taskInput.setAttribute("aria-describedby", composerStatus.id);
+  composerBottom.append(selectPill, composerStatus, submitBtn);
   composer.append(taskInput, composerBottom);
+
+  const refreshVisiblePlanner = (addedTaskId) => {
+    if (view.isConnected) drawPlannerList(addedTaskId);
+    else workspace.querySelector(".planner-view")?.dispatchEvent(new Event("helmer:planner-tasks"));
+  };
+  const syncComposer = () => {
+    taskInput.style.height = "auto";
+    if (taskInput.scrollHeight) taskInput.style.height = `${taskInput.scrollHeight}px`;
+    submitBtn.disabled = Boolean(state.plannerCapturePending) || !taskInput.value.trim();
+  };
+  taskInput.addEventListener("input", () => {
+    if (!state.plannerCapturePending) {
+      composerStatus.textContent = "";
+      taskInput.removeAttribute("aria-invalid");
+    }
+    syncComposer();
+  });
+  taskInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.repeat) {
+      event.preventDefault();
+      if (!submitBtn.disabled) composer.requestSubmit();
+    }
+  });
+  syncComposer();
 
   composer.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = taskInput.value.trim();
-    if (!text) return;
-    submitBtn.disabled = true;
+    if (!text || state.plannerCapturePending) return;
+    state.plannerCapturePending = true;
+    syncComposer();
+    composer.classList.add("is-submitting");
+    composer.setAttribute("aria-busy", "true");
+    taskInput.removeAttribute("aria-invalid");
+    composerStatus.textContent = t("planner.savingTask");
     const epoch = state.identityEpoch;
     const expectedUserId = state.currentUser?.id || null;
     try {
@@ -20546,28 +20866,36 @@ function renderPlannerView() {
         }),
       });
       if (isIdentityStale(epoch, expectedUserId)) return;
-      if (res.task) {
-        state.plannerTasks.unshift(res.task);
-        updatePlannerBadge();
-        taskInput.value = "";
-        drawPlannerList();
-        showToast(isEn ? "Task added ✓" : "Tapşırıq əlavə edildi ✓", "success");
-      }
-    } catch (err) {
+      if (!res.task) throw new Error(t("planner.saveTaskError"));
+      state.plannerTasks = [res.task, ...state.plannerTasks.filter((task) => task.id !== res.task.id)];
+      state.plannerTaskRevision++;
+      updatePlannerBadge();
+      if (taskInput.value.trim() === text) taskInput.value = "";
+      composerStatus.textContent = "";
+      refreshVisiblePlanner(res.task.id);
+      showToast(t("planner.taskAdded"), "success");
+    } catch {
       if (isIdentityStale(epoch, expectedUserId)) return;
-      showToast(err.message || (isEn ? "An error occurred" : "Xəta baş verdi"), "error");
+      taskInput.setAttribute("aria-invalid", "true");
+      composerStatus.textContent = t("planner.saveTaskError");
     } finally {
-      if (!isIdentityStale(epoch, expectedUserId)) submitBtn.disabled = false;
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        state.plannerCapturePending = false;
+        if (!view.isConnected) refreshVisiblePlanner();
+        composer.classList.remove("is-submitting");
+        composer.removeAttribute("aria-busy");
+        syncComposer();
+      }
     }
   });
-  capture.appendChild(composer);
+  capture.append(composer, overview);
 
   // Lightweight search and filter toolbar
   const toolbar = element("div", "planner-toolbar");
   const searchBar = element("div", "planner-search-bar");
   searchBar.hidden = true;
   const searchToggle = button("", "planner-search-toggle");
-  searchToggle.setAttribute("aria-label", isEn ? "Search tasks" : "Tapşırıqlarda axtar");
+  searchToggle.setAttribute("aria-label", t("planner.searchTasks"));
   searchToggle.setAttribute("aria-expanded", "false");
   searchToggle.setAttribute("aria-controls", "planner-search-input");
   searchToggle.innerHTML = `
@@ -20580,8 +20908,8 @@ function renderPlannerView() {
   searchInput.type = "search";
   searchInput.id = "planner-search-input";
   searchInput.hidden = true;
-  searchInput.placeholder = isEn ? "Search tasks…" : "Tapşırıqlarda axtar…";
-  searchInput.setAttribute("aria-label", isEn ? "Search tasks" : "Tapşırıqlarda axtar");
+  searchInput.placeholder = t("planner.searchPlaceholder");
+  searchInput.setAttribute("aria-label", t("planner.searchTasks"));
   searchBar.append(searchToggle.querySelector("svg").cloneNode(true), searchInput);
   headerActions.append(searchToggle, searchBar);
   const setSearchOpen = (open) => {
@@ -20606,7 +20934,7 @@ function renderPlannerView() {
     } else {
       searchToggle.appendChild(searchBar.querySelector("svg").cloneNode(true));
     }
-    searchToggle.setAttribute("aria-label", open ? (isEn ? "Close search" : "Axtarışı bağla") : (isEn ? "Search tasks" : "Tapşırıqlarda axtar"));
+    searchToggle.setAttribute("aria-label", open ? t("planner.closeSearch") : t("planner.searchTasks"));
     searchInput.hidden = !open;
     if (open) searchInput.focus({ preventScroll: true });
     else {
@@ -20624,25 +20952,18 @@ function renderPlannerView() {
   });
   const filterRow = element("div", "planner-filter-row");
   const filterPills = element("div", "planner-filter-pills");
-  const filterOptions = [
-    { key: "active", label: isEn ? "Active" : "Aktiv" },
-    { key: "completed", label: isEn ? "Completed" : "Tamamlanmış" },
-    { key: "priority", label: t("planner.filterPriority") || (isEn ? "Priority" : "Prioritet") },
-    { key: "archive", label: isEn ? "Archive" : "Arxiv" },
-  ];
-  filterOptions.forEach((opt) => {
-    const btn = element(
-      "button",
-      `planner-filter-pill${state.plannerFilter === opt.key ? " is-active" : ""}${opt.isNew ? " is-priority-pill" : ""}`
-    );
+  filterPills.setAttribute("role", "group");
+  filterPills.setAttribute("aria-label", t("planner.filtersLabel"));
+  ["active", "completed", "priority", "archive"].forEach((key) => {
+    const btn = element("button", `planner-filter-pill${state.plannerFilter === key ? " is-active" : ""}`);
     btn.type = "button";
-    const labelSpan = element("span", "planner-filter-pill-label", opt.label);
+    const labelSpan = element("span", "planner-filter-pill-label", t(`planner.labels.${key}`));
     btn.appendChild(labelSpan);
-    btn.setAttribute("aria-pressed", String(state.plannerFilter === opt.key));
+    btn.setAttribute("aria-pressed", String(state.plannerFilter === key));
     btn.addEventListener("click", async () => {
       const epoch = state.identityEpoch;
       const expectedUserId = state.currentUser?.id || null;
-      state.plannerFilter = opt.key;
+      state.plannerFilter = key;
       [...filterPills.children].forEach((b) => {
         b.classList.remove("is-active");
         b.setAttribute("aria-pressed", "false");
@@ -20650,14 +20971,20 @@ function renderPlannerView() {
       btn.setAttribute("aria-pressed", "true");
       btn.classList.add("is-active");
 
-      if (opt.key === "priority") {
+      if (key === "priority") {
         const hasPriority = state.plannerTasks.some((t) => t.isPriority || t.priority === "high");
         if (!hasPriority && state.plannerTasks.length > 0) {
-          await prioritizePlannerTasksWithLuna();
+          const prioritizing = prioritizePlannerTasksWithLuna();
+          drawPlannerList();
+          await prioritizing;
         }
       }
       if (isIdentityStale(epoch, expectedUserId)) return;
-      drawPlannerList();
+      refreshVisiblePlanner();
+      if (listContainer.animate && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        listContainer.getAnimations().forEach((entry) => entry.cancel());
+        listContainer.animate([{ opacity: .6 }, { opacity: 1 }], { duration: 145, easing: "ease-out" });
+      }
     });
     filterPills.appendChild(btn);
   });
@@ -20666,9 +20993,11 @@ function renderPlannerView() {
   view.appendChild(toolbar);
 
   const listContainer = element("div", "planner-tasks-container");
+  listContainer.setAttribute("aria-label", t("planner.tasksLabel"));
   view.appendChild(listContainer);
 
   const floatingBar = element("div", "planner-floating-actions");
+  floatingBar.inert = true;
   const floatingContent = element("div", "planner-floating-content");
   const floatingCount = element("span", "planner-floating-count", "");
   const floatingRoadmapBtn = button("", "planner-floating-roadmap-btn", () => {
@@ -20680,78 +21009,38 @@ function renderPlannerView() {
     <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
       <path d="M13 2L3 14h7v8l10-12h-7z"/>
     </svg>
-    <span>${t("planner.generateRoadmap") || (isEn ? "Prepare execution map" : "İcra xəritəsi hazırla")}</span>
+    <span>${t("planner.generateRoadmap")}</span>
   `;
   const floatingClearBtn = button("✕", "planner-floating-clear-btn", () => {
     state.plannerSelectedTaskIds.clear();
     drawPlannerList();
   });
   floatingClearBtn.type = "button";
-  floatingClearBtn.setAttribute("aria-label", t("planner.deselectAll") || (isEn ? "Clear selection" : "Seçimi təmizlə"));
-  floatingClearBtn.setAttribute("title", t("planner.deselectAll") || (isEn ? "Clear selection" : "Seçimi təmizlə"));
+  floatingClearBtn.setAttribute("aria-label", t("planner.deselectAll"));
+  floatingClearBtn.setAttribute("title", t("planner.deselectAll"));
 
   floatingContent.append(floatingCount, floatingRoadmapBtn, floatingClearBtn);
   floatingBar.appendChild(floatingContent);
   view.appendChild(floatingBar);
 
-  const drawPlannerList = () => {
-    overview.replaceChildren();
+  const drawPlannerList = (addedTaskId) => {
     const allTasks = state.plannerTasks;
     const doneCount = allTasks.filter((task) => task.completed).length;
     const priorityCount = allTasks.filter((task) => !task.completed && (task.isPriority || task.priority === "high")).length;
-    // Use the full owner-scoped task collection, never the current filter/search.
-    const activeCount = allTasks.length - doneCount;
-    const firstName = getUserFirstName();
-    const greeting = firstName ? `${firstName}, ` : "";
-    if (priorityCount > 0) {
-      captureTitle.textContent = isEn
-        ? `${greeting}${firstName ? "what" : "What"} are we focusing on today?`
-        : `${greeting}${firstName ? "bu" : "Bu"} gün nəyə fokuslanırıq?`;
-      captureContext.textContent = isEn
-        ? `${priorityCount} high-priority step${priorityCount === 1 ? "" : "s"} to focus on. Make room for the next move.`
-        : `${priorityCount} yüksək prioritetli addım diqqətini gözləyir. Növbəti addımını planlaşdır.`;
-    } else if (activeCount > 0) {
-      captureTitle.textContent = isEn
-        ? `${greeting}${firstName ? "what’s" : "What’s"} on your plan today?`
-        : `${greeting}${firstName ? "bu" : "Bu"} gün planında nə var?`;
-      captureContext.textContent = isEn
-        ? `${activeCount} active step${activeCount === 1 ? "" : "s"} in your plan. Give your next idea a clear action.`
-        : `Planında ${activeCount} aktiv addım var. Növbəti ideyanı konkret tapşırığa çevir.`;
-    } else if (doneCount > 0) {
-      captureTitle.textContent = isEn
-        ? `${greeting}${firstName ? "what’s" : "What’s"} your next goal?`
-        : `${greeting}${firstName ? "növbəti" : "Növbəti"} hədəfin nədir?`;
-      captureContext.textContent = isEn
-        ? `All ${doneCount} step${doneCount === 1 ? " is" : "s are"} complete. Plan the first step toward your next goal.`
-        : `${doneCount} addımın hamısı tamamlanıb. Yeni hədəfin üçün ilk addımı planlaşdır.`;
-    } else {
-      captureTitle.textContent = isEn
-        ? `${greeting}${firstName ? "ready" : "Ready"} to bring a new idea to life?`
-        : `${greeting}${firstName ? "yeni" : "Yeni"} bir ideyanı həyata keçirməyə hazırsan?`;
-      captureContext.textContent = isEn
-        ? "Every strategy starts with one concrete step. Add yours below."
-        : "Hər strategiya bir konkret addımla başlayır. İlk tapşırığını əlavə et.";
-    }
     const percent = allTasks.length ? Math.round(doneCount / allTasks.length * 100) : 0;
-    const progressPanel = element("div", "planner-progress-panel");
-    const progressHeading = element("div", "planner-progress-heading");
-    progressHeading.append(element("span", "planner-eyebrow", isEn ? "EXECUTION PULSE" : "İCRA RİTMİ"), element("strong", "planner-progress-percent", `${percent}%`));
-    const progress = element("div", "planner-progress-track");
-    progress.setAttribute("role", "progressbar");
-    progress.setAttribute("aria-label", isEn ? "Task completion" : "Tapşırıqların tamamlanması");
-    progress.setAttribute("aria-valuemin", "0");
-    progress.setAttribute("aria-valuemax", "100");
+    progressPercent.textContent = new Intl.NumberFormat(getLanguage(), { style: "percent" }).format(percent / 100);
     progress.setAttribute("aria-valuenow", String(percent));
-    const fill = element("span", "planner-progress-fill");
     fill.style.width = `${percent}%`;
-    progress.appendChild(fill);
-    progressPanel.append(progressHeading, progress, element("span", "planner-progress-caption", isEn ? `${doneCount} of ${allTasks.length} steps completed` : `${allTasks.length} addımdan ${doneCount}-i tamamlanıb`));
-    overview.appendChild(progressPanel);
-    [[allTasks.length - doneCount, isEn ? "Active" : "Aktiv"], [priorityCount, isEn ? "Priority" : "Prioritet"], [doneCount, isEn ? "Completed" : "Tamamlanıb"]].forEach(([count, label]) => {
-      const metric = element("div", "planner-metric");
-      metric.append(element("strong", "planner-metric-value", String(count)), element("span", "planner-metric-label", label));
-      overview.appendChild(metric);
+    progressCaption.textContent = t("planner.progressCaption", { done: doneCount, total: allTasks.length });
+    [allTasks.length - doneCount, priorityCount, doneCount].forEach((count, index) => {
+      metricValues[index].textContent = String(count);
     });
+    notifBtn.querySelector(".planner-notif-badge")?.remove();
+    const urgentTasks = getUrgentPlannerTasks();
+    if (urgentTasks.length) {
+      notifBtn.appendChild(element("span", "planner-notif-badge", urgentTasks.length > 9 ? "9+" : String(urgentTasks.length)));
+    }
+
     const query = searchInput.value.trim().toLocaleLowerCase(isEn ? "en" : "az");
     let tasks = state.plannerTasks;
 
@@ -20769,12 +21058,34 @@ function renderPlannerView() {
 
     listContainer.replaceChildren();
 
-    // If in Priority filter, render top AI Banner
+    listContainer.removeAttribute("aria-busy");
+    const empty = element("div", "planner-empty-state");
+    if (state.plannerLoadStatus === "loading" && !state.plannerTasksLoaded && !allTasks.length) {
+      listContainer.setAttribute("aria-busy", "true");
+      empty.appendChild(element("p", "planner-loading-label", t("planner.loadingTasks")));
+      listContainer.appendChild(empty);
+      return;
+    }
+    if (state.plannerLoadStatus === "error") {
+      const retry = button(t("planner.retryTasks"), "planner-priority-action-btn", () => loadPlannerTasks());
+      const error = element("div", "planner-empty-state");
+      error.append(element("p", "", t("planner.loadTasksError")), retry);
+      listContainer.appendChild(error);
+      if (!allTasks.length) return;
+    }
+    if (state.plannerFilter === "priority" && state.isPrioritizingPlanner) {
+      const status = element("p", "planner-loading-label", t("planner.prioritizingWithLuna"));
+      status.setAttribute("role", "status");
+      listContainer.appendChild(status);
+      if (!tasks.length) return;
+    }
+
+    // Priority controls stay with the Priority filter.
     if (state.plannerFilter === "priority" && tasks.length) {
       const banner = element("div", "planner-priority-ai-banner");
       const bannerLeft = element("div", "planner-priority-banner-left");
-      const bannerTitle = element("h3", "planner-priority-banner-title", t("planner.priorityBannerTitle") || (isEn ? "Priorities classified by AI" : "AI ilə ayrılmış prioritetlər"));
-      const bannerDesc = element("p", "planner-priority-banner-desc", t("planner.priorityBannerSubtitle") || (isEn ? "High-leverage tasks isolated for immediate breakthrough and execution." : "Biznesin inkişafı və kritik icra üçün ən yüksək təsirə malik tapşırıqlar."));
+      const bannerTitle = element("h3", "planner-priority-banner-title", t("planner.priorityBannerTitle"));
+      const bannerDesc = element("p", "planner-priority-banner-desc", t("planner.priorityBannerSubtitle"));
       bannerLeft.append(bannerTitle, bannerDesc);
 
       const reprioritizeBtn = button("", "planner-reprioritize-btn", async () => {
@@ -20782,18 +21093,21 @@ function renderPlannerView() {
         reprioritizeBtn.classList.add("is-loading");
         const epoch = state.identityEpoch;
         const expectedUserId = state.currentUser?.id || null;
-        await prioritizePlannerTasksWithLuna({ forceRefresh: true });
+        const prioritizing = prioritizePlannerTasksWithLuna({ forceRefresh: true });
+        drawPlannerList();
+        await prioritizing;
         if (isIdentityStale(epoch, expectedUserId)) return;
         drawPlannerList();
       });
       reprioritizeBtn.type = "button";
+      reprioritizeBtn.disabled = Boolean(state.isPrioritizingPlanner);
       reprioritizeBtn.innerHTML = `
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="23 4 23 10 17 10"/>
           <polyline points="1 20 1 14 7 14"/>
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
         </svg>
-        <span>${t("planner.reprioritizeWithLuna") || (isEn ? "Re-prioritize" : "Yenidən ayır")}</span>
+        <span>${t("planner.reprioritizeWithLuna")}</span>
       `;
 
       banner.append(bannerLeft, reprioritizeBtn);
@@ -20801,91 +21115,62 @@ function renderPlannerView() {
     }
 
     if (!tasks.length) {
-      const empty = element("div", "planner-empty-state");
-      if (state.plannerFilter === "priority") {
+      if (query) {
+        empty.appendChild(element("h2", "", t("planner.searchEmpty")));
+      } else if (state.plannerFilter === "priority" && allTasks.length) {
         empty.append(
-          element("h2", "", t("planner.noPriorityTasks") || (isEn ? "No priority tasks yet" : "Hələ prioritet tapşırıq yoxdur")),
-          element("p", "", t("planner.noPriorityDesc") || (isEn ? "Run the AI model to automatically isolate your high-impact strategic tasks." : "Tapşırıqlarınızdan yüksək təsirli olanları avtomatik ayırmaq üçün AI modelini işə salın."))
+          element("h2", "", t("planner.noPriorityTasks")),
+          element("p", "", t("planner.noPriorityDesc"))
         );
         const prioritizeNowBtn = button("", "planner-priority-action-btn", async () => {
           prioritizeNowBtn.disabled = true;
           const epoch = state.identityEpoch;
           const expectedUserId = state.currentUser?.id || null;
-          await prioritizePlannerTasksWithLuna({ forceRefresh: true });
+          const prioritizing = prioritizePlannerTasksWithLuna({ forceRefresh: true });
+        drawPlannerList();
+        await prioritizing;
           if (isIdentityStale(epoch, expectedUserId)) return;
-          drawPlannerList();
+          refreshVisiblePlanner();
         });
         prioritizeNowBtn.type = "button";
         prioritizeNowBtn.innerHTML = `
           <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
             <path d="M12 2l2.4 7.4H22l-6 4.6 2.3 7.2-6.3-4.6-6.3 4.6 2.3-7.2-6-4.6h7.6z"/>
           </svg>
-          <span>${t("planner.prioritizeBtn") || (isEn ? "Prioritize tasks" : "Prioritetləri ayır")}</span>
+          <span>${t("planner.prioritizeBtn")}</span>
         `;
         empty.appendChild(prioritizeNowBtn);
       } else {
-        empty.append(
-          element("h2", "", isEn ? "No tasks found" : "Tapşırıq tapılmadı"),
-          element("p", "", isEn ? "Change the filter or add a new task." : "Filteri dəyiş və ya yeni tapşırıq əlavə et.")
-        );
+        empty.appendChild(element("h2", "", t(`planner.emptyFilters.${state.plannerFilter}`)));
+        if (!allTasks.length) empty.appendChild(element("p", "", t("planner.emptyCapture")));
       }
       listContainer.appendChild(empty);
       floatingBar.classList.remove("is-visible");
+      floatingBar.inert = true;
+      view.classList.remove("has-selection");
       return;
     }
 
-    // Group by groupLabel
-    const groupOrder = isEn ? [
-      "Overdue",
-      "Today",
-      "Next 48 hours",
-      "Next 72 hours",
-      "Next 7 days",
-      "This week",
-      "Next 14 days",
-      "Next 30 days",
-      "Next 60 days",
-      "General",
-      "Completed",
-    ] : [
-      "Gecikmiş",
-      "Bu gün",
-      "Növbəti 48 saat",
-      "Növbəti 72 saat",
-      "Növbəti 7 gün",
-      "Bu həftə",
-      "Növbəti 14 gün",
-      "Növbəti 30 gün",
-      "Növbəti 60 gün",
-      "Ümumi",
-      "Tamamlanmış",
-    ];
+    const groupKeys = ["overdue", "today", "hours48", "hours72", "days7", "week", "days14", "days30", "days60", "general", "completed"];
+    const groupLabel = (key, language) => t(`planner.groups.${key}`, {}, language);
+    const groupOrder = groupKeys.map((key) => groupLabel(key));
     const localizePlannerGroup = (label) => {
-      if (!label) return isEn ? "General" : "Ümumi";
-      const raw = String(label).trim().toLowerCase();
-      if (raw === "overdue" || raw === "gecikmiş") return isEn ? "Overdue" : "Gecikmiş";
-      if (raw === "bu gün" || raw === "today") return isEn ? "Today" : "Bu gün";
-      if (raw === "növbəti 48 saat" || raw === "next 48 hours") return isEn ? "Next 48 hours" : "Növbəti 48 saat";
-      if (raw === "növbəti 72 saat" || raw === "next 72 hours") return isEn ? "Next 72 hours" : "Növbəti 72 saat";
-      if (raw === "növbəti 7 gün" || raw === "next 7 days") return isEn ? "Next 7 days" : "Növbəti 7 gün";
-      if (raw === "bu həftə" || raw === "this week") return isEn ? "This week" : "Bu həftə";
-      if (raw === "növbəti 14 gün" || raw === "next 14 days") return isEn ? "Next 14 days" : "Növbəti 14 gün";
-      if (raw === "növbəti 30 gün" || raw === "next 30 days") return isEn ? "Next 30 days" : "Növbəti 30 gün";
-      if (raw === "növbəti 60 gün" || raw === "next 60 days") return isEn ? "Next 60 days" : "Növbəti 60 gün";
-      if (raw === "ümumi" || raw === "general" || raw === "general tasks") return isEn ? "General" : "Ümumi";
-      return label;
+      const raw = String(label || "").trim().toLowerCase();
+      if (!raw || raw === "general tasks") return groupLabel("general");
+      const key = groupKeys.find((item) => ["az", "en"].some((lang) => groupLabel(item, lang).toLowerCase() === raw));
+      return key ? groupLabel(key) : label;
     };
     // Relative planning windows are anchored to creation, never to each page visit.
     // General/custom windows and missing/invalid timestamps have no inferred deadline.
     const isTaskOverdue = (task) => {
       if (task.completed) return false;
       const label = localizePlannerGroup(task.groupLabel || task.timeframe);
-      if (label === "Overdue" || label === "Gecikmiş") return true;
+      if (label === groupLabel("overdue")) return true;
       const created = new Date(task.createdAt);
       if (!task.createdAt || !Number.isFinite(created.getTime())) return false;
-      if (label === "Today" || label === "Bu gün") {
+      if (label === groupLabel("today")) {
         created.setHours(23, 59, 59, 999);
-      } else if (label === "This week" || label === "Bu həftə") {
+      } else if (label === groupLabel("week")) {
         created.setDate(created.getDate() + (7 - created.getDay()) % 7);
         created.setHours(23, 59, 59, 999);
       } else {
@@ -20898,9 +21183,9 @@ function renderPlannerView() {
       }
       return Date.now() > created.getTime();
     };
-    const completedName = isEn ? "Completed" : "Tamamlanmış";
-    const overdueName = isEn ? "Overdue" : "Gecikmiş";
-    const spotlightName = isEn ? "Priority Spotlight" : "Prioritet fokus";
+    const completedName = groupLabel("completed");
+    const overdueName = groupLabel("overdue");
+    const spotlightName = groupLabel("spotlight");
     const groups = Object.create(null);
     tasks.forEach((task) => {
       const g = task.completed ? completedName
@@ -20943,12 +21228,9 @@ function renderPlannerView() {
       const totalSelected = state.plannerSelectedTaskIds.size;
       const hasSelection = totalSelected > 0;
       view.classList.toggle("has-selection", hasSelection);
-      searchBar.classList.toggle("is-hidden-by-selection", hasSelection);
-      composer.classList.toggle("is-hidden-by-selection", hasSelection);
       floatingBar.classList.toggle("is-visible", hasSelection);
-      floatingCount.textContent = isEn
-        ? `${totalSelected} task${totalSelected > 1 ? "s" : ""} selected`
-        : `${totalSelected} tapşırıq seçildi`;
+      floatingBar.inert = !hasSelection;
+      floatingCount.textContent = t("planner.tasksSelected", { count: totalSelected });
     };
 
     sortedGroupNames.forEach((groupName) => {
@@ -20957,7 +21239,7 @@ function renderPlannerView() {
 
       const isSpotlight = groupName === spotlightName;
       const groupEl = element("section", `planner-group${isSpotlight ? " planner-spotlight" : ""}`);
-      const isCollapsible = groupName === "Ümumi" || groupName === "General";
+      const isCollapsible = groupName === groupLabel("general");
       const isCollapsed = isCollapsible && state.plannerCollapsedGroups.has(groupName);
 
       const groupHeader = element("div", "planner-group-header");
@@ -20970,17 +21252,15 @@ function renderPlannerView() {
       groupTitle.append(
         element("h3", "planner-group-name", groupName),
         element("span", "planner-group-badge", groupName === completedName
-          ? `${groupTasks.length} ${isEn ? "completed" : "tamamlanıb"}`
-          : `${activeCount} ${isEn ? "Active" : "aktiv"}`)
+          ? t("planner.completedInGroup", { count: groupTasks.length })
+          : t("planner.activeInGroup", { count: activeCount }))
       );
 
       if (isCollapsible) {
         groupTitle.setAttribute("aria-expanded", String(!isCollapsed));
         groupTitle.setAttribute(
           "aria-label",
-          isEn
-            ? `${isCollapsed ? "Expand" : "Collapse"} general tasks`
-            : `Ümumi tapşırıqları ${isCollapsed ? "aç" : "bağla"}`
+          t(isCollapsed ? "planner.expandGeneral" : "planner.collapseGeneral")
         );
         groupTitle.insertAdjacentHTML(
           "beforeend",
@@ -20994,7 +21274,12 @@ function renderPlannerView() {
         groupTitle.addEventListener("click", () => {
           if (state.plannerCollapsedGroups.has(groupName)) state.plannerCollapsedGroups.delete(groupName);
           else state.plannerCollapsedGroups.add(groupName);
-          drawPlannerList();
+          const collapsed = state.plannerCollapsedGroups.has(groupName);
+          groupTitle.classList.toggle("is-collapsed", collapsed);
+          groupTitle.setAttribute("aria-expanded", String(!collapsed));
+          groupTitle.setAttribute("aria-label", t(collapsed ? "planner.expandGeneral" : "planner.collapseGeneral"));
+          groupBody.classList.toggle("is-collapsed", collapsed);
+          groupBody.inert = collapsed;
         });
       }
       groupHeader.appendChild(groupTitle);
@@ -21014,7 +21299,7 @@ function renderPlannerView() {
         <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
           <path d="M13 2L3 14h7v8l10-12h-7z"/>
         </svg>
-        <span class="planner-roadmap-btn-label">${t("planner.generateRoadmap") || (isEn ? "Prepare execution map" : "İcra xəritəsi hazırla")}</span>
+        <span class="planner-roadmap-btn-label">${t("planner.generateRoadmap")}</span>
       `;
 
       // "Hamısını seç" button (Tamamlanmış tasklardan Select all yığışdırılır, yalnız aktiv tasklar seçilir)
@@ -21031,17 +21316,14 @@ function renderPlannerView() {
         updateSelectionUi();
       });
       selectAllBtn.type = "button";
-      selectAllBtn.setAttribute("aria-label", isEn ? "Select all active tasks in this group" : "Bu qrupdakı aktiv tapşırıqları seç");
+      selectAllBtn.setAttribute("aria-label", t("planner.selectGroup"));
       const selectAllBox = element("span", "planner-select-all-box");
-      const selectAllText = element("span", "planner-select-all-text", t("planner.selectAll") || (isEn ? "Select all" : "Hamısını seç"));
+      const selectAllText = element("span", "planner-select-all-text", t("planner.selectAll"));
       selectAllBtn.append(selectAllBox, selectAllText);
 
       groupActions.append(groupRoadmapBtn, selectAllBtn);
       groupHeader.appendChild(groupActions);
       groupEl.appendChild(groupHeader);
-      if (isSpotlight) {
-        groupEl.appendChild(element("p", "planner-spotlight-caption", isEn ? "The moves that matter most. Start here." : "Ən yüksək təsirə malik addımlar. Buradan başla."));
-      }
 
       const updateThisGroup = () => {
         const activeTasks = groupTasks.filter((t) => !t.completed);
@@ -21059,41 +21341,45 @@ function renderPlannerView() {
         const allSelected = selectedInGroup.length === activeTasks.length;
         groupEl.classList.toggle("has-bulk-selection", allSelected);
         selectAllBtn.classList.toggle("is-all-selected", allSelected);
+        selectAllBtn.setAttribute("aria-pressed", String(allSelected));
         selectAllText.textContent = allSelected
-          ? (t("planner.deselectAll") || (isEn ? "Deselect all" : "Seçimi ləğv et"))
-          : (t("planner.selectAll") || (isEn ? "Select all" : "Hamısını seç"));
+          ? (t("planner.deselectAll"))
+          : (t("planner.selectAll"));
 
         const hasSelected = selectedInGroup.length > 0;
         groupRoadmapBtn.style.display = hasSelected ? "inline-flex" : "none";
         const roadmapLabel = groupRoadmapBtn.querySelector(".planner-roadmap-btn-label");
         if (roadmapLabel) {
           roadmapLabel.textContent = hasSelected
-            ? `${t("planner.generateRoadmap") || (isEn ? "Prepare execution map" : "İcra xəritəsi hazırla")} (${selectedInGroup.length})`
-            : (t("planner.generateRoadmap") || (isEn ? "Prepare execution map" : "İcra xəritəsi hazırla"));
+            ? `${t("planner.generateRoadmap")} (${selectedInGroup.length})`
+            : (t("planner.generateRoadmap"));
         }
       };
       groupActionUpdaters.push(updateThisGroup);
 
+      const groupBody = element("div", `planner-group-body${isCollapsible ? " is-collapsible" : ""}${isCollapsed ? " is-collapsed" : ""}`);
+      groupBody.inert = isCollapsed;
       const taskList = element("div", "planner-task-list");
-      taskList.hidden = isCollapsed;
 
       groupTasks.forEach((task) => {
         const epoch = state.identityEpoch;
         const expectedUserId = state.currentUser?.id || null;
         const isSelected = !task.completed && state.plannerSelectedTaskIds.has(task.id);
         const card = element("div", `planner-task-card${task.completed ? " is-done" : ""}${isSelected ? " is-selected" : ""}`);
+        card.dataset.taskId = task.id;
+        if (task.id === addedTaskId) card.classList.add("is-new");
         allRenderedTaskCards.push({ task, card });
 
         const cardMain = element("div", "planner-card-main");
 
         // Custom checkbox
         const checkWrap = element("label", "planner-check-wrap");
-        checkWrap.title = task.completed ? (isEn ? "Mark active" : "Aktiv et") : (isEn ? "Mark completed" : "Tamamla");
+        checkWrap.title = task.completed ? t("planner.markActive") : t("planner.markCompleted");
         checkWrap.addEventListener("click", (e) => e.stopPropagation());
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = Boolean(task.completed);
-        checkbox.setAttribute("aria-label", task.text);
+        checkbox.setAttribute("aria-label", `${checkWrap.title}: ${task.text}`);
         const customBox = element("span", "planner-custom-checkbox");
         checkWrap.append(checkbox, customBox);
 
@@ -21101,18 +21387,16 @@ function renderPlannerView() {
         if (isPriority) card.classList.add("is-priority");
 
         const textEl = element("p", "planner-task-text", task.text);
+        let priorityBadge;
         if (isPriority) {
-          const priorityBadge = element("span", "planner-card-priority-badge");
-          priorityBadge.title = isEn ? "High priority task" : "Prioritet tapşırıq";
+          priorityBadge = element("span", "planner-card-priority-badge");
+          priorityBadge.title = t("planner.priorityTask");
           priorityBadge.innerHTML = `
             <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true">
               <path d="M12 2l2.4 7.4H22l-6 4.6 2.3 7.2-6.3-4.6-6.3 4.6 2.3-7.2-6-4.6h7.6z"/>
             </svg>
-            <span>${isEn ? "Priority" : "Prioritet"}</span>
+            <span>${t("planner.labels.priority")}</span>
           `;
-          cardMain.append(checkWrap, textEl, priorityBadge);
-        } else {
-          cardMain.append(checkWrap, textEl);
         }
 
         const cardActions = element("div", "planner-card-actions");
@@ -21123,8 +21407,8 @@ function renderPlannerView() {
           executePlannerTask(task);
         });
         executeBtn.type = "button";
-        executeBtn.setAttribute("aria-label", t("planner.executeTask") || (isEn ? "Execute" : "İcra et"));
-        executeBtn.setAttribute("title", isEn ? "Execute this task in Ask mode" : "Bu tapşırığı Ask rejimində icra et");
+        executeBtn.setAttribute("aria-label", t("planner.executeTask"));
+        executeBtn.setAttribute("title", t("planner.executeTooltip"));
         if (task.completed) {
           executeBtn.hidden = true;
           executeBtn.style.display = "none";
@@ -21133,24 +21417,24 @@ function renderPlannerView() {
           <svg class="planner-execute-icon" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
             <path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86a1 1 0 0 0-1.5.86z"/>
           </svg>
-          <span>${t("planner.executeTask") || (isEn ? "Execute" : "İcra et")}</span>
+          <span>${t("planner.executeTask")}</span>
         `;
 
         const menuWrap = element("div", "planner-menu-wrap");
         const menuBtn = button("", "planner-menu-btn", (e) => {
           e.stopPropagation();
-          const existingMenu = menuWrap.querySelector(".planner-dropdown-menu");
-          document.querySelectorAll(".planner-dropdown-menu").forEach((m) => m.remove());
-          document.querySelectorAll(".planner-task-card.has-open-menu").forEach((c) => c.classList.remove("has-open-menu"));
-          if (existingMenu) return;
+          const wasOpen = menuBtn.getAttribute("aria-expanded") === "true";
+          closeTaskMenu();
+          if (wasOpen) return;
 
+          menuWrap.querySelector(".planner-dropdown-menu")?.remove();
+          menuBtn.setAttribute("aria-expanded", "true");
           card.classList.add("has-open-menu");
           const dropdown = element("div", "planner-dropdown-menu");
           if (task.strategyTitle) {
             const sourceItem = button("", "planner-dropdown-item planner-dropdown-source", (ev) => {
               ev.stopPropagation();
-              dropdown.remove();
-              card.classList.remove("has-open-menu");
+              closeTaskMenu();
               if (task.strategyId) openSavedStrategy(task.strategyId);
               else {
                 state.mode = "build";
@@ -21162,7 +21446,7 @@ function renderPlannerView() {
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
               </svg>
-              <span class="planner-dropdown-source-copy"><small>${isEn ? "Source" : "Mənbə"}</small><strong>${escapeHtml(task.strategyTitle)}</strong></span>
+              <span class="planner-dropdown-source-copy"><small>${t("planner.source")}</small><strong>${escapeHtml(task.strategyTitle)}</strong></span>
             `;
             dropdown.appendChild(sourceItem);
           }
@@ -21173,14 +21457,13 @@ function renderPlannerView() {
                 <circle cx="12" cy="12" r="10"/>
                 <polyline points="12 6 12 12 16 14"/>
               </svg>
-              <span class="planner-dropdown-source-copy"><small>${isEn ? "Added" : "Əlavə edilib"}</small><strong>${formatDate(task.createdAt)}</strong></span>
+              <span class="planner-dropdown-source-copy"><small>${t("planner.added")}</small><strong>${escapeHtml(formatDate(task.createdAt))}</strong></span>
             `;
             dropdown.appendChild(timeItem);
           }
           const priorityToggleItem = button("", "planner-dropdown-item", async (ev) => {
             ev.stopPropagation();
-            dropdown.remove();
-            card.classList.remove("has-open-menu");
+            closeTaskMenu();
             const nextVal = !Boolean(task.isPriority || task.priority === "high");
             try {
               await authRequest(`/api/planner/${task.id}`, {
@@ -21188,32 +21471,35 @@ function renderPlannerView() {
                 body: JSON.stringify({ isPriority: nextVal, priority: nextVal ? "high" : "normal" }),
               });
               if (isIdentityStale(epoch, expectedUserId)) return;
-              task.isPriority = nextVal;
-              task.priority = nextVal ? "high" : "normal";
-              drawPlannerList();
+              const current = state.plannerTasks.find((item) => item.id === task.id);
+              if (current) {
+                current.isPriority = nextVal;
+                current.priority = nextVal ? "high" : "normal";
+              }
+              state.plannerTaskRevision++;
+              refreshVisiblePlanner();
               showToast(
                 nextVal
-                  ? (isEn ? "Task marked as priority ✓" : "Tapşırıq prioritet edildi ✓")
-                  : (isEn ? "Removed from priority" : "Prioritetdən çıxarıldı"),
+                  ? t("planner.priorityMarked")
+                  : t("planner.priorityRemoved"),
                 "info"
               );
             } catch (err) {
               if (isIdentityStale(epoch, expectedUserId)) return;
-              showToast(err.message || (isEn ? "Failed to update" : "Yeniləmək mümkün olmadı"), "error");
+              showToast(t("planner.updateTaskError"), "error");
             }
           });
           priorityToggleItem.innerHTML = `
             <svg viewBox="0 0 24 24" width="14" height="14" fill="${isPriority ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
             </svg>
-            <span class="planner-dropdown-source-copy"><strong>${isPriority ? (t("planner.unmarkPriority") || (isEn ? "Remove from priority" : "Prioritetdən çıxar")) : (t("planner.markPriority") || (isEn ? "Mark as priority" : "Prioritet et"))}</strong></span>
+            <span class="planner-dropdown-source-copy"><strong>${isPriority ? (t("planner.unmarkPriority")) : (t("planner.markPriority"))}</strong></span>
           `;
           dropdown.appendChild(priorityToggleItem);
           const deleteItem = button("", "planner-dropdown-item is-danger", async (ev) => {
             ev.stopPropagation();
-            dropdown.remove();
-            card.classList.remove("has-open-menu");
-            if (!window.confirm(isEn ? "Are you sure you want to delete this task?" : "Bu tapşırığı silmək istədiyinizdən əminsiniz?")) {
+            closeTaskMenu();
+            if (!window.confirm(t("planner.deleteConfirm"))) {
               return;
             }
             card.style.opacity = "0.4";
@@ -21221,30 +21507,38 @@ function renderPlannerView() {
               const res = await authRequest(`/api/planner/${task.id}`, { method: "DELETE" });
               if (isIdentityStale(epoch, expectedUserId)) return;
               if (res && res.ok === false) {
-                throw new Error(isEn ? "Task not found or could not be deleted" : "Tapşırıq tapılmadı və ya silinmədi");
+                throw new Error(t("planner.deleteError"));
               }
               state.plannerTasks = state.plannerTasks.filter((t) => t.id !== task.id);
+              state.plannerTaskRevision++;
               state.plannerSelectedTaskIds.delete(task.id);
               updatePlannerBadge();
-              drawPlannerList();
-              showToast(isEn ? "Task deleted ✓" : "Tapşırıq silindi ✓", "info");
+              refreshVisiblePlanner();
+              showToast(t("planner.taskDeletedToast"), "info");
             } catch (err) {
               if (isIdentityStale(epoch, expectedUserId)) return;
               card.style.opacity = "1";
-              showToast(err.message || (isEn ? "Unable to delete" : "Silmək mümkün olmadı"), "error");
+              showToast(t("planner.deleteError"), "error");
             }
           });
           deleteItem.innerHTML = `
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
             </svg>
-            <span>${isEn ? "Delete" : "Sil"}</span>
+            <span>${t("planner.deleteAction")}</span>
           `;
           dropdown.appendChild(deleteItem);
           menuWrap.appendChild(dropdown);
+          const menuRect = dropdown.getBoundingClientRect();
+          const triggerRect = menuBtn.getBoundingClientRect();
+          const viewportBottom = window.visualViewport?.height ?? window.innerHeight;
+          if (menuRect.bottom > viewportBottom - 16 && triggerRect.top > menuRect.height + 16) {
+            dropdown.classList.add("opens-up");
+          }
         });
 
-        menuBtn.setAttribute("aria-label", isEn ? "Actions" : "Əməliyyatlar");
+        menuBtn.setAttribute("aria-label", t("planner.actions"));
+        menuBtn.setAttribute("aria-expanded", "false");
         menuBtn.innerHTML = `
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
             <circle cx="5" cy="12" r="1.8"/>
@@ -21257,20 +21551,23 @@ function renderPlannerView() {
         cardActions.append(executeBtn, menuWrap);
         const taskCopy = element("div", "planner-task-copy");
         const metadata = element("div", "planner-task-meta");
-        const status = element("span", "planner-task-status", task.completed ? (isEn ? "Completed" : "Tamamlanıb") : isTaskOverdue(task) ? overdueName : task.status === "in_progress" ? (isEn ? "In progress" : "İcradadır") : (isEn ? "Ready" : "İcraya hazır"));
-        metadata.append(status, element("span", "planner-task-timeframe", localizePlannerGroup(task.groupLabel)));
+        const overdue = isTaskOverdue(task);
+        const inProgress = !task.completed && task.status === "in_progress";
+        const status = element("span", "planner-task-status", task.completed
+          ? t("planner.statusCompleted")
+          : inProgress ? t("planner.statusInProgress") : overdue ? overdueName : t("planner.statusReady"));
+        metadata.append(status, element("span", "planner-task-timeframe", localizePlannerGroup(task.groupLabel || task.timeframe)));
+        if (overdue && inProgress) metadata.appendChild(element("span", "", overdueName));
         if (task.createdAt) {
           const added = element("time", "planner-task-date", formatDate(task.createdAt));
           added.dateTime = task.createdAt;
-          added.title = isEn ? "Date added" : "Əlavə edilmə tarixi";
+          added.title = t("planner.dateAdded");
           metadata.appendChild(added);
         }
         if (task.strategyTitle) metadata.appendChild(element("span", "planner-task-source", task.strategyTitle));
         taskCopy.append(textEl, metadata);
-        // Move the badge out of the title flow; every card retains one set of controls.
-        const priorityBadge = cardMain.querySelector(".planner-card-priority-badge");
         if (priorityBadge) metadata.appendChild(priorityBadge);
-        cardMain.replaceChildren(checkWrap, taskCopy, cardActions);
+        cardMain.append(checkWrap, taskCopy, cardActions);
 
         // Feedback prompt for completed brief tasks (Rule: only for tasks from brief, not user-added)
         const isBriefTask = Boolean(task.strategyId || task.strategyTitle || task.source === "brief" || task.source === "strategy");
@@ -21285,7 +21582,7 @@ function renderPlannerView() {
           const feedbackPrompt = element(
             "span",
             "planner-feedback-prompt",
-            t("planner.taskHelpfulQuestion") || (isEn ? "Was this task helpful?" : "Bu tapşırıq faydalı oldu?")
+            t("planner.taskHelpfulQuestion")
           );
 
           const feedbackButtons = element("div", "planner-feedback-buttons");
@@ -21308,8 +21605,8 @@ function renderPlannerView() {
                 if (isIdentityStale(epoch, expectedUserId)) return;
                 showToast(
                   nextFeedback
-                    ? (t("planner.taskFeedbackRecorded") || (isEn ? "Feedback recorded ✓" : "Rəyiniz qeydə alındı ✓"))
-                    : (isEn ? "Feedback removed" : "Rəy silindi"),
+                    ? (t("planner.taskFeedbackRecorded"))
+                    : t("planner.feedbackRemoved"),
                   "info"
                 );
               } catch (err) {
@@ -21317,13 +21614,13 @@ function renderPlannerView() {
                 task.feedback = prevFeedback;
                 likeBtn.classList.toggle("is-active", prevFeedback === "like");
                 dislikeBtn.classList.toggle("is-active", prevFeedback === "dislike");
-                showToast(err.message || (isEn ? "Unable to record feedback" : "Rəyi qeyd etmək mümkün olmadı"), "error");
+                showToast(t("planner.feedbackError"), "error");
               }
             }
           );
           likeBtn.type = "button";
-          likeBtn.title = t("planner.taskHelpfulYes") || (isEn ? "Helpful" : "Faydalı oldu");
-          likeBtn.setAttribute("aria-label", t("planner.taskHelpfulYes") || (isEn ? "Helpful" : "Faydalı oldu"));
+          likeBtn.title = t("planner.taskHelpfulYes");
+          likeBtn.setAttribute("aria-label", t("planner.taskHelpfulYes"));
           likeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>';
 
           const dislikeBtn = button(
@@ -21344,8 +21641,8 @@ function renderPlannerView() {
                 if (isIdentityStale(epoch, expectedUserId)) return;
                 showToast(
                   nextFeedback
-                    ? (t("planner.taskFeedbackRecorded") || (isEn ? "Feedback recorded ✓" : "Rəyiniz qeydə alındı ✓"))
-                    : (isEn ? "Feedback removed" : "Rəy silindi"),
+                    ? (t("planner.taskFeedbackRecorded"))
+                    : t("planner.feedbackRemoved"),
                   "info"
                 );
               } catch (err) {
@@ -21353,13 +21650,13 @@ function renderPlannerView() {
                 task.feedback = prevFeedback;
                 dislikeBtn.classList.toggle("is-active", prevFeedback === "dislike");
                 likeBtn.classList.toggle("is-active", prevFeedback === "like");
-                showToast(err.message || (isEn ? "Unable to record feedback" : "Rəyi qeyd etmək mümkün olmadı"), "error");
+                showToast(t("planner.feedbackError"), "error");
               }
             }
           );
           dislikeBtn.type = "button";
-          dislikeBtn.title = t("planner.taskHelpfulNo") || (isEn ? "Not helpful" : "Faydalı olmadı");
-          dislikeBtn.setAttribute("aria-label", t("planner.taskHelpfulNo") || (isEn ? "Not helpful" : "Faydalı olmadı"));
+          dislikeBtn.title = t("planner.taskHelpfulNo");
+          dislikeBtn.setAttribute("aria-label", t("planner.taskHelpfulNo"));
           dislikeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>';
 
           feedbackButtons.append(likeBtn, dislikeBtn);
@@ -21370,7 +21667,7 @@ function renderPlannerView() {
         if (!task.completed) {
           card.tabIndex = 0;
           card.setAttribute("role", "group");
-          card.setAttribute("aria-label", `${isEn ? "Select task" : "Tapşırığı seç"}: ${task.text}`);
+          card.setAttribute("aria-label", `${t("planner.selectTask")}: ${task.text}`);
           card.addEventListener("keydown", (e) => {
             if (e.target === card && (e.key === "Enter" || e.key === " ")) {
               e.preventDefault();
@@ -21399,50 +21696,45 @@ function renderPlannerView() {
           updateSelectionUi();
         });
 
+        const pendingTasks = state.plannerPendingTaskIds;
+        checkbox.disabled = pendingTasks.has(task.id);
+        if (checkbox.disabled) card.setAttribute("aria-busy", "true");
         checkbox.addEventListener("change", async () => {
-          task.completed = checkbox.checked;
-          if (task.completed) {
-            state.plannerSelectedTaskIds.delete(task.id);
-            card.classList.remove("is-selected");
-          }
-          card.classList.toggle("is-done", task.completed);
-          if (executeBtn) {
-            executeBtn.hidden = task.completed;
-            executeBtn.style.display = task.completed ? "none" : "";
-          }
-          if (feedbackRow) {
-            feedbackRow.hidden = !task.completed;
-            feedbackRow.style.display = task.completed ? "flex" : "none";
-          }
-          updatePlannerBadge();
-          updateSelectionUi();
+          const completed = checkbox.checked;
+          checkbox.checked = Boolean(task.completed);
+          if (pendingTasks.has(task.id)) return;
+          const hadFocus = document.activeElement === checkbox;
+          pendingTasks.add(task.id);
+          checkbox.disabled = true;
+          card.setAttribute("aria-busy", "true");
           try {
-            await authRequest(`/api/planner/${task.id}`, {
+            const res = await authRequest(`/api/planner/${task.id}`, {
               method: "PATCH",
-              body: JSON.stringify({ completed: task.completed }),
+              body: JSON.stringify({ completed, status: completed ? "completed" : "todo" }),
             });
             if (isIdentityStale(epoch, expectedUserId)) return;
-            drawPlannerList();
+            const current = state.plannerTasks.find((item) => item.id === task.id);
+            if (current) {
+              current.completed = res.task?.completed ?? completed;
+              current.status = res.task?.status ?? (completed ? "completed" : "todo");
+              if (current.completed) state.plannerSelectedTaskIds.delete(task.id);
+            }
+            state.plannerTaskRevision++;
+            updatePlannerBadge();
+            showToast(t(completed ? "planner.taskCompletedToast" : "planner.taskReopenedToast"), "success");
           } catch (err) {
             if (isIdentityStale(epoch, expectedUserId)) return;
-            checkbox.checked = !task.completed;
-            task.completed = checkbox.checked;
-            if (task.completed) {
-              state.plannerSelectedTaskIds.delete(task.id);
-              card.classList.remove("is-selected");
+            showToast(t("planner.updateTaskError"), "error");
+          } finally {
+            if (!isIdentityStale(epoch, expectedUserId)) {
+              pendingTasks.delete(task.id);
+              const restoreFocus = hadFocus && (document.activeElement === document.body || document.activeElement === checkbox);
+              refreshVisiblePlanner();
+              if (restoreFocus && view.isConnected && document.activeElement === document.body) {
+                const restored = [...listContainer.querySelectorAll(".planner-task-card")].find((row) => row.dataset.taskId === task.id);
+                (restored?.querySelector("input") || filterPills.querySelector(".is-active"))?.focus({ preventScroll: true });
+              }
             }
-            card.classList.toggle("is-done", task.completed);
-            if (executeBtn) {
-              executeBtn.hidden = task.completed;
-              executeBtn.style.display = task.completed ? "none" : "";
-            }
-            if (feedbackRow) {
-              feedbackRow.hidden = !task.completed;
-              feedbackRow.style.display = task.completed ? "flex" : "none";
-            }
-            updatePlannerBadge();
-            updateSelectionUi();
-            showToast(err.message || (isEn ? "Unable to update task" : "Yeniləmək mümkün olmadı"), "error");
           }
         });
 
@@ -21453,26 +21745,51 @@ function renderPlannerView() {
         taskList.appendChild(card);
       });
 
-      groupEl.appendChild(taskList);
+      groupBody.appendChild(taskList);
+      groupEl.appendChild(groupBody);
       listContainer.appendChild(groupEl);
     });
 
     updateSelectionUi();
   };
 
-  const onDocClick = (e) => {
-    if (!e.target.closest(".planner-menu-wrap")) {
-      document.querySelectorAll(".planner-dropdown-menu").forEach((m) => m.remove());
-      document.querySelectorAll(".planner-task-card.has-open-menu").forEach((c) => c.classList.remove("has-open-menu"));
+  const closeTaskMenu = (restoreFocus = false) => {
+    const card = view.querySelector(".planner-task-card.has-open-menu");
+    if (!card) return;
+    const trigger = card.querySelector(".planner-menu-btn");
+    const menu = card.querySelector(".planner-dropdown-menu");
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+    if (!menu?.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      menu?.remove();
+      card.classList.remove("has-open-menu");
+      return;
     }
+    menu.inert = true;
+    card.classList.remove("has-open-menu");
+    const exit = menu.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, fill: "forwards" });
+    exit.finished.then(() => menu.remove(), () => menu.remove());
   };
+  const onDocClick = (e) => {
+    if (!e.target.closest(".planner-menu-wrap")) closeTaskMenu();
+  };
+  view.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && view.querySelector(".planner-task-card.has-open-menu")) {
+      event.preventDefault();
+      closeTaskMenu(true);
+    }
+  });
   if (window._helmerPlannerDocClick) {
     document.removeEventListener("click", window._helmerPlannerDocClick);
   }
   window._helmerPlannerDocClick = onDocClick;
   document.addEventListener("click", onDocClick);
 
-  searchInput.addEventListener("input", drawPlannerList);
+  searchInput.addEventListener("input", () => drawPlannerList());
+  view.addEventListener("helmer:planner-tasks", () => {
+    syncComposer();
+    drawPlannerList();
+  });
   drawPlannerList();
   workspace.appendChild(view);
 }
@@ -21935,14 +22252,15 @@ function renderLimitsView() {
   workspace.appendChild(view);
 }
 
-function openPersonalizationConsentModal(onAccept) {
+function openPersonalizationConsentModal(onAccept, parent = null) {
   const isEn = getLanguage() === "en";
-  const overlay = document.querySelector("#legalModalOverlay");
-  if (!overlay) return;
+  const overlay = parent ? null : document.querySelector("#legalModalOverlay");
+  if (!parent && !overlay) return;
+  overlay?.replaceChildren();
 
-  overlay.replaceChildren();
-
-  const card = element("div", "legal-modal-card personalization-consent-card");
+  const card = element(parent ? "dialog" : "div", "legal-modal-card personalization-consent-card");
+  if (parent) card.classList.add("memory-summary-subdialog");
+  const dismiss = parent ? () => card.close() : closeLegalModal;
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-modal", "true");
   card.setAttribute("aria-labelledby", "personalizationConsentTitle");
@@ -21956,7 +22274,7 @@ function openPersonalizationConsentModal(onAccept) {
     element("p", "", isEn ? "Leverage brand knowledge for contextual AI responses." : "Daha uyğun cavablar üçün brend məlumatlarından istifadə et.")
   );
 
-  const closeBtn = button("✕", "legal-modal-close", closeLegalModal);
+  const closeBtn = button("✕", "legal-modal-close", dismiss);
   closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
   header.append(titleGroup, closeBtn);
 
@@ -21989,21 +22307,28 @@ function openPersonalizationConsentModal(onAccept) {
   body.appendChild(privacyLink);
 
   const footer = element("div", "legal-modal-footer personalization-consent-footer");
-  const cancelBtn = button(isEn ? "Not now" : "İndi yox", "secondary-button", closeLegalModal);
+  const cancelBtn = button(isEn ? "Not now" : "İndi yox", "secondary-button", dismiss);
   const acceptBtn = button(isEn ? "Agree & enable" : "Razıyam, aktiv et", "primary-button", () => {
-    closeLegalModal();
+    dismiss();
     if (typeof onAccept === "function") onAccept();
   });
   footer.append(cancelBtn, acceptBtn);
 
   card.append(header, body, footer);
-  overlay.appendChild(card);
-  overlay.hidden = false;
-  document.body.style.overflow = "hidden";
+  if (parent) {
+    openMemorySubdialog(card, parent);
+  } else {
+    overlay.appendChild(card);
+    overlay.hidden = false;
+    document.body.style.overflow = "hidden";
+  }
   acceptBtn.focus();
 }
 
+let dismissLegalReport = null;
+
 function closeLegalModal() {
+  dismissLegalReport?.(false);
   const overlay = document.querySelector("#legalModalOverlay");
   if (overlay) {
     overlay.hidden = true;
@@ -22123,208 +22448,307 @@ function openDeleteAccountModal() {
   document.body.style.overflow = "hidden";
 }
 
-function openLegalReportModal({ messageContent = "", model = "" } = {}) {
-  const isEn = getLanguage() === "en";
-  const overlay = document.querySelector("#legalModalOverlay");
-  if (!overlay) return;
+function openLegalReportModal({ messageContent = "", model = "", settingsTrigger = document.activeElement } = {}) {
+  if (dismissLegalReport) return;
+  document.querySelector(".legal-report-dialog:not([open])")?.remove();
 
-  overlay.replaceChildren();
-  const card = element("div", "legal-modal-card legal-report-modal-card");
+  const language = getLanguage();
+  const copy = TRANSLATIONS[language].settings.legal.report;
+  const dialog = element("dialog", "legal-report-dialog");
+  const card = element("div", "legal-report-modal-card");
+  const heading = element("header", "legal-report-heading");
+  const title = element("h2", "", copy.title);
+  title.id = "legalReportModalTitle";
+  title.tabIndex = -1;
+  title.autofocus = true;
+  const intro = element("p", "", copy.intro);
+  intro.id = "legalReportModalIntro";
+  heading.append(settingsIcon("reportFlag", "legal-report-emblem"), title, intro);
+  dialog.setAttribute("aria-labelledby", title.id);
+  dialog.setAttribute("aria-describedby", intro.id);
 
-  const header = element("header", "legal-modal-header");
-  const titleGroup = element("div", "legal-modal-title-group");
-  titleGroup.append(
-    element("h2", "", isEn ? "Report Legal / Policy Issue" : "Hüquqi problem bildir"),
-    element("p", "", isEn ? "Report a legal concern, policy violation, or content issue with an AI response" : "Süni intellekt cavabı ilə bağlı hüquqi narahatlıq və ya pozuntu bildirin")
-  );
-
-  const closeBtn = button("✕", "legal-modal-close", closeLegalModal);
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
-  header.append(titleGroup, closeBtn);
-
-  const body = element("div", "legal-modal-body legal-report-modal-body");
-
-  const noticeBox = element("div", "legal-report-notice-box");
-  noticeBox.innerHTML = `
-    <div class="legal-report-notice-icon">
-      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="10"></circle>
-        <line x1="12" y1="8" x2="12" y2="12"></line>
-        <line x1="12" y1="8" x2="12.01" y2="8"></line>
-      </svg>
-    </div>
-    <div class="legal-report-notice-text">
-      ${isEn
-      ? 'AI responses may contain inaccuracies and should not be construed as professional legal or financial advice. For more details, review our <a href="/terms" target="_blank" rel="noopener noreferrer" class="legal-report-terms-link">Terms of Service</a>.'
-      : 'Süni intellekt cavablarında qeyri-dəqiqlik və ya səhvlər ola bilər və onlar peşəkar məsləhət kimi qəbul edilməməlidir. Ətraflı məlumat üçün <a href="/terms" target="_blank" rel="noopener noreferrer" class="legal-report-terms-link">İstifadə şərtləri</a> ilə tanış olun.'}
-    </div>
-  `;
-  body.appendChild(noticeBox);
-
-  const form = document.createElement("form");
-  form.className = "legal-report-form";
-
-  if (messageContent) {
-    const previewBox = element("div", "legal-report-context-box");
-    const previewHeader = element("div", "legal-report-context-header");
-    const previewLabel = element("span", "legal-report-context-label", isEn ? "Referenced Response" : "İstinad edilən cavab");
-    const modelBadge = element("span", "legal-report-model-pill", model ? `Model: ${model}` : (isEn ? "AI Response" : "AI Cavabı"));
-    previewHeader.append(previewLabel, modelBadge);
-
-    const previewText = element("div", "legal-report-context-preview");
-    previewText.textContent = messageContent.length > 350 ? messageContent.slice(0, 350) + "…" : messageContent;
-    previewBox.append(previewHeader, previewText);
-    form.appendChild(previewBox);
+  const viewport = window.visualViewport;
+  function syncViewport() {
+    if (!viewport) return;
+    dialog.style.setProperty("--report-viewport-height", viewport.scale === 1 ? `${viewport.height}px` : "");
+    dialog.style.setProperty("--report-viewport-top", viewport.scale === 1 ? `${viewport.offsetTop}px` : "");
   }
 
-  const typeField = element("div", "legal-report-field");
-  const typeLabel = element("label", "legal-report-label");
-  typeLabel.innerHTML = `<span>${isEn ? "Issue Category" : "Problem növü"}</span> <span class="required-star">*</span>`;
+  function dismiss(animate = true) {
+    dialog.close();
+    dismissLegalReport = null;
+    viewport?.removeEventListener("resize", syncViewport);
+    viewport?.removeEventListener("scroll", syncViewport);
+    settingsTrigger?.focus({ preventScroll: true });
+    if (animate) {
+      // Let the top-layer exit transition finish without delaying dismissal or focus restoration.
+      const transitions = dialog.getAnimations({ subtree: true }).filter((animation) =>
+        animation.effect?.target === dialog
+      );
+      if (transitions.length) {
+        void Promise.allSettled(transitions.map((animation) => animation.finished)).then(() => dialog.remove());
+        return;
+      }
+    }
+    dialog.remove();
+  }
 
-  const typeSelect = document.createElement("select");
-  typeSelect.className = "legal-report-select";
-  typeSelect.required = true;
-
-  const defaultOption = document.createElement("option");
-  defaultOption.value = "";
-  defaultOption.textContent = isEn ? "Select an issue category…" : "Problem növünü seçin…";
-  defaultOption.disabled = true;
-  defaultOption.selected = true;
-  typeSelect.appendChild(defaultOption);
-
-  const issueTypes = isEn ? [
-    "Copyright or intellectual property infringement",
-    "Personal data and privacy violation",
-    "Inaccurate, harmful, or dangerous legal advice",
-    "Trademark or brand right violation",
-    "Other legal or compliance issue",
-  ] : [
-    "Müəllif hüquqları və əqli mülkiyyət pozuntusu",
-    "Fərdi məlumatlar və məxfilik pozuntusu",
-    "Yanlış, zərərli və ya təhlükəli hüquqi məlumat",
-    "Ticarət nişanı və ya brend hüquqlarının pozulması",
-    "Digər hüquqi problem",
-  ];
-
-  issueTypes.forEach((text) => {
-    const opt = document.createElement("option");
-    opt.value = text;
-    opt.textContent = text;
-    typeSelect.appendChild(opt);
+  const close = button("", "legal-report-close", () => dismiss());
+  close.setAttribute("aria-label", copy.close);
+  close.append(settingsIcon("close", "legal-report-icon"));
+  const cancel = button(copy.cancel, "legal-report-cancel", () => dismiss());
+  let lastTabStop = cancel;
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    dismiss();
   });
-  typeField.append(typeLabel, typeSelect);
-  form.appendChild(typeField);
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const active = document.activeElement;
+    if ((event.shiftKey && active === close) ||
+        (!event.shiftKey && active === lastTabStop)) {
+      event.preventDefault();
+      (event.shiftKey ? lastTabStop : close).focus();
+    }
+  });
+  let pressedBackdrop = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pressedBackdrop = event.target === dialog;
+  });
+  dialog.addEventListener("click", (event) => {
+    if (pressedBackdrop && event.target === dialog) dismiss();
+    pressedBackdrop = false;
+  });
 
-  const descField = element("div", "legal-report-field");
-  const descLabel = element("label", "legal-report-label");
-  descLabel.innerHTML = `<span>${isEn ? "Detailed Description" : "Problem haqqında təsvir"}</span> <span class="required-star">*</span>`;
-
-  const descTextarea = document.createElement("textarea");
-  descTextarea.className = "legal-report-textarea";
-  descTextarea.rows = 4;
-  descTextarea.maxLength = 4000;
-  descTextarea.required = true;
-  descTextarea.placeholder = isEn ? "Explain the nature of the issue and your concern in detail…" : "Problemin mahiyyətini və narahatlığınızı ətraflı izah edin…";
-
-  const descHint = element("span", "legal-report-hint", isEn ? "Your inquiry will be reviewed under strict legal confidentiality." : "Müraciətiniz hüquqi məxfilik qaydalarına uyğun araşdırılacaqdır.");
-  descField.append(descLabel, descTextarea, descHint);
-  form.appendChild(descField);
-
-  const emailField = element("div", "legal-report-field");
-  const emailLabel = element("label", "legal-report-label");
-  emailLabel.innerHTML = `<span>${isEn ? "Your Contact Email" : "Əlaqə üçün e-poçt ünvanınız"}</span> <span class="optional-tag">(${isEn ? "optional" : "istəyə bağlı"})</span>`;
-
-  const emailInput = document.createElement("input");
-  emailInput.type = "email";
-  emailInput.className = "legal-report-input";
-  emailInput.maxLength = 250;
-  emailInput.placeholder = "you@example.com";
-  if (state.currentUser && state.currentUser.email) {
-    emailInput.value = state.currentUser.email;
+  const form = element("form", "legal-report-form");
+  form.noValidate = true;
+  if (messageContent) {
+    const preview = element("div", "legal-report-context");
+    const caption = element("div", "legal-report-context-caption");
+    caption.append(
+      element("strong", "", copy.referencedResponse),
+      element("span", "", model ? t("settings.legal.report.model", { model }, language) : copy.aiResponse)
+    );
+    preview.append(caption, element("p", "", messageContent.length > 350 ? messageContent.slice(0, 350) + "…" : messageContent));
+    form.append(preview);
   }
-  const emailHint = element("span", "legal-report-hint", isEn ? "Allows our compliance team to respond regarding your report." : "Müraciətinizlə bağlı sizə geri dönüş edə bilməyimiz üçün.");
-  emailField.append(emailLabel, emailInput, emailHint);
-  form.appendChild(emailField);
 
-  const errorBox = element("div", "legal-report-error");
-  errorBox.style.display = "none";
-  form.appendChild(errorBox);
+  const categories = element("fieldset", "legal-report-categories");
+  categories.append(element("legend", "legal-report-label", copy.category));
+  const choices = element("div", "legal-report-choices");
+  const categoryIcons = ["document", "shield", "memoryChat", "reportTrademark", "reportOther"];
+  const radios = copy.categories.map((value, index) => {
+    const radio = element("input", "sr-only");
+    radio.type = "radio";
+    radio.name = "legalReportCategory";
+    radio.value = value;
+    radio.required = true;
+    const option = element("label", "legal-report-choice");
+    const face = element("span", "legal-report-choice-face");
+    face.append(
+      settingsIcon(categoryIcons[index], "legal-report-icon"),
+      element("span", "", copy.categoryLabels[index]),
+      settingsIcon("memoryCheck", "legal-report-choice-check")
+    );
+    option.append(radio, face);
+    choices.append(option);
+    return radio;
+  });
+  categories.append(choices);
 
-  body.appendChild(form);
+  const description = element("textarea", "legal-report-textarea");
+  description.id = "legalReportDescription";
+  description.required = true;
+  description.minLength = 5;
+  description.maxLength = 4000;
+  description.rows = 3;
+  description.placeholder = copy.descriptionPlaceholder;
 
-  const footer = element("div", "legal-modal-footer legal-report-modal-footer");
-  const cancelBtn = button(isEn ? "Cancel" : "İmtina et", "secondary-button", closeLegalModal);
-  cancelBtn.type = "button";
+  const email = element("input", "legal-report-input");
+  email.id = "legalReportEmail";
+  email.type = "email";
+  email.autocomplete = "email";
+  email.maxLength = 250;
+  email.placeholder = copy.emailPlaceholder;
+  email.value = state.currentUser?.email || "";
 
-  const submitBtn = button(isEn ? "Submit Report" : "Bildirişi göndər", "primary-button legal-report-submit-btn");
-  submitBtn.type = "button";
+  const categoryError = element("p", "legal-report-error");
+  categoryError.id = "legalReportCategoryError";
+  categories.setAttribute("aria-describedby", categoryError.id);
+  categoryError.setAttribute("aria-live", "polite");
+  categories.append(categoryError);
 
-  const doSubmit = async (e) => {
-    if (e) e.preventDefault();
-    errorBox.style.display = "none";
-    errorBox.textContent = "";
+  function buildField(input, labelText, helpText = "") {
+    const field = element("div", "legal-report-field");
+    const label = element("label", "legal-report-label", labelText);
+    label.htmlFor = input.id;
+    const error = element("p", "legal-report-error");
+    error.id = `${input.id}Error`;
+    error.setAttribute("aria-live", "polite");
+    input.setAttribute("aria-describedby", error.id);
+    field.append(label, input);
+    if (helpText) {
+      label.append(element("span", "legal-report-optional", copy.optional));
+      const hint = element("p", "legal-report-hint", helpText);
+      hint.id = `${input.id}Hint`;
+      input.setAttribute("aria-describedby", `${hint.id} ${error.id}`);
+      field.append(hint);
+    }
+    field.append(error);
+    return { field, error };
+  }
 
-    const selectedType = typeSelect.value.trim();
-    const description = descTextarea.value.trim();
-    const userEmail = emailInput.value.trim();
+  const descField = buildField(description, copy.description);
+  const emailField = buildField(email, copy.email, copy.emailHint);
+  const notice = element("div", "legal-report-notice");
+  const noticeText = element("p");
+  const termsLink = element("a", "", t("settings.legal.termsTitle", {}, language));
+  termsLink.href = "/terms";
+  termsLink.target = "_blank";
+  termsLink.rel = "noopener noreferrer";
+  const [noticeStart, noticeEnd] = copy.notice.split("{terms}");
+  noticeText.append(noticeStart, termsLink, noticeEnd);
+  notice.append(settingsIcon("reportInfo", "legal-report-icon"), noticeText);
 
-    if (!selectedType) {
-      errorBox.textContent = isEn ? "Please select an issue category." : "Zəhmət olmasa problem növünü seçin.";
-      errorBox.style.display = "block";
-      typeSelect.focus();
+  const apiError = element("p", "legal-report-error");
+  apiError.setAttribute("role", "alert");
+  const status = element("p", "sr-only");
+  status.setAttribute("role", "status");
+  const submit = button("", "legal-report-submit");
+  submit.type = "submit";
+  const submitLabel = element("span", "", copy.submit);
+  const arrow = settingsIcon("arrowRight", "legal-report-arrow");
+  const spinner = element("span", "legal-report-spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  submit.append(submitLabel, arrow, spinner);
+  form.append(categories, descField.field, emailField.field, apiError, notice, submit, status, cancel);
+
+  let pending = false;
+  // Match the report schema's email validation in addition to the browser's email check.
+  const emailPattern = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
+  const selectedCategory = () => radios.find((radio) => radio.checked);
+  const descriptionValid = () => {
+    const length = description.value.trim().length;
+    return length >= description.minLength && length <= description.maxLength;
+  };
+  const emailValid = () => !email.value.trim() || (
+    email.validity.valid && email.value.length <= email.maxLength && emailPattern.test(email.value.trim())
+  );
+  function syncSubmit() {
+    submit.disabled = !pending && (!selectedCategory() || !descriptionValid() || !emailValid());
+  }
+
+  function showFieldError(input, error, message) {
+    if (error.textContent !== message) error.textContent = message;
+    if (message) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  }
+
+  function bindValidation(input, error, valid, message) {
+    input.addEventListener("blur", () => {
+      showFieldError(input, error, (input.value || error.textContent) && !valid() ? message : "");
+    });
+    input.addEventListener("input", () => {
+      if (error.textContent && valid()) showFieldError(input, error, "");
+      apiError.textContent = "";
+      syncSubmit();
+    });
+  }
+  bindValidation(description, descField.error, descriptionValid, copy.descriptionError);
+  bindValidation(email, emailField.error, emailValid, copy.emailError);
+  categories.addEventListener("change", () => {
+    showFieldError(categories, categoryError, "");
+    apiError.textContent = "";
+    syncSubmit();
+  });
+
+  function setPending(active) {
+    pending = active;
+    categories.disabled = active;
+    description.readOnly = active;
+    email.readOnly = active;
+    submit.setAttribute("aria-disabled", String(active));
+    submit.dataset.pending = String(active);
+    submitLabel.textContent = active ? copy.submitting : copy.submit;
+    status.textContent = active ? copy.submitting : "";
+    syncSubmit();
+  }
+
+  function showSuccess() {
+    const success = element("section", "legal-report-success");
+    title.textContent = copy.received;
+    intro.textContent = copy.thanks;
+    heading.firstElementChild.replaceWith(settingsIcon("memoryCheck", "legal-report-emblem"));
+    const done = button(copy.done, "legal-report-done", () => dismiss());
+    lastTabStop = done;
+    success.append(heading, done);
+    card.replaceChildren(close, success);
+    title.focus({ preventScroll: true });
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (pending) return;
+    const selected = selectedCategory();
+    if (!selected) {
+      showFieldError(categories, categoryError, copy.categoryError);
+      radios[0].focus();
+      return;
+    }
+    if (!descriptionValid()) {
+      showFieldError(description, descField.error, copy.descriptionError);
+      description.focus();
+      return;
+    }
+    if (!emailValid()) {
+      showFieldError(email, emailField.error, copy.emailError);
+      email.focus();
       return;
     }
 
-    if (!description || description.length < 5) {
-      errorBox.textContent = isEn ? "Please provide a detailed description (at least 5 characters)." : "Zəhmət olmasa problem haqqında ən azı 5 simvoldan ibarət ətraflı məlumat daxil edin.";
-      errorBox.style.display = "block";
-      descTextarea.focus();
-      return;
-    }
-
-    submitBtn.disabled = true;
-    cancelBtn.disabled = true;
-    submitBtn.textContent = isEn ? "Submitting…" : "Göndərilir…";
-
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    const isCurrent = () => dialog.open && !isIdentityStale(epoch, expectedUserId);
+    apiError.textContent = "";
+    submit.focus({ preventScroll: true });
+    setPending(true);
     try {
       const res = await fetch("/api/legal-report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
         body: JSON.stringify({
-          issueType: selectedType,
-          description,
-          userEmail: userEmail || undefined,
+          issueType: selected.value,
+          description: description.value.trim(),
+          userEmail: email.value.trim() || undefined,
           messageContent: messageContent || "",
           model: model || "",
         }),
       });
-
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || (isEn ? "An error occurred while submitting the report." : "Müraciət göndərilərkən xəta baş verdi."));
+      if (!isCurrent()) return;
+      if (res.ok && data?.success === true) {
+        showSuccess();
+        return;
       }
-
-      closeLegalModal();
-      showToast(isEn ? "Your legal notice has been recorded and submitted for compliance review. Thank you!" : "Hüquqi probleminizlə bağlı müraciət qeydə alındı və nəzərdən keçirilmək üçün yönləndirildi. Təşəkkür edirik!", "success");
-    } catch (err) {
-      errorBox.textContent = err.message || (isEn ? "An error occurred. Please try again shortly." : "Xəta baş verdi. Zəhmət olmasa bir az sonra yenidən cəhd edin.");
-      errorBox.style.display = "block";
-      submitBtn.disabled = false;
-      cancelBtn.disabled = false;
-      submitBtn.textContent = isEn ? "Submit Report" : "Bildirişi göndər";
+      setPending(false);
+      apiError.textContent = res.status === 429 ? copy.rateLimitError : copy.submitError;
+    } catch {
+      if (!isCurrent()) return;
+      setPending(false);
+      apiError.textContent = copy.submitError;
     }
-  };
+  });
 
-  submitBtn.addEventListener("click", doSubmit);
-  form.addEventListener("submit", doSubmit);
-
-  footer.append(cancelBtn, submitBtn);
-  card.append(header, body, footer);
-  overlay.appendChild(card);
-  overlay.hidden = false;
-  document.body.style.overflow = "hidden";
-  setTimeout(() => typeSelect.focus(), 80);
+  card.append(close, heading, form);
+  dialog.append(card);
+  document.body.append(dialog);
+  dismissLegalReport = dismiss;
+  syncSubmit();
+  syncViewport();
+  dialog.showModal();
+  viewport?.addEventListener("resize", syncViewport);
+  viewport?.addEventListener("scroll", syncViewport);
 }
 
 function checkSensitiveData(txt) {
@@ -22376,879 +22800,388 @@ function checkSensitiveData(txt) {
   return null;
 }
 
-function getImportMemoryPrompt() {
-  const isEn = getLanguage() === "en";
-  if (isEn) {
-    return `Export my existing business and marketing context for migration to Helmer.
+function openImportMemoryModal({ dialog, trigger, userSettings, onImport, onDone }) {
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  const copy = (key, params) => t(`memoryImport.${key}`, params);
+  const panel = element("section", "memory-import");
+  const isActive = () => panel.isConnected && dialog.open && !isIdentityStale(epoch, expectedUserId);
+  const header = element("header", "memory-import-header");
+  const footer = element("footer", "memory-import-footer");
+  const scroll = element("div", "memory-import-scroll");
+  const message = element("p", "memory-import-feedback");
+  message.setAttribute("role", "status");
 
-Review our past conversations, stored memory, and reliable facts known about me. Select ONLY persistent knowledge that will help Helmer generate more tailored marketing strategies, copy, campaigns, and business recommendations.
+  let stage = 1;
+  let analysis = null;
+  let analyzedText = "";
+  let selected = new Set();
+  let analysisController;
+  let saving = false;
+  let importedCount;
+  let copied = false;
+  let pasteScroll = 0;
 
-Whenever possible, preserve my exact phrasing, terminology, preferences, and explicit instructions without altering their meaning.
-
-Only use facts you reliably know. Do not guess, invent, or extrapolate missing data.
-
-Export the information using the following JSON structure:
-
-{
-  "brandName": "Brand or project name",
-  "industry": "Industry or business sector",
-  "primaryMarket": "Core market and geographic scope",
-  "targetAudience": "Target audience description",
-  "tone": "professional",
-  "customInstructions": "Special marketing and strategic communication instructions Helmer should follow in future responses",
-  "memories": [
-    {
-      "category": "business",
-      "text": "Specific and enduring business or marketing fact"
-    }
-  ]
-}
-
-Include in memory items:
-- Enduring facts about brand, business, products, and services;
-- Industry, business model, and primary market;
-- Known target audience and ideal customer profiles;
-- Marketing, content, advertising, and communication preferences;
-- Brand tone, language, and stylistic preferences;
-- Enduring business rules and constraints;
-- Active business objectives and projects that affect future Helmer outputs;
-- Any other persistent business context helpful for strategy generation.
-
-Do NOT include:
-- Private personal details with no marketing relevance;
-- One-off conversations, ephemeral questions, or transient events;
-- Outdated or deprecated information;
-- Passwords, API keys, credentials, phone numbers, exact residential addresses, or financial data;
-- Sensitive personal data like health, political beliefs, religious views, ethnicity, or sexual orientation.
-
-Rules:
-1. Output MUST be valid, syntactically clean JSON only. No markdown fences, intro, explanation, or trailing notes.
-2. "tone" must be strictly one of: "professional", "creative", "concise", "friendly", "data_driven".
-3. Default to "tone": "professional" if style is unspecified.
-4. "category" must be strictly one of: "business", "audience", "preference", "constraint", "general".
-5. Each "memories" item should express a single clear fact, preference, or constraint.
-6. Do not repeat duplicate or near-identical memory items.
-7. Use empty string ("") for unknown root fields.
-8. If no memory items apply, return "memories": [].
-9. In "customInstructions", summarize how Helmer should tailor future outputs.
-10. Ensure all keys and strings are double-quoted with no trailing commas.
-
-Return JSON only.`;
-  }
-
-  return `Helmer-a keçid üçün mənim haqqımda mövcud biznes və marketinq kontekstini ixrac et.
-
-Keçmiş söhbətlərimizi, mövcud yaddaşı və mənim haqqımda etibarlı şəkildə bildiyin məlumatları nəzərdən keçir. Yalnız Helmer-ın gələcəkdə daha uyğun marketinq strategiyaları, kontent, kampaniyalar və biznes tövsiyələri verməsinə kömək edəcək davamlı məlumatları seç.
-
-Mümkün olduqda mənim öz ifadələrimi, terminologiyamı, seçimlərimi və verdiyim konkret təlimatları mənasını dəyişmədən qoru.
-
-Yalnız həqiqətən bildiyin məlumatlardan istifadə et. Məlumatı təxmin etmə, uydurma və ya çatışmayan sahələri özün tamamlama.
-
-Məlumatları aşağıdakı JSON strukturunda ixrac et:
-
-{
-  "brandName": "Brend və ya layihə adı",
-  "industry": "Sənaye və ya fəaliyyət sahəsi",
-  "primaryMarket": "Əsas bazar və coğrafiya",
-  "targetAudience": "Hədəf auditoriya təsviri",
-  "tone": "professional",
-  "customInstructions": "Helmer-ın gələcək cavablarında nəzərə almalı olduğu xüsusi marketinq və kommunikasiya təlimatları",
-  "memories": [
-    {
-      "category": "business",
-      "text": "Konkret və davamlı biznes və ya marketinq faktı"
-    }
-  ]
-}
-
-Yaddaş qeydlərinə əsasən bunları daxil et:
-- brend, biznes, məhsul və xidmətlər haqqında davamlı faktlar;
-- fəaliyyət sahəsi, biznes modeli və əsas bazar;
-- hədəf auditoriya və ideal müştəri haqqında məlum məlumatlar;
-- marketinq, kontent, reklam və kommunikasiya üstünlükləri;
-- brend tonu, dil və üslub seçimləri;
-- davamlı biznes qaydaları və məhdudiyyətlər;
-- gələcək Helmer cavablarına təsir edə biləcək aktiv biznes məqsədləri və layihələr;
-- Helmer-ın daha uyğun nəticə verməsinə kömək edəcək digər davamlı biznes konteksti.
-
-Daxil etmə:
-- biznes və marketinq üçün praktik əhəmiyyəti olmayan şəxsi məlumatları;
-- birdəfəlik söhbətləri, təsadüfi sualları və keçici hadisələri;
-- artıq aktual olmadığı məlum olan məlumatları;
-- şifrələri, API açarlarını, autentifikasiya məlumatlarını, telefon nömrələrini, dəqiq ünvanları, kart və bank məlumatlarını;
-- sağlamlıq, siyasi baxışlar və mənsubiyyət, dini inanclar, etnik mənsubiyyət, cinsi həyat və ya oriyentasiya kimi həssas şəxsi məlumatları.
-
-Qaydalar:
-1. Cavab yalnız sintaktik olaraq etibarlı JSON olmalıdır. Markdown code block, giriş, izah, qeyd və ya əlavə mətn yazma.
-2. "tone" yalnız bu dəyərlərdən biri ola bilər: "professional", "creative", "concise", "friendly", "data_driven".
-3. İstifadəçinin üslub seçimi məlum deyilsə "tone": "professional" istifadə et.
-4. "category" yalnız bu dəyərlərdən biri ola bilər: "business", "audience", "preference", "constraint", "general".
-5. Hər "memories" elementi yalnız bir konkret fakt, üstünlük və ya qayda ifadə etməlidir.
-6. Eyni və ya çox oxşar yaddaş faktlarını təkrarlama.
-7. Məlum olmayan əsas sahələr üçün boş string ("") istifadə et.
-8. Uyğun yaddaş faktı yoxdursa "memories": [] qaytar.
-9. "customInstructions" daxilində faktları sadalamaq əvəzinə Helmer-ın gələcək cavablarını necə uyğunlaşdırmalı olduğunu qısa şəkildə ifadə et.
-10. Bütün key və string-lər double quote ilə yazılmalı və trailing comma istifadə edilməməlidir.
-
-Yalnız JSON qaytar.`;
-}
-
-const IMPORT_MEMORY_PROMPT = new Proxy({}, {
-  get() {
-    return getImportMemoryPrompt();
-  },
-  toString() {
-    return getImportMemoryPrompt();
-  },
-});
-
-function parseImportedMemoryText(raw) {
-  if (!raw || typeof raw !== "string") {
-    return { brandName: "", industry: "", primaryMarket: "", targetAudience: "", tone: "professional", customInstructions: "", memories: [], sensitiveExcluded: 0 };
-  }
-
-  const text = raw.trim();
-  let parsedJson = null;
-
-  const codeBlockMatch = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  const jsonCandidate = codeBlockMatch ? codeBlockMatch[1].trim() : text;
-
-  try {
-    parsedJson = JSON.parse(jsonCandidate);
-  } catch {
-    const firstBrace = text.indexOf("{");
-    const lastBrace = text.lastIndexOf("}");
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      try {
-        parsedJson = JSON.parse(text.slice(firstBrace, lastBrace + 1));
-      } catch { }
-    }
-    if (!parsedJson) {
-      const firstBracket = text.indexOf("[");
-      const lastBracket = text.lastIndexOf("]");
-      if (firstBracket !== -1 && lastBracket > firstBracket) {
-        try {
-          parsedJson = JSON.parse(text.slice(firstBracket, lastBracket + 1));
-        } catch { }
+  const dismiss = () => {
+    if (saving) return;
+    if (stage === 4) onDone();
+    cleanup();
+    if (dialog.open && !isIdentityStale(epoch, expectedUserId)) {
+      (trigger.disabled ? dialog.querySelector(".memory-summary-scroll") : trigger)?.focus({ preventScroll: true });
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        dialog.querySelector(".memory-summary-scroll")?.animate?.(
+          [{ opacity: 0.6, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 180, easing: "ease-out" },
+        );
       }
     }
-  }
-
-  let brandName = "";
-  let industry = "";
-  let primaryMarket = "";
-  let targetAudience = "";
-  let tone = "professional";
-  let customInstructions = "";
-  let rawMemories = [];
-  let sensitiveExcluded = 0;
-
-  const validTones = new Set(["professional", "creative", "concise", "friendly", "data_driven"]);
-  const validCategories = new Set(["business", "audience", "preference", "constraint", "general"]);
-
-  function sanitizeCategory(cat, txt = "") {
-    const c = String(cat || "").toLowerCase().trim();
-    if (validCategories.has(c)) return c;
-    if (c.includes("biznes") || c.includes("business") || c.includes("fakt")) return "business";
-    if (c.includes("auditor") || c.includes("kütlə") || c.includes("müştəri") || c.includes("audience")) return "audience";
-    if (c.includes("üstün") || c.includes("pref") || c.includes("istək")) return "preference";
-    if (c.includes("məhdud") || c.includes("qadağa") || c.includes("constrain") || c.includes("limit")) return "constraint";
-    const lowerTxt = String(txt).toLowerCase();
-    if (/(?:etmirik|olmaz|qadağandır|istifadə etmirik|don't|never|no tv|no radio|heç vaxt)/i.test(lowerTxt)) return "constraint";
-    if (/(?:yaş|auditoriya|müştəri|gənc|qadın|kişi|segment|b2b|b2c)/i.test(lowerTxt)) return "audience";
-    if (/(?:üstünlük|sevirik|əsasən|tərz|prioritet)/i.test(lowerTxt)) return "preference";
-    if (/(?:şirkət|məhsul|xidmət|satış|qiymət|brend|biznes)/i.test(lowerTxt)) return "business";
-    return "general";
-  }
-
-  if (parsedJson && typeof parsedJson === "object") {
-    if (Array.isArray(parsedJson)) {
-      rawMemories = parsedJson;
-    } else {
-      brandName = String(parsedJson.brandName || parsedJson.brand || parsedJson.name || "").trim().slice(0, 100);
-      industry = String(parsedJson.industry || parsedJson.sector || parsedJson.sahə || "").trim().slice(0, 100);
-      primaryMarket = String(parsedJson.primaryMarket || parsedJson.market || parsedJson.bazar || parsedJson.geography || "").trim().slice(0, 100);
-      targetAudience = String(parsedJson.targetAudience || parsedJson.audience || parsedJson.hədəf || "").trim().slice(0, 500);
-      if (validTones.has(parsedJson.tone)) tone = parsedJson.tone;
-      customInstructions = String(parsedJson.customInstructions || parsedJson.instructions || parsedJson.təlimatlar || "").trim().slice(0, 2000);
-
-      const memCandidate = parsedJson.memories || parsedJson.memory || parsedJson.facts || parsedJson.knowledge || parsedJson.items || parsedJson.qeydlər;
-      if (Array.isArray(memCandidate)) {
-        rawMemories = memCandidate;
-      }
-    }
-  } else {
-    const lines = text.split("\n");
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-
-      const brandMatch = line.match(/^(?:brend|brand|layihə|şirkət)\s*[:=]\s*(.+)$/i);
-      if (brandMatch && !brandName) { brandName = brandMatch[1].trim().slice(0, 100); continue; }
-
-      const industryMatch = line.match(/^(?:sənaye|sahə|industry|sector)\s*[:=]\s*(.+)$/i);
-      if (industryMatch && !industry) { industry = industryMatch[1].trim().slice(0, 100); continue; }
-
-      const marketMatch = line.match(/^(?:bazar|coğrafiya|market|region)\s*[:=]\s*(.+)$/i);
-      if (marketMatch && !primaryMarket) { primaryMarket = marketMatch[1].trim().slice(0, 100); continue; }
-
-      const audienceMatch = line.match(/^(?:hədəf(?:\s*kütlə|\s*auditoriya)?|audience|target)\s*[:=]\s*(.+)$/i);
-      if (audienceMatch && !targetAudience) { targetAudience = audienceMatch[1].trim().slice(0, 500); continue; }
-
-      const toneMatch = line.match(/^(?:üslub|ton|tone|voice)\s*[:=]\s*(.+)$/i);
-      if (toneMatch) {
-        const tVal = toneMatch[1].trim().toLowerCase();
-        if (validTones.has(tVal)) tone = tVal;
-        continue;
-      }
-
-      const instrMatch = line.match(/^(?:təlimat(?:lar)?|instructions?|qaydalar)\s*[:=]\s*(.+)$/i);
-      if (instrMatch && !customInstructions) { customInstructions = instrMatch[1].trim().slice(0, 2000); continue; }
-
-      const bulletMatch = line.match(/^(?:[-*•+]|\d+[.)])\s*(.+)$/);
-      if (bulletMatch) {
-        const itemTxt = bulletMatch[1].trim();
-        if (itemTxt) rawMemories.push(itemTxt);
-      }
-    }
-  }
-
-  const memories = [];
-  const seen = new Set();
-
-  for (const item of rawMemories) {
-    let itemText = "";
-    let itemCat = "general";
-
-    if (typeof item === "string") {
-      itemText = item.trim();
-      itemCat = sanitizeCategory("", itemText);
-    } else if (item && typeof item === "object") {
-      itemText = String(item.text || item.fact || item.note || item.content || item.value || "").trim();
-      itemCat = sanitizeCategory(item.category || item.type || item.cat, itemText);
-    }
-
-    if (!itemText) continue;
-    itemText = itemText.slice(0, 500);
-
-    const norm = itemText.toLowerCase();
-    if (seen.has(norm)) continue;
-    seen.add(norm);
-
-    const sensitive = checkSensitiveData(itemText);
-    if (sensitive) {
-      sensitiveExcluded += 1;
-      continue;
-    }
-
-    memories.push({
-      id: `mem_imp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      text: itemText,
-      category: itemCat,
-      selected: true,
-    });
-  }
-
-  return {
-    brandName,
-    industry,
-    primaryMarket,
-    targetAudience,
-    tone,
-    customInstructions,
-    memories: memories.slice(0, 50),
-    sensitiveExcluded,
   };
-}
 
-function openImportMemoryModal({ userSettings = {}, onImportSuccess = null } = {}) {
-  const isEn = getLanguage() === "en";
-  const overlay = document.querySelector("#legalModalOverlay");
-  if (!overlay) return;
+  const goBack = () => {
+    if (stage === 1) return dismiss();
+    if (stage === 4 || saving) return;
+    analysisController?.abort();
+    analysisController = null;
+    showStage(stage - 1, -1);
+  };
 
-  overlay.replaceChildren();
+  const icon = (name) => settingsIcon(name, "memory-import-icon");
+  const iconButton = (name, label, action, classes) => {
+    const control = button("", `memory-import-icon-button ${classes || ""}`, action);
+    control.setAttribute("aria-label", label);
+    control.append(icon(name));
+    return control;
+  };
 
-  const card = element("div", "legal-modal-card import-memory-modal-card");
+  const back = iconButton("back", copy("back"), goBack, "memory-import-back");
+  const close = iconButton("close", copy("close"), dismiss, "memory-import-close");
+  const progress = element("div", "memory-import-progress");
+  progress.setAttribute("role", "group");
+  const dots = Array.from({ length: 4 }, () => element("span", ""));
+  for (const dot of dots) dot.setAttribute("aria-hidden", "true");
+  progress.append(...dots);
+  header.append(back, progress, close);
 
-  // Header
-  const header = element("header", "legal-modal-header import-memory-modal-header");
+  const primary = button("", "memory-import-primary", () => {
+    if (stage === 1) showStage(2);
+    else if (stage === 2) analyze();
+    else if (stage === 3) save();
+    else dismiss();
+  });
+  const footnote = element("p", "memory-import-footnote");
+  footer.append(message, primary, footnote);
+  panel.append(header, scroll, footer);
 
-  const titleGroup = element("div", "legal-modal-title-group");
-  titleGroup.append(
-    element("h2", "", isEn ? "Memory & Brand Migration" : "Yaddaşın köçürülməsi"),
-    element(
-      "p",
-      "",
-      isEn
-        ? "Import brand knowledge and strategic context from other AI assistants into Helmer."
-        : "Başqa AI xidmətindəki yaddaş və brend məlumatlarını Helmer-a köçür."
-    )
-  );
+  const textarea = element("textarea", "memory-import-input");
+  textarea.placeholder = copy("placeholder");
+  textarea.setAttribute("aria-label", copy("placeholder"));
+  textarea.setAttribute("aria-describedby", "memory-import-footnote");
+  textarea.addEventListener("input", () => {
+    message.textContent = "";
+    checkInput();
+  });
+  textarea.addEventListener("scroll", () => { pasteScroll = textarea.scrollTop; });
+  footnote.id = "memory-import-footnote";
 
-  const closeBtn = button("✕", "legal-modal-close", closeLegalModal);
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  const preference = element("input", "");
+  preference.type = "checkbox";
+  const title = element("h2", "");
+  title.id = "memory-import-title";
+  title.tabIndex = -1;
+  const subtitle = element("p", "memory-import-subtitle");
+  subtitle.id = "memory-import-description";
 
-  header.append(titleGroup, closeBtn);
+  function cleanup() {
+    analysisController?.abort();
+    analysisController = null;
+    textarea.value = "";
+    analyzedText = "";
+    analysis = null;
+    selected.clear();
+    dialog.removeEventListener("close", cleanup);
+    dialog.removeEventListener("cancel", cancel);
+    panel.remove();
+    dialog.classList.remove("is-importing-memory");
+    dialog.setAttribute("aria-labelledby", "memory-summary-title");
+    dialog.setAttribute("aria-describedby", "memory-summary-description");
+    if (memorySummaryWorkspace.cancelImport === cleanup) memorySummaryWorkspace.cancelImport = null;
+  }
 
-  const body = element("div", "legal-modal-body import-memory-modal-body");
+  function cancel(event) {
+    event.preventDefault();
+    dismiss();
+  }
 
-  // ------------------------------------------------------------
-  // STEP 1
-  // ------------------------------------------------------------
-  const step1 = element("section", "import-step");
+  function setCopyButton(control) {
+    control.replaceChildren(icon(copied ? "memoryCheck" : "memoryCopy"), element("span", "", copy(copied ? "copied" : "copyPrompt")));
+    control.classList.toggle("is-copied", copied);
+  }
 
-  const step1Header = element("div", "import-step-heading");
-  step1Header.innerHTML = isEn ? `
-    <span class="import-step-number">1</span>
-    <div>
-      <strong>Export Knowledge from Another AI</strong>
-      <p>Copy and send this structured export prompt to ChatGPT, Claude, or Gemini.</p>
-    </div>
-  ` : `
-    <span class="import-step-number">1</span>
-    <div>
-      <strong>Promptu AI xidmətinə göndər</strong>
-      <p>ChatGPT, Claude və ya Gemini-yə bu promptu göndər.</p>
-    </div>
-  `;
+  function intro() {
+    const transfer = element("div", "memory-import-transfer");
+    transfer.setAttribute("aria-hidden", "true");
+    const source = element("span", "memory-import-transfer-source");
+    source.append(icon("memoryChat"));
+    const trail = element("span", "memory-import-transfer-trail");
+    const destination = element("span", "memory-import-transfer-destination");
+    const helmerMark = element("img", "");
+    helmerMark.src = "/MarketifyAINewFavicon.png?v=4";
+    helmerMark.alt = "";
+    destination.append(helmerMark);
+    transfer.append(source, trail, destination);
 
-  const currentPromptText = getImportMemoryPrompt();
-  const promptBox = element("div", "import-prompt-box");
-
-  const promptPreview = element("div", "import-prompt-preview");
-  promptPreview.textContent = currentPromptText;
-
-  const copyBtn = button(
-    isEn ? "Copy prompt" : "Promptu kopyala",
-    "secondary-button import-copy-btn",
-    async () => {
+    const prompt = copy("prompt");
+    const promptBox = element("div", "memory-import-prompt");
+    const promptActions = element("div", "memory-import-prompt-actions");
+    const brands = element("div", "memory-import-brands");
+    for (const [name, asset, theme] of [
+      ["ChatGPT", "/openai-icon.svg", "openai"],
+      ["Gemini", "/google-gemini-icon.svg", "gemini"],
+      ["Claude", "/claude-memory-import.svg", "claude"],
+    ]) {
+      const tile = element("span", `memory-import-brand is-${theme}`);
+      const image = element("img", "");
+      image.src = asset;
+      image.alt = name;
+      tile.append(image);
+      brands.append(tile);
+    }
+    const manualCopy = element("textarea", "memory-import-input memory-import-manual-copy");
+    manualCopy.hidden = true;
+    manualCopy.readOnly = true;
+    manualCopy.value = prompt;
+    manualCopy.setAttribute("aria-label", copy("copyPrompt"));
+    const copyButton = button("", "memory-import-copy", async () => {
       try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(currentPromptText);
-        } else {
-          const ta = document.createElement("textarea");
-          ta.value = currentPromptText;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          ta.remove();
-        }
-
-        copyBtn.textContent = isEn ? "Copied ✓" : "Kopyalandı ✓";
-        copyBtn.classList.add("is-copied");
-
-        setTimeout(() => {
-          copyBtn.textContent = isEn ? "Copy prompt" : "Promptu kopyala";
-          copyBtn.classList.remove("is-copied");
-        }, 1800);
-
-        showToast(isEn ? "Prompt copied to clipboard." : "Prompt kopyalandı.");
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(prompt);
+        if (!isActive() || !copyButton.isConnected) return;
+        copied = true;
+        setCopyButton(copyButton);
+        manualCopy.hidden = true;
+        message.classList.add("is-announcement");
+        message.textContent = copy("copied");
       } catch {
-        showToast(isEn ? "Unable to copy prompt." : "Promptu kopyalamaq mümkün olmadı.", "error");
-      }
-    }
-  );
-
-  copyBtn.type = "button";
-
-  promptBox.append(promptPreview, copyBtn);
-  step1.append(step1Header, promptBox);
-
-  // ------------------------------------------------------------
-  // STEP 2
-  // ------------------------------------------------------------
-  const step2 = element("section", "import-step");
-
-  const step2Header = element("div", "import-step-heading");
-  step2Header.innerHTML = isEn ? `
-    <span class="import-step-number">2</span>
-    <div>
-      <strong>Paste AI Output</strong>
-      <p>Paste the structured JSON or response generated by your AI assistant below.</p>
-    </div>
-  ` : `
-    <span class="import-step-number">2</span>
-    <div>
-      <strong>Cavabı bura yapışdır</strong>
-      <p>AI tərəfindən yaradılmış JSON və ya mətn nəticəsini daxil et.</p>
-    </div>
-  `;
-
-  const textarea = element(
-    "textarea",
-    "settings-input settings-textarea import-textarea"
-  );
-
-  textarea.rows = 5;
-  textarea.placeholder = isEn ? `Paste the AI JSON output here...
-
-{
-  "brandName": "Helmer",
-  "industry": "B2B SaaS",
-  "memories": [...]
-}` : `AI cavabını buraya yapışdır...
-
-{
-  "brandName": "Helmer",
-  "industry": "B2B SaaS",
-  "memories": [...]
-}`;
-
-  step2.append(step2Header, textarea);
-
-  // ------------------------------------------------------------
-  // STEP 3
-  // ------------------------------------------------------------
-  const step3 = element("section", "import-step import-step-review");
-
-  const step3Header = element("div", "import-step-heading");
-  step3Header.innerHTML = isEn ? `
-    <span class="import-step-number">3</span>
-    <div>
-      <strong>Review & Finalize Import</strong>
-      <p>Review the extracted brand facts and choose how to merge them into your workspace.</p>
-    </div>
-  ` : `
-    <span class="import-step-number">3</span>
-    <div>
-      <strong>Nəticəni yoxla</strong>
-      <p>Aşkarlanan məlumatları nəzərdən keçir və idxal et.</p>
-    </div>
-  `;
-
-  const previewContainer = element("div", "import-preview-container");
-
-  step3.append(step3Header, previewContainer);
-
-  let currentParsedData = null;
-  let importMode = "merge";
-  let enablePersonalIntelligence = false;
-
-  function createImportChip(label, value) {
-    const chip = element("div", "import-chip");
-
-    chip.innerHTML = `
-      <span class="import-chip-label">${escapeHtml(label)}</span>
-      <span class="import-chip-val">${escapeHtml(value)}</span>
-    `;
-
-    return chip;
-  }
-
-  function createModeOption({
-    value,
-    title,
-    description,
-    recommended = false,
-  }) {
-    const label = element(
-      "label",
-      `import-mode-option${importMode === value ? " is-selected" : ""}`
-    );
-
-    const radio = document.createElement("input");
-    radio.type = "radio";
-    radio.name = "importMode";
-    radio.value = value;
-    radio.checked = importMode === value;
-    radio.className = "import-mode-radio";
-
-    const text = element("div", "import-mode-text");
-    text.innerHTML = `
-      <strong>
-        ${escapeHtml(title)}
-        ${recommended ? `<span class="import-recommended">${isEn ? "Recommended" : "Tövsiyə olunur"}</span>` : ""}
-      </strong>
-      <p>${escapeHtml(description)}</p>
-    `;
-
-    radio.addEventListener("change", () => {
-      importMode = value;
-
-      document
-        .querySelectorAll(".import-mode-option")
-        .forEach((item) => item.classList.remove("is-selected"));
-
-      label.classList.add("is-selected");
-    });
-
-    label.append(radio, text);
-    return label;
-  }
-
-  const renderPreview = () => {
-    previewContainer.replaceChildren();
-
-    const raw = textarea.value.trim();
-
-    if (!raw) {
-      const empty = element(
-        "div",
-        "import-preview-empty",
-        isEn
-          ? "Discovered knowledge attributes and memory items will appear here once pasted."
-          : "Cavabı yapışdırdıqdan sonra aşkarlanan məlumatlar burada görünəcək."
-      );
-
-      previewContainer.appendChild(empty);
-      currentParsedData = null;
-      return;
-    }
-
-    currentParsedData = parseImportedMemoryText(raw);
-
-    const hasProfile = Boolean(
-      currentParsedData.brandName ||
-      currentParsedData.industry ||
-      currentParsedData.primaryMarket ||
-      currentParsedData.targetAudience ||
-      currentParsedData.customInstructions ||
-      (currentParsedData.tone &&
-        currentParsedData.tone !== "professional")
-    );
-
-    const hasMemories = currentParsedData.memories.length > 0;
-
-    if (!hasProfile && !hasMemories) {
-      const warning = element("div", "import-warning-box");
-
-      warning.innerHTML = isEn ? `
-        <strong>No valid knowledge detected</strong>
-        <p>Make sure you copied the complete JSON response from your AI assistant.</p>
-      ` : `
-        <strong>Məlumat aşkarlanmadı</strong>
-        <p>AI cavabının tam şəkildə kopyalandığından əmin ol.</p>
-      `;
-
-      previewContainer.appendChild(warning);
-      return;
-    }
-
-    // Sensitive data alert
-    if (currentParsedData.sensitiveExcluded > 0) {
-      const notice = element("div", "import-sensitive-alert");
-
-      notice.innerHTML = `
-        <span>
-          ${isEn
-          ? `${currentParsedData.sensitiveExcluded} sensitive data items were excluded for security reasons.`
-          : `${currentParsedData.sensitiveExcluded} həssas məlumat təhlükəsizlik səbəbilə idxaldan çıxarıldı.`}
-        </span>
-      `;
-
-      previewContainer.appendChild(notice);
-    }
-
-    // Profile
-    if (hasProfile) {
-      const profileBox = element("div", "import-review-section");
-
-      profileBox.appendChild(
-        element("strong", "import-section-subtitle", isEn ? "Brand & Profile Knowledge" : "Brend və profil")
-      );
-
-      const chipGrid = element("div", "import-chips-grid");
-
-      const toneNames = isEn ? {
-        professional: "Professional",
-        creative: "Creative",
-        concise: "Concise",
-        friendly: "Friendly",
-        data_driven: "Data-Driven",
-      } : {
-        professional: "Peşəkar",
-        creative: "Yaradıcı",
-        concise: "Qısa və konkret",
-        friendly: "Dostcasına",
-        data_driven: "Nəticə yönümlü",
-      };
-
-      if (currentParsedData.brandName) {
-        chipGrid.appendChild(
-          createImportChip(isEn ? "Brand" : "Brend", currentParsedData.brandName)
-        );
-      }
-
-      if (currentParsedData.industry) {
-        chipGrid.appendChild(
-          createImportChip(isEn ? "Industry" : "Sahə", currentParsedData.industry)
-        );
-      }
-
-      if (currentParsedData.primaryMarket) {
-        chipGrid.appendChild(
-          createImportChip(isEn ? "Market" : "Bazar", currentParsedData.primaryMarket)
-        );
-      }
-
-      if (currentParsedData.targetAudience) {
-        chipGrid.appendChild(
-          createImportChip(isEn ? "Audience" : "Auditoriya", currentParsedData.targetAudience)
-        );
-      }
-
-      if (currentParsedData.tone) {
-        chipGrid.appendChild(
-          createImportChip(
-            isEn ? "Tone" : "Üslub",
-            toneNames[currentParsedData.tone] || currentParsedData.tone
-          )
-        );
-      }
-
-      if (currentParsedData.customInstructions) {
-        chipGrid.appendChild(
-          createImportChip(
-            isEn ? "Instructions" : "Təlimat",
-            currentParsedData.customInstructions
-          )
-        );
-      }
-
-      profileBox.appendChild(chipGrid);
-      previewContainer.appendChild(profileBox);
-    }
-
-    // Memories
-    if (hasMemories) {
-      const memBox = element("div", "import-review-section");
-
-      const memHeader = element("div", "import-memories-header");
-
-      memHeader.append(
-        element(
-          "strong",
-          "import-section-subtitle",
-          isEn ? `Memory Notes · ${currentParsedData.memories.length}` : `Yaddaş qeydləri · ${currentParsedData.memories.length}`
-        ),
-        element(
-          "span",
-          "import-hint-text",
-          isEn ? "Deselect any items you wish to omit." : "İstəmədiyin qeydlərin seçimini sil."
-        )
-      );
-
-      const list = element("div", "import-memories-list");
-
-      const categoryNames = isEn ? {
-        business: "Business",
-        audience: "Audience",
-        preference: "Preference",
-        constraint: "Constraint",
-        general: "Note",
-      } : {
-        business: "Biznes",
-        audience: "Auditoriya",
-        preference: "Üstünlük",
-        constraint: "Məhdudiyyət",
-        general: "Qeyd",
-      };
-
-      currentParsedData.memories.forEach((mem) => {
-        const row = element("label", "import-memory-item-row");
-
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.className = "import-memory-checkbox";
-        checkbox.checked = mem.selected !== false;
-
-        checkbox.addEventListener("change", () => {
-          mem.selected = checkbox.checked;
-        });
-
-        const tag = element(
-          "span",
-          `memory-category-tag tag-${mem.category || "general"}`,
-          categoryNames[mem.category] || (isEn ? "Note" : "Qeyd")
-        );
-
-        const text = element("span", "import-memory-text", mem.text);
-
-        row.append(checkbox, tag, text);
-        list.appendChild(row);
-      });
-
-      memBox.append(memHeader, list);
-      previewContainer.appendChild(memBox);
-    }
-
-    // Import mode
-    const settingsBox = element("div", "import-review-section import-options-box");
-
-    settingsBox.appendChild(
-      element("strong", "import-section-subtitle", isEn ? "Import Mode" : "İdxal üsulu")
-    );
-
-    const modeWrap = element("div", "import-mode-selector");
-
-    modeWrap.append(
-      createModeOption({
-        value: "merge",
-        title: isEn ? "Merge with existing memory" : "Mövcud yaddaşla birləşdir",
-        description: isEn ? "Preserves current notes while appending newly discovered facts." : "Cari məlumatlar qalır, yeni faktlar əlavə olunur.",
-        recommended: true,
-      }),
-      createModeOption({
-        value: "replace",
-        title: isEn ? "Replace existing memory" : "Yaddaşı əvəzlə",
-        description: isEn ? "Clears previous notes and sets newly imported data." : "Cari yaddaş silinir və yalnız bu məlumatlar saxlanılır.",
-      })
-    );
-
-    const autoEnableRow = element("label", "import-auto-enable-row");
-
-    const autoEnableCheck = document.createElement("input");
-    autoEnableCheck.type = "checkbox";
-    autoEnableCheck.className = "import-auto-enable-check";
-    autoEnableCheck.checked = enablePersonalIntelligence;
-
-    autoEnableCheck.addEventListener("change", () => {
-      enablePersonalIntelligence = autoEnableCheck.checked;
-    });
-
-    autoEnableRow.append(
-      autoEnableCheck,
-      element(
-        "span",
-        "",
-        isEn ? "Enable personalized experience automatically" : "Fərdiləşdirilmiş təcrübəni aktiv et"
-      )
-    );
-
-    settingsBox.append(modeWrap, autoEnableRow);
-    previewContainer.appendChild(settingsBox);
-  };
-
-  textarea.addEventListener("input", renderPreview);
-
-  renderPreview();
-
-  body.append(step1, step2, step3);
-
-  // ------------------------------------------------------------
-  // FOOTER
-  // ------------------------------------------------------------
-  const footer = element(
-    "div",
-    "legal-modal-footer import-modal-footer"
-  );
-
-  const cancelBtn = button(
-    isEn ? "Cancel" : "Ləğv et",
-    "secondary-button",
-    closeLegalModal
-  );
-
-  const confirmBtn = button(
-    isEn ? "Confirm Import" : "Təsdiqlə",
-    "primary-button import-confirm-btn",
-    async () => {
-      if (!currentParsedData) {
-        renderPreview();
-      }
-
-      if (!currentParsedData) {
-        showToast(isEn ? "Please paste AI output first." : "Əvvəlcə AI cavabını yapışdır.", "error");
-        return;
-      }
-
-      const selectedMemories = (
-        currentParsedData.memories || []
-      ).filter((m) => m.selected !== false);
-
-      const hasProfileData = Boolean(
-        currentParsedData.brandName ||
-        currentParsedData.industry ||
-        currentParsedData.primaryMarket ||
-        currentParsedData.targetAudience ||
-        currentParsedData.customInstructions ||
-        (currentParsedData.tone &&
-          currentParsedData.tone !== "professional")
-      );
-
-      if (!hasProfileData && !selectedMemories.length) {
-        showToast(
-          isEn ? "No items selected to import." : "İdxal ediləcək məlumat seçilməyib.",
-          "error"
-        );
-        return;
-      }
-
-      const payload = {
-        brandName: currentParsedData.brandName || "",
-        industry: currentParsedData.industry || "",
-        primaryMarket: currentParsedData.primaryMarket || "",
-        targetAudience: currentParsedData.targetAudience || "",
-        tone: currentParsedData.tone || "professional",
-        customInstructions:
-          currentParsedData.customInstructions || "",
-        memories: selectedMemories.map((m) => ({
-          text: m.text,
-          category: m.category,
-        })),
-        mergeMode: importMode,
-        enablePersonalIntelligence,
-      };
-
-      const importMemory = async () => {
-        const epoch = state.identityEpoch;
-        const expectedUserId = state.currentUser?.id || null;
-        confirmBtn.disabled = true;
-        confirmBtn.textContent = isEn ? "Importing…" : "İdxal edilir…";
-
+        if (!isActive() || !copyButton.isConnected) return;
+        manualCopy.hidden = false;
+        manualCopy.focus();
+        manualCopy.select();
         try {
-          const res = await authRequest(
-            "/api/auth/settings/import-memory",
-            {
-              method: "POST",
-              body: JSON.stringify(payload),
-            }
-          );
-          if (isIdentityStale(epoch, expectedUserId)) return;
-
-          closeLegalModal();
-
-          if (typeof onImportSuccess === "function") {
-            onImportSuccess(res.user);
-          } else {
-            updateWorkspaceIdentity(res.user);
+          if (document.execCommand("copy")) {
+            copied = true;
+            setCopyButton(copyButton);
+            copyButton.focus({ preventScroll: true });
+            manualCopy.hidden = true;
+            message.classList.add("is-announcement");
+            message.textContent = copy("copied");
+            return;
           }
-
-          showToast(
-            isEn
-              ? `Memory imported · ${res.importedCount || selectedMemories.length} facts`
-              : `Yaddaş idxal edildi · ${res.importedCount || selectedMemories.length} fakt`
-          );
-        } catch (err) {
-          if (isIdentityStale(epoch, expectedUserId)) return;
-          showToast(
-            err.message || (isEn ? "An error occurred during import." : "İdxal zamanı xəta baş verdi."),
-            "error"
-          );
-
-          confirmBtn.disabled = false;
-          confirmBtn.textContent = isEn ? "Confirm Import" : "Yaddaşı köçür";
+        } catch {
+          // The prompt remains available for manual copying.
         }
-      };
-
-      if (enablePersonalIntelligence && userSettings.personalIntelligence !== true) {
-        openPersonalizationConsentModal(importMemory);
-        return;
+        message.classList.remove("is-announcement");
+        message.textContent = copy("copyError");
       }
+    });
+    setCopyButton(copyButton);
+    promptActions.append(brands, copyButton);
+    promptBox.append(element("p", "", copy("sendPrompt")), promptActions, manualCopy);
+    return { visual: transfer, content: promptBox };
+  }
 
-      await importMemory();
+  function checkInput() {
+    const value = textarea.value.trim();
+    const tooLong = value.length > 24000 || new TextEncoder().encode(JSON.stringify({ text: value })).length > 64000;
+    const invalid = Boolean(value && !/\p{L}{2}/u.test(value));
+    textarea.setAttribute("aria-invalid", String(tooLong || invalid));
+    if (tooLong || invalid) message.textContent = copy(tooLong ? "tooLong" : "invalid");
+    primary.disabled = !value || tooLong || invalid;
+    return !primary.disabled;
+  }
+
+  function updateSelection() {
+    const total = analysis.candidates.filter((entry) => selected.has(entry.signature) && entry.candidate.kind === "memory").length;
+    primary.disabled = saving || !selected.size || total > analysis.available;
+    footnote.textContent = total > analysis.available
+      ? copy("capacity", { count: analysis.available })
+      : copy("selected", { count: selected.size });
+  }
+
+  function review() {
+    const content = element("div", "memory-import-review");
+    if (analysis.excluded) content.append(element("p", "memory-import-note", copy("excluded")));
+    const list = element("div", "memory-import-list");
+    if (analysis.candidates.filter(({ signature, candidate }) => signature && candidate.kind === "memory").length > analysis.available) {
+      content.append(element("p", "memory-import-note", copy("capacity", { count: analysis.available })));
     }
-  );
+    for (const { candidate, status, current, signature } of analysis.candidates) {
+      const row = element("label", "memory-import-row");
+      const checkbox = element("input", "");
+      checkbox.type = "checkbox";
+      checkbox.disabled = !signature;
+      checkbox.checked = selected.has(signature);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) selected.add(signature);
+        else selected.delete(signature);
+        updateSelection();
+      });
+      const detail = element("span", "");
+      const value = (text) => candidate.kind === "tone" ? copy(`tones.${text}`) : text;
+      if (candidate.kind !== "memory") detail.append(element("small", "", copy(`fields.${candidate.kind}`)));
+      detail.append(element("span", "", value(candidate.text)));
+      if (status !== "new") detail.append(element("small", "memory-import-note", copy(signature ? "replaceProfile" : status)));
+      if (current && status === "conflict") detail.append(element("small", "", copy("current", { value: value(current) })));
+      row.append(checkbox, detail);
+      list.append(row);
+    }
+    if (analysis.candidates.length) content.append(list);
+    else content.append(element("p", "memory-import-empty", copy("nothingFound")));
+    if (analysis.candidates.some(({ signature }) => signature) && !userSettings.personalIntelligence) {
+      const label = element("label", "memory-import-row memory-import-preference");
+      const detail = element("span", "", copy("personalize"));
+      detail.append(element("small", "", copy("personalizeDetail")));
+      label.append(preference, detail);
+      const privacy = element("a", "memory-import-privacy", copy("privacy"));
+      privacy.href = "/privacy";
+      privacy.target = "_blank";
+      privacy.rel = "noopener noreferrer";
+      content.append(label, privacy);
+    }
+    return content;
+  }
 
-  confirmBtn.type = "button";
+  function showStage(next, direction = 1) {
+    if (textarea.isConnected) pasteScroll = textarea.scrollTop;
+    stage = next;
+    const pending = stage === 3 && !analysis;
+    const phase = ["", "intro", "paste", pending ? "analyzing" : "review", "done"][stage];
+    panel.dataset.stage = phase;
+    scroll.setAttribute("aria-busy", String(pending));
+    title.textContent = copy(`${phase}.title`);
+    subtitle.textContent = copy(`${phase}.description`);
+    progress.setAttribute("aria-label", copy("step", { step: stage }));
+    dots.forEach((dot, index) => { dot.dataset.state = index + 1 === stage ? "current" : index + 1 < stage ? "passed" : "next"; });
+    back.disabled = stage === 4 || saving;
+    back.setAttribute("aria-label", copy(stage === 1 ? "returnToSummary" : "back"));
+    close.disabled = saving;
+    primary.hidden = pending;
+    primary.disabled = false;
+    primary.textContent = pending ? "" : copy(`${phase}.action`);
+    message.classList.remove("is-announcement");
+    message.textContent = "";
+    footnote.textContent = stage === 1 ? copy("control") : stage === 2 ? copy("beforeSave") : "";
 
-  footer.append(cancelBtn, confirmBtn);
+    const page = element("div", "memory-import-stage");
+    page.style.setProperty("--import-enter", `${direction * 8}px`);
+    const heading = element("div", "memory-import-heading");
+    heading.append(title, subtitle);
+    if (stage === 1) {
+      const { visual, content } = intro();
+      page.append(visual, heading, content);
+    } else if (stage === 2) {
+      page.append(heading, textarea);
+      checkInput();
+    } else if (pending || stage === 4) {
+      const visual = element("div", `memory-import-result is-${phase}`);
+      visual.append(icon(pending ? "sparkles" : "memoryCheck"));
+      page.append(visual, heading);
+      if (stage === 4) page.append(element("p", "memory-import-completion", copy(importedCount === 1 ? "importedOne" : "imported", { count: importedCount })));
+    } else {
+      page.append(heading, review());
+      updateSelection();
+    }
+    scroll.replaceChildren(page);
+    scroll.scrollTop = 0;
+    if (stage === 2) textarea.scrollTop = pasteScroll;
+    title.focus({ preventScroll: true });
+    if (pending) message.textContent = title.textContent;
+  }
 
-  card.append(header, body, footer);
-  overlay.appendChild(card);
+  async function analyze() {
+    if (!isActive() || !checkInput() || analysisController) return;
+    const raw = textarea.value.trim();
+    if (analysis && analyzedText === raw && analysis.expiresAt > Date.now()) {
+      showStage(3);
+      return;
+    }
+    analysis = null;
+    const controller = new AbortController();
+    analysisController = controller;
+    showStage(3);
+    try {
+      const result = await api("/api/auth/settings/analyze-memory-import", {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({ text: raw }),
+        signal: controller.signal,
+      });
+      if (!isActive() || analysisController !== controller) return;
+      if (!Array.isArray(result?.candidates)) throw new Error("Unexpected memory analysis");
+      analysis = result;
+      analyzedText = raw;
+      const availableNotes = result.candidates.filter(({ signature, candidate }) => signature && candidate.kind === "memory");
+      const canFitAll = availableNotes.length <= result.available;
+      selected = new Set(result.candidates.filter(({ signature, candidate, status }) =>
+        signature && status === "new" && (candidate.kind !== "memory" || canFitAll)).map(({ signature }) => signature));
+      showStage(3);
+    } catch (error) {
+      if (!isActive() || analysisController !== controller) return;
+      showStage(2, -1);
+      message.textContent = copy(
+        error.code === "EXECUTION_BUSY" ? "busy" :
+          error.code === "RATE_LIMITED" || error.code === "DAILY_BUDGET_EXCEEDED" ? "tryLater" :
+            navigator.onLine === false ? "offline" : "analysisError",
+      );
+    } finally {
+      if (analysisController === controller) analysisController = null;
+    }
+  }
 
-  overlay.hidden = false;
-  document.body.style.overflow = "hidden";
+  async function save() {
+    if (!isActive() || saving || primary.disabled || !analysis) return;
+    saving = true;
+    back.disabled = close.disabled = primary.disabled = true;
+    primary.textContent = copy("saving");
+    message.textContent = "";
+    scroll.inert = true;
+    let errorCode;
+    const success = await onImport({
+      selection: analysis.candidates.filter(({ signature }) => selected.has(signature)).map(({ candidate, signature }) => ({ candidate, signature })),
+      snapshot: analysis.snapshot,
+      expiresAt: analysis.expiresAt,
+      enablePersonalIntelligence: preference.checked,
+    }, (result) => {
+      if (!isActive()) return;
+      saving = false;
+      scroll.inert = false;
+      importedCount = result.importedCount;
+      textarea.value = "";
+      analysis = null;
+      analyzedText = "";
+      selected.clear();
+      showStage(4);
+    }, (error) => { errorCode = error?.code; });
+    if (!isActive() || success) return;
+    saving = false;
+    scroll.inert = false;
+    if (errorCode === "MEMORIES_CHANGED" || errorCode === "MEMORY_REVIEW_EXPIRED") {
+      analysis = null;
+      showStage(2, -1);
+      message.textContent = copy("reviewAgain");
+      return;
+    }
+    showStage(3);
+    message.textContent = copy(errorCode === "RATE_LIMITED" ? "tryLater" : "saveError");
+  }
+
+  memorySummaryWorkspace.cancelImport = cleanup;
+  dialog.addEventListener("close", cleanup);
+  dialog.addEventListener("cancel", cancel);
+  dialog.classList.add("is-importing-memory");
+  dialog.setAttribute("aria-labelledby", title.id);
+  dialog.setAttribute("aria-describedby", subtitle.id);
+  dialog.append(panel);
+  showStage(1);
 }
 
 window.addEventListener("helmer:account-restored", () => {
@@ -23515,6 +23448,22 @@ railModeToggleButton?.addEventListener("dblclick", (event) => {
 });
 
 function handleKeyboardShortcut(event) {
+  if (dismissLegalReport) return;
+  const memoryDialog = document.querySelector(".memory-summary-dialog[open]");
+  if (memoryDialog) {
+    if (event.key === "Escape" && !event.isComposing) {
+      event.preventDefault();
+      if (!event.repeat) {
+        if (memoryDialog.classList.contains("is-importing-memory")) {
+          memoryDialog.querySelector(".memory-import-close")?.click();
+        } else {
+          const nested = memoryDialog.querySelectorAll(".memory-summary-subdialog[open]");
+          (nested[nested.length - 1] || memoryDialog).close();
+        }
+      }
+    }
+    return;
+  }
   if (event.key === "Escape") {
     if (searchModalOverlay) {
       closeSearchModal();
@@ -23557,10 +23506,11 @@ function handleKeyboardShortcut(event) {
     closeMobileModelSheet();
     closeUserProfileMenu();
     closePlannerNotificationSheet();
-    if (!hadOverlay && state.view === "settings") {
-      state.view = state.previousView || "home";
-      syncNav();
-      render();
+    if (!hadOverlay && isSettingsRailActive() && navigationRail.classList.contains("is-settings-expanded")) {
+      setSettingsRailExpanded(false);
+      settingsRailToggle.focus({ preventScroll: true });
+    } else if (!hadOverlay && state.view === "settings") {
+      leaveSettings();
     }
     return;
   }
@@ -23993,11 +23943,18 @@ window.addEventListener("storage", (event) => {
   }
 });
 
-window.addEventListener("popstate", () => {
+window.addEventListener("popstate", (event) => {
   isHandlingPopstate = true;
   try {
+    const tab = settingsTabFromLocation();
     if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
       state.view = "deep-research";
+    } else if (tab) {
+      restoreSettingsLocation(tab, event.state?.settingsPreviousView);
+    } else if (isSettingsRailActive() || event.state?.settingsReturnView) {
+      const view = event.state?.settingsReturnView;
+      if (view === "settings") restoreSettingsLocation("account");
+      else state.view = view || "home";
     } else if (state.view === "deep-research") {
       state.view = "home";
     }
@@ -24010,8 +23967,11 @@ window.addEventListener("popstate", () => {
 
 // Render the workspace immediately while authentication and saved data load in the background.
 if (!new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "/reset-password", "/verify-email"]).has(window.location.pathname)) {
+  const tab = settingsTabFromLocation();
   if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
     state.view = "deep-research";
+  } else if (tab) {
+    restoreSettingsLocation(tab, window.history.state?.settingsPreviousView);
   } else if (window.location.pathname === "/profile" || window.location.pathname === "/settings") {
     state.view = "settings";
     state.settingsTab = "account";
@@ -24051,7 +24011,10 @@ initializeAuthentication(async (user) => {
   const requestedMode = params.get("mode");
   if (["ask", "build"].includes(requestedMode)) setMode(requestedMode);
   const requestedView = params.get("view");
-  if (["limits", "settings", "deep-research"].includes(requestedView)) {
+  const settingsTab = settingsTabFromLocation();
+  if (settingsTab) {
+    restoreSettingsLocation(settingsTab, state.previousView);
+  } else if (["limits", "settings", "deep-research"].includes(requestedView)) {
     state.view = requestedView;
   } else if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
     state.view = "deep-research";
@@ -24112,7 +24075,7 @@ document.querySelector("#navigationRestore").addEventListener("click", () => {
   document.querySelector(".navigation-rail").inert = false;
   document.querySelector("#appShell").classList.remove("navigation-hidden");
   document.querySelector("#navigationRestore").hidden = true;
-  railMenuButton.focus();
+  (isSettingsRailActive() ? settingsRailToggle : railMenuButton).focus();
 });
 window.matchMedia("(max-width: 820px)").addEventListener("change", () => closeSidebar());
 sidebar.addEventListener("keydown", (event) => {
