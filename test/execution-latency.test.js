@@ -624,11 +624,12 @@ test('AiPolicy atomic shared-Ask admission collapses pause, idempotency, rate li
   assert.ok(Number(rlRes.headers['retry-after']) >= 1);
 });
 
-test('Ask handler aborts cleanly on alreadyCancelled without invoking generateAsk or decisionRouter.routeAsk', async t => {
+test('Ask handler aborts cleanly on alreadyCancelled without invoking generateAsk or decisionRouter.routeAsk', { timeout: 5000 }, async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-parallel-route-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const ownerId = randomUUID();
   const strategyId = randomUUID();
+  const registrationStarted = deferred();
   const regGate = deferred();
   t.after(() => regGate.resolve());
   const events = [];
@@ -658,6 +659,7 @@ test('Ask handler aborts cleanly on alreadyCancelled without invoking generateAs
     askRunManager: {
       async registerRun() {
         events.push('registerRun:start');
+        registrationStarted.resolve();
         await regGate.promise;
         events.push('registerRun:done');
         return {
@@ -686,20 +688,25 @@ test('Ask handler aborts cleanly on alreadyCancelled without invoking generateAs
 
   const reqPromise = fetch(`${base}/api/ask`, {
     method: 'POST',
+    signal: t.signal,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'Idempotency-Key': randomUUID() },
     body: JSON.stringify({ strategyId, messages: [{ role: 'user', content: 'Analyze strategy' }] }),
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  await Promise.race([
+    registrationStarted.promise,
+    reqPromise.then(res => assert.fail(`Ask returned HTTP ${res.status} before registerRun started`)),
+  ]);
   assert.ok(events.includes('registerRun:start'));
   assert.ok(!events.includes('routeAsk:start'), 'routeAsk must never be invoked by Ask handler');
   regGate.resolve();
 
   const res = await reqPromise;
-  await res.text();
+  const body = await res.json();
   assert.ok(!events.includes('generateAsk:start'), 'alreadyCancelled must prevent generateAsk from starting');
   assert.ok(!events.includes('routeAsk:start'), 'routeAsk must never be invoked');
   assert.ok(res.status >= 400);
+  assert.equal(body.code, 'ASK_CANCELLED');
 });
 
 test('Ask handler overlaps saveChat cloud commit with persistIdempotentResult via onCommitted while blocking done until both succeed', async t => {
