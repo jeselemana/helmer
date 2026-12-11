@@ -19,7 +19,7 @@ export const buildConfig = Object.freeze({
   location: primaryLocation,
   fallbackLocations,
   maxInputChars: 512000,
-  maxOutputChars: 256000,
+  maxOutputChars: 512000,
   routeCacheTtlMs: 300000,
   scoutCheckpointTtlMs: 300000,
   maxCachedRoutes: 512,

@@ -8,7 +8,7 @@ import { formatGeminiResponseSchema, privacySafeIdentifier } from "./llm-router.
 import { zodTextFormat } from "openai/helpers/zod";
 import { BUILD_ASTRA_MODEL, BUILD_TERRA_MODEL, requiresModelAuthentication, BUILD_DECISIONS_PRICING, BUILD_REASONING_LEVELS, BUILD_RESPONSES_MODEL, resolveResponsesOutputLimit, RESPONSES_STANDARD_PRICING } from "./responses-config.js";
 import { buildAdaptiveRoutingEnabled, createBuildDecisionRouter } from "./build-decision-router.js";
-import { assertResponsesComplete, responsesErrorFailure, responsesRetryAfterMs, responsesText, responsesUsage, responsesWebEvidence, WEB_SEARCH_TOOL } from "./responses-output.js";
+import { assertResponsesComplete, createResponsesStreamAccumulator, extractStructuredResponsesText, responsesErrorFailure, responsesRetryAfterMs, responsesText, responsesUsage, responsesWebEvidence, WEB_SEARCH_TOOL } from "./responses-output.js";
 import { preparationEstimateForRoute, preparationEstimateForFaster } from "./build-estimate.js";
 import {
   extractCleanDomain,
@@ -913,9 +913,19 @@ function extractFencedJson(text) {
 }
 
 function parseOutput(text, schema, maxOutputChars = buildConfig.maxOutputChars) {
-  if (!text || typeof text !== "string" || text.length > maxOutputChars) {
+  if (!text || typeof text !== "string") {
     throw failure("AI_INVALID_OUTPUT", 502, {
-      rawText: typeof text === "string" ? text.slice(0, maxOutputChars) : "",
+      failureReason: "empty_output",
+      outputChars: 0,
+      rawText: "",
+    });
+  }
+  if (text.length > maxOutputChars) {
+    throw failure("AI_MAX_TOKENS", 503, {
+      failureReason: "output_char_limit_exceeded",
+      outputChars: text.length,
+      maxOutputChars,
+      rawText: text.slice(0, maxOutputChars),
     });
   }
   let parsed;
@@ -924,16 +934,26 @@ function parseOutput(text, schema, maxOutputChars = buildConfig.maxOutputChars) 
   } catch {
     const fenced = extractFencedJson(text);
     if (!fenced) {
-      throw failure("AI_INVALID_OUTPUT", 502, { rawText: text.slice(0, maxOutputChars) });
+      throw failure("AI_INVALID_OUTPUT", 502, {
+        failureReason: "json_parse_failed",
+        outputChars: text.length,
+        rawText: text.slice(0, maxOutputChars),
+      });
     }
     try {
       parsed = JSON.parse(fenced);
     } catch {
-      throw failure("AI_INVALID_OUTPUT", 502, { rawText: text.slice(0, maxOutputChars) });
+      throw failure("AI_INVALID_OUTPUT", 502, {
+        failureReason: "json_parse_failed",
+        outputChars: text.length,
+        rawText: text.slice(0, maxOutputChars),
+      });
     }
   }
   const checked = schema.safeParse(parsed);
   if (!checked.success) throw failure("AI_INVALID_OUTPUT", 502, {
+    failureReason: "schema_validation_failed",
+    outputChars: text.length,
     rawText: text.slice(0, maxOutputChars),
     validationIssues: checked.error.issues.slice(0, 12).map(issue => ({ path: issue.path.join("."), code: issue.code })),
   });
@@ -1106,13 +1126,18 @@ export function createBuildOrchestrator({
               ...(error?.rawText !== undefined ? { rawText: error.rawText } : {}),
               ...(error?.emittedChunks ? { emittedChunks: true } : {}),
               ...(error?.validationIssues ? { validationIssues: error.validationIssues } : {}),
+              ...(error?.failureReason ? { failureReason: error.failureReason } : {}),
+              ...(error?.diagnostics ? { diagnostics: error.diagnostics } : {}),
               ...(responses && error?.headers ? { retryAfterMs: responsesRetryAfterMs(error.headers) } : {}),
             });
           } catch {}
         }
         const logCode = classified.logCode || targetError?.code || "AI_PROVIDER_UNAVAILABLE";
         const logStatus = classified.logStatus || targetError?.status || 503;
-        report(classified.stageStatus, { code: logCode });
+        report(classified.stageStatus, {
+          code: logCode,
+          ...(error?.failureReason ? { failureReason: error.failureReason } : {}),
+        });
         // Never log prompts, output, SDK messages, account IDs or credentials.
         logger({
           requestId, phase, model, stageStatus: classified.stageStatus,
@@ -1120,6 +1145,8 @@ export function createBuildOrchestrator({
           elapsedMs: Date.now() - stageStarted,
           attempt: attemptIndex + 1, location,
           ...(Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? { upstreamStatus: error.status } : {}),
+          ...(error?.failureReason ? { failureReason: error.failureReason } : {}),
+          ...(error?.diagnostics ? { diagnostics: error.diagnostics } : {}),
           ...(targetError?.validationIssues ? { validationIssues: targetError.validationIssues } : {}),
         });
         if (allowTimeoutStepDown && (targetError?.code === "AI_MAX_TOKENS" || targetError?.code === "AI_TIMEOUT")) {
@@ -1530,6 +1557,10 @@ Automatic native Google Search grounding is active: decide autonomously when cur
           attempts++;
           const startedAt = Date.now();
           let terminal, firstChunkMs = null, outputChars = 0, emittedChunks = false, providerWorkObserved = false, streamingProgressReported = false;
+          const maxStreamChars = Math.max((config.maxOutputChars || buildConfig.maxOutputChars) * 2, 1024000);
+          const accumulator = createResponsesStreamAccumulator({ maxStreamChars });
+          let recoveredFromStreamDone = false;
+          let recoverySource = null;
           const idleController = new AbortController();
           const attemptSignal = AbortSignal.any([stageSignal, idleController.signal]);
           let idleTimer = null;
@@ -1583,7 +1614,8 @@ Automatic native Google Search grounding is active: decide autonomously when cur
             await onProgress?.("provider_started", { model, effort });
             for await (const event of stream) {
               active(attemptSignal);
-              if (event.type === "error") throw responsesErrorFailure(event.error || event);
+              if (event.type === "error" || event.type === "response.error") throw responsesErrorFailure(event.error || event);
+              accumulator.observe(event);
               if (event.type === "response.output_item.added" && event.item?.type === "reasoning") {
                 providerWorkObserved = true;
                 armIdle(Math.min(Math.max(idleTimeoutMs, firstEventTimeoutMs), stageTimeoutMs));
@@ -1598,7 +1630,6 @@ Automatic native Google Search grounding is active: decide autonomously when cur
               }
               if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
                 outputChars += event.delta.length;
-                if (outputChars > config.maxOutputChars) throw failure("AI_INVALID_OUTPUT", 502);
                 if (firstChunkMs === null) firstChunkMs = Date.now() - startedAt;
                 if (!streamingProgressReported && event.delta) {
                   streamingProgressReported = true;
@@ -1609,27 +1640,96 @@ Automatic native Google Search grounding is active: decide autonomously when cur
                   if (search !== "required" && pendingChunk.length >= publishBatchChars) await publishPending();
                 }
               }
-              if (["response.completed", "response.incomplete", "response.failed"].includes(event.type)) terminal = event.response;
+              if (["response.completed", "response.incomplete", "response.failed", "response.cancelled", "response.done"].includes(event.type)) {
+                terminal = event.response;
+              }
             }
-            const evidence = responsesWebEvidence(terminal);
+            active(attemptSignal);
+
+            let effectiveTerminal = terminal;
+            if (!effectiveTerminal) {
+              if (accumulator.sawRefusal) {
+                throw failure("AI_SAFETY_BLOCKED", 400, {
+                  failureReason: "stream_refusal_without_terminal",
+                  diagnostics: accumulator.diagnostics({ maxOutputChars: config.maxOutputChars }),
+                });
+              }
+              if (accumulator.canRecoverCompletedOutput()) {
+                effectiveTerminal = accumulator.buildSynthesizedResponse();
+                recoveredFromStreamDone = true;
+                recoverySource = accumulator.recoverySource();
+              } else if (!providerWorkObserved && !searchAttempted && !emittedChunks && outputChars === 0) {
+                throw failure("AI_PROVIDER_UNAVAILABLE", 503, {
+                  failureReason: "stream_eof_before_work",
+                  diagnostics: accumulator.diagnostics({ maxOutputChars: config.maxOutputChars }),
+                });
+              } else {
+                throw failure("AI_INVALID_OUTPUT", 502, {
+                  failureReason: accumulator.sawIncompleteMessageItem ? "incomplete_message_item_without_terminal" : "stream_eof_without_terminal",
+                  diagnostics: accumulator.diagnostics({ maxOutputChars: config.maxOutputChars, searchAttempted }),
+                });
+              }
+            }
+            if (effectiveTerminal?.status === "cancelled") {
+              throw failure("AI_PROVIDER_UNAVAILABLE", 503, {
+                failureReason: "response_cancelled",
+                diagnostics: accumulator.diagnostics({ terminalStatus: "cancelled", maxOutputChars: config.maxOutputChars }),
+              });
+            }
+
+            const evidence = responsesWebEvidence(effectiveTerminal);
             if (evidence.calls.length && !searchAttempted) {
               searchAttempted = true;
               onUsage?.({ searchAttempted: true });
             }
-            assertResponsesComplete(terminal);
+            try {
+              assertResponsesComplete(effectiveTerminal);
+            } catch (completeErr) {
+              if (completeErr && typeof completeErr === "object") {
+                completeErr.failureReason ||= "terminal_status_not_completed";
+                completeErr.diagnostics ||= accumulator.diagnostics({
+                  terminalStatus: effectiveTerminal?.status || null,
+                  incompleteReason: effectiveTerminal?.incomplete_details?.reason || null,
+                  maxOutputChars: config.maxOutputChars,
+                });
+              }
+              throw completeErr;
+            }
             if (search === "required" && !evidence.grounded) {
-              throw failure("AI_INVALID_OUTPUT", 502);
+              throw failure("AI_INVALID_OUTPUT", 502, {
+                failureReason: "required_grounding_missing",
+                diagnostics: accumulator.diagnostics({
+                  searchAttempted,
+                  observedSearchCalls: evidence.calls.length,
+                  recoveredFromStreamDone,
+                  recoverySource,
+                  maxOutputChars: config.maxOutputChars,
+                }),
+              });
             }
             await assertExecutionAuthorized(attemptSignal);
             splitObserver?.stage("validating_output");
             await onProgress?.("validating_output", { model, effort });
-            const text = responsesText(terminal);
-            const result = stripInlineRedirectsDeep(parseOutput(text, finalSchema, config.maxOutputChars));
+            const text = extractStructuredResponsesText(effectiveTerminal, accumulator);
+            let result;
+            try {
+              result = stripInlineRedirectsDeep(parseOutput(text, finalSchema, config.maxOutputChars));
+            } catch (parseErr) {
+              if (parseErr && typeof parseErr === "object") {
+                parseErr.diagnostics ||= accumulator.diagnostics({
+                  recoveredFromStreamDone,
+                  recoverySource,
+                  missingTerminalEvent: recoveredFromStreamDone,
+                  maxOutputChars: config.maxOutputChars,
+                });
+              }
+              throw parseErr;
+            }
             await publishPending();
             const sources = evidence.metadata?.groundingChunks.slice(0, 20).map(({ web }) => ({
               url: web.uri, title: web.title.slice(0, 200), domain: extractCleanDomain(web.uri),
             })) || [];
-            const providerUsage = responsesUsage(terminal);
+            const providerUsage = responsesUsage(effectiveTerminal);
             const stageMetric = computeStageUsage(providerUsage ? { usageMetadata: {
               promptTokenCount: providerUsage.prompt_tokens,
               candidatesTokenCount: providerUsage.completion_tokens - (providerUsage.thoughts_tokens || 0),
@@ -1640,21 +1740,25 @@ Automatic native Google Search grounding is active: decide autonomously when cur
               attempt: attemptIndex + 1, location: "openai",
             });
             const completedSearches = evidence.calls.filter(call => call.status === "completed").length;
-            const searchCalls = Array.isArray(terminal.output) ? responseWebToolUsage(terminal).searchCalls : 0;
+            const searchCalls = Array.isArray(effectiveTerminal.output) ? responseWebToolUsage(effectiveTerminal).searchCalls : 0;
             executionCost = reportedTokenCost(providerUsage, RESPONSES_STANDARD_PRICING[model], searchCalls);
             if (executionCost !== null) stageMetric.estimatedUsdMicros = executionCost;
             report("execution_usage", {
               model, effort, search, searchAttempted, completedSearches,
               verifiedSourcesCount: sources.length, tokens: providerUsage,
               estimatedUsdMicros: executionCost, firstChunkMs, retryCount: attemptIndex,
+              ...(recoveredFromStreamDone ? { missingTerminalEvent: true, recoveredFromStreamDone: true, recoverySource } : {}),
             });
             stageMetrics.push(stageMetric);
             usage(null, model, stageMetric, { ...providerUsage, searchCalls });
             return { result, sources, grounded: stageMetric.groundingActive };
           } catch (error) {
-            if (emittedChunks || searchAttempted || providerWorkObserved || outputChars > 0 || terminal) error.emittedChunks = true;
+            if (emittedChunks || searchAttempted || providerWorkObserved || outputChars > 0 || terminal || recoveredFromStreamDone) error.emittedChunks = true;
             if (idleController.signal.aborted && !stageSignal.aborted) {
-              const timeoutError = idleController.signal.reason || failure("AI_TIMEOUT", 504);
+              const timeoutError = idleController.signal.reason || failure("AI_TIMEOUT", 504, {
+                failureReason: "stream_idle_timeout",
+                diagnostics: accumulator.diagnostics({ maxOutputChars: config.maxOutputChars }),
+              });
               if (error?.emittedChunks || error?.code === "AI_TIMEOUT") timeoutError.emittedChunks = true;
               throw timeoutError;
             }
