@@ -1085,6 +1085,9 @@ export function createBuildOrchestrator({
       if (!hasCustomFinalTimeouts && model === (config.neonModel || "gemini-4-neon") && config.neonTimeoutMs?.[levelKey]) {
         return config.neonTimeoutMs[levelKey];
       }
+      if (!hasCustomFinalTimeouts && model === (config.astraModel || BUILD_ASTRA_MODEL) && config.astraTimeoutMs?.[levelKey]) {
+        return config.astraTimeoutMs[levelKey];
+      }
       const finalTimeouts = config.finalTimeoutMs || {};
       return finalTimeouts[levelKey] || 240000;
     }
@@ -1616,7 +1619,9 @@ Automatic native Google Search grounding is active: decide autonomously when cur
               active(attemptSignal);
               if (event.type === "error" || event.type === "response.error") throw responsesErrorFailure(event.error || event);
               accumulator.observe(event);
-              if (event.type === "response.output_item.added" && event.item?.type === "reasoning") {
+              if ((event.type === "response.output_item.added" && event.item?.type === "reasoning") ||
+                  event.type?.startsWith("response.web_search_call.") ||
+                  event.item?.type === "web_search_call") {
                 providerWorkObserved = true;
                 armIdle(Math.min(Math.max(idleTimeoutMs, firstEventTimeoutMs), stageTimeoutMs));
               } else {

@@ -44,6 +44,14 @@ export const buildConfig = Object.freeze({
     MEDIUM: 360000,
     HIGH: 450000,
   }),
+  astraTimeoutMs: Object.freeze({
+    NONE: 240000,
+    LOW: 300000,
+    MEDIUM: 480000,
+    HIGH: 540000,
+    XHIGH: 540000,
+    MAX: 540000,
+  }),
   responsesFirstEventTimeoutMs: Object.freeze({
     NONE: 60000,
     LOW: 90000,
@@ -53,7 +61,7 @@ export const buildConfig = Object.freeze({
     MAX: 180000,
   }),
   responsesIdleTimeoutMs: 90000,
-  clientTimeoutMs: 450000,
+  clientTimeoutMs: 540000,
   maxScoutAttempts: 2,
   maxAssessmentAttempts: 2,
   maxFinalAttempts: 3,

@@ -546,3 +546,45 @@ test("Helmer 5.1 E2E Build matrix: simple, medium (clarification + refine), comp
   const archived = await (await f.get("/")).json();
   assert.equal(archived.strategies.length, 3);
 });
+
+test("Helmer 5.1 GPT-6.2 Astra timeout: Astra uses dedicated astraTimeoutMs ceiling instead of 240s default", async () => {
+  const { buildConfig } = await import("../src/services/ai/build-config.js");
+  const { generateStrategy } = await import("../src/services/ai/strategy-service.js");
+  assert.equal(buildConfig.astraTimeoutMs.MEDIUM, 480000);
+  assert.equal(buildConfig.astraTimeoutMs.HIGH, 540000);
+  assert.ok(buildConfig.clientTimeoutMs >= buildConfig.astraTimeoutMs.HIGH);
+
+  const seenTimeouts = [];
+  const orchestrator = createBuildOrchestrator({
+    responses: () => ({
+      responses: {
+        async create(params, opts) {
+          seenTimeouts.push({ model: params.model, effort: params.reasoning?.effort, timeout: opts?.timeout });
+          const json = JSON.stringify({ ...strategyFixture(), title: "Astra Timeout Verified" });
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "response.web_search_call.in_progress", item_id: "ws_1" };
+              yield { type: "response.completed", response: { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: json }] }] } };
+            },
+          };
+        },
+      },
+    }),
+    logger() {},
+  });
+
+  const out = await generateStrategy({
+    brief: "Expand SaaS fintech to San Francisco with $2M seed funding and enterprise GTM plan.",
+    answers: [],
+    assumptions: [],
+    ownerId: "user-astra-timeout",
+    buildMode: "astra",
+    fasterThinkingLevel: "medium",
+    language: "en",
+  }, orchestrator);
+  assert.equal(out.title, "Astra Timeout Verified");
+  assert.equal(seenTimeouts.length, 1);
+  assert.equal(seenTimeouts[0].model, "gpt-6.2-astra");
+  assert.equal(seenTimeouts[0].effort, "medium");
+  assert.equal(seenTimeouts[0].timeout, 480000);
+});
