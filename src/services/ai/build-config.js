@@ -56,12 +56,38 @@ export const buildConfig = Object.freeze({
     NONE: 60000,
     LOW: 90000,
     MEDIUM: 120000,
-    HIGH: 150000,
+    HIGH: 180000,
+    XHIGH: 240000,
+    MAX: 240000,
+  }),
+  astraFirstEventTimeoutMs: Object.freeze({
+    NONE: 90000,
+    LOW: 150000,
+    MEDIUM: 300000,
+    HIGH: 360000,
+    XHIGH: 360000,
+    MAX: 360000,
+  }),
+  responsesIdleTimeoutMs: 90000,
+  responsesStreamIdleTimeoutMs: Object.freeze({
+    NONE: 90000,
+    LOW: 90000,
+    MEDIUM: 90000,
+    HIGH: 120000,
+    XHIGH: 150000,
+    MAX: 150000,
+  }),
+  astraStreamIdleTimeoutMs: Object.freeze({
+    NONE: 90000,
+    LOW: 120000,
+    MEDIUM: 180000,
+    HIGH: 180000,
     XHIGH: 180000,
     MAX: 180000,
   }),
-  responsesIdleTimeoutMs: 90000,
   clientTimeoutMs: 540000,
+  executionTimeoutMs: 600000,
+  sseKeepaliveIntervalMs: 15000,
   maxScoutAttempts: 2,
   maxAssessmentAttempts: 2,
   maxFinalAttempts: 3,
@@ -134,4 +160,68 @@ export function isValidBuildOutputReservation(modelKey, reservationValue) {
       reservationValue === BUILD_OUTPUT_RESERVATIONS["gemini-4-neon"];
   }
   return false;
+}
+
+export function resolveBuildStageTimeoutMs({ phase = "final", thinkingLevel = "HIGH", model, config = buildConfig, astraModel = "gpt-6.2-astra" } = {}) {
+  if (phase === "estimate") return config.estimateTimeoutMs || buildConfig.estimateTimeoutMs;
+  if (phase === "assessment") return config.assessmentTimeoutMs || buildConfig.assessmentTimeoutMs;
+  if (phase === "scout") return config.scoutTimeoutMs || buildConfig.scoutTimeoutMs;
+  const levelKey = String(thinkingLevel || "HIGH").toUpperCase();
+  const hasCustomFinalTimeouts = Boolean(config.finalTimeoutMs && config.finalTimeoutMs !== buildConfig.finalTimeoutMs);
+  if (!hasCustomFinalTimeouts && model === (config.carbonModel || buildConfig.carbonModel) && config.carbonTimeoutMs?.[levelKey]) {
+    return config.carbonTimeoutMs[levelKey];
+  }
+  if (!hasCustomFinalTimeouts && model === (config.neonModel || buildConfig.neonModel) && config.neonTimeoutMs?.[levelKey]) {
+    return config.neonTimeoutMs[levelKey];
+  }
+  if (!hasCustomFinalTimeouts && model === (config.astraModel || astraModel) && config.astraTimeoutMs?.[levelKey]) {
+    return config.astraTimeoutMs[levelKey];
+  }
+  const finalTimeouts = config.finalTimeoutMs || buildConfig.finalTimeoutMs;
+  return finalTimeouts[levelKey] || 240000;
+}
+
+export function resolveBuildResponsesTimeouts({ model, effort = "medium", phase = "final", stageTimeoutMs, config = buildConfig, astraModel = "gpt-6.2-astra" } = {}) {
+  const levelKey = String(effort || "MEDIUM").toUpperCase();
+  const effectiveStageTimeoutMs = Number.isFinite(stageTimeoutMs) && stageTimeoutMs > 0
+    ? stageTimeoutMs
+    : resolveBuildStageTimeoutMs({ phase, thinkingLevel: levelKey, model, config, astraModel });
+  const isAstra = model === (config.astraModel || astraModel);
+  const hasCustomFirstEvent = Boolean(
+    config.responsesFirstEventTimeoutMs &&
+    config.responsesFirstEventTimeoutMs !== buildConfig.responsesFirstEventTimeoutMs
+  );
+  const hasCustomIdle = config.responsesIdleTimeoutMs !== undefined &&
+    config.responsesIdleTimeoutMs !== buildConfig.responsesIdleTimeoutMs;
+
+  const rawFirstEventMs = !hasCustomFirstEvent && isAstra && config.astraFirstEventTimeoutMs?.[levelKey]
+    ? config.astraFirstEventTimeoutMs[levelKey]
+    : (config.responsesFirstEventTimeoutMs?.[levelKey] ||
+      config.responsesFirstEventTimeoutMs?.MEDIUM ||
+      buildConfig.responsesFirstEventTimeoutMs[levelKey] ||
+      120000);
+
+  const rawStreamIdleMs = hasCustomIdle
+    ? config.responsesIdleTimeoutMs
+    : (isAstra && config.astraStreamIdleTimeoutMs?.[levelKey]
+      ? config.astraStreamIdleTimeoutMs[levelKey]
+      : (config.responsesStreamIdleTimeoutMs?.[levelKey] ||
+        config.responsesIdleTimeoutMs ||
+        buildConfig.responsesIdleTimeoutMs));
+
+  const firstEventTimeoutMs = Math.min(rawFirstEventMs, effectiveStageTimeoutMs);
+  const streamIdleTimeoutMs = Math.min(rawStreamIdleMs, effectiveStageTimeoutMs);
+  const reasoningIdleTimeoutMs = Math.min(Math.max(streamIdleTimeoutMs, firstEventTimeoutMs), effectiveStageTimeoutMs);
+  const executionTimeoutMs = Math.max(
+    config.executionTimeoutMs || buildConfig.executionTimeoutMs,
+    effectiveStageTimeoutMs
+  );
+
+  return Object.freeze({
+    stageTimeoutMs: effectiveStageTimeoutMs,
+    firstEventTimeoutMs,
+    reasoningIdleTimeoutMs,
+    streamIdleTimeoutMs,
+    executionTimeoutMs,
+  });
 }

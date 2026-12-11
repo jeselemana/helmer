@@ -588,3 +588,187 @@ test("Helmer 5.1 GPT-6.2 Astra timeout: Astra uses dedicated astraTimeoutMs ceil
   assert.equal(seenTimeouts[0].effort, "medium");
   assert.equal(seenTimeouts[0].timeout, 480000);
 });
+
+test("Helmer 5.1 unified timeout policy: Astra delayed reasoning (>120s first text, >90s post-reasoning & inter-chunk silence) completes without premature timeout", async (t) => {
+  const { buildConfig, resolveBuildResponsesTimeouts } = await import("../src/services/ai/build-config.js");
+  const { aiRequestTimeoutMs } = await import("../src/services/security/ai-policy.js");
+  const { generateStrategy } = await import("../src/services/ai/strategy-service.js");
+
+  // Verify unified hierarchy across models & outer execution timeout
+  const astraMed = resolveBuildResponsesTimeouts({ model: "gpt-6.2-astra", effort: "medium" });
+  const astraHigh = resolveBuildResponsesTimeouts({ model: "gpt-6.2-astra", effort: "high" });
+  const solXhigh = resolveBuildResponsesTimeouts({ model: "gpt-6.2-sol", effort: "xhigh" });
+  const outerExecMs = aiRequestTimeoutMs({ method: "POST", path: "/api/strategy/generate-stream" });
+
+  assert.equal(astraMed.stageTimeoutMs, 480000);
+  assert.equal(astraMed.firstEventTimeoutMs, 300000);
+  assert.equal(astraMed.reasoningIdleTimeoutMs, 300000);
+  assert.equal(astraMed.streamIdleTimeoutMs, 180000);
+  assert.ok(astraMed.firstEventTimeoutMs <= astraMed.stageTimeoutMs);
+  assert.ok(astraMed.streamIdleTimeoutMs <= astraMed.stageTimeoutMs);
+  assert.ok(astraHigh.stageTimeoutMs <= buildConfig.clientTimeoutMs);
+  assert.ok(buildConfig.clientTimeoutMs < outerExecMs);
+  assert.equal(outerExecMs, buildConfig.executionTimeoutMs);
+  assert.equal(solXhigh.firstEventTimeoutMs, 240000);
+  assert.equal(solXhigh.streamIdleTimeoutMs, 150000);
+
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.after(() => t.mock.timers.reset());
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+  const waitMs = (ms, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || new DOMException("Aborted", "AbortError"));
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+  const fullJson = JSON.stringify({ ...strategyFixture(), title: "Astra Delayed Reasoning Verified" });
+  const splitAt = Math.floor(fullJson.length / 2);
+  const orchestrator = createBuildOrchestrator({
+    responses: () => ({
+      responses: {
+        async create(_params, { signal }) {
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "response.created", response: { id: "resp_delay_1", status: "in_progress" } };
+              await waitMs(5_000, signal);
+              yield { type: "response.output_item.added", item: { id: "rs_1", type: "reasoning" } };
+              // 180s silent reasoning (>120s old firstEventTimeoutMs, >90s old idleTimeoutMs)
+              await waitMs(180_000, signal);
+              yield { type: "response.output_item.done", item: { id: "rs_1", type: "reasoning" } };
+              // 120s silence after reasoning output_item.done (>90s old else-branch collapse)
+              await waitMs(120_000, signal);
+              yield { type: "response.web_search_call.in_progress", item_id: "ws_1" };
+              await waitMs(10_000, signal);
+              yield { type: "response.web_search_call.completed", item_id: "ws_1" };
+              await waitMs(5_000, signal);
+              // First text chunk arrives at t=320s (>120s)
+              yield { type: "response.output_text.delta", delta: fullJson.slice(0, splitAt) };
+              // 110s silence between text chunks (>90s old flat idleTimeoutMs, within Astra 180s streamIdleTimeoutMs)
+              await waitMs(110_000, signal);
+              yield { type: "response.output_text.delta", delta: fullJson.slice(splitAt) };
+              yield {
+                type: "response.completed",
+                response: {
+                  status: "completed",
+                  output: [{ type: "message", content: [{ type: "output_text", text: fullJson }] }],
+                },
+              };
+            },
+          };
+        },
+      },
+    }),
+    logger() {},
+  });
+
+  const pending = generateStrategy({
+    brief: "Expand SaaS fintech to San Francisco with $2M seed funding and enterprise GTM plan.",
+    answers: [],
+    assumptions: [],
+    ownerId: "user-astra-delayed",
+    buildMode: "astra",
+    fasterThinkingLevel: "medium",
+    language: "en",
+  }, orchestrator);
+
+  // Advance virtual time in steps matching the delayed stream (total 430s < 480s stage ceiling)
+  for (const stepMs of [5_000, 180_000, 120_000, 10_000, 5_000, 110_000, 1_000]) {
+    await flushMicrotasks();
+    t.mock.timers.tick(stepMs);
+    await flushMicrotasks();
+  }
+
+  const out = await pending;
+  assert.equal(out.title, "Astra Delayed Reasoning Verified");
+});
+
+test("Helmer 5.1 unified timeout policy: genuine reasoning stall aborts with AI_TIMEOUT, failureReason, and diagnostics", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.after(() => t.mock.timers.reset());
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+  const logs = [];
+  const orchestrator = createBuildOrchestrator({
+    responses: () => ({
+      responses: {
+        async create(_params, { signal }) {
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "response.output_item.added", item: { id: "rs_hang", type: "reasoning" } };
+              await new Promise((_, reject) => {
+                signal.addEventListener("abort", () => reject(signal.reason || new DOMException("Aborted", "AbortError")), { once: true });
+              });
+            },
+          };
+        },
+      },
+    }),
+    logger(entry) { logs.push(entry); },
+  });
+
+  const { generateStrategy } = await import("../src/services/ai/strategy-service.js");
+  const pending = generateStrategy({
+    brief: "Expand SaaS fintech to San Francisco with $2M seed funding and enterprise GTM plan.",
+    answers: [],
+    assumptions: [],
+    ownerId: "user-astra-stall",
+    buildMode: "astra",
+    fasterThinkingLevel: "medium",
+    language: "en",
+  }, orchestrator);
+
+  // Tick past Astra medium reasoningIdleTimeoutMs (300s) while still below 480s stageTimeoutMs
+  for (let i = 0; i < 4; i++) {
+    await flushMicrotasks();
+    t.mock.timers.tick(80_000);
+    await flushMicrotasks();
+  }
+
+  await assert.rejects(pending, (err) => {
+    assert.equal(err.code, "AI_TIMEOUT");
+    assert.equal(err.status, 504);
+    assert.equal(err.failureReason, "stream_reasoning_idle_timeout");
+    assert.ok(err.diagnostics && typeof err.diagnostics === "object");
+    return true;
+  });
+  const failureLog = logs.find((entry) => entry.code === "AI_TIMEOUT");
+  assert.ok(failureLog);
+  assert.equal(failureLog.failureReason, "stream_reasoning_idle_timeout");
+  assert.ok(failureLog.diagnostics);
+});
+
+test("Helmer 5.1 SSE keepalive: flushes initial stream-open and periodic keepalive bytes during long reasoning silence", async (t) => {
+  const f = await createHttpFixture(t, {
+    sseKeepaliveIntervalMs: 60,
+    generationServices: {
+      async generateStrategy() {
+        await new Promise((resolve) => setTimeout(resolve, 210));
+        return strategyFixture();
+      },
+    },
+  });
+  const idempotencyKey = randomUUID();
+  const res = await f.post("/generate-stream", {
+    brief: "Expand SaaS fintech to San Francisco with $2M seed funding and enterprise GTM plan.",
+    answers: [],
+    assumptions: [],
+    idempotencyKey,
+    autoSave: false,
+  });
+  assert.equal(res.status, 200);
+  const rawBody = await res.text();
+  assert.ok(rawBody.startsWith(": stream-open\n\n"), "SSE stream must flush initial comment bytes immediately");
+  const keepaliveMatches = rawBody.match(/: keepalive\n\n/g) || [];
+  assert.ok(keepaliveMatches.length >= 2, `Expected >= 2 keepalive frames during silence, got ${keepaliveMatches.length}`);
+  assert.match(rawBody, /"done":true/);
+});

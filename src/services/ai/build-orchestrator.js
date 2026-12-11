@@ -2,7 +2,7 @@ import { executionContext } from "../security/privacy-policy.js";
 import { responseWebToolUsage } from "../security/provider-usage.js";
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
-import { buildConfig, BUILD_SAFETY_SETTINGS } from "./build-config.js";
+import { buildConfig, BUILD_SAFETY_SETTINGS, resolveBuildResponsesTimeouts, resolveBuildStageTimeoutMs } from "./build-config.js";
 import { getBuildVertexClient, getOpenAIBuildDecisionsClient, getOpenAIClient, resolveBuildVertexClientOptions } from "./client.js";
 import { formatGeminiResponseSchema, privacySafeIdentifier } from "./llm-router.js";
 import { zodTextFormat } from "openai/helpers/zod";
@@ -1074,22 +1074,13 @@ export function createBuildOrchestrator({
       return { error: failure("AI_PROVIDER_UNAVAILABLE", 503), stageStatus: "failed", passthrough: false };
     }
     function resolveStageTimeoutMs(phase, thinkingLevel = "HIGH", model = config.strategistModel) {
-      if (phase === "estimate") return config.estimateTimeoutMs || 30000;
-      if (phase === "assessment") return config.assessmentTimeoutMs || 60000;
-      if (phase === "scout") return config.scoutTimeoutMs || 35000;
-      const levelKey = String(thinkingLevel || "HIGH").toUpperCase();
-      const hasCustomFinalTimeouts = Boolean(config.finalTimeoutMs && config.finalTimeoutMs !== buildConfig.finalTimeoutMs);
-      if (!hasCustomFinalTimeouts && model === (config.carbonModel || "gemini-4-carbon") && config.carbonTimeoutMs?.[levelKey]) {
-        return config.carbonTimeoutMs[levelKey];
-      }
-      if (!hasCustomFinalTimeouts && model === (config.neonModel || "gemini-4-neon") && config.neonTimeoutMs?.[levelKey]) {
-        return config.neonTimeoutMs[levelKey];
-      }
-      if (!hasCustomFinalTimeouts && model === (config.astraModel || BUILD_ASTRA_MODEL) && config.astraTimeoutMs?.[levelKey]) {
-        return config.astraTimeoutMs[levelKey];
-      }
-      const finalTimeouts = config.finalTimeoutMs || {};
-      return finalTimeouts[levelKey] || 240000;
+      return resolveBuildStageTimeoutMs({
+        phase,
+        thinkingLevel,
+        model,
+        config,
+        astraModel: BUILD_ASTRA_MODEL,
+      });
     }
     function resolvePhaseMaxAttempts(phase) {
       if (config.retryAttempts !== undefined) return Math.max(1, Number(config.retryAttempts));
@@ -1553,11 +1544,16 @@ Automatic native Google Search grounding is active: decide autonomously when cur
         if (!assessment) onEstimate?.(estimate);
         let attempts = 0;
         let executionCost = null;
-        const firstEventTimeoutMs = config.responsesFirstEventTimeoutMs?.[effort.toUpperCase()] ||
-          config.responsesFirstEventTimeoutMs?.MEDIUM || 120000;
-        const idleTimeoutMs = config.responsesIdleTimeoutMs || 90000;
         const run = async (stageSignal, { attemptIndex, stageTimeoutMs }) => {
           attempts++;
+          const responsesTimeouts = resolveBuildResponsesTimeouts({
+            model,
+            effort,
+            phase,
+            stageTimeoutMs,
+            config,
+            astraModel: BUILD_ASTRA_MODEL,
+          });
           const startedAt = Date.now();
           let terminal, firstChunkMs = null, outputChars = 0, emittedChunks = false, providerWorkObserved = false, streamingProgressReported = false;
           const maxStreamChars = Math.max((config.maxOutputChars || buildConfig.maxOutputChars) * 2, 1024000);
@@ -1567,10 +1563,12 @@ Automatic native Google Search grounding is active: decide autonomously when cur
           const idleController = new AbortController();
           const attemptSignal = AbortSignal.any([stageSignal, idleController.signal]);
           let idleTimer = null;
-          const armIdle = (ms) => {
+          let idleReason = "stream_first_event_timeout";
+          const armIdle = (ms, reason = "stream_idle_timeout") => {
             clearTimeout(idleTimer);
             if (!Number.isFinite(ms) || ms <= 0) return;
-            idleTimer = setTimeout(() => idleController.abort(failure("AI_TIMEOUT", 504)), ms);
+            idleReason = reason;
+            idleTimer = setTimeout(() => idleController.abort(failure("AI_TIMEOUT", 504, { failureReason: reason })), ms);
           };
           // Provider deltas may contain a single character. Authorize each
           // outgoing batch without doing a remote auth round-trip per token.
@@ -1611,7 +1609,7 @@ Automatic native Google Search grounding is active: decide autonomously when cur
           };
           try {
             await onDispatchIntent?.({ model, effort, search, phase, attempt: attemptIndex + 1 });
-            armIdle(Math.min(firstEventTimeoutMs, stageTimeoutMs));
+            armIdle(responsesTimeouts.firstEventTimeoutMs, "stream_first_event_timeout");
             const stream = await (responsesClient || responses()).responses.create(params, { signal: attemptSignal, timeout: stageTimeoutMs, helmerStage: providerStage, helmerAttempt: attemptIndex + 1 });
             splitObserver?.stage("provider_started");
             await onProgress?.("provider_started", { model, effort });
@@ -1619,13 +1617,13 @@ Automatic native Google Search grounding is active: decide autonomously when cur
               active(attemptSignal);
               if (event.type === "error" || event.type === "response.error") throw responsesErrorFailure(event.error || event);
               accumulator.observe(event);
-              if ((event.type === "response.output_item.added" && event.item?.type === "reasoning") ||
-                  event.type?.startsWith("response.web_search_call.") ||
-                  event.item?.type === "web_search_call") {
+              const isReasoningOrToolEvent =
+                event.item?.type === "reasoning" ||
+                event.item?.type === "web_search_call" ||
+                event.type?.startsWith("response.reasoning") ||
+                event.type?.startsWith("response.web_search_call.");
+              if (isReasoningOrToolEvent) {
                 providerWorkObserved = true;
-                armIdle(Math.min(Math.max(idleTimeoutMs, firstEventTimeoutMs), stageTimeoutMs));
-              } else {
-                armIdle(Math.min(idleTimeoutMs, stageTimeoutMs));
               }
               if (!searchAttempted && (event.type?.startsWith("response.web_search_call.") || event.item?.type === "web_search_call")) {
                 searchAttempted = true;
@@ -1640,10 +1638,15 @@ Automatic native Google Search grounding is active: decide autonomously when cur
                   streamingProgressReported = true;
                   await onProgress?.("streaming", { model, effort });
                 }
+                armIdle(responsesTimeouts.streamIdleTimeoutMs, "stream_idle_timeout");
                 if (onChunk && !assessment && event.delta) {
                   pendingChunk += event.delta;
                   if (search !== "required" && pendingChunk.length >= publishBatchChars) await publishPending();
                 }
+              } else if (isReasoningOrToolEvent || !streamingProgressReported) {
+                armIdle(responsesTimeouts.reasoningIdleTimeoutMs, "stream_reasoning_idle_timeout");
+              } else {
+                armIdle(responsesTimeouts.streamIdleTimeoutMs, "stream_idle_timeout");
               }
               if (["response.completed", "response.incomplete", "response.failed", "response.cancelled", "response.done"].includes(event.type)) {
                 terminal = event.response;
@@ -1761,10 +1764,13 @@ Automatic native Google Search grounding is active: decide autonomously when cur
             if (emittedChunks || searchAttempted || providerWorkObserved || outputChars > 0 || terminal || recoveredFromStreamDone) error.emittedChunks = true;
             if (idleController.signal.aborted && !stageSignal.aborted) {
               const timeoutError = idleController.signal.reason || failure("AI_TIMEOUT", 504, {
-                failureReason: "stream_idle_timeout",
-                diagnostics: accumulator.diagnostics({ maxOutputChars: config.maxOutputChars }),
+                failureReason: idleReason || "stream_idle_timeout",
               });
-              if (error?.emittedChunks || error?.code === "AI_TIMEOUT") timeoutError.emittedChunks = true;
+              if (timeoutError && typeof timeoutError === "object") {
+                timeoutError.failureReason ||= idleReason || "stream_idle_timeout";
+                timeoutError.diagnostics ||= accumulator.diagnostics({ maxOutputChars: config.maxOutputChars });
+                if (error?.emittedChunks || error?.code === "AI_TIMEOUT") timeoutError.emittedChunks = true;
+              }
               throw timeoutError;
             }
             throw error;

@@ -3687,6 +3687,58 @@ const activeBuildGenerations = new Map();
 const buildRecoveryControllers = new Map();
 const savingBackgroundJobs = new WeakSet();
 const dismissedBuildFailures = new Set();
+const DISMISSED_BUILD_FAILURES_STORAGE_PREFIX = "helmer_dismissed_build_failures_v1:";
+
+function dismissedBuildFailuresStorageKey(owner = currentOwnerId()) {
+  return `${DISMISSED_BUILD_FAILURES_STORAGE_PREFIX}${owner || "guest"}`;
+}
+
+function readPersistedDismissedBuildFailures(owner = currentOwnerId()) {
+  try {
+    const raw = localStorage.getItem(dismissedBuildFailuresStorageKey(owner));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((k) => typeof k === "string" && k) : [];
+  } catch {
+    return [];
+  }
+}
+
+function isBuildFailureDismissed(idempotencyKey) {
+  if (!idempotencyKey) return false;
+  if (dismissedBuildFailures.has(idempotencyKey)) return true;
+  const persisted = readPersistedDismissedBuildFailures();
+  if (persisted.includes(idempotencyKey)) {
+    dismissedBuildFailures.add(idempotencyKey);
+    return true;
+  }
+  return false;
+}
+
+function dismissBuildFailure(idempotencyKey) {
+  if (!idempotencyKey) return;
+  dismissedBuildFailures.add(idempotencyKey);
+  try {
+    const owner = currentOwnerId();
+    const existing = readPersistedDismissedBuildFailures(owner).filter((k) => k !== idempotencyKey);
+    existing.push(idempotencyKey);
+    localStorage.setItem(dismissedBuildFailuresStorageKey(owner), JSON.stringify(existing.slice(-50)));
+  } catch {}
+}
+
+function clearStaleFailedBackgroundJobs(excludeKey = null) {
+  const owner = currentOwnerId();
+  let removed = false;
+  backgroundJobs = backgroundJobs.filter((job) => {
+    if (job.ownerId && job.ownerId !== owner) return true;
+    if (job.status === "error" && job.idempotencyKey !== excludeKey) {
+      dismissBuildFailure(job.idempotencyKey);
+      removed = true;
+      return false;
+    }
+    return true;
+  });
+  return removed;
+}
 let currentAskAbortController = null;
 let activeAskRunMeta = null;
 let activeAskPollController = null;
@@ -12822,6 +12874,7 @@ function buildRecoveryError(status) {
     AI_MAX_TOKENS: "The strategy response reached the output limit. Please try again.",
     AI_TIMEOUT: "Strategy generation timed out. Please try again.",
     EXECUTION_TIMEOUT: "Strategy generation timed out. Please try again.",
+    PROXY_GATEWAY_TIMEOUT: "The network gateway timed out before the strategy stream completed. Please try again.",
     EXECUTION_BUSY: "Another task is currently running. Please try again shortly.",
     BUILD_ALREADY_RUNNING: "You can run one Build task in the background at a time.",
     BACKGROUND_TASK_LIMIT_REACHED: "You can run up to 8 Build and Deep Research background tasks per hour. Please try again later.",
@@ -12901,7 +12954,8 @@ async function recoverBackgroundJobs(signal) {
         const recoverUnsaved = sJob.status === "completed" && !sJob.savedId;
         const openResult = state.clientSaveId === sJob.idempotencyKey && state.strategy;
         const existing = backgroundJobs.find(job => job.idempotencyKey === sJob.idempotencyKey);
-        const failure = ["failed", "interrupted"].includes(sJob.status) && !dismissedBuildFailures.has(sJob.idempotencyKey);
+        const failure = ["failed", "interrupted"].includes(sJob.status) &&
+          !(typeof isBuildFailureDismissed === "function" ? isBuildFailureDismissed(sJob.idempotencyKey) : dismissedBuildFailures.has(sJob.idempotencyKey));
         if ((sJob.status === "running" && sJob.background !== false || recoverUnsaved && !openResult || failure) && !existing) {
           backgroundJobs.unshift({
             id: crypto.randomUUID(),
@@ -13123,7 +13177,7 @@ function openBackgroundJob(jobId) {
   } else if (job.status === "error") {
     showToast(job.error || (isEn ? "An error occurred." : "Xəta baş verdi"), "error");
     removeBackgroundJob(jobId);
-    dismissedBuildFailures.add(job.idempotencyKey);
+    dismissBuildFailure(job.idempotencyKey);
     if (state.view === "list") renderStrategyList();
   }
 }
@@ -13774,6 +13828,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
   const generationKey = state.clientSaveId;
   if (activeBuildGenerations.has(generationKey) || buildRecoveryControllers.has(generationKey)) return;
   clearError();
+  if (typeof clearStaleFailedBackgroundJobs === "function") clearStaleFailedBackgroundJobs(generationKey);
   currentAbortController?.abort();
   const controller = new AbortController();
   currentAbortController = controller;
@@ -13840,9 +13895,16 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
-        const err = new Error(errData.error || "Strategiyanı hazırlamaq mümkün olmadı.");
+        const isProxyGatewayTimeout = response.status === 504 && !errData.code;
+        const isEn = getLanguage() === "en";
+        const defaultMessage = isProxyGatewayTimeout
+          ? (isEn
+            ? "The network gateway timed out before the strategy stream completed. Please try again."
+            : "Şəbəkə keçidində (proxy) bağlantı vaxt limitinə çatdı. Yenidən cəhd edin.")
+          : (isEn ? "Unable to prepare the strategy." : "Strategiyanı hazırlamaq mümkün olmadı.");
+        const err = new Error(errData.error || defaultMessage);
         err.code = errData.code || (
-          response.status === 504 ? "AI_TIMEOUT"
+          isProxyGatewayTimeout ? "PROXY_GATEWAY_TIMEOUT"
             : response.status === 429 ? "AI_RATE_LIMITED"
               : response.status === 401 ? "AUTH_REQUIRED"
                 : response.status >= 500 ? "AI_PROVIDER_UNAVAILABLE"
@@ -13944,7 +14006,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
       if (streamFetchErr.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) throw streamFetchErr;
       if (observingBeforeSubmission || streamFetchErr.terminalBuild) throw streamFetchErr;
       if (generationRequest.buildMode === BUILD_ASTRA_MODE && streamFetchErr.code === "EXECUTION_BUSY") throw streamFetchErr;
-      if (streamFetchErr.code && !["AI_PROVIDER_ERROR", "BUILD_STREAM_INCOMPLETE", "EXECUTION_BUSY", "REQUEST_ALREADY_SUBMITTED"].includes(streamFetchErr.code)) throw streamFetchErr;
+      if (streamFetchErr.code && !["AI_PROVIDER_ERROR", "BUILD_STREAM_INCOMPLETE", "PROXY_GATEWAY_TIMEOUT", "EXECUTION_BUSY", "REQUEST_ALREADY_SUBMITTED"].includes(streamFetchErr.code)) throw streamFetchErr;
 
       const data = await waitForBuildGeneration(generationKey, controller.signal, epoch, expectedUserId);
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
@@ -14079,7 +14141,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
           startGeneration();
         }, returnStatus)) return;
     if (bgJob) removeBackgroundJob(bgJob.id);
-    const isAmbiguousRecoveryError = ["BUILD_STREAM_INCOMPLETE", "BUILD_STATUS_UNAVAILABLE"].includes(error.code);
+    const isAmbiguousRecoveryError = ["BUILD_STREAM_INCOMPLETE", "PROXY_GATEWAY_TIMEOUT", "BUILD_STATUS_UNAVAILABLE"].includes(error.code);
     const retry = !isAmbiguousRecoveryError
       ? () => retryInterruptedBuild(generationRequest)
       : () => startGeneration(generationRequest, { observeOnly: error.code === "BUILD_STATUS_UNAVAILABLE" });
@@ -20491,7 +20553,7 @@ function renderStrategyList() {
             });
             const deleteBtn = button(isEn ? "Delete" : "Sil", "bg-job-delete-btn", (e) => {
               e.stopPropagation();
-              dismissedBuildFailures.add(job.idempotencyKey);
+              dismissBuildFailure(job.idempotencyKey);
               removeBackgroundJob(job.id);
               render();
             });

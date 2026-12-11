@@ -306,3 +306,127 @@ test('Build refinement: opening the dock exposes the scope picker and submits th
     dom.window.close();
   }
 });
+
+test('Build stream: non-JSON HTTP 504 from Cloudflare/proxy is classified as PROXY_GATEWAY_TIMEOUT (not AI_TIMEOUT) and recovers running server job', async () => {
+  // 1. Proxy 504 (HTML body, no backend code) with server status=unknown -> PROXY_GATEWAY_TIMEOUT, NOT "Strategy generation timed out."
+  const hUnknown = harness([], undefined, [{ status: 'unknown' }, { status: 'unknown' }, { status: 'unknown' }]);
+  hUnknown.context.fetch = async (url, options) => {
+    hUnknown.requests.push({ url, options });
+    return {
+      ok: false,
+      status: 504,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      json: async () => { throw new SyntaxError('Unexpected token < in JSON'); },
+    };
+  };
+  await hUnknown.run();
+  assert.equal(hUnknown.errors.length, 1);
+  assert.equal(hUnknown.errors[0].code, 'PROXY_GATEWAY_TIMEOUT');
+  assert.notEqual(hUnknown.errors[0].message, 'Strategy generation timed out. Please try again.');
+  assert.match(hUnknown.errors[0].message, /network gateway timed out/i);
+
+  // 2. Proxy 504 while server build is still running -> polls generation-status and recovers completed strategy
+  const hRecover = harness([], undefined, [
+    { status: 'running' },
+    { status: 'completed', strategy: { title: 'Survived Proxy 504' } },
+  ]);
+  hRecover.context.fetch = async (url, options) => {
+    hRecover.requests.push({ url, options });
+    return {
+      ok: false,
+      status: 504,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      json: async () => { throw new SyntaxError('Unexpected token < in JSON'); },
+    };
+  };
+  await hRecover.run();
+  assert.equal(hRecover.errors.length, 0);
+  assert.equal(hRecover.state.strategy.title, 'Survived Proxy 504');
+  assert.equal(hRecover.statusChecks.length, 2);
+
+  // 3. Genuine backend JSON 504 with code=AI_TIMEOUT remains AI_TIMEOUT (does not poll as proxy error)
+  const hBackendTimeout = harness([], undefined, []);
+  hBackendTimeout.context.fetch = async (url, options) => {
+    hBackendTimeout.requests.push({ url, options });
+    return {
+      ok: false,
+      status: 504,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ code: 'AI_TIMEOUT', error: 'Strategy generation timed out. Please try again.' }),
+    };
+  };
+  await hBackendTimeout.run();
+  assert.equal(hBackendTimeout.errors.length, 1);
+  assert.equal(hBackendTimeout.errors[0].code, 'AI_TIMEOUT');
+  assert.equal(hBackendTimeout.statusChecks.length, 0);
+});
+
+test('Build UI stale state: starting a new Build dismisses previous failed background job and reload does not resurrect it', async () => {
+  const storageMap = new Map();
+  const localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)); },
+    removeItem: (k) => { storageMap.delete(k); },
+  };
+  const staleHelpers = source.slice(
+    source.indexOf('const dismissedBuildFailures = new Set();'),
+    source.indexOf('let currentAskAbortController = null;')
+  );
+
+  // Phase 1: User has a stale failed background job from an earlier timeout, then starts a new Build
+  const h1 = harness([Buffer.from('data: {"done":true,"strategy":{"title":"Fresh Build"}}\n\n')]);
+  h1.state.clientSaveId = 'new-build-key-002';
+  Object.assign(h1.context, {
+    localStorage,
+    currentOwnerId: () => h1.state.currentUser.id,
+  });
+  vm.runInContext(staleHelpers, h1.context);
+  h1.context.backgroundJobs.push({
+    id: 'bg-old-1',
+    ownerId: 'a',
+    idempotencyKey: 'old-timeout-key-001',
+    status: 'error',
+    error: 'Strategy generation timed out. Please try again.',
+  });
+
+  await h1.run();
+  assert.equal(h1.state.strategy.title, 'Fresh Build');
+  assert.equal(h1.context.backgroundJobs.length, 0, 'Stale failed background job must be cleared when a new Build starts');
+
+  // Phase 2: Simulate page reload (fresh in-memory Set, same localStorage); /api/strategy/jobs/active still returns old failed job
+  const h2 = harness([]);
+  const document = new EventTarget();
+  document.visibilityState = 'visible';
+  const window = new EventTarget();
+  Object.assign(h2.state, { savedStrategies: [], savedStrategiesLoaded: true, view: 'home' });
+  Object.assign(h2.context, {
+    localStorage, document, window, crypto,
+    backgroundResumeAbortControllers: new Set(),
+    currentOwnerId: () => h2.state.currentUser.id,
+    loadBackgroundJobs: () => h2.context.backgroundJobs,
+    isExpiredGroundedBackgroundJob: () => false,
+    renderRecentList() {},
+    renderStrategyList() {},
+    loadSavedStrategies: async () => {},
+    api: async (url) => {
+      if (url === '/api/strategy/jobs/active') {
+        return {
+          jobs: [{
+            idempotencyKey: 'old-timeout-key-001',
+            status: 'failed',
+            title: 'Old timed-out build',
+            failure: { code: 'AI_TIMEOUT', status: 504, error: 'Strategy generation timed out. Please try again.' },
+          }],
+        };
+      }
+      return { status: 'unknown' };
+    },
+  });
+  vm.runInContext(`${staleHelpers}\n${resume}`, h2.context);
+  await h2.context.resumeBackgroundJobs();
+  assert.equal(
+    h2.context.backgroundJobs.length,
+    0,
+    'Previously dismissed/superseded failed background job must not resurrect after page reload'
+  );
+});

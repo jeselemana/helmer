@@ -2371,14 +2371,29 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         res.on("drain", onDrain);
         res.once("finish", disposeDrain);
         res.once("close", disposeDrain);
+        // Emit real SSE comment bytes immediately so reverse proxies (e.g. Cloudflare 100s read timeout)
+        // observe active streaming before the first model event or 15s keepalive tick.
+        if (!writeFrame(": stream-open\n\n")) {
+          return;
+        }
+        if (typeof res.flush === "function") res.flush();
+        const keepaliveMs = Math.max(
+          50,
+          Math.min(
+            Number(options.sseKeepaliveIntervalMs ?? buildConfig.sseKeepaliveIntervalMs ?? 15000) || 15000,
+            45000
+          )
+        );
         heartbeat = setInterval(() => {
           if (!res.writableNeedDrain && writeFrame(": keepalive\n\n")) {
             if (typeof res.flush === "function") res.flush();
           }
-        }, 15000);
+        }, keepaliveMs);
+        heartbeat.unref?.();
 
         const sendEvent = (data) => {
           const sent = writeFrame(`data: ${JSON.stringify(data)}\n\n`);
+          if (sent && typeof res.flush === "function") res.flush();
           if (sent && (data.chunk || data.done)) markProviderCostMilestone(req.securityContext, "ai_first_user_output");
           return sent;
         };

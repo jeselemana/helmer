@@ -1,7 +1,7 @@
 import { estimateProviderCostMicros } from "../telemetry/provider-cost.js";
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import net from 'node:net';
-import { BUILD_OUTPUT_RESERVATIONS, isValidBuildOutputReservation } from '../ai/build-config.js';
+import { buildConfig, BUILD_OUTPUT_RESERVATIONS, isValidBuildOutputReservation } from '../ai/build-config.js';
 import { BUILD_DECISIONS_PRICING, resolveResponsesOutputLimit, requiresModelAuthentication, BUILD_ROUTER_MODEL, OPENAI_STANDARD_PRICING } from '../ai/responses-config.js';
 import {
   guestAskPerMinuteLimit,
@@ -202,7 +202,7 @@ export function aiRequestTimeoutMs(req) {
     const reqPath = normalizeRequestPath(req.path);
     if (/^\/api\/strategy\/estimate\/?$/i.test(reqPath)) return 45000;
     if (/^\/api\/strategy\/assess\/?$/i.test(reqPath)) return 90000;
-    if (/^\/api\/strategy\/(?:generate|generate-stream|refine|[0-9a-f-]{36}\/refine)\/?$/i.test(reqPath)) return 600000;
+    if (/^\/api\/strategy\/(?:generate|generate-stream|refine|[0-9a-f-]{36}\/refine)\/?$/i.test(reqPath)) return buildConfig.executionTimeoutMs;
   }
   return 180000;
 }
@@ -610,7 +610,7 @@ export class AiPolicy {
           if (detachedBackground) req.securityContext.detachedBackground = true;
           lease.allowSubscribers();
           clearTimeout(memoryTimer);
-          memoryTimer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), 10 * 60 * 1000);
+          memoryTimer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), buildConfig.executionTimeoutMs);
           memoryTimer.unref?.();
           return { signal: controller.signal, assertOwned: lease.assertOwned, release: releaseLease };
         };
@@ -915,7 +915,7 @@ export class AiPolicy {
           req.securityContext.isBackgroundJob = true;
           if (detachedBackground) req.securityContext.detachedBackground = true;
           clearTimeout(timer);
-          timer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), 10 * 60 * 1000);
+          timer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), buildConfig.executionTimeoutMs);
           timer.unref();
           return {
             signal: controller.signal,
