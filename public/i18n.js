@@ -603,6 +603,21 @@ export const TRANSLATIONS = {
       noStrategiesYet: "Hələ strategiya yoxdur",
     },
 
+    backgroundLimits: {
+      buildRunningTitle: "Artıq aktiv Build tapşırığı icra olunur",
+      buildRunningBody: "Eyni anda arxa planda yalnız bir Build tapşırığı icra edə bilərsiniz.",
+      researchRunningTitle: "Artıq aktiv araşdırma tapşırığı icra olunur",
+      researchRunningBody: "Eyni anda arxa planda yalnız bir Deep Research tapşırığı icra edə bilərsiniz.",
+      hourlyLimitTitle: "Arxa fon tapşırıq limitinə çatıldı",
+      hourlyLimitBody: "Saatda maksimum 8 Build və Deep Research arxa fon tapşırığı icra edə bilərsiniz. Zəhmət olmasa daha sonra yenidən cəhd edin.",
+      nextAvailable: "Növbəti əlçatan vaxt: {time}.",
+      continueInBackground: "İşi arxa planda davam etdir",
+      runningInBackground: "Arxa planda icra olunur",
+      researchBackgroundStarted: "Araşdırma arxa planda davam edir. Nəticə hazır olduqda bu söhbətdə saxlanılacaq.",
+      backgroundUnavailableTitle: "Arxa fon icrası müvəqqəti əlçatan deyil",
+      backgroundUnavailableBody: "Arxa fon icra xidməti hazırda əlçatan deyil. Ön planda gözləyə və ya bir qədər sonra yenidən cəhd edə bilərsiniz.",
+    },
+
     // ── Planner ──────────────────────────────────────────────────────────────
     planner: {
       workspaceViews: "İş sahələri",
@@ -2213,6 +2228,21 @@ export const TRANSLATIONS = {
       viewAll: "View all",
       recentStrategies: "Recent strategies",
       noStrategiesYet: "No strategies yet",
+    },
+
+    backgroundLimits: {
+      buildRunningTitle: "A Build task is already running",
+      buildRunningBody: "You can run one Build task in the background at a time.",
+      researchRunningTitle: "A research task is already running",
+      researchRunningBody: "You can run one Deep Research task in the background at a time.",
+      hourlyLimitTitle: "Background task limit reached",
+      hourlyLimitBody: "You can run up to 8 Build and Deep Research background tasks per hour. Please try again later.",
+      nextAvailable: "Next available at {time}.",
+      continueInBackground: "Continue in background",
+      runningInBackground: "Running in background",
+      researchBackgroundStarted: "Research is continuing in the background and will remain in this chat when finished.",
+      backgroundUnavailableTitle: "Background execution unavailable",
+      backgroundUnavailableBody: "Background execution is temporarily unavailable. Keep this tab open to finish in foreground.",
     },
 
     // ── Planner ──────────────────────────────────────────────────────────────

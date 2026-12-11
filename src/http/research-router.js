@@ -101,10 +101,12 @@ export function createResearchRouter({ researchService, chatRepository, strategy
         language: language || (req.headers["accept-language"]?.includes("en") ? "en" : "az"),
         googleSearchEnabled: googleSearchEnabled !== false,
         user: req.user,
+        operationId: req.get("Idempotency-Key") || undefined,
+        fromHttp: true,
       });
 
       if (clientClosed && result?.jobId) {
-        await researchService.cancelJob(result.jobId, req.ownerId).catch(() => {});
+        await researchService.cancelJob(result.jobId, req.ownerId, { userInitiated: false }).catch(() => {});
         return;
       }
 
@@ -140,10 +142,33 @@ export function createResearchRouter({ researchService, chatRepository, strategy
           code: "NOT_FOUND",
         });
       }
+      if (error?.code === "BACKGROUND_TASK_LIMIT_REACHED") {
+        if (Number.isSafeInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
+          res.setHeader("Retry-After", String(error.retryAfterSeconds));
+        }
+        return res.status(429).json({
+          error: "Saatda maksimum 8 Build və Deep Research arxa fon tapşırığı icra edə bilərsiniz. Zəhmət olmasa daha sonra yenidən cəhd edin.",
+          code: "BACKGROUND_TASK_LIMIT_REACHED",
+          limitReason: error.limitReason || "HOURLY_LIMIT",
+          ...(Number.isSafeInteger(error.limit) ? { limit: error.limit } : {}),
+          ...(Number.isSafeInteger(error.windowMinutes) ? { windowMinutes: error.windowMinutes } : {}),
+          ...(Number.isSafeInteger(error.retryAfterSeconds) ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+          ...(Number.isFinite(error.nextAvailableAt) ? { nextAvailableAt: error.nextAvailableAt } : {}),
+        });
+      }
       if (error?.code === "EXECUTION_BUSY" || error?.status === 429) {
         return res.status(429).json({
-          error: "Hazırda aktiv araşdırma sorğunuz icra olunur. Zəhmət olmasa tamamlanmasını gözləyin.",
+          error: error.limitReason === "RESEARCH_ALREADY_RUNNING"
+            ? "Eyni anda arxa planda yalnız bir Deep Research tapşırığı icra edə bilərsiniz."
+            : "Hazırda aktiv araşdırma sorğunuz icra olunur. Zəhmət olmasa tamamlanmasını gözləyin.",
           code: "EXECUTION_BUSY",
+          ...(error.limitReason ? { limitReason: error.limitReason } : {}),
+        });
+      }
+      if (error?.code === "EXECUTION_UNAVAILABLE") {
+        return res.status(503).json({
+          error: "İcra xidməti müvəqqəti əlçatan deyil. Bir az sonra yenidən cəhd edin.",
+          code: "EXECUTION_UNAVAILABLE",
         });
       }
       console.error("[Research Router] Error creating research job:", { name: error?.name, code: error?.code });
@@ -248,7 +273,7 @@ export function createResearchRouter({ researchService, chatRepository, strategy
     }
     ownerStreams.set(ownerId, activeForOwner + 1);
     streamCount++;
-    let closed = false, ending = false, heartbeat, deadline, drainDeadline, unsubscribe;
+    let closed = false, ending = false, streamAttached = false, heartbeat, deadline, drainDeadline, unsubscribe;
     const onDrain = () => { clearTimeout(drainDeadline); drainDeadline = undefined; };
     const cleanup = () => {
       if (closed) return;
@@ -263,6 +288,10 @@ export function createResearchRouter({ researchService, chatRepository, strategy
       streamCount--;
       void releaseRedisSlot();
       unsubscribe?.();
+      if (streamAttached) {
+        streamAttached = false;
+        researchService.detachForegroundStream?.(jobId, ownerId);
+      }
     };
     const close = () => {
       if (closed || ending) return;
@@ -322,6 +351,7 @@ export function createResearchRouter({ researchService, chatRepository, strategy
       type: "snapshot",
       jobId: job.id,
       status: job.status,
+      backgroundPromoted: Boolean(job.backgroundPromoted),
       steps: job.steps,
       sources: job.sources || [],
       artifacts: job.artifacts || [],
@@ -356,6 +386,7 @@ export function createResearchRouter({ researchService, chatRepository, strategy
       if (isTerminal(job)) {
         return close();
       }
+      streamAttached = Boolean(researchService.attachForegroundStream?.(jobId, ownerId));
 
       // Keepalive ping
       let refreshing = false;
@@ -399,6 +430,61 @@ export function createResearchRouter({ researchService, chatRepository, strategy
       } else {
         res.end();
       }
+    }
+  });
+
+  // POST /api/ask/research/jobs/:jobId/background — Promote active foreground job to background
+  router.post("/jobs/:jobId/background", ipRateLimit, async (req, res) => {
+    if (!z.object({}).strict().safeParse(req.body || {}).success) {
+      return res.status(400).json({ code: "VALIDATION_ERROR", error: "Sorğu parametrləri düzgün deyil." });
+    }
+    const { jobId } = req.params;
+    if (!/^[0-9a-f-]{36}$/i.test(jobId)) {
+      return res.status(400).json({
+        error: "İş ID-si düzgün formatda deyil.",
+        code: "VALIDATION_ERROR",
+      });
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    try {
+      const outcome = await researchService.promoteJobToBackground(jobId, req.ownerId);
+      return res.json(outcome);
+    } catch (error) {
+      if (error?.code === "BACKGROUND_TASK_LIMIT_REACHED") {
+        if (Number.isSafeInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
+          res.setHeader("Retry-After", String(error.retryAfterSeconds));
+        }
+        return res.status(429).json({
+          error: "Saatda maksimum 8 Build və Deep Research arxa fon tapşırığı icra edə bilərsiniz. Zəhmət olmasa daha sonra yenidən cəhd edin.",
+          code: "BACKGROUND_TASK_LIMIT_REACHED",
+          limitReason: error.limitReason || "HOURLY_LIMIT",
+          ...(Number.isSafeInteger(error.limit) ? { limit: error.limit } : {}),
+          ...(Number.isSafeInteger(error.windowMinutes) ? { windowMinutes: error.windowMinutes } : {}),
+          ...(Number.isSafeInteger(error.retryAfterSeconds) ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+          ...(Number.isFinite(error.nextAvailableAt) ? { nextAvailableAt: error.nextAvailableAt } : {}),
+        });
+      }
+      if (error?.code === "EXECUTION_BUSY" || error?.status === 429) {
+        return res.status(429).json({
+          error: "Eyni anda arxa planda yalnız bir Deep Research tapşırığı icra edə bilərsiniz.",
+          code: "EXECUTION_BUSY",
+          limitReason: error.limitReason || "RESEARCH_ALREADY_RUNNING",
+        });
+      }
+      if (error?.code === "EXECUTION_UNAVAILABLE") {
+        return res.status(503).json({
+          error: "İcra xidməti müvəqqəti əlçatan deyil. Bir az sonra yenidən cəhd edin.",
+          code: "EXECUTION_UNAVAILABLE",
+        });
+      }
+      if (error?.code === "NOT_FOUND" || error?.status === 404) {
+        return res.status(404).json({ code: "NOT_FOUND", error: "Araşdırma işi tapılmadı." });
+      }
+      if (error?.code === "JOB_ALREADY_FINISHED" || error?.code === "JOB_UNAVAILABLE" || error?.status === 409) {
+        return res.status(409).json({ code: error.code || "JOB_ALREADY_FINISHED", error: "Araşdırma işi artıq tamamlanıb." });
+      }
+      console.error("[Research Router] Error promoting research job to background:", { name: error?.name, code: error?.code });
+      return res.status(500).json({ code: "INTERNAL_ERROR", error: "Araşdırma işini arxa plana keçirmək mümkün olmadı." });
     }
   });
 

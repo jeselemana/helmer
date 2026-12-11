@@ -14,10 +14,15 @@ import { resolveAskThinkingLevel } from '../ai/ask-routing.js';
 import {
   ASK_BARRIER,
   BUILD_LEASE_PREFIX,
+  BUILD_RESEARCH_BARRIER,
   LEASE_MS,
+  acquireLaneOwnerLease,
   acquireLocalOwnerExecutionLease,
   acquireSharedAskLease,
   createSharedAskLeaseHandle,
+  isLaneOwnerLeaseOwned,
+  releaseLaneOwnerLease,
+  renewLaneOwnerLease,
 } from './owner-execution-lease.js';
 import { requestFingerprint } from './request-fingerprint.js';
 import { hasVerifiedWorkspaceIdentity } from '../../auth/workspace-identity.js';
@@ -229,8 +234,8 @@ export function createReplayResourceCheck({ chatRepository, strategyRepository, 
 }
 
 export class AiPolicy {
-  constructor({ redis, env = process.env, fetcher = fetch, allowParallelAskChats = false, canReplay = null }) {
-    Object.assign(this, { redis, env, fetcher, allowParallelAskChats, canReplay });
+  constructor({ redis, env = process.env, fetcher = fetch, allowParallelAskChats = false, allowParallelBuildAndResearch = false, canReplay = null }) {
+    Object.assign(this, { redis, env, fetcher, allowParallelAskChats, allowParallelBuildAndResearch, canReplay });
     this.localAskRequests = new Map();
     this.releasingOwnerLocks = new Map();
   }
@@ -435,6 +440,9 @@ export class AiPolicy {
       const sharedAsk = this.allowParallelAskChats && isAsk && !guest && req.body?.mode !== 'research';
       const allowBuildOverlap = Boolean(sharedAsk && req.splitViewAuthorized);
       const isBuildStrategy = !guest && /^\/api\/strategy\/(?:estimate|assess|generate|generate-stream|refine|[^/]+\/refine)\/?$/i.test(reqPath);
+      const executionLane = this.allowParallelBuildAndResearch && !guest
+        ? (isBuildStrategy ? 'build' : isResearch ? 'research' : null)
+        : null;
       const endTimedOutRequest = () => {
         if (res.destroyed || res.writableEnded) return;
         if (!res.headersSent) return res.status(504).json({ code: 'EXECUTION_TIMEOUT' });
@@ -552,9 +560,13 @@ export class AiPolicy {
         const shareKey = /^[A-Za-z0-9_-]{16,100}$/.test(refineKey || '') ? `${route}:${refineKey}` : null;
         let lease;
         try {
-          lease = acquireLocalOwnerExecutionLease(req.ownerId, shareKey);
+          lease = acquireLocalOwnerExecutionLease(req.ownerId, shareKey, { lane: executionLane });
         } catch (error) {
-          return res.status(error.status).json({ code: error.code, error: 'Hazırda başqa tapşırıq icra olunur. Bir az sonra yenidən cəhd edin.' });
+          return res.status(error.status).json({
+            code: error.code,
+            ...(error.limitReason ? { limitReason: error.limitReason } : {}),
+            error: 'Hazırda başqa tapşırıq icra olunur. Bir az sonra yenidən cəhd edin.',
+          });
         }
         controller = new AbortController();
         req.securityContext.route = reqPath;
@@ -600,11 +612,7 @@ export class AiPolicy {
           clearTimeout(memoryTimer);
           memoryTimer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), 10 * 60 * 1000);
           memoryTimer.unref?.();
-          return {
-            signal: controller.signal,
-            assertOwned: lease.assertOwned,
-            release: releaseLease,
-          };
+          return { signal: controller.signal, assertOwned: lease.assertOwned, release: releaseLease };
         };
         const finishRequest = () => {
           if (!req.securityContext.isBackgroundJob && !askBackgroundActive) void releaseLease();
@@ -614,7 +622,7 @@ export class AiPolicy {
         if (req.aborted || res.destroyed || res.writableEnded) return finishRequest();
         return next();
       }
-      let requestKey, requestRecord, previousRequest, lock, guestIpLock, sharedAskLease, fingerprint;
+      let requestKey, requestRecord, previousRequest, lock, lockLane = null, guestIpLock, sharedAskLease, fingerprint;
       let replayResult;
       const isDurableStrategyRequest = /^\/api\/strategy\/(?:generate(?:-stream)?|[0-9a-f-]{36}\/refine)\/?$/i.test(reqPath);
       let finished = false, handlerEntered = false, idempotentPersisted = false;
@@ -665,22 +673,26 @@ export class AiPolicy {
         if (requestKey && requestRecord && !(idempotentPersisted && replayResult)) await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; redis.call('set',KEYS[1],ARGV[2],'EX',900); return 1", { keys: [requestKey], arguments: [requestRecord, JSON.stringify({ state: finalState, fingerprint, result: replayResult })] }).catch(() => {});
         const releaseOps = [];
         if (lock) {
-          const useAtomicBuildRelease = isBuildStrategy && supportsAtomicLua;
-          const releaseLockScript = useAtomicBuildRelease
-            ? `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
-               local t = redis.call('TIME')
-               local now = t[1] * 1000 + math.floor(t[2] / 1000)
-               redis.call('zremrangebyscore', KEYS[2], '-inf', now)
-               if redis.call('zcard', KEYS[2]) > 0 then
-                 redis.call('set', KEYS[1], ARGV[2], 'PX', ARGV[3])
-                 return 1
-               end
-               return redis.call('del', KEYS[1])`
-            : "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0";
-          const releaseLockOpts = useAtomicBuildRelease
-            ? { keys: [lock, `${lock}:ask-leases`], arguments: [lockToken, ASK_BARRIER, LEASE_MS] }
-            : { keys: [lock], arguments: [lockToken] };
-          releaseOps.push(this.redis.eval(releaseLockScript, releaseLockOpts).catch(() => {}));
+          if (lockLane) {
+            releaseOps.push(releaseLaneOwnerLease(this.redis, req.ownerId, lockLane, lockToken).catch(() => {}));
+          } else {
+            const useAtomicBuildRelease = isBuildStrategy && supportsAtomicLua;
+            const releaseLockScript = useAtomicBuildRelease
+              ? `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+                 local t = redis.call('TIME')
+                 local now = t[1] * 1000 + math.floor(t[2] / 1000)
+                 redis.call('zremrangebyscore', KEYS[2], '-inf', now)
+                 if redis.call('zcard', KEYS[2]) > 0 then
+                   redis.call('set', KEYS[1], ARGV[2], 'PX', ARGV[3])
+                   return 1
+                 end
+                 return redis.call('del', KEYS[1])`
+              : "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0";
+            const releaseLockOpts = useAtomicBuildRelease
+              ? { keys: [lock, `${lock}:ask-leases`], arguments: [lockToken, ASK_BARRIER, LEASE_MS] }
+              : { keys: [lock], arguments: [lockToken] };
+            releaseOps.push(this.redis.eval(releaseLockScript, releaseLockOpts).catch(() => {}));
+          }
         }
         if (guestIpLock) {
           releaseOps.push(this.redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0", { keys: [guestIpLock], arguments: [lockToken] }).catch(() => {}));
@@ -780,14 +792,35 @@ export class AiPolicy {
           }
           if (!sharedAsk) {
             lock = `security:owner-execution:${actor}`;
-            let locked = await this.redis.set(lock, lockToken, { NX: true, PX: 180000 });
-            if (!locked && !req.aborted && !res.destroyed) {
-              await new Promise((resolve) => setTimeout(resolve, 150));
-              if (!req.aborted && !res.destroyed) {
-                locked = await this.redis.set(lock, lockToken, { NX: true, PX: 180000 });
+            if (executionLane && supportsAtomicLua) {
+              let laneOutcome = await acquireLaneOwnerLease(this.redis, actor, executionLane, lockToken);
+              if (laneOutcome !== 'OK' && !req.aborted && !res.destroyed) {
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                if (!req.aborted && !res.destroyed) {
+                  laneOutcome = await acquireLaneOwnerLease(this.redis, actor, executionLane, lockToken);
+                }
               }
+              if (laneOutcome !== 'OK') {
+                lock = null;
+                if (laneOutcome === 'SAME_LANE_BUSY') {
+                  const isBuild = executionLane === 'build';
+                  throw Object.assign(fail(isBuild ? 'BUILD_ALREADY_RUNNING' : 'EXECUTION_BUSY', 429), {
+                    limitReason: isBuild ? 'BUILD_ALREADY_RUNNING' : 'RESEARCH_ALREADY_RUNNING',
+                  });
+                }
+                throw fail('EXECUTION_BUSY', 429);
+              }
+              lockLane = executionLane;
+            } else {
+              let locked = await this.redis.set(lock, lockToken, { NX: true, PX: 180000 });
+              if (!locked && !req.aborted && !res.destroyed) {
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                if (!req.aborted && !res.destroyed) {
+                  locked = await this.redis.set(lock, lockToken, { NX: true, PX: 180000 });
+                }
+              }
+              if (!locked) { lock = null; throw fail('EXECUTION_BUSY', 429); }
             }
-            if (!locked) { lock = null; throw fail('EXECUTION_BUSY', 429); }
             if (guest) {
               guestIpLock = `security:guest-ip-execution:${ip}`;
               let ipLocked = await this.redis.set(guestIpLock, lockToken, { NX: true, PX: 180000 });
@@ -814,7 +847,9 @@ export class AiPolicy {
           const now = Date.now();
           const checkOwned = () => sharedAskLease
             ? sharedAskLease.isOwned()
-            : (this.redis.isReady ? Promise.resolve(this.redis.get(lock)).then(v => v === lockToken) : Promise.resolve(false));
+            : lockLane
+              ? isLaneOwnerLeaseOwned(this.redis, actor, lockLane, lockToken)
+              : (this.redis.isReady ? Promise.resolve(this.redis.get(lock)).then(v => v === lockToken) : Promise.resolve(false));
           if (maxStaleMs > 0 && lastLeaseOkAt && (now - lastLeaseOkAt < maxStaleMs)) {
             if (now - lastLeaseOkAt >= 250 && !inFlightLeaseCheck) {
               inFlightLeaseCheck = checkOwned()
@@ -848,7 +883,11 @@ export class AiPolicy {
         req.securityContext.controller = controller; req.securityContext.signal = controller.signal;
         const renewal = setInterval(async () => {
           try {
-            const ok = sharedAskLease ? await sharedAskLease.renew() : await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; return redis.call('pexpire',KEYS[1],180000)", { keys: [lock], arguments: [lockToken] });
+            const ok = sharedAskLease
+              ? await sharedAskLease.renew()
+              : lockLane
+                ? await renewLaneOwnerLease(this.redis, actor, lockLane, lockToken)
+                : await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; return redis.call('pexpire',KEYS[1],180000)", { keys: [lock], arguments: [lockToken] });
             const ipOk = !guestIpLock || await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; return redis.call('pexpire',KEYS[1],180000)", { keys: [guestIpLock], arguments: [lockToken] });
             if (!ok || !ipOk) controller.abort(fail('EXECUTION_LOCK_LOST'));
           } catch { controller.abort(fail('EXECUTION_UNAVAILABLE')); }
@@ -878,7 +917,11 @@ export class AiPolicy {
           clearTimeout(timer);
           timer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), 10 * 60 * 1000);
           timer.unref();
-          return { signal: controller.signal, assertOwned: req.securityContext.assertLease, release: async () => { clearInterval(renewal); await finish(); } };
+          return {
+            signal: controller.signal,
+            assertOwned: req.securityContext.assertLease,
+            release: async () => { clearInterval(renewal); await finish(); },
+          };
         };
         const finishRequest = () => {
           if (!req.securityContext.isBackgroundJob && !askBackgroundActive) { clearInterval(renewal); void finish(); }
@@ -893,7 +936,11 @@ export class AiPolicy {
         if (error.code === 'RATE_LIMITED') {
           return res.status(429).json({ code: 'RATE_LIMITED', error: this._rateLimitErrorMessage(req) });
         }
-        res.status(error.status || 503).json({ code: error.code || 'EXECUTION_UNAVAILABLE', error: 'Sorğu başlana bilmədi.' });
+        res.status(error.status || 503).json({
+          code: error.code || 'EXECUTION_UNAVAILABLE',
+          ...(error.limitReason ? { limitReason: error.limitReason } : {}),
+          error: 'Sorğu başlana bilmədi.',
+        });
       }
     };
   }

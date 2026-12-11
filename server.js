@@ -55,6 +55,10 @@ import {
   guestBuildPerMinuteLimit,
 } from "./src/services/security/config.js";
 import { AiPolicy, ASK_REQUESTS_PER_MINUTE, createReplayResourceCheck } from "./src/services/security/ai-policy.js";
+import {
+  createBackgroundExecutionLimiter,
+  createBackgroundLimitStatusHandler,
+} from "./src/services/security/background-execution-limits.js";
 import { configureProviderPolicy } from "./src/services/security/provider-policy.js";
 import { CleanupQueue } from "./src/services/security/cleanup-queue.js";
 import { DurableStore } from "./src/services/security/durable-store.js";
@@ -395,8 +399,8 @@ async function syncAllStores() {
     console.log("☁️ Cloudflare R2 storage active. Starting initial sync...");
   }
   const syncResults = await Promise.allSettled([
-    typeof userRepository.syncFromR2 === "function" ? userRepository.syncFromR2() : userRepository.readStore(),
-    typeof authStore.syncFromR2 === "function" ? authStore.syncFromR2() : (authStore.read ? authStore.read() : Promise.resolve()),
+    isR2Configured() && typeof userRepository.syncFromR2 === "function" ? userRepository.syncFromR2() : userRepository.readStore(),
+    isR2Configured() && typeof authStore.syncFromR2 === "function" ? authStore.syncFromR2() : (authStore.read ? authStore.read() : Promise.resolve()),
     strategyRepository.readAll(),
     chatRepository.readAll(),
     plannerRepository.readAll(),
@@ -442,10 +446,12 @@ const adminRefreshTimer = setInterval(() => {
 }, 5 * 60 * 1000);
 adminRefreshTimer.unref();
 
+const BUILD_BACKGROUND_EXECUTION_ENABLED = true;
+const backgroundExecutionLimiter = createBackgroundExecutionLimiter({ redis });
 const requireAdmin = createRequireAdmin(adminUsernames);
 const allowParallelAskChats = true;
 const aiPolicy = new AiPolicy({
-  redis, allowParallelAskChats,
+  redis, allowParallelAskChats, allowParallelBuildAndResearch: BUILD_BACKGROUND_EXECUTION_ENABLED,
   canReplay: createReplayResourceCheck({
     chatRepository, strategyRepository,
     getResearchJob: (jobId, ownerId) => researchService.getJob(jobId, ownerId),
@@ -498,6 +504,7 @@ async function askPreParseLoadGuard(req, res, next) {
     if (isCreatePost && req.ownerId && typeof researchService?.hasActiveJobForOwner === 'function' && researchService.hasActiveJobForOwner(req.ownerId)) {
       return res.status(429).json({
         code: 'EXECUTION_BUSY',
+        ...(isResearchSubpath ? { limitReason: 'RESEARCH_ALREADY_RUNNING' } : {}),
         error: 'Hazırda başqa tapşırıq icra olunur. Bir az sonra yenidən cəhd edin.',
         retryable: true,
       });
@@ -581,7 +588,6 @@ app.post("/api/ask", guardSplitAsk(splitView));
 app.use(aiPolicy.middleware());
 app.use("/api/split-view", createSplitViewRouter(splitView, { rateLimit: askRateLimit(48, 60_000, "split-view") }));
 // Durable Build background execution restored with Redis + R2 checkpoints, dispatch-intent fencing, and shutdown grace.
-const BUILD_BACKGROUND_EXECUTION_ENABLED = true;
 
 app.get('/api/security/config', (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -594,6 +600,12 @@ app.get('/api/security/config', (req, res) => {
     buildBackgroundExecutionEnabled: BUILD_BACKGROUND_EXECUTION_ENABLED,
   });
 });
+app.get(
+  "/api/background-limits/status",
+  requireAuth,
+  askRateLimit(120, 60_000, "bg-limits-status"),
+  createBackgroundLimitStatusHandler({ backgroundExecutionLimiter }),
+);
 app.use("/api/auth", createAuthRouter({
   userRepository,
   authStore,
@@ -622,6 +634,7 @@ app.use("/api/auth/admin-mfa", createAdminMfaRouter({
 }));
 const strategyRouter = createStrategyRouter(strategyRepository, learningLoop, {
   telemetryService, redis, pubsubHub, buildJobStore, splitView,
+  backgroundExecutionLimiter,
   detachBuildOnDisconnect: BUILD_BACKGROUND_EXECUTION_ENABLED,
   preflightProviderCheck: true,
   hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId),
@@ -1182,6 +1195,7 @@ const capabilityWorkflow = new CapabilityWorkflow({
 });
 const researchService = new ResearchService({
   jobStore: researchJobStore, redis, pubsubHub, userRepository, authStore,
+  backgroundExecutionLimiter,
   acceptNewJobs: Boolean(openai),
   openAIClient: openai,
   chatRepository,

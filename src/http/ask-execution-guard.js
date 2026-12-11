@@ -9,6 +9,7 @@ export function createAskExecutionGuard({
   allowGuest = false,
   allowParallelChats = false,
   hasActiveJobForOwner = () => false,
+  ownerBusyPayload = null,
   maxConcurrent = Number.parseInt(process.env.ASK_MAX_CONCURRENT || "100", 10),
   matchesRequest = req => req.method === "POST" && req.path === "/",
 } = {}) {
@@ -34,7 +35,8 @@ export function createAskExecutionGuard({
     const active = activeOwners.get(req.ownerId) || new Set();
     if (hasActiveJobForOwner(req.ownerId) || active.has(null) ||
         (shared ? active.has(target) : active.size > 0)) {
-      return res.status(429).json({
+      const busyBody = typeof ownerBusyPayload === "function" ? ownerBusyPayload(req) : ownerBusyPayload;
+      return res.status(429).json(busyBody || {
         error: "Hazırda başqa tapşırıq icra olunur. Bir az sonra yenidən cəhd edin.",
         code: "EXECUTION_BUSY",
         retryable: true,

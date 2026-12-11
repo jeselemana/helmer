@@ -1,4 +1,5 @@
 import { ASTRA_ACTIVE_MESSAGE, astraDispatchContext, createAstraBuildAdmission } from "../services/security/astra-build-admission.js";
+import { createBackgroundExecutionLimiter } from "../services/security/background-execution-limits.js";
 import { markProviderCostMilestone } from "../services/telemetry/provider-cost.js";
 import { assertExecutionActive, assertExecutionAuthorized, createExecutionController } from '../services/security/execution-control.js';
 import { executionContext } from '../services/security/privacy-policy.js';
@@ -137,6 +138,7 @@ function publicBuildFailure(error) {
     EXECUTION_BUSY: "Hazırda başqa tapşırıq icra olunur. Bir az sonra yenidən cəhd edin.",
     EXECUTION_DISABLED: "AI icrası hazırda müvəqqəti dayandırılıb. Bir az sonra yenidən cəhd edin.",
     EXECUTION_UNAVAILABLE: "Sorğunu təhlükəsiz şəkildə başlatmaq mümkün olmadı. Yenidən cəhd edin.",
+    EXECUTION_REVOKED: "Sessiya və ya hesab konteksti dəyişdiyi üçün strategiya generasiyası dayandırıldı.",
     EXECUTION_LOCK_LOST: "İcra sessiyası kəsildi. Yenidən cəhd edin.",
     DAILY_BUDGET_EXCEEDED: "Gündəlik AI istifadə limitinə çatılıb. Sabah yenidən cəhd edin.",
     BUILD_CONTEXT_LIMIT: "Brif məzmunu icazə verilən maksimum həddi aşır. Mətni qısaldıb yenidən cəhd edin.",
@@ -152,12 +154,19 @@ function publicBuildFailure(error) {
     AI_SAFETY_BLOCKED: "Bu sorğunu tamamlamaq mümkün olmadı. Sorğunu nəzərdən keçirin.",
     GROUNDING_UNAVAILABLE: "Canlı araşdırma üçün mənbə ilə dəstəklənən məlumat tapılmadı. Yenidən cəhd edin.",
     GROUNDED_STRATEGY_RESTRICTED: "Veb araşdırması olan strategiyanı model ilə redaktə etmək mümkün deyil. Orijinal brifdən yeni strategiya yaradın.",
+    BUILD_ALREADY_RUNNING: "Eyni anda arxa planda yalnız bir Build tapşırığı icra edə bilərsiniz.",
+    BACKGROUND_TASK_LIMIT_REACHED: "Saatda maksimum 8 Build və Deep Research arxa fon tapşırığı icra edə bilərsiniz. Zəhmət olmasa daha sonra yenidən cəhd edin.",
   };
   const code = typeof error.code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code) ? error.code : "STRATEGY_ERROR";
   return {
     error: Object.hasOwn(messages, code) ? messages[code] : "Strategiya generasiyası uğursuz oldu. Yenidən cəhd edin.",
     code, status: httpStatusOf(error),
     retryable: ["AI_TIMEOUT", "EXECUTION_TIMEOUT", "BUILD_INTERRUPTED", "BUILD_DISCONNECTED", "AI_RATE_LIMITED", "AI_INVALID_OUTPUT", "AI_MAX_TOKENS", "AI_PROVIDER_UNAVAILABLE"].includes(code),
+    ...(typeof error.limitReason === "string" ? { limitReason: error.limitReason } : {}),
+    ...(Number.isSafeInteger(error.retryAfterSeconds) ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+    ...(Number.isFinite(error.nextAvailableAt) ? { nextAvailableAt: error.nextAvailableAt } : {}),
+    ...(Number.isSafeInteger(error.limit) ? { limit: error.limit } : {}),
+    ...(Number.isSafeInteger(error.windowMinutes) ? { windowMinutes: error.windowMinutes } : {}),
     ...(typeof error.requestId === "string" && /^[a-f0-9-]{36}$/i.test(error.requestId) ? { requestId: error.requestId } : {}),
   };
 }
@@ -494,17 +503,22 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     return client?.isReady ? client : null;
   };
   const buildJobStore = options.buildJobStore || null;
+  const backgroundExecutionLimiter = options.backgroundExecutionLimiter ||
+    (options.detachBuildOnDisconnect ? createBackgroundExecutionLimiter({ redis: options.redis || repository.redis }) : null);
   const BUILD_JOB_DURABLE_TTL_MS = 24 * 60 * 60 * 1000;
   const tenantBuildJobStoreKey = (ownerId) => `tenants/${createHash("sha256").update(String(ownerId)).digest("hex")}`;
   const buildJobsKey = (ownerId) => `helmer:build-jobs:v1:${createHash("sha256").update(String(ownerId)).digest("hex")}`;
   const buildCancelKey = (ownerId, idempotencyKey) => `helmer:build-cancel:v1:${createHash("sha256").update(`${ownerId}:${idempotencyKey}`).digest("hex")}`;
+  const buildPromoteAckKey = (ownerId, idempotencyKey) => `helmer:build-promote-ack:v1:${createHash("sha256").update(`${ownerId}:${idempotencyKey}`).digest("hex")}`;
   const buildCancelChannel = "helmer:build-cancel:events:v1";
+  const buildPromoteChannel = "helmer:build-promote:events:v1";
   const createBuildCancelledError = () => Object.assign(new Error("Build explicitly cancelled by user"), { code: "BUILD_CANCELLED", status: 499 });
   const cancelWatchers = new Map();
   const committingBuilds = new Set();
   let cancelSubscriber = null;
   let cancelSubscriberInit = null;
   let cancelHubUnsub = null;
+  let promoteHubUnsub = null;
   let shuttingDown = false;
 
   function abortLocalBuildByKey(requestKey, ownerId) {
@@ -538,18 +552,45 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     return aborted;
   }
 
+  async function handleRemotePromoteSignal(ownerId, idempotencyKey) {
+    if (!ownerId || !idempotencyKey) return;
+    const entry = activeGenerations.get(`${ownerId}:${idempotencyKey}`);
+    if (!entry || entry.ownerId !== ownerId) return;
+    const r = buildJobsRedis();
+    const ackKey = buildPromoteAckKey(ownerId, idempotencyKey);
+    try {
+      const outcome = await entry.promoteToBackground?.({ allowReclaim: true });
+      if (r && outcome?.background) {
+        await r.set(ackKey, JSON.stringify({ ok: true }), { EX: 30 }).catch(() => {});
+      } else if (r) {
+        await r.set(ackKey, JSON.stringify({ ok: false, error: { code: "JOB_ALREADY_FINISHED", status: 409, error: "Strategiya generasiyası artıq tamamlanıb." } }), { EX: 30 }).catch(() => {});
+      }
+    } catch (err) {
+      if (r) {
+        await r.set(ackKey, JSON.stringify({ ok: false, error: publicBuildFailure(err) }), { EX: 30 }).catch(() => {});
+      }
+    }
+  }
+
   function ensureCancelSubscriber() {
     if (shuttingDown || cancelHubUnsub || cancelSubscriber?.isOpen || cancelSubscriberInit) return;
     if (options.pubsubHub?.isSupported?.()) {
-      cancelSubscriberInit = options.pubsubHub.subscribe(buildCancelChannel, (raw) => {
-        try {
-          const msg = JSON.parse(raw);
-          if (!msg?.ownerId || !msg?.idempotencyKey) return;
-          abortLocalBuildByKey(`${msg.ownerId}:${msg.idempotencyKey}`, msg.ownerId);
-        } catch {}
-      }).then((unsub) => {
-        cancelHubUnsub = unsub;
-      }).catch(() => {}).finally(() => {
+      cancelSubscriberInit = Promise.all([
+        options.pubsubHub.subscribe(buildCancelChannel, (raw) => {
+          try {
+            const msg = JSON.parse(raw);
+            if (!msg?.ownerId || !msg?.idempotencyKey) return;
+            abortLocalBuildByKey(`${msg.ownerId}:${msg.idempotencyKey}`, msg.ownerId);
+          } catch {}
+        }).then((unsub) => { cancelHubUnsub = unsub; }),
+        options.pubsubHub.subscribe(buildPromoteChannel, (raw) => {
+          try {
+            const msg = JSON.parse(raw);
+            if (!msg?.ownerId || !msg?.idempotencyKey) return;
+            void handleRemotePromoteSignal(msg.ownerId, msg.idempotencyKey);
+          } catch {}
+        }).then((unsub) => { promoteHubUnsub = unsub; }),
+      ]).catch(() => {}).finally(() => {
         cancelSubscriberInit = null;
       });
       return;
@@ -568,6 +609,13 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             const msg = JSON.parse(raw);
             if (!msg?.ownerId || !msg?.idempotencyKey) return;
             abortLocalBuildByKey(`${msg.ownerId}:${msg.idempotencyKey}`, msg.ownerId);
+          } catch {}
+        });
+        await sub.subscribe(buildPromoteChannel, (raw) => {
+          try {
+            const msg = JSON.parse(raw);
+            if (!msg?.ownerId || !msg?.idempotencyKey) return;
+            void handleRemotePromoteSignal(msg.ownerId, msg.idempotencyKey);
           } catch {}
         });
       } catch {
@@ -648,6 +696,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       title: typeof patch.title === "string" ? patch.title.slice(0, 140) : "",
       savedId: patch.savedId || null,
       ...(typeof patch.autoSave === "boolean" ? { autoSave: patch.autoSave } : {}),
+      ...(typeof patch.background === "boolean" ? { background: patch.background } : {}),
       startedAt: patch.startedAt || now,
       updatedAt: now,
       completedAt: patch.completedAt || null,
@@ -675,6 +724,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         startedAt: prev?.startedAt || record.startedAt,
         title: record.title || prev?.title || "",
         autoSave: record.autoSave ?? prev?.autoSave,
+        background: typeof record.background === "boolean" ? record.background : Boolean(prev?.background),
       };
       return [merged, ...filtered].slice(0, maxEntries);
     };
@@ -818,6 +868,11 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             completedAt: now,
           });
         } else {
+          void backgroundExecutionLimiter?.releaseUnowned({
+            ownerId,
+            kind: "build",
+            operationId: job.idempotencyKey,
+          }).catch(() => {});
           reconciled.push({
             ...job,
             status: "interrupted",
@@ -830,7 +885,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         reconciled.push(job);
       }
     }
-    return reconciled.map(({ workerInstanceId: _wid, ...pub }) => pub);
+    return reconciled.map(({ workerInstanceId: _wid, ...pub }) => ({ ...pub, background: Boolean(pub.background) }));
   }
   const admitAstra = options.astraAdmission || createAstraBuildAdmission(options.redis || repository.redis);
   const admitBuild = (req, payload, operationId, phase, binding = payload.brief) =>
@@ -1337,7 +1392,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
   router.use((req, res, next) => {
     if (req.method === "POST" && /^\/export\/pdf\/?$/i.test(req.path)) return pdfRateLimit(req, res, next);
     if (req.method === "GET" && /^\/generation-status\/?$/i.test(req.path)) return statusRateLimit(req, res, next);
-    if (req.method === "POST" && /^\/cancel\/?$/i.test(req.path)) return cancelRateLimit(req, res, next);
+    if (req.method === "POST" && /^\/(?:cancel|background)\/?$/i.test(req.path)) return cancelRateLimit(req, res, next);
     if (req.method === "POST" && /^\/estimate\/?$/i.test(req.path)) return estimateRateLimit(req, res, next);
     return (isGenerationRequest(req) ? generationRateLimit : archiveRateLimit)(req, res, next);
   });
@@ -1385,7 +1440,18 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
   });
   router.use(createAskExecutionGuard({
     redis: options.redis, allowGuest: true,
-    hasActiveJobForOwner: options.hasActiveJobForOwner,
+    hasActiveJobForOwner: options.detachBuildOnDisconnect ? () => false : options.hasActiveJobForOwner,
+    ownerBusyPayload: (req) => {
+      if (!options.backgroundExecutionLimiter || (!options.detachBuildOnDisconnect && options.hasActiveJobForOwner?.(req.ownerId))) {
+        return null;
+      }
+      return {
+        code: "BUILD_ALREADY_RUNNING",
+        limitReason: "BUILD_ALREADY_RUNNING",
+        error: "Eyni anda yalnız bir Build tapşırığı icra edə bilərsiniz.",
+        retryable: true,
+      };
+    },
     matchesRequest: isGenerationRequest,
   }));
 
@@ -1531,6 +1597,33 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }),
   );
 
+  function handleNoSubscribersDisconnect(entry, user) {
+    if (!entry || entry.subscribers?.size > 0 || entry.settled || entry.backgroundPromoted) return;
+    if (!options.detachBuildOnDisconnect || !user) {
+      entry.masterAbortController?.abort();
+      return;
+    }
+    if (typeof entry.promoteToBackground !== "function") {
+      entry.masterAbortController?.abort(Object.assign(new Error("Build disconnected"), { code: "BUILD_DISCONNECTED", status: 503 }));
+      return;
+    }
+    void entry.promoteToBackground()
+      .then((res) => {
+        if (!res?.background && !entry.backgroundPromoted && !entry.settled) {
+          entry.masterAbortController?.abort(Object.assign(new Error("Build disconnected"), { code: "BUILD_DISCONNECTED", status: 503 }));
+        }
+      })
+      .catch((err) => {
+        if (!entry.backgroundPromoted && !entry.settled) {
+          entry.masterAbortController?.abort(
+            err && typeof err.code === "string"
+              ? err
+              : Object.assign(new Error("Build disconnected"), { code: "BUILD_DISCONNECTED", status: 503 }),
+          );
+        }
+      });
+  }
+
   async function getOrCreateGeneration({
     payload,
     ownerId,
@@ -1594,112 +1687,119 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
       return null;
     };
-    const saved = await findSaved();
-    if (saved) return saved;
+    let reservationOwnedByPromise = false;
+    let distLock = null;
+    let backgroundLease = null;
+    let releaseBackgroundGuard = null;
+    let stopGenCancelWatch = null;
+    let entryRef = null;
+    try {
+      const saved = await findSaved();
+      if (saved) return saved;
 
-    // 2. In-process active generation check
-    let activeEntry = activeGenerations.get(requestKey);
-    if (activeEntry) {
-      if (activeEntry.fingerprint !== fingerprint) {
-        const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə icra edilir.");
-        conflictErr.code = "IDEMPOTENCY_CONFLICT";
-        conflictErr.status = 409;
-        throw conflictErr;
-      }
-      activeEntry.subscribers.add(subscriberId);
-      if (onChunk) {
-        activeEntry.onChunkListeners.set(subscriberId, onChunk);
-      }
-      if (onEntry) onEntry(activeEntry);
-      return activeEntry.promise;
-    }
-
-    // 3. Acquire distributed / cross-process lock
-    const redis = options?.redis || repository?.redis || null;
-    const locksDir = repository?.strategiesDir
-      ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks")
-      : null;
-
-    let distLock = await acquireIdempotencyLock({
-      ownerId,
-      idempotencyKey: payload.idempotencyKey,
-      operation: "generate",
-      redis,
-      locksDir,
-      timeoutMs: 120000,
-      storage: options.leaseStorage,
-      requireRedisAuthority: true,
-    });
-
-    if (!distLock) {
-      // Another instance holds the lock! Wait and poll for authoritative result or lock release
-      const maxWaitMs = Math.min(buildConfig.clientTimeoutMs || 300000, 300000);
-      const pollStart = Date.now();
-      while (Date.now() - pollStart < maxWaitMs) {
-        if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
-          const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
-          throw abortErr;
+      // 2. In-process active generation check
+      let activeEntry = activeGenerations.get(requestKey);
+      if (activeEntry) {
+        if (activeEntry.fingerprint !== fingerprint) {
+          const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə icra edilir.");
+          conflictErr.code = "IDEMPOTENCY_CONFLICT";
+          conflictErr.status = 409;
+          throw conflictErr;
         }
-        await new Promise((r) => setTimeout(r, 500));
-        if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
-          const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
-          throw abortErr;
+        activeEntry.subscribers.add(subscriberId);
+        if (onChunk) {
+          activeEntry.onChunkListeners.set(subscriberId, onChunk);
         }
-
-        const persisted = await findSaved();
-        if (persisted) return persisted;
-
-        // Try to acquire lock if previous instance failed or released
-        distLock = await acquireIdempotencyLock({
-          ownerId,
-          idempotencyKey: payload.idempotencyKey,
-          operation: "generate",
-          redis,
-          locksDir,
-          timeoutMs: 120000,
-          storage: options.leaseStorage,
-          requireRedisAuthority: true,
-        });
-        if (distLock) break;
+        if (onEntry) onEntry(activeEntry);
+        return activeEntry.promise;
       }
+
+      // 3. Acquire distributed / cross-process lock
+      const redis = options?.redis || repository?.redis || null;
+      const locksDir = repository?.strategiesDir
+        ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks")
+        : null;
+
+      distLock = await acquireIdempotencyLock({
+        ownerId,
+        idempotencyKey: payload.idempotencyKey,
+        operation: "generate",
+        redis,
+        locksDir,
+        timeoutMs: 120000,
+        storage: options.leaseStorage,
+        requireRedisAuthority: true,
+      });
 
       if (!distLock) {
-        const timeoutErr = new Error("Strategiya generasiyası başqa proses tərəfindən icra olunur.");
-        timeoutErr.code = "EXECUTION_BUSY";
-        timeoutErr.status = 429;
-        throw timeoutErr;
+        // Another instance holds the lock! Wait and poll for authoritative result or lock release
+        const maxWaitMs = Math.min(buildConfig.clientTimeoutMs || 300000, 300000);
+        const pollStart = Date.now();
+        while (Date.now() - pollStart < maxWaitMs) {
+          if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
+            const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
+            throw abortErr;
+          }
+          await new Promise((r) => setTimeout(r, 500));
+          if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
+            const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
+            throw abortErr;
+          }
+
+          const persisted = await findSaved();
+          if (persisted) return persisted;
+
+          // Try to acquire lock if previous instance failed or released
+          distLock = await acquireIdempotencyLock({
+            ownerId,
+            idempotencyKey: payload.idempotencyKey,
+            operation: "generate",
+            redis,
+            locksDir,
+            timeoutMs: 120000,
+            storage: options.leaseStorage,
+            requireRedisAuthority: true,
+          });
+          if (distLock) break;
+        }
+
+        if (!distLock) {
+          const timeoutErr = new Error("Strategiya generasiyası başqa proses tərəfindən icra olunur.");
+          timeoutErr.code = "EXECUTION_BUSY";
+          timeoutErr.status = 429;
+          throw timeoutErr;
+        }
       }
-    }
 
-    // Hold both admission leases while an authenticated Build generation is running.
-    // Passive disconnect (navigation, reload, tab close, or single-device logout) does NOT abort
-    // an already-authorized Build; explicit cancel via POST /api/strategy/cancel or security revocation does.
-    const detached = Boolean(options.detachBuildOnDisconnect && user &&
-      req.securityContext?.transferToBackground && req.detachAskExecutionGuard &&
-      req.complete && !req.aborted && !req.res?.destroyed);
-    const backgroundLease = detached ? req.securityContext.transferToBackground({ detachedBackground: true }) : null;
-    const releaseBackgroundGuard = detached ? req.detachAskExecutionGuard() : null;
+      // Hold the admission controller open in foreground mode first; promotion to background
+      // reserves the shared hourly background quota slot while the single Build lane lease
+      // stays held across both foreground and background execution.
+      const detached = Boolean(options.detachBuildOnDisconnect && user &&
+        req.securityContext?.transferToBackground && req.detachAskExecutionGuard &&
+        req.complete && !req.aborted && !req.res?.destroyed);
+      backgroundLease = detached ? req.securityContext.transferToBackground({ detachedBackground: true }) : null;
+      releaseBackgroundGuard = detached ? req.detachAskExecutionGuard() : null;
 
-    // 4. Create in-flight generation with subscriber tracking
-    const masterAbortController = createExecutionController();
-    const generationSignal = AbortSignal.any([masterAbortController.signal, distLock.signal,
-      backgroundLease?.signal || req.securityContext?.signal].filter(Boolean));
-    const subscribers = new Set([subscriberId]);
-    const onChunkListeners = new Map();
-    if (onChunk) {
-      onChunkListeners.set(subscriberId, onChunk);
-    }
-
-    const stopGenCancelWatch = watchBuildCancellation(ownerId, payload.idempotencyKey, (cancelError) => {
-      if (req.securityContext) {
-        req.securityContext.explicitCancel = true;
-        req.securityContext.preCommitFailure = true;
+      // 4. Create in-flight generation with subscriber tracking
+      const masterAbortController = createExecutionController();
+      const generationSignal = AbortSignal.any([masterAbortController.signal, distLock.signal,
+        backgroundLease?.signal || req.securityContext?.signal].filter(Boolean));
+      const subscribers = new Set([subscriberId]);
+      const onChunkListeners = new Map();
+      if (onChunk) {
+        onChunkListeners.set(subscriberId, onChunk);
       }
-      masterAbortController.abort(cancelError);
-    });
 
-    const generationPromise = (async () => {
-      let permit, success = false;
+      stopGenCancelWatch = watchBuildCancellation(ownerId, payload.idempotencyKey, (cancelError) => {
+        if (req.securityContext) {
+          req.securityContext.explicitCancel = true;
+          req.securityContext.preCommitFailure = true;
+        }
+        masterAbortController.abort(cancelError);
+      });
+
+      const generationPromise = (async () => {
+      let permit, success = false, isExplicitCancel = false;
       let jobStarted = false;
       let commitMarker = null;
       try {
@@ -1750,6 +1850,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             dispatchUncertain: false,
             modelTier: payload.buildMode || "auto",
             autoSave: typeof req.body?.autoSave === "boolean" ? req.body.autoSave : user.settings?.autoSaveStrategies !== false,
+            background: Boolean(entryRef?.backgroundPromoted),
             title: payload.brief.trim().slice(0, 80),
           }, { checkpoint: true });
           if (!registered) {
@@ -1772,7 +1873,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           });
           let dispatchState = "pre_dispatch";
           let modelTier = payload.buildMode || "auto";
-          const entryRef = activeGenerations.get(requestKey);
+          const currentEntry = entryRef || activeGenerations.get(requestKey);
           const tracked = await runTrackedBuild({
             learningLoop,
             telemetryService,
@@ -1798,7 +1899,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
                 onDispatchIntent: async (info) => {
                   dispatchState = "dispatched";
                   modelTier = info?.model || modelTier;
-                  if (entryRef) entryRef.dispatchState = "dispatched";
+                  if (currentEntry) {
+                    currentEntry.dispatchState = "dispatched";
+                    currentEntry.currentStage = "provider_dispatched";
+                  }
                   if (user) {
                     await saveOwnerBuildJob(ownerId, {
                       idempotencyKey: payload.idempotencyKey,
@@ -1806,12 +1910,14 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
                       status: "running",
                       stage: "provider_dispatched",
                       dispatchState: "dispatched",
+                      background: Boolean(currentEntry?.backgroundPromoted),
                       modelTier,
                     }, { checkpoint: true });
                   }
                 },
                 onProgress: (stageName, info) => {
                   if (info?.model) modelTier = info.model;
+                  if (currentEntry) currentEntry.currentStage = stageName;
                   if (user) {
                     void saveOwnerBuildJob(ownerId, {
                       idempotencyKey: payload.idempotencyKey,
@@ -1819,6 +1925,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
                       status: "running",
                       stage: stageName,
                       dispatchState,
+                      background: Boolean(currentEntry?.backgroundPromoted),
                       modelTier,
                     }).catch(() => {});
                   }
@@ -1835,6 +1942,9 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             splitContextUsed: () => splitObserver?.contextUsed,
           });
 
+          if (entryRef?.promotePromise) {
+            await entryRef.promotePromise.catch(() => {});
+          }
           generationSignal.throwIfAborted();
           if (await isBuildCancelled(ownerId, payload.idempotencyKey)) {
             if (req.securityContext) {
@@ -1983,20 +2093,20 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           req.securityContext.preCommitFailure = true;
         }
         const reason = typeof generationSignal.reason?.code === "string" ? generationSignal.reason : genError;
-        const isExplicitCancel = Boolean(req.securityContext?.explicitCancel || reason?.code === "BUILD_CANCELLED");
+        isExplicitCancel = Boolean(req.securityContext?.explicitCancel || reason?.code === "BUILD_CANCELLED");
         const isInterrupted = reason?.code === "SERVER_SHUTDOWN" || reason?.name === "AbortError";
         const failure = isExplicitCancel ? createBuildCancelledError()
           : isInterrupted ? { code: reason?.code === "SERVER_SHUTDOWN" ? "BUILD_INTERRUPTED" : "BUILD_DISCONNECTED", status: 503 }
             : reason;
-        const entryRef = activeGenerations.get(requestKey);
-        const wasDispatched = entryRef?.dispatchState === "dispatched";
+        const currentEntry = entryRef || activeGenerations.get(requestKey);
+        const wasDispatched = currentEntry?.dispatchState === "dispatched";
         if (user && (jobStarted || isExplicitCancel)) {
           await saveOwnerBuildJob(ownerId, {
             idempotencyKey: payload.idempotencyKey,
             operation: "generate",
             status: isExplicitCancel ? "cancelled" : isInterrupted ? "interrupted" : "failed",
             stage: isExplicitCancel ? "cancelled" : isInterrupted ? "interrupted" : "failed",
-            dispatchState: isInterrupted ? (entryRef?.dispatchState || "pre_dispatch") : "settled",
+            dispatchState: isInterrupted ? (currentEntry?.dispatchState || "pre_dispatch") : "settled",
             dispatchUncertain: Boolean(isInterrupted && wasDispatched),
             completedAt: Date.now(),
             failure: publicBuildFailure(failure),
@@ -2004,6 +2114,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         }
         throw isExplicitCancel ? failure : reason;
       } finally {
+        if (entryRef) entryRef.settled = true;
         stopGenCancelWatch();
         committingBuilds.delete(requestKey);
         if (commitMarker && !success) {
@@ -2013,6 +2124,16 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           ).catch(() => {});
         }
         await finishAstra(permit, success);
+        const activeReservation = entryRef?.backgroundReservation || null;
+        if (activeReservation) {
+          if (success) {
+            await activeReservation.commit("completed").catch(() => {});
+          } else if (isExplicitCancel) {
+            await activeReservation.commit("user_cancelled").catch(() => {});
+          } else {
+            await activeReservation.release().catch(() => {});
+          }
+        }
         if (backgroundLease) {
           req.securityContext.isBackgroundJob = false;
           req.securityContext.detachedBackground = false;
@@ -2024,29 +2145,112 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       }
     })();
 
-    const entry = {
-      ownerId,
-      idempotencyKey: payload.idempotencyKey,
-      fingerprint,
-      promise: generationPromise,
-      masterAbortController,
-      securityContext: req.securityContext || null,
-      subscribers,
-      onChunkListeners,
-      detached,
-    };
+      const entry = {
+        ownerId,
+        idempotencyKey: payload.idempotencyKey,
+        fingerprint,
+        promise: generationPromise,
+        masterAbortController,
+        securityContext: req.securityContext || null,
+        subscribers,
+        onChunkListeners,
+        detached: false,
+        backgroundPromoted: false,
+        backgroundReservation: null,
+        settled: false,
+        promotePromise: null,
+        currentStage: "generating",
+        dispatchState: "pre_dispatch",
+        promoteToBackground: null,
+      };
+      entryRef = entry;
 
-    activeGenerations.set(requestKey, entry);
-    if (onEntry) onEntry(entry);
+      entry.promoteToBackground = ({ allowReclaim = false } = {}) => {
+        if (entry.backgroundPromoted) {
+          return Promise.resolve({ ok: true, background: true, alreadyBackground: true, idempotencyKey: payload.idempotencyKey });
+        }
+        if (entry.settled || masterAbortController.signal.aborted) {
+          return Promise.resolve({ ok: false, status: "settled" });
+        }
+        if (entry.promotePromise) return entry.promotePromise;
+        entry.promotePromise = (async () => {
+          if (entry.backgroundPromoted) {
+            return { ok: true, background: true, alreadyBackground: true, idempotencyKey: payload.idempotencyKey };
+          }
+          if (entry.settled || masterAbortController.signal.aborted) {
+            return { ok: false, status: "settled" };
+          }
+          if (!options.detachBuildOnDisconnect || !user) {
+            throw Object.assign(new Error("Arxa fon icrası aktiv deyil."), { code: "BACKGROUND_DISABLED", status: 400 });
+          }
+          let reservation = null;
+          try {
+            if (backgroundExecutionLimiter) {
+              reservation = await backgroundExecutionLimiter.reserve({
+                ownerId,
+                kind: "build",
+                operationId: payload.idempotencyKey,
+                allowReclaim,
+              });
+            }
+            if (entry.settled || masterAbortController.signal.aborted) {
+              if (reservation) await reservation.release().catch(() => {});
+              return { ok: false, status: "settled" };
+            }
+            entry.backgroundReservation = reservation;
+            entry.backgroundPromoted = true;
+            entry.detached = true;
+            if (req.securityContext) {
+              req.securityContext.detachedBackground = true;
+            }
+            await saveOwnerBuildJob(ownerId, {
+              idempotencyKey: payload.idempotencyKey,
+              operation: "generate",
+              status: "running",
+              stage: entry.currentStage || "generating",
+              dispatchState: entry.dispatchState || "pre_dispatch",
+              background: true,
+            }, { checkpoint: true }).catch(() => {});
+            return { ok: true, background: true, idempotencyKey: payload.idempotencyKey };
+          } catch (err) {
+            if (reservation && !entry.backgroundPromoted) {
+              await reservation.release().catch(() => {});
+            }
+            throw err;
+          }
+        })().finally(() => {
+          entry.promotePromise = null;
+        });
+        return entry.promotePromise;
+      };
 
-    const clearActive = () => {
-      if (activeGenerations.get(requestKey) === entry) {
-        activeGenerations.delete(requestKey);
+      activeGenerations.set(requestKey, entry);
+      if (onEntry) onEntry(entry);
+
+      const clearActive = () => {
+        if (activeGenerations.get(requestKey) === entry) {
+          activeGenerations.delete(requestKey);
+        }
+      };
+      generationPromise.then(clearActive, clearActive);
+
+      reservationOwnedByPromise = true;
+      return generationPromise;
+    } finally {
+      if (!reservationOwnedByPromise) {
+        stopGenCancelWatch?.();
+        if (backgroundLease) {
+          if (req.securityContext) {
+            req.securityContext.isBackgroundJob = false;
+            req.securityContext.detachedBackground = false;
+          }
+          await Promise.allSettled([backgroundLease.release(), releaseBackgroundGuard?.()]);
+        }
+        if (distLock) {
+          await distLock.release().catch(() => {});
+        }
       }
-    };
-    generationPromise.then(clearActive, clearActive);
-
-    return generationPromise;
+    }
   }
 
   router.post(
@@ -2058,7 +2262,9 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       const cleanupSubscriber = () => {
         disconnected = true;
         entry?.subscribers.delete(subscriberId);
-        if (entry?.subscribers.size === 0 && !entry.detached) entry.masterAbortController.abort();
+        if (entry?.subscribers.size === 0 && !entry.detached && !entry.settled) {
+          handleNoSubscribersDisconnect(entry, req.user);
+        }
       };
       const onReqClose = () => {
         if (!req.complete && !res.writableEnded) cleanupSubscriber();
@@ -2126,100 +2332,102 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         if (generationEntry) {
           generationEntry.subscribers?.delete(subscriberId);
           generationEntry.onChunkListeners?.delete(subscriberId);
-          if (generationEntry.subscribers?.size === 0 && !generationEntry.detached) {
-            generationEntry.masterAbortController?.abort();
+          if (generationEntry.subscribers?.size === 0 && !generationEntry.detached && !generationEntry.settled) {
+            handleNoSubscribersDisconnect(generationEntry, req.user);
           }
         }
       };
       let heartbeat;
 
-      if (typeof req?.on === "function") req.on("close", onClose);
-      if (typeof res?.on === "function") res.on("close", onClose);
-
-      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-      res.setHeader("Cache-Control", "private, no-store, no-transform");
-      res.setHeader("Connection", "keep-alive");
-      res.setHeader("X-Accel-Buffering", "no");
-      res.flushHeaders?.();
-
-      const closeSlowStream = () => {
-        if (!generationEntry?.detached) {
-          generationEntry?.masterAbortController?.abort();
-        }
-        res.destroy();
-        onClose();
-      };
-      const writeFrame = (frame) => {
-        if (res.writableEnded || res.destroyed || disconnected) return false;
-        if (res.writableLength + Buffer.byteLength(frame) > MAX_BUILD_STREAM_BUFFER_BYTES) {
-          closeSlowStream();
-          return false;
-        }
-        if (!res.write(frame) && !drainDeadline) {
-          drainDeadline = setTimeout(closeSlowStream, BUILD_STREAM_DRAIN_TIMEOUT_MS);
-          drainDeadline.unref();
-        }
-        return true;
-      };
-      res.on("drain", onDrain);
-      res.once("finish", disposeDrain);
-      res.once("close", disposeDrain);
-      heartbeat = setInterval(() => {
-        if (!res.writableNeedDrain && writeFrame(": keepalive\n\n")) {
-          if (typeof res.flush === "function") res.flush();
-        }
-      }, 15000);
-
-      const sendEvent = (data) => {
-        const sent = writeFrame(`data: ${JSON.stringify(data)}\n\n`);
-        if (sent && (data.chunk || data.done)) markProviderCostMilestone(req.securityContext, "ai_first_user_output");
-        return sent;
-      };
-
       try {
-        const tracked = await getOrCreateGeneration({
-          payload,
-          ownerId: req.ownerId,
-          user: req.user,
-          req,
-          subscriberId,
-          onEntry: (entry) => { generationEntry = entry; if (disconnected) onClose(); },
-          onChunk: ({ chunk, finishReason, preparationEstimate, resetStream, escalatedToFlagship, routingTier }) => sendEvent({
-            chunk,
-            finishReason,
-            preparationEstimate,
-            ...(resetStream ? { resetStream: true } : {}),
-            ...(typeof escalatedToFlagship === "boolean" ? { escalatedToFlagship } : {}),
-            ...(routingTier ? { routingTier } : {}),
-          }),
-        });
-        const strategy = tracked.result;
-        const savedRecord = tracked.savedRecord || null;
-        const escalatedToFlagship = Boolean(strategy?.orchestration?.escalatedToFlagship);
+        if (typeof req?.on === "function") req.on("close", onClose);
+        if (typeof res?.on === "function") res.on("close", onClose);
 
-        sendEvent({
-          done: true,
-          strategy,
-          savedStrategy: savedRecord ? publicRecord(savedRecord) : null,
-          savedId: savedRecord ? savedRecord.id : null,
-          ...(escalatedToFlagship
-            ? { escalatedToFlagship: true, routingTier: "flagship" }
-            : (strategy?.orchestration?.buildMode === "auto"
-              ? { escalatedToFlagship: false, routingTier: "standard" }
-              : {})),
-          ...(req.user ? {} : {
-            isGuest: true,
-          }),
-        });
-        if (writeFrame("data: [DONE]\n\n")) res.end();
-      } catch (streamError) {
-        if (disconnected || streamError.name === "AbortError" ||
-            (generationEntry?.masterAbortController?.signal?.aborted && !streamError.code)) {
-          return res.end();
+        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+        res.setHeader("Cache-Control", "private, no-store, no-transform");
+        res.setHeader("Connection", "keep-alive");
+        res.setHeader("X-Accel-Buffering", "no");
+        res.flushHeaders?.();
+
+        const closeSlowStream = () => {
+          if (!generationEntry?.detached) {
+            generationEntry?.masterAbortController?.abort();
+          }
+          res.destroy();
+          onClose();
+        };
+        const writeFrame = (frame) => {
+          if (res.writableEnded || res.destroyed || disconnected) return false;
+          if (res.writableLength + Buffer.byteLength(frame) > MAX_BUILD_STREAM_BUFFER_BYTES) {
+            closeSlowStream();
+            return false;
+          }
+          if (!res.write(frame) && !drainDeadline) {
+            drainDeadline = setTimeout(closeSlowStream, BUILD_STREAM_DRAIN_TIMEOUT_MS);
+            drainDeadline.unref();
+          }
+          return true;
+        };
+        res.on("drain", onDrain);
+        res.once("finish", disposeDrain);
+        res.once("close", disposeDrain);
+        heartbeat = setInterval(() => {
+          if (!res.writableNeedDrain && writeFrame(": keepalive\n\n")) {
+            if (typeof res.flush === "function") res.flush();
+          }
+        }, 15000);
+
+        const sendEvent = (data) => {
+          const sent = writeFrame(`data: ${JSON.stringify(data)}\n\n`);
+          if (sent && (data.chunk || data.done)) markProviderCostMilestone(req.securityContext, "ai_first_user_output");
+          return sent;
+        };
+
+        try {
+          const tracked = await getOrCreateGeneration({
+            payload,
+            ownerId: req.ownerId,
+            user: req.user,
+            req,
+            subscriberId,
+            onEntry: (entry) => { generationEntry = entry; if (disconnected) onClose(); },
+            onChunk: ({ chunk, finishReason, preparationEstimate, resetStream, escalatedToFlagship, routingTier }) => sendEvent({
+              chunk,
+              finishReason,
+              preparationEstimate,
+              ...(resetStream ? { resetStream: true } : {}),
+              ...(typeof escalatedToFlagship === "boolean" ? { escalatedToFlagship } : {}),
+              ...(routingTier ? { routingTier } : {}),
+            }),
+          });
+          const strategy = tracked.result;
+          const savedRecord = tracked.savedRecord || null;
+          const escalatedToFlagship = Boolean(strategy?.orchestration?.escalatedToFlagship);
+
+          sendEvent({
+            done: true,
+            strategy,
+            savedStrategy: savedRecord ? publicRecord(savedRecord) : null,
+            savedId: savedRecord ? savedRecord.id : null,
+            ...(escalatedToFlagship
+              ? { escalatedToFlagship: true, routingTier: "flagship" }
+              : (strategy?.orchestration?.buildMode === "auto"
+                ? { escalatedToFlagship: false, routingTier: "standard" }
+                : {})),
+            ...(req.user ? {} : {
+              isGuest: true,
+            }),
+          });
+          if (writeFrame("data: [DONE]\n\n")) res.end();
+        } catch (streamError) {
+          if (disconnected || streamError.name === "AbortError" ||
+              (generationEntry?.masterAbortController?.signal?.aborted && !streamError.code)) {
+            return res.end();
+          }
+
+          sendEvent(publicBuildFailure(streamError));
+          res.end();
         }
-
-        sendEvent(publicBuildFailure(streamError));
-        res.end();
       } finally {
         clearInterval(heartbeat);
         if (typeof req?.off === "function") req.off("close", onClose);
@@ -2674,6 +2882,94 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     return res.json({ jobs });
   }));
 
+  router.post("/background", asyncRoute(async (req, res) => {
+    if (!req.user || !req.ownerId) return res.status(401).json({ code: "AUTH_REQUIRED" });
+    const parsed = CancelBuildRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: "VALIDATION_ERROR", error: "Etibarlı sorğu açarı tələb olunur." });
+    }
+    res.set("Cache-Control", "private, no-store");
+    if (!options.detachBuildOnDisconnect) {
+      return res.status(400).json({ code: "BACKGROUND_DISABLED", error: "Arxa fon icrası hazırda deaktivdir." });
+    }
+    const { idempotencyKey } = parsed.data;
+    const requestKey = `${req.ownerId}:${idempotencyKey}`;
+    const sendLimitOrError = (err) => {
+      if (Number.isSafeInteger(err?.retryAfterSeconds) && err.retryAfterSeconds > 0) {
+        res.setHeader("Retry-After", String(err.retryAfterSeconds));
+      }
+      return res.status(httpStatusOf(err)).json(publicBuildFailure(err));
+    };
+
+    const activeEntry = activeGenerations.get(requestKey);
+    if (activeEntry && activeEntry.ownerId === req.ownerId) {
+      try {
+        const outcome = await activeEntry.promoteToBackground?.();
+        if (outcome?.background) {
+          return res.json({
+            ok: true,
+            background: true,
+            ...(outcome.alreadyBackground ? { alreadyBackground: true } : {}),
+            idempotencyKey,
+          });
+        }
+        return res.status(409).json({ code: "JOB_ALREADY_FINISHED", error: "Strategiya generasiyası artıq tamamlanıb." });
+      } catch (err) {
+        return sendLimitOrError(err);
+      }
+    }
+
+    const jobs = await readOwnerBuildJobs(req.ownerId).catch(() => localBuildJobs.get(req.ownerId) || []);
+    const job = jobs.find(item => item.idempotencyKey === idempotencyKey);
+    if (job?.status === "running" && job.background) {
+      return res.json({ ok: true, background: true, alreadyBackground: true, idempotencyKey });
+    }
+    const r = buildJobsRedis();
+    if (job?.status === "running" && r) {
+      let reservation = null;
+      const ackKey = buildPromoteAckKey(req.ownerId, idempotencyKey);
+      try {
+        if (backgroundExecutionLimiter) {
+          reservation = await backgroundExecutionLimiter.reserve({
+            ownerId: req.ownerId,
+            kind: "build",
+            operationId: idempotencyKey,
+          });
+        }
+        await r.del(ackKey).catch(() => {});
+        if (typeof r.publish === "function") {
+          await r.publish(buildPromoteChannel, JSON.stringify({ ownerId: req.ownerId, idempotencyKey })).catch(() => {});
+        }
+        for (let i = 0; i < 80; i++) {
+          const rawAck = await r.get(ackKey).catch(() => null);
+          if (rawAck) {
+            const ack = JSON.parse(rawAck);
+            if (ack.ok) {
+              reservation?.stopHeartbeat?.();
+              return res.json({ ok: true, background: true, idempotencyKey });
+            }
+            if (reservation) await reservation.release().catch(() => {});
+            const err = ack.error || { code: "BUILD_ALREADY_RUNNING", status: 429 };
+            if (Number.isSafeInteger(err.retryAfterSeconds) && err.retryAfterSeconds > 0) {
+              res.setHeader("Retry-After", String(err.retryAfterSeconds));
+            }
+            return res.status(err.status || 429).json(err);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        if (reservation) await reservation.release().catch(() => {});
+        return res.status(409).json({ code: "JOB_UNAVAILABLE", error: "Strategiya işini arxa plana keçirmək mümkün olmadı." });
+      } catch (err) {
+        if (reservation) await reservation.release().catch(() => {});
+        return sendLimitOrError(err);
+      }
+    }
+    if (["completed", "failed", "interrupted", "cancelled"].includes(job?.status)) {
+      return res.status(409).json({ code: "JOB_ALREADY_FINISHED", status: job.status, error: "Strategiya generasiyası artıq tamamlanıb." });
+    }
+    return res.status(404).json({ code: "NOT_FOUND", error: "Aktiv strategiya generasiyası tapılmadı." });
+  }));
+
   router.post("/cancel", asyncRoute(async (req, res) => {
     if (!req.user || !req.ownerId) return res.status(401).json({ code: "AUTH_REQUIRED" });
     const parsed = CancelBuildRequestSchema.safeParse(req.body);
@@ -2702,6 +2998,13 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     const cancelled = abortLocalBuildByKey(requestKey, req.ownerId);
     if (!r && !cancelled && (options.redis || repository.redis)) {
       return res.status(503).json({ code: "EXECUTION_UNAVAILABLE", error: "Ləğv əməliyyatını təsdiqləmək mümkün olmadı." });
+    }
+    if (backgroundExecutionLimiter && (job || cancelled || activeGenerations.has(requestKey))) {
+      await backgroundExecutionLimiter.markUserCancelled({
+        ownerId: req.ownerId,
+        kind: "build",
+        operationId: idempotencyKey,
+      }).catch(() => {});
     }
     await saveOwnerBuildJob(req.ownerId, {
       idempotencyKey,
@@ -2776,6 +3079,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     shuttingDown = true;
     try { cancelHubUnsub?.(); } catch {}
     cancelHubUnsub = null;
+    try { promoteHubUnsub?.(); } catch {}
+    promoteHubUnsub = null;
     if (cancelSubscriber?.isOpen) cancelSubscriber.destroy();
     clearInterval(localBuildJobsCleanup);
     const shutdownError = Object.assign(new Error("Server shutting down"), { code: "SERVER_SHUTDOWN", status: 503 });
@@ -2834,7 +3139,10 @@ export function strategyErrorHandler(error, req, res, next) {
     });
   }
 
-  if (["AI_TIMEOUT", "AI_CONTENT_BLOCKED", "AI_SAFETY_BLOCKED", "GROUNDING_UNAVAILABLE", "GROUNDED_STRATEGY_RESTRICTED"].includes(error.code)) {
+  if (["AI_TIMEOUT", "AI_CONTENT_BLOCKED", "AI_SAFETY_BLOCKED", "GROUNDING_UNAVAILABLE", "GROUNDED_STRATEGY_RESTRICTED", "BUILD_ALREADY_RUNNING", "BACKGROUND_TASK_LIMIT_REACHED"].includes(error.code)) {
+    if (Number.isSafeInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
+      res.setHeader("Retry-After", String(error.retryAfterSeconds));
+    }
     return res.status(httpStatusOf(error)).json(publicBuildFailure(error));
   }
 

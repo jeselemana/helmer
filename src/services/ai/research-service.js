@@ -738,6 +738,9 @@ export class ResearchService {
     geminiClient = null,
     openAIClient = null,
     artifactRepository = null,
+    backgroundExecutionLimiter = null,
+    foregroundAttachGraceMs = 3000,
+    foregroundDisconnectGraceMs = 1500,
   }) {
     this.chatRepository = chatRepository;
     this.strategyRepository = strategyRepository;
@@ -747,6 +750,9 @@ export class ResearchService {
     this.geminiClient = geminiClient;
     this.openAIClient = openAIClient;
     this.artifactRepository = artifactRepository;
+    this.backgroundExecutionLimiter = backgroundExecutionLimiter || null;
+    this.foregroundAttachGraceMs = Number.isFinite(foregroundAttachGraceMs) ? Math.max(0, foregroundAttachGraceMs) : 3000;
+    this.foregroundDisconnectGraceMs = Number.isFinite(foregroundDisconnectGraceMs) ? Math.max(0, foregroundDisconnectGraceMs) : 1500;
     this.activeJobs = new Map();
     this.runningJobPromises = new Set();
   }
@@ -784,6 +790,138 @@ export class ResearchService {
     return false;
   }
 
+  hasActiveForegroundJobForOwner(ownerId) {
+    if (!ownerId) return false;
+    for (const job of this.activeJobs.values()) {
+      if (job.ownerId === ownerId && (job.status === "pending" || job.status === "running") && !job.backgroundPromoted) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  hasActiveBackgroundJobForOwner(ownerId) {
+    if (!ownerId) return false;
+    for (const job of this.activeJobs.values()) {
+      if (job.ownerId === ownerId && (job.status === "pending" || job.status === "running") && Boolean(job.backgroundPromoted)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  clearForegroundTimers(job) {
+    if (!job) return;
+    if (job.foregroundAttachTimer) {
+      clearTimeout(job.foregroundAttachTimer);
+      job.foregroundAttachTimer = null;
+    }
+    if (job.foregroundDisconnectTimer) {
+      clearTimeout(job.foregroundDisconnectTimer);
+      job.foregroundDisconnectTimer = null;
+    }
+  }
+
+  attachForegroundStream(jobId, ownerId) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.ownerId !== ownerId || ["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status)) {
+      return false;
+    }
+    job.foregroundStreams = (job.foregroundStreams || 0) + 1;
+    this.clearForegroundTimers(job);
+    return true;
+  }
+
+  detachForegroundStream(jobId, ownerId) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.ownerId !== ownerId) return;
+    job.foregroundStreams = Math.max(0, (job.foregroundStreams || 0) - 1);
+    if (
+      job.foregroundStreams === 0 &&
+      !job.backgroundPromoted &&
+      !["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status) &&
+      this.backgroundExecutionLimiter
+    ) {
+      if (job.foregroundDisconnectTimer) clearTimeout(job.foregroundDisconnectTimer);
+      job.foregroundDisconnectTimer = setTimeout(() => {
+        job.foregroundDisconnectTimer = null;
+        void this.handleForegroundDisconnect(job);
+      }, this.foregroundDisconnectGraceMs);
+      job.foregroundDisconnectTimer.unref?.();
+    }
+  }
+
+  async handleForegroundDisconnect(job) {
+    if (
+      !job ||
+      job.backgroundPromoted ||
+      (job.foregroundStreams || 0) > 0 ||
+      ["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status)
+    ) {
+      return;
+    }
+    this.clearForegroundTimers(job);
+    try {
+      const outcome = await this.promoteJobToBackground(job.id, job.ownerId);
+      if (outcome?.background) return;
+    } catch {
+      // Background limits reached or unavailable -> fall through to abort foreground job (no bypass).
+    }
+    if (!job.backgroundPromoted && (job.foregroundStreams || 0) === 0 && !["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status)) {
+      await this.cancelJob(job.id, job.ownerId, { userInitiated: false }).catch(() => {});
+    }
+  }
+
+  async promoteJobToBackground(jobId, ownerId, { allowReclaim = false } = {}) {
+    const job = this.activeJobs.get(jobId);
+    if (!job || job.ownerId !== ownerId) {
+      throw Object.assign(new Error("Araşdırma işi tapılmadı."), { code: "NOT_FOUND", status: 404 });
+    }
+    if (["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status)) {
+      throw Object.assign(new Error("Araşdırma işi artıq tamamlanıb."), { code: "JOB_ALREADY_FINISHED", status: 409 });
+    }
+    if (job.backgroundPromoted) {
+      return { ok: true, background: true, alreadyBackground: true, jobId };
+    }
+    if (job.promotePromise) return job.promotePromise;
+    job.promotePromise = (async () => {
+      if (job.backgroundPromoted) {
+        return { ok: true, background: true, alreadyBackground: true, jobId };
+      }
+      if (["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status)) {
+        throw Object.assign(new Error("Araşdırma işi artıq tamamlanıb."), { code: "JOB_ALREADY_FINISHED", status: 409 });
+      }
+      let reservation = null;
+      try {
+        if (this.backgroundExecutionLimiter) {
+          reservation = await this.backgroundExecutionLimiter.reserve({
+            ownerId,
+            kind: "research",
+            operationId: job.limitOperationId || job.id,
+            allowReclaim,
+          });
+        }
+        if (["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status)) {
+          if (reservation) await reservation.release().catch(() => {});
+          throw Object.assign(new Error("Araşdırma işi artıq tamamlanıb."), { code: "JOB_ALREADY_FINISHED", status: 409 });
+        }
+        this.clearForegroundTimers(job);
+        job.backgroundReservation = reservation;
+        job.backgroundPromoted = true;
+        await this.persistCheckpoint?.(job.id, { backgroundPromoted: true }, { worker: job }).catch(() => {});
+        return { ok: true, background: true, jobId };
+      } catch (err) {
+        if (reservation && !job.backgroundPromoted) {
+          await reservation.release().catch(() => {});
+        }
+        throw err;
+      }
+    })().finally(() => {
+      job.promotePromise = null;
+    });
+    return job.promotePromise;
+  }
+
   async createJob(args) {
     return this.createResearchJob(args);
   }
@@ -801,6 +939,8 @@ export class ResearchService {
     user = null,
     sessionId,
     executionLease = null,
+    operationId = null,
+    fromHttp = false,
   }) {
     const allowGoogleSearch = googleSearchEnabled !== false;
     const model = this.openAIClient ? SOL_RESPONSES_MODEL : "gemini-3.8-flash";
@@ -808,6 +948,7 @@ export class ResearchService {
     if (this.hasActiveJobForOwner(ownerId)) {
       const busyErr = new Error("Active research job already running for owner");
       busyErr.code = "EXECUTION_BUSY";
+      busyErr.limitReason = "RESEARCH_ALREADY_RUNNING";
       busyErr.status = 429;
       throw busyErr;
     }
@@ -972,77 +1113,107 @@ export class ResearchService {
     };
 
     const intendedChatId = chatId || randomUUID();
+    const limitOperationId = String(operationId || "").trim() || jobId;
+    const initialBackgroundPromoted = !(fromHttp && this.backgroundExecutionLimiter);
     const startedAt = Date.now();
-    const intent = { id: jobId, messageId, ownerId, sessionId, chatId: intendedChatId, prompt: researchPrompt, language, googleSearchEnabled: allowGoogleSearch, strategyContext, taskContext, strategyId: effectiveStrategyId, briefId: effectiveBriefId, taskId: effectiveTaskId, privacySnapshot: privacySnapshot(user), status: 'pending', steps, sources: [], verifiedResearchSources: true, artifacts: [], content: '', createdAt: now, deadlineAt: startedAt + 10 * 60 * 1000, checkpoint: {} };
+    const intent = { id: jobId, messageId, ownerId, sessionId, chatId: intendedChatId, limitOperationId, backgroundPromoted: initialBackgroundPromoted, prompt: researchPrompt, language, googleSearchEnabled: allowGoogleSearch, strategyContext, taskContext, strategyId: effectiveStrategyId, briefId: effectiveBriefId, taskId: effectiveTaskId, privacySnapshot: privacySnapshot(user), status: 'pending', steps, sources: [], verifiedResearchSources: true, artifacts: [], content: '', createdAt: now, deadlineAt: startedAt + 10 * 60 * 1000, checkpoint: {} };
     if (this.openAIClient) Object.assign(intent, { model, provider });
     executionLease?.lease.signal?.throwIfAborted();
     executionLease?.controller?.signal.throwIfAborted();
-    if (executionLease) executionLease.intent = intent;
-    executionContext.getStore()?.markMutationPending?.();
-    await this.prepareIntent?.(intent);
-    const savedChat = await this.chatRepository.saveChat({
-      mustExist: Boolean(chatId),
-      id: intendedChatId,
-      ownerId,
-      title: !chatId ? (researchPrompt.length > 50 ? `${researchPrompt.slice(0, 48)}…` : researchPrompt) : undefined,
-      appendMessages: [userMessage, assistantMessage],
-      strategyId: effectiveStrategyId || null,
-      briefId: effectiveBriefId || null,
-      taskId: effectiveTaskId || null,
-    });
-
-    const modelImprovement = user?.settings?.modelImprovement === true;
-
-    const job = {
-      id: jobId,
-      messageId,
-      ownerId,
-      sessionId,
-      chatId: savedChat.id,
-      prompt: researchPrompt,
-      ...(this.openAIClient ? { model, provider } : {}),
-      language,
-      googleSearchEnabled: allowGoogleSearch,
-      strategyContext,
-      taskContext,
-      strategyId: effectiveStrategyId,
-      briefId: effectiveBriefId,
-      taskId: effectiveTaskId,
-      modelImprovement,
-      privacySnapshot: privacySnapshot(user),
-      status: "pending",
-      steps,
-      sources: [],
-      verifiedResearchSources: true,
-      artifacts: [],
-      groundingMetadata: null,
-      content: "",
-      error: null,
-      createdAt: now,
-      updatedAt: now,
-      startedAt,
-      deadlineAt: intent.deadlineAt,
-      checkpoint: {},
-      executionLease,
-      subscribers: new Set(),
-      abortController: new AbortController(),
-    };
-
     if (executionLease) {
-      const signals = [executionLease.lease.signal, executionLease.controller?.signal].filter(Boolean);
-      const abort = () => job.abortController.abort(signals.find(signal => signal.aborted)?.reason);
-      for (const signal of signals) { signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort(); }
-      job.detachLease = () => { for (const signal of signals) signal.removeEventListener('abort', abort); };
+      executionLease.intent = intent;
+      executionLease.backgroundReservation = null;
     }
+    let savedChat, job;
+    try {
+      executionContext.getStore()?.markMutationPending?.();
+      await this.prepareIntent?.(intent);
+      savedChat = await this.chatRepository.saveChat({
+        mustExist: Boolean(chatId),
+        id: intendedChatId,
+        ownerId,
+        title: !chatId ? (researchPrompt.length > 50 ? `${researchPrompt.slice(0, 48)}…` : researchPrompt) : undefined,
+        appendMessages: [userMessage, assistantMessage],
+        strategyId: effectiveStrategyId || null,
+        briefId: effectiveBriefId || null,
+        taskId: effectiveTaskId || null,
+      });
 
-    this.activeJobs.set(jobId, job);
+      const modelImprovement = user?.settings?.modelImprovement === true;
 
-    const reqCtx = executionContext.getStore();
-    if (reqCtx) {
-      reqCtx.providerStarted = true;
+      job = {
+        id: jobId,
+        messageId,
+        ownerId,
+        sessionId,
+        chatId: savedChat.id,
+        limitOperationId,
+        userCancelled: false,
+        backgroundPromoted: initialBackgroundPromoted,
+        backgroundReservation: null,
+        foregroundStreams: 0,
+        foregroundAttachTimer: null,
+        foregroundDisconnectTimer: null,
+        promotePromise: null,
+        prompt: researchPrompt,
+        ...(this.openAIClient ? { model, provider } : {}),
+        language,
+        googleSearchEnabled: allowGoogleSearch,
+        strategyContext,
+        taskContext,
+        strategyId: effectiveStrategyId,
+        briefId: effectiveBriefId,
+        taskId: effectiveTaskId,
+        modelImprovement,
+        privacySnapshot: privacySnapshot(user),
+        status: "pending",
+        steps,
+        sources: [],
+        verifiedResearchSources: true,
+        artifacts: [],
+        groundingMetadata: null,
+        content: "",
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+        startedAt,
+        deadlineAt: intent.deadlineAt,
+        checkpoint: {},
+        executionLease,
+        subscribers: new Set(),
+        abortController: new AbortController(),
+      };
+
+      if (executionLease) {
+        const signals = [executionLease.lease.signal, executionLease.controller?.signal].filter(Boolean);
+        const abort = () => job.abortController.abort(signals.find(signal => signal.aborted)?.reason);
+        for (const signal of signals) { signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort(); }
+        job.detachLease = () => { for (const signal of signals) signal.removeEventListener('abort', abort); };
+      }
+
+      this.activeJobs.set(jobId, job);
+
+      if (fromHttp && this.backgroundExecutionLimiter) {
+        job.foregroundAttachTimer = setTimeout(() => {
+          job.foregroundAttachTimer = null;
+          void this.handleForegroundDisconnect(job);
+        }, this.foregroundAttachGraceMs);
+        job.foregroundAttachTimer.unref?.();
+      }
+
+      const reqCtx = executionContext.getStore();
+      if (reqCtx) {
+        reqCtx.providerStarted = true;
+      }
+
+      if (this.prepareJob) await this.prepareJob(job);
+    } catch (initError) {
+      if (job) this.clearForegroundTimers(job);
+      if (job && this.activeJobs.get(jobId) === job) this.activeJobs.delete(jobId);
+      job?.detachLease?.();
+      await job?.backgroundReservation?.release().catch(() => {});
+      throw initError;
     }
-
-    if (this.prepareJob) await this.prepareJob(job);
 
     // Run execution asynchronously in background worker with dedicated execution context
     const execPromise = (async () => {
@@ -1082,6 +1253,9 @@ export class ResearchService {
 
     let leaseTimer = null;
     let leaseToken = null;
+    let completedPublished = false;
+    let isRestart = false;
+    let userCancelledAbort = false;
     const leaseKey = `helmer:research:lease:${jobId}`;
 
     if (this.redis?.isReady) {
@@ -1668,6 +1842,7 @@ export class ResearchService {
       await this.assertJobAuthorized?.(job);
       job.status = "completed";
       if (await this.persistJobMessage(job) === false) return;
+      completedPublished = true;
       markProviderCostMilestone(executionContext.getStore(), "ai_result_committed");
 
       await this.broadcast(jobId, {
@@ -1683,7 +1858,8 @@ export class ResearchService {
       this.recordCompletion(job, response);
     } catch (error) {
       const abortReason = job.abortController?.signal?.reason || error;
-      const isRestart = abortReason?.code === "RESEARCH_RESTART";
+      isRestart = abortReason?.code === "RESEARCH_RESTART";
+      userCancelledAbort = Boolean(job.userCancelled || abortReason?.code === "USER_CANCELLED");
       const isAborted = Boolean(job.abortController?.signal?.aborted);
       job.status = isRestart ? "pending" : isAborted ? "cancelled" : "failed";
       job.error = isRestart
@@ -1712,6 +1888,18 @@ export class ResearchService {
         steps: job.steps,
       });
     } finally {
+      this.clearForegroundTimers(job);
+      if (job.backgroundReservation) {
+        if (completedPublished) {
+          await job.backgroundReservation.commit("completed").catch(() => {});
+        } else if (isRestart) {
+          job.backgroundReservation.stopHeartbeat();
+        } else if (userCancelledAbort || job.userCancelled) {
+          await job.backgroundReservation.commit("user_cancelled").catch(() => {});
+        } else {
+          await job.backgroundReservation.release().catch(() => {});
+        }
+      }
       clearTimeout(maxTimeout);
       if (leaseTimer) clearInterval(leaseTimer);
       if (this.redis?.isReady && leaseToken) {
@@ -1773,6 +1961,7 @@ export class ResearchService {
         groundingMetadata: memoryJob.groundingMetadata || null,
         content: memoryJob.content,
         error: memoryJob.error,
+        backgroundPromoted: Boolean(memoryJob.backgroundPromoted),
         createdAt: memoryJob.createdAt,
         updatedAt: memoryJob.updatedAt,
       };
@@ -1796,6 +1985,7 @@ export class ResearchService {
       groundingMetadata: msg.verifiedResearchSources === true ? msg.groundingMetadata || null : null,
       content: msg.content || "",
       error: msg.error || null,
+      backgroundPromoted: Boolean(msg.backgroundPromoted),
       createdAt: msg.createdAt || matchingChat.createdAt,
       updatedAt: msg.updatedAt || matchingChat.updatedAt,
     };
@@ -1817,10 +2007,21 @@ export class ResearchService {
     job.artifacts = [];
   }
 
-  async cancelJob(jobId, ownerId) {
+  async cancelJob(jobId, ownerId, { userInitiated = true } = {}) {
     const job = this.activeJobs.get(jobId);
     if (!job || job.ownerId !== ownerId || !['pending', 'running'].includes(job.status)) return false;
-    job.abortController.abort(Object.assign(new Error("USER_CANCELLED"), { code: "USER_CANCELLED" }));
+    if (userInitiated) {
+      job.userCancelled = true;
+      await this.backgroundExecutionLimiter?.markUserCancelled({
+        ownerId,
+        kind: "research",
+        operationId: job.limitOperationId || jobId,
+      }).catch(() => {});
+    }
+    const reason = userInitiated
+      ? Object.assign(new Error("USER_CANCELLED"), { code: "USER_CANCELLED" })
+      : Object.assign(new Error("PRE_ACCEPT_DISCONNECT"), { code: "PRE_ACCEPT_DISCONNECT" });
+    job.abortController.abort(reason);
     await this.rollbackJobArtifacts(job);
     return true;
   }

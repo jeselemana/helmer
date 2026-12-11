@@ -3116,6 +3116,8 @@ const state = {
   error: null,
   retry: null,
   changeSummary: "",
+  backgroundLimitStatus: null,
+  buildBackgroundBlock: null,
   askChatId: null,
   currentChatId: null,
   savedChats: [],
@@ -3813,6 +3815,7 @@ async function cancelResearchJob(message, surface = getActiveConversationSurface
   if (conv) {
     conv.loading = false;
     conv.error = "";
+    conv.errorHint = "";
   }
   render();
 
@@ -3968,6 +3971,9 @@ async function api(path, options = {}) {
     error.code = data.code;
     error.status = response.status;
     error.model = data.model;
+    if (data.limitReason) error.limitReason = data.limitReason;
+    if (Number.isFinite(data.retryAfterSeconds)) error.retryAfterSeconds = data.retryAfterSeconds;
+    if (Number.isFinite(data.nextAvailableAt)) error.nextAvailableAt = data.nextAvailableAt;
     if (path === "/api/strategy/generation-status") {
       const retryAfter = response.headers.get("Retry-After");
       const seconds = Number(retryAfter);
@@ -3992,8 +3998,51 @@ function showToast(message, tone = "success") {
 }
 
 
+function formatBackgroundLimitNotice(errData) {
+  if (!errData || typeof errData !== "object") return null;
+  const code = errData.code;
+  const reason = errData.limitReason;
+  const nextAvailableAt = Number(errData.nextAvailableAt);
+  const retryAfterSeconds = Number(errData.retryAfterSeconds);
+  const formatTime = () => {
+    const targetMs = Number.isFinite(nextAvailableAt) && nextAvailableAt > 0
+      ? nextAvailableAt
+      : (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? Date.now() + retryAfterSeconds * 1000 : NaN);
+    if (!Number.isFinite(targetMs)) return "";
+    try {
+      const locale = getLanguage() === "en" ? "en-US" : "az-AZ";
+      return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(new Date(targetMs));
+    } catch {
+      return "";
+    }
+  };
+  if (code === "BUILD_ALREADY_RUNNING" || reason === "BUILD_ALREADY_RUNNING") {
+    return {
+      title: t("backgroundLimits.buildRunningTitle"),
+      body: t("backgroundLimits.buildRunningBody"),
+    };
+  }
+  if (reason === "RESEARCH_ALREADY_RUNNING") {
+    return {
+      title: t("backgroundLimits.researchRunningTitle"),
+      body: t("backgroundLimits.researchRunningBody"),
+    };
+  }
+  if (code === "BACKGROUND_TASK_LIMIT_REACHED" || reason === "HOURLY_LIMIT") {
+    const base = t("backgroundLimits.hourlyLimitBody");
+    const at = formatTime();
+    return {
+      title: t("backgroundLimits.hourlyLimitTitle"),
+      body: at ? `${base} ${t("backgroundLimits.nextAvailable", { time: at })}` : base,
+    };
+  }
+  return null;
+}
+
 function setError(error, retry, returnStatus = "draft", retryLabel = null) {
-  state.error = error?.message || (getLanguage() === "en" ? "An unexpected error occurred." : "Gözlənilməz xəta baş verdi.");
+  const limitNotice = formatBackgroundLimitNotice(error);
+  state.errorTitle = limitNotice ? limitNotice.title : null;
+  state.error = limitNotice ? limitNotice.body : (error?.message || (getLanguage() === "en" ? "An unexpected error occurred." : "Gözlənilməz xəta baş verdi."));
   state.retry = retry;
   state.retryLabel = retryLabel;
   setStatus(returnStatus);
@@ -4001,6 +4050,7 @@ function setError(error, retry, returnStatus = "draft", retryLabel = null) {
 }
 
 function clearError() {
+  state.errorTitle = null;
   state.error = null;
   state.retry = null;
   state.retryLabel = null;
@@ -4011,7 +4061,7 @@ function errorBanner() {
   const isEn = getLanguage() === "en";
   const banner = element("div", "error-banner");
   const copy = element("div");
-  copy.append(element("strong", "", isEn ? "Request not completed" : "Sorğu tamamlanmadı"), element("p", "", state.error));
+  copy.append(element("strong", "", state.errorTitle || (isEn ? "Request not completed" : "Sorğu tamamlanmadı")), element("p", "", state.error));
   banner.append(copy);
   if (state.retry) {
     banner.append(
@@ -4659,63 +4709,82 @@ function syncDeepResearchHistoryPolling() {
 }
 
 export function startNewDeepResearch({ initialDraft = "", focusInput = true } = {}) {
-  clearInterval(progressTimer);
-  clearDeepResearchHistoryPollTimer();
-  detachActiveResearchStreams();
-  if (state.deepResearchChatId && state.deepResearchMessages?.length) {
-    const latestResearch = [...state.deepResearchMessages].reverse().find((m) => m && (m.type === "research" || m.jobId));
-    if (latestResearch) {
-      const existingIdx = (state.savedChats || []).findIndex((c) => c?.id === state.deepResearchChatId);
-      const firstUserMsg = state.deepResearchMessages.find((m) => m?.role === "user");
-      const nowIso = new Date().toISOString();
-      const summary = {
-        ...(existingIdx >= 0 ? state.savedChats[existingIdx] : {}),
-        id: state.deepResearchChatId,
-        title: (existingIdx >= 0 && state.savedChats[existingIdx]?.title) || (firstUserMsg?.content || "Deep Research").slice(0, 50),
-        updatedAt: nowIso,
-        createdAt: (existingIdx >= 0 && state.savedChats[existingIdx]?.createdAt) || nowIso,
-        isResearch: true,
-        isResearchOnly: true,
-        researchStatus: latestResearch.status || "running",
-      };
-      if (existingIdx >= 0) {
-        state.savedChats[existingIdx] = summary;
-      } else {
-        state.savedChats = [summary, ...(state.savedChats || [])];
+  const finishReset = () => {
+    clearInterval(progressTimer);
+    clearDeepResearchHistoryPollTimer();
+    detachActiveResearchStreams();
+    if (state.deepResearchChatId && state.deepResearchMessages?.length) {
+      const latestResearch = [...state.deepResearchMessages].reverse().find((m) => m && (m.type === "research" || m.jobId));
+      if (latestResearch) {
+        const existingIdx = (state.savedChats || []).findIndex((c) => c?.id === state.deepResearchChatId);
+        const firstUserMsg = state.deepResearchMessages.find((m) => m?.role === "user");
+        const nowIso = new Date().toISOString();
+        const summary = {
+          ...(existingIdx >= 0 ? state.savedChats[existingIdx] : {}),
+          id: state.deepResearchChatId,
+          title: (existingIdx >= 0 && state.savedChats[existingIdx]?.title) || (firstUserMsg?.content || "Deep Research").slice(0, 50),
+          updatedAt: nowIso,
+          createdAt: (existingIdx >= 0 && state.savedChats[existingIdx]?.createdAt) || nowIso,
+          isResearch: true,
+          isResearchOnly: true,
+          researchStatus: latestResearch.status || "running",
+        };
+        if (existingIdx >= 0) {
+          state.savedChats[existingIdx] = summary;
+        } else {
+          state.savedChats = [summary, ...(state.savedChats || [])];
+        }
       }
     }
+    state.deepResearchThreadEpoch = (state.deepResearchThreadEpoch || 0) + 1;
+    state.view = "deep-research";
+    state.deepResearchChatId = null;
+    state.deepResearchMessages = [];
+    state.deepResearchDraft = initialDraft ? String(initialDraft) : "";
+    state.deepResearchRetry = null;
+    state.deepResearchLoading = false;
+    state.deepResearchError = "";
+    state.deepResearchQuotedText = "";
+    state.deepResearchStrategyId = "";
+    state.deepResearchBriefId = "";
+    state.deepResearchTaskId = "";
+    state.deepResearchPromptHintStrategyId = "";
+    state.deepResearchHistoryExpanded = false;
+    state.deepResearchGoogleSearchEnabled = true;
+    state.askChatSearchOverrides?.clear();
+    state.deepResearchThreadEpoch = (state.deepResearchThreadEpoch || 0) + 1;
+    if (typeof clearDeepResearchHistoryPollTimer === "function") clearDeepResearchHistoryPollTimer();
+    state.expandedResearchDetails?.clear?.();
+    state.deepResearchHistoryExpanded = false;
+    syncWorkspaceRoute("deep-research");
+    render();
+    closeSidebar();
+    if (state.currentUser) {
+      loadSavedChats();
+    }
+    if (focusInput) {
+      setTimeout(() => {
+        document.querySelector("#askInput")?.focus();
+      }, 50);
+    }
+  };
+  const activeForeground = state.deepResearchChatId && state.deepResearchMessages?.length
+    ? [...state.deepResearchMessages].reverse().find((m) =>
+        m && (m.type === "research" || m.jobId) && m.jobId &&
+        ["pending", "running"].includes(m.status) && !m.backgroundPromoted)
+    : null;
+  if (activeForeground) {
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    const drEpoch = state.deepResearchThreadEpoch || 0;
+    return promoteResearchJobToBackground(activeForeground).then((promo) => {
+      if (isIdentityStale(epoch, expectedUserId) || drEpoch !== (state.deepResearchThreadEpoch || 0)) return false;
+      if (!promo?.ok) return false;
+      finishReset();
+      return true;
+    });
   }
-  state.deepResearchThreadEpoch = (state.deepResearchThreadEpoch || 0) + 1;
-  state.view = "deep-research";
-  state.deepResearchChatId = null;
-  state.deepResearchMessages = [];
-  state.deepResearchDraft = initialDraft ? String(initialDraft) : "";
-  state.deepResearchRetry = null;
-  state.deepResearchLoading = false;
-  state.deepResearchError = "";
-  state.deepResearchQuotedText = "";
-  state.deepResearchStrategyId = "";
-  state.deepResearchBriefId = "";
-  state.deepResearchTaskId = "";
-  state.deepResearchPromptHintStrategyId = "";
-  state.deepResearchHistoryExpanded = false;
-  state.deepResearchGoogleSearchEnabled = true;
-  state.askChatSearchOverrides?.clear();
-  state.deepResearchThreadEpoch = (state.deepResearchThreadEpoch || 0) + 1;
-  if (typeof clearDeepResearchHistoryPollTimer === "function") clearDeepResearchHistoryPollTimer();
-  state.expandedResearchDetails?.clear?.();
-  state.deepResearchHistoryExpanded = false;
-  syncWorkspaceRoute("deep-research");
-  render();
-  closeSidebar();
-  if (state.currentUser) {
-    loadSavedChats();
-  }
-  if (focusInput) {
-    setTimeout(() => {
-      document.querySelector("#askInput")?.focus();
-    }, 50);
-  }
+  finishReset();
 }
 
 export function navigateToDeepResearch({ replaceRoute = false, initialDraft = "", resetThread = false, focusInput = true } = {}) {
@@ -4828,38 +4897,53 @@ function resetStrategy() {
     showToast(isEn ? "A strategy is currently generating. Stop it first to start a new one." : "Strategiya hazırda hazırlanır. Yenisini başlatmaq üçün əvvəlcə dayandırın.", "info");
     return;
   }
+  const completeResetStrategy = () => {
+    splitArchiveOpenSequence++;
+    clearInterval(progressTimer);
+    Object.assign(state, {
+      mode: "build",
+      view: "home",
+      status: "draft",
+      brief: "",
+      questions: [],
+      clarificationIndex: 0,
+      clarificationDrafts: {},
+      answers: [],
+      assumptions: [],
+      understanding: "",
+      round: 0,
+      strategy: null,
+      versions: [],
+      savedId: null,
+      clientSaveId: crypto.randomUUID(),
+      buildGenerationRequest: null,
+      buildBackgroundBlock: null,
+      updatedAt: null,
+      error: null,
+      retry: null,
+      changeSummary: "",
+      strategyFormat: "blog",
+      faqFilter: "",
+      faqExpandedAll: false,
+      strategyAskOpen: false,
+      refinementOpen: false,
+    });
+    render();
+    closeSidebar();
+  };
+  if (state.status === "generating" && typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && BUILD_BACKGROUND_EXECUTION_ENABLED) {
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    const activeKey = state.clientSaveId;
+    return requestBuildBackgroundPromotion(activeKey).then((promo) => {
+      if (isIdentityStale(epoch, expectedUserId) || state.status !== "generating" || state.clientSaveId !== activeKey) return;
+      if (!promo?.ok) return;
+      keepCurrentBuildInBackground();
+      completeResetStrategy();
+    });
+  }
   keepCurrentBuildInBackground();
-  splitArchiveOpenSequence++;
-  clearInterval(progressTimer);
-  Object.assign(state, {
-    mode: "build",
-    view: "home",
-    status: "draft",
-    brief: "",
-    questions: [],
-    clarificationIndex: 0,
-    clarificationDrafts: {},
-    answers: [],
-    assumptions: [],
-    understanding: "",
-    round: 0,
-    strategy: null,
-    versions: [],
-    savedId: null,
-    clientSaveId: crypto.randomUUID(),
-    buildGenerationRequest: null,
-    updatedAt: null,
-    error: null,
-    retry: null,
-    changeSummary: "",
-    strategyFormat: "blog",
-    faqFilter: "",
-    faqExpandedAll: false,
-    strategyAskOpen: false,
-    refinementOpen: false,
-  });
-  render();
-  closeSidebar();
+  completeResetStrategy();
 }
 
 const DUAL_VIEW_ENABLED = false;
@@ -9304,6 +9388,30 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
   const statusLabel = element("span", `dr-progress-status${isCompleted ? " is-completed" : isFailed ? " is-failed" : ""}`, statusText);
   const topActions = element("div", "dr-progress-top-actions");
   topActions.appendChild(statusLabel);
+  if (isRunning && message.jobId) {
+    if (message.backgroundPromoted) {
+      const bgBadge = element("span", "dr-bg-badge", t("backgroundLimits.runningInBackground"));
+      bgBadge.title = t("backgroundLimits.researchBackgroundStarted");
+      topActions.appendChild(bgBadge);
+    } else {
+      const blockNotice = getBackgroundBlockFor("research", message.jobId, message._bgBlockNotice);
+      const bgBtn = element("button", `dr-bg-btn${blockNotice ? " is-disabled" : ""}`);
+      bgBtn.type = "button";
+      bgBtn.disabled = Boolean(blockNotice || message._promoting);
+      bgBtn.dataset.jobId = message.jobId;
+      bgBtn.setAttribute("aria-disabled", bgBtn.disabled ? "true" : "false");
+      bgBtn.setAttribute("aria-label", t("backgroundLimits.continueInBackground"));
+      bgBtn.title = blockNotice ? `${blockNotice.title} — ${blockNotice.body}` : t("backgroundLimits.continueInBackground");
+      bgBtn.append(element("span", "dr-bg-btn-label", t("backgroundLimits.continueInBackground")));
+      bgBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (bgBtn.disabled) return;
+        void promoteResearchJobToBackground(message);
+      });
+      topActions.appendChild(bgBtn);
+    }
+  }
   if (isRunning) {
     const stopBtn = element("button", "dr-stop-btn");
     stopBtn.type = "button";
@@ -9342,6 +9450,17 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
     element("p", "dr-progress-subtitle", subtitleText),
   );
   card.appendChild(hero);
+
+  if (isRunning && message.jobId && !message.backgroundPromoted) {
+    const noticeSlot = element("div", "dr-background-limit-slot");
+    noticeSlot.dataset.jobId = message.jobId;
+    noticeSlot.setAttribute("aria-live", "polite");
+    const blockNotice = getBackgroundBlockFor("research", message.jobId, message._bgBlockNotice);
+    if (blockNotice) {
+      populateBackgroundLimitBanner(noticeSlot, "dr-background-limit-notice", blockNotice);
+    }
+    card.appendChild(noticeSlot);
+  }
 
   // Progress meter block
   if (!isFailed) {
@@ -9624,6 +9743,10 @@ function connectToResearchJobStream(message) {
 
           if (data.type === "snapshot") {
             message.status = data.status || message.status;
+            if (typeof data.backgroundPromoted === "boolean") {
+              message.backgroundPromoted = data.backgroundPromoted;
+              if (data.backgroundPromoted) message._bgBlockNotice = null;
+            }
             if (data.steps?.length) message.steps = data.steps;
             if (data.sources?.length) message.sources = data.sources;
             if (data.groundingMetadata) message.groundingMetadata = data.groundingMetadata;
@@ -9658,6 +9781,7 @@ function connectToResearchJobStream(message) {
             syncResearchConversationLoading(message);
             render();
             if (state.currentUser) loadSavedChats();
+            void refreshBackgroundLimitStatus();
           } else if (data.type === "failed") {
             message.status = data.status || "failed";
             message.error = data.error || "Araşdırma xətası";
@@ -9667,6 +9791,7 @@ function connectToResearchJobStream(message) {
             syncResearchConversationLoading(message);
             render();
             if (state.currentUser) loadSavedChats();
+            void refreshBackgroundLimitStatus();
           }
         } catch {
           // Ignore JSON parse errors on partial frames
@@ -9730,6 +9855,10 @@ async function pollResearchJob(message) {
       if (isIdentityStale(epoch, expectedUserId)) return;
       if (data.job) {
         message.status = data.job.status || message.status;
+        if (typeof data.job.backgroundPromoted === "boolean") {
+          message.backgroundPromoted = data.job.backgroundPromoted;
+          if (data.job.backgroundPromoted) message._bgBlockNotice = null;
+        }
         if (data.job.steps?.length) message.steps = data.job.steps;
         if (data.job.sources?.length) message.sources = data.job.sources;
         if (data.job.groundingMetadata) message.groundingMetadata = data.job.groundingMetadata;
@@ -11383,6 +11512,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     conv.messages.push(assistantMsg);
     conv.loading = true;
     conv.error = "";
+    conv.errorHint = "";
     trackEvent("ask_research_started", { promptLength: cleanResearchPrompt.length });
     render();
     scrollToLatestAskTurn();
@@ -11417,6 +11547,15 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
+        const limitNotice = formatBackgroundLimitNotice(errData);
+        if (limitNotice) {
+          throw Object.assign(new Error(limitNotice.body), {
+            code: errData.code,
+            limitReason: errData.limitReason,
+            limitTitle: limitNotice.title,
+            limitBody: limitNotice.body,
+          });
+        }
         if (errData.code === "EXECUTION_BUSY") {
           throw new Error(isEn
             ? "Another research or AI request is currently running. Please wait for it to finish."
@@ -11461,6 +11600,8 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
         return;
       }
       assistantMsg.jobId = data.jobId;
+      assistantMsg.backgroundPromoted = false;
+      assistantMsg._bgBlockNotice = null;
       if (data.chatId) {
         conv.chatId = data.chatId;
         if (data.chatRevision) window.helmerSecurity?.revisions.set(data.chatId, data.chatRevision);
@@ -11469,12 +11610,14 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       if (data.message?.id) assistantMsg.id = data.message.id;
       render();
       connectToResearchJobStream(assistantMsg);
+      void refreshBackgroundLimitStatus();
       if (state.currentUser) loadSavedChats();
     } catch (err) {
       if (err?.name === "AbortError" || isIdentityStale(epoch, expectedUserId) || researchInitController.signal.aborted) return;
       assistantMsg.status = "failed";
-      assistantMsg.error = err.message;
-      conv.error = err.message;
+      assistantMsg.error = err.limitBody || err.message;
+      conv.error = err.limitTitle || err.message;
+      conv.errorHint = err.limitBody || "";
       conv.retry = {
         message: cleanResearchPrompt,
         file: null,
@@ -12050,6 +12193,10 @@ function syncBuildMenuActions(railActions) {
   for (const action of railActions.querySelectorAll("button")) {
     const item = element("button", "nav-item");
     item.type = "button";
+    item.disabled = Boolean(action.disabled);
+    if (action.title) item.title = action.title;
+    if (action.id) item.dataset.forAction = action.id;
+    if (action.classList.contains("is-bg-limit-disabled")) item.classList.add("is-bg-limit-disabled");
     const icon = action.querySelector("svg");
     if (icon) {
       const menuIcon = icon.cloneNode(true);
@@ -12139,6 +12286,7 @@ function renderLoading() {
 
   if (!isAssessment && typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && BUILD_BACKGROUND_EXECUTION_ENABLED) {
     const bgBtn = element("button", "loading-back-button");
+    bgBtn.id = "buildBgActionBtn";
     bgBtn.type = "button";
     bgBtn.setAttribute("aria-label", isEn ? "Continue in background" : "İşi arxa planda davam etdir");
     bgBtn.title = isEn ? "Continue in background" : "İşi arxa planda davam etdir";
@@ -12151,12 +12299,21 @@ function renderLoading() {
       <span>${isEn ? "Continue in background" : "İşi arxa planda davam etdir"}</span>
     `;
     bgBtn.addEventListener("click", () => {
+      if (bgBtn.disabled || getBackgroundBlockFor("build", state.clientSaveId)) {
+        syncBuildBackgroundActionState();
+        return;
+      }
       const confirmMsg = isEn
         ? "Your strategy is being generated in the background and will be automatically saved to your Archive. Return to Home?"
         : "Əsas səhifəyə qayıdırsınız. Bu strategiyanın hazırlanmasını arxa planda davam etdirmək istəyirsiniz? Nəticə hazır olduqda Arxiv bölməsində saxlanılacaq.";
-      if (window.confirm(confirmMsg)) {
-        minimizeToBackground();
-      }
+      if (!window.confirm(confirmMsg)) return;
+      const epoch = state.identityEpoch;
+      const expectedUserId = state.currentUser?.id || null;
+      const activeKey = state.clientSaveId;
+      void requestBuildBackgroundPromotion(activeKey).then((promo) => {
+        if (isIdentityStale(epoch, expectedUserId) || state.status !== "generating" || state.clientSaveId !== activeKey) return;
+        if (promo?.ok) minimizeToBackground();
+      });
     });
     topActions.appendChild(bgBtn);
   }
@@ -12191,12 +12348,15 @@ function renderLoading() {
   topActions.append(desktopCancelBtn);
   if (isAssessment) topActions.append(desktopHistoryBtn);
 
+  const buildBgSlot = !isAssessment ? element("div", "build-background-limit-slot") : null;
+  if (buildBgSlot) buildBgSlot.setAttribute("aria-live", "polite");
   view.append(
     statusLine,
     heading,
     core,
     activity,
     progress,
+    ...(buildBgSlot ? [buildBgSlot] : []),
     ...(!isAssessment ? [createBuildEscalationBanner()] : []),
     createBuildEstimateCard(),
   );
@@ -12210,6 +12370,7 @@ function renderLoading() {
   const railNav = document.querySelector(".navigation-rail .rail-nav");
   (railNav || document.body).appendChild(topActions);
   syncBuildMenuActions(topActions);
+  if (typeof syncBuildBackgroundActionState === "function") syncBuildBackgroundActionState();
   buildIntelligenceCleanup = animateBuildIntelligence(canvas);
   startBuildCountdown();
 
@@ -12260,6 +12421,190 @@ function cancelCurrentAnalysis() {
   clearError();
   setStatus("draft");
   render();
+}
+
+function populateBackgroundLimitBanner(container, className, notice) {
+  container.replaceChildren();
+  if (!notice) return;
+  const banner = element("div", className);
+  banner.setAttribute("role", "status");
+  banner.append(
+    element("strong", "", notice.title || ""),
+    element("span", "", notice.body || ""),
+  );
+  container.appendChild(banner);
+}
+
+function getBackgroundBlockFor(kind, opId = null, localNotice = null) {
+  if (localNotice) return localNotice;
+  if (kind === "build" && state.buildBackgroundBlock && state.buildBackgroundBlock.opId === opId) {
+    return state.buildBackgroundBlock.notice;
+  }
+  const status = state.backgroundLimitStatus;
+  if (!status || typeof status !== "object") return null;
+  if (opId && status.active?.[kind] && status.active[kind] === opId) {
+    return null;
+  }
+  const rawBlock = kind === "build" ? status.buildBlock : status.researchBlock;
+  if (!rawBlock) return null;
+  return formatBackgroundLimitNotice(rawBlock);
+}
+
+function syncBuildBackgroundActionState() {
+  const isGenerating = state.status === "generating";
+  const blockNotice = isGenerating ? getBackgroundBlockFor("build", state.clientSaveId) : null;
+  const bgBtn = document.getElementById("buildBgActionBtn");
+  const defaultTitle = t("backgroundLimits.continueInBackground");
+  if (bgBtn) {
+    bgBtn.disabled = Boolean(blockNotice);
+    bgBtn.setAttribute("aria-disabled", blockNotice ? "true" : "false");
+    bgBtn.classList.toggle("is-bg-limit-disabled", Boolean(blockNotice));
+    const tooltip = blockNotice ? `${blockNotice.title} — ${blockNotice.body}` : defaultTitle;
+    bgBtn.title = tooltip;
+    bgBtn.dataset.tooltip = tooltip;
+  }
+  const menuClone = document.querySelector('.build-menu-actions [data-for-action="buildBgActionBtn"]');
+  if (menuClone) {
+    menuClone.disabled = Boolean(blockNotice);
+    menuClone.setAttribute("aria-disabled", blockNotice ? "true" : "false");
+    menuClone.classList.toggle("is-bg-limit-disabled", Boolean(blockNotice));
+    menuClone.title = blockNotice ? `${blockNotice.title} — ${blockNotice.body}` : defaultTitle;
+  }
+  const slot = document.querySelector(".build-background-limit-slot");
+  if (slot) {
+    populateBackgroundLimitBanner(slot, "build-background-limit-notice", blockNotice);
+  }
+}
+
+function syncResearchBackgroundControls() {
+  for (const btn of document.querySelectorAll(".dr-bg-btn[data-job-id]")) {
+    const jobId = btn.dataset.jobId;
+    const msg = (state.deepResearchMessages || []).find((m) => m?.jobId === jobId)
+      || (state.askMessages || []).find((m) => m?.jobId === jobId);
+    const blockNotice = getBackgroundBlockFor("research", jobId, msg?._bgBlockNotice || null);
+    btn.disabled = Boolean(blockNotice || msg?._promoting);
+    btn.classList.toggle("is-disabled", Boolean(blockNotice || msg?._promoting));
+    btn.setAttribute("aria-disabled", btn.disabled ? "true" : "false");
+    btn.title = blockNotice ? `${blockNotice.title} — ${blockNotice.body}` : t("backgroundLimits.continueInBackground");
+    const slot = btn.closest(".ask-research-card")?.querySelector(`.dr-background-limit-slot[data-job-id="${CSS.escape(jobId)}"]`);
+    if (slot) {
+      populateBackgroundLimitBanner(slot, "dr-background-limit-notice", blockNotice);
+    }
+  }
+}
+
+async function refreshBackgroundLimitStatus() {
+  if (!state.currentUser) {
+    state.backgroundLimitStatus = null;
+    syncBuildBackgroundActionState();
+    syncResearchBackgroundControls();
+    return null;
+  }
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser.id;
+  try {
+    const data = await api("/api/background-limits/status", { method: "GET" });
+    if (isIdentityStale(epoch, expectedUserId)) return null;
+    state.backgroundLimitStatus = data;
+    syncBuildBackgroundActionState();
+    syncResearchBackgroundControls();
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function requestBuildBackgroundPromotion(idempotencyKey) {
+  if (!idempotencyKey) return { ok: false };
+  if (!state.currentUser) return { ok: false };
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser.id;
+  try {
+    const res = await fetch("/api/strategy/background", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+      },
+      body: JSON.stringify({ idempotencyKey }),
+    });
+    if (isIdentityStale(epoch, expectedUserId)) return { ok: false, stale: true };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.background) {
+      const notice = formatBackgroundLimitNotice(data) || {
+        title: t("backgroundLimits.backgroundUnavailableTitle"),
+        body: data?.error || t("backgroundLimits.backgroundUnavailableBody"),
+      };
+      state.buildBackgroundBlock = { opId: idempotencyKey, notice };
+      syncBuildBackgroundActionState();
+      void refreshBackgroundLimitStatus();
+      showToast(`${notice.title} — ${notice.body}`, "info");
+      return { ok: false, data, notice };
+    }
+    state.buildBackgroundBlock = null;
+    void refreshBackgroundLimitStatus();
+    return { ok: true, data };
+  } catch {
+    if (isIdentityStale(epoch, expectedUserId)) return { ok: false, stale: true };
+    const notice = {
+      title: t("backgroundLimits.backgroundUnavailableTitle"),
+      body: t("backgroundLimits.backgroundUnavailableBody"),
+    };
+    state.buildBackgroundBlock = { opId: idempotencyKey, notice };
+    syncBuildBackgroundActionState();
+    showToast(`${notice.title} — ${notice.body}`, "info");
+    return { ok: false, notice };
+  }
+}
+
+async function promoteResearchJobToBackground(message) {
+  if (!message?.jobId || message.backgroundPromoted) return { ok: true, alreadyBackground: Boolean(message?.backgroundPromoted) };
+  if (message._promoting) return { ok: false, inFlight: true };
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  message._promoting = true;
+  syncResearchBackgroundControls();
+  try {
+    const res = await fetch(`/api/ask/research/jobs/${message.jobId}/background`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+      },
+      body: "{}",
+    });
+    if (isIdentityStale(epoch, expectedUserId)) return { ok: false, stale: true };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.background) {
+      const notice = formatBackgroundLimitNotice(data) || {
+        title: t("backgroundLimits.backgroundUnavailableTitle"),
+        body: data?.error || t("backgroundLimits.backgroundUnavailableBody"),
+      };
+      message._bgBlockNotice = notice;
+      void refreshBackgroundLimitStatus();
+      render();
+      showToast(`${notice.title} — ${notice.body}`, "info");
+      return { ok: false, data, notice };
+    }
+    message.backgroundPromoted = true;
+    message._bgBlockNotice = null;
+    void refreshBackgroundLimitStatus();
+    render();
+    showToast(t("backgroundLimits.researchBackgroundStarted"), "success");
+    return { ok: true, data };
+  } catch {
+    if (isIdentityStale(epoch, expectedUserId)) return { ok: false, stale: true };
+    const notice = {
+      title: t("backgroundLimits.backgroundUnavailableTitle"),
+      body: t("backgroundLimits.backgroundUnavailableBody"),
+    };
+    message._bgBlockNotice = notice;
+    render();
+    showToast(`${notice.title} — ${notice.body}`, "info");
+    return { ok: false, notice };
+  } finally {
+    message._promoting = false;
+  }
 }
 
 function keepCurrentBuildInBackground() {
@@ -12478,8 +12823,11 @@ function buildRecoveryError(status) {
     AI_TIMEOUT: "Strategy generation timed out. Please try again.",
     EXECUTION_TIMEOUT: "Strategy generation timed out. Please try again.",
     EXECUTION_BUSY: "Another task is currently running. Please try again shortly.",
+    BUILD_ALREADY_RUNNING: "You can run one Build task in the background at a time.",
+    BACKGROUND_TASK_LIMIT_REACHED: "You can run up to 8 Build and Deep Research background tasks per hour. Please try again later.",
     EXECUTION_DISABLED: "AI execution is temporarily paused. Please try again later.",
     EXECUTION_UNAVAILABLE: "Unable to start this request safely. Please try again.",
+    EXECUTION_REVOKED: "Your session or account settings changed during generation. Please try again.",
     EXECUTION_LOCK_LOST: "The execution session was interrupted. Please try again.",
     DAILY_BUDGET_EXCEEDED: "Daily AI usage budget has been reached. Please try again tomorrow.",
     IDEMPOTENCY_CONFLICT: "This request key was already used with different parameters. Please start a new attempt.",
@@ -12540,6 +12888,7 @@ async function recoverBackgroundJobs(signal) {
 
   // Discover active or recently-completed Build jobs from backend (survives reload, tab close & re-login)
   if (expectedUserId) {
+    if (typeof refreshBackgroundLimitStatus === "function") void refreshBackgroundLimitStatus();
     try {
       const serverData = await api("/api/strategy/jobs/active", {
         signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
@@ -12553,7 +12902,7 @@ async function recoverBackgroundJobs(signal) {
         const openResult = state.clientSaveId === sJob.idempotencyKey && state.strategy;
         const existing = backgroundJobs.find(job => job.idempotencyKey === sJob.idempotencyKey);
         const failure = ["failed", "interrupted"].includes(sJob.status) && !dismissedBuildFailures.has(sJob.idempotencyKey);
-        if ((sJob.status === "running" || recoverUnsaved && !openResult || failure) && !existing) {
+        if ((sJob.status === "running" && sJob.background !== false || recoverUnsaved && !openResult || failure) && !existing) {
           backgroundJobs.unshift({
             id: crypto.randomUUID(),
             ownerId: activeOwner,
@@ -13280,10 +13629,12 @@ async function startAssessment() {
       return;
     }
     const returnStatus = state.answers.length ? "needs_clarification" : "draft";
-    if (selectedBuildMode === BUILD_ASTRA_MODE && offerBuildAuto(error, () => {
-      state.clientSaveId = crypto.randomUUID();
-      startAssessment();
-    }, returnStatus)) return;
+    if (selectedBuildMode === BUILD_ASTRA_MODE &&
+        !["BUILD_ALREADY_RUNNING", "BACKGROUND_TASK_LIMIT_REACHED"].includes(error.code) &&
+        offerBuildAuto(error, () => {
+          state.clientSaveId = crypto.randomUUID();
+          startAssessment();
+        }, returnStatus)) return;
     setError(error, startAssessment, returnStatus);
   } finally {
     if (currentAbortController === controller) currentAbortController = null;
@@ -13446,11 +13797,13 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
     } : {}),
   };
   state.buildGenerationRequest = generationRequest;
+  state.buildBackgroundBlock = null;
   state.buildStreamingText = "";
   state.buildStreamingFinishReason = null;
   state.buildCarbonEscalated = false;
   setStatus("generating");
   render();
+  if (typeof refreshBackgroundLimitStatus === "function") void refreshBackgroundLimitStatus();
 
   try {
     let finalStrategy = null;
@@ -13497,6 +13850,9 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
         );
         err.status = response.status;
         err.model = errData.model;
+        if (errData.limitReason) err.limitReason = errData.limitReason;
+        if (Number.isFinite(errData.retryAfterSeconds)) err.retryAfterSeconds = errData.retryAfterSeconds;
+        if (Number.isFinite(errData.nextAvailableAt)) err.nextAvailableAt = errData.nextAvailableAt;
         throw err;
       }
 
@@ -13529,6 +13885,9 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
                 streamErr.code = evt.code;
                 streamErr.status = evt.status;
                 streamErr.model = evt.model;
+                if (evt.limitReason) streamErr.limitReason = evt.limitReason;
+                if (Number.isFinite(evt.retryAfterSeconds)) streamErr.retryAfterSeconds = evt.retryAfterSeconds;
+                if (Number.isFinite(evt.nextAvailableAt)) streamErr.nextAvailableAt = evt.nextAvailableAt;
                 streamErr.terminalBuild = true;
                 throw streamErr;
               }
@@ -13713,10 +14072,12 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
     }
     state.buildCarbonEscalated = false;
     const returnStatus = state.questions.length ? "needs_clarification" : "draft";
-    if (generationRequest.buildMode === BUILD_ASTRA_MODE && offerBuildAuto(error, () => {
-      state.clientSaveId = crypto.randomUUID();
-      startGeneration();
-    }, returnStatus)) return;
+    if (generationRequest.buildMode === BUILD_ASTRA_MODE &&
+        !["BUILD_ALREADY_RUNNING", "BACKGROUND_TASK_LIMIT_REACHED"].includes(error.code) &&
+        offerBuildAuto(error, () => {
+          state.clientSaveId = crypto.randomUUID();
+          startGeneration();
+        }, returnStatus)) return;
     if (bgJob) removeBackgroundJob(bgJob.id);
     const isAmbiguousRecoveryError = ["BUILD_STREAM_INCOMPLETE", "BUILD_STATUS_UNAVAILABLE"].includes(error.code);
     const retry = !isAmbiguousRecoveryError
@@ -13729,6 +14090,9 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
     if (activeBuildGenerations.get(generationKey) === controller) activeBuildGenerations.delete(generationKey);
     if (typeof detachedBuildAbortControllers !== "undefined") {
       detachedBuildAbortControllers.delete(controller);
+    }
+    if (!isIdentityStale(epoch, expectedUserId) && typeof refreshBackgroundLimitStatus === "function") {
+      void refreshBackgroundLimitStatus();
     }
   }
 }
@@ -17550,6 +17914,8 @@ function clearUserScopedWorkspaceState() {
   state.error = null;
   state.retry = null;
   state.changeSummary = "";
+  state.backgroundLimitStatus = null;
+  state.buildBackgroundBlock = null;
   state.strategyAskOpen = false;
   state.refinementOpen = false;
   state.buildModel = "auto";
@@ -20254,7 +20620,13 @@ async function openSavedStrategy(id) {
       showToast(isEn ? "A strategy is currently generating. Stop it first to open another strategy." : "Strategiya hazırda hazırlanır. Başqa strategiyanı açmaq üçün əvvəlcə dayandırın.", "info");
       return;
     }
-    if (state.status === "generating") keepCurrentBuildInBackground();
+    if (state.status === "generating") {
+      const activeKey = state.clientSaveId;
+      const promo = await requestBuildBackgroundPromotion(activeKey);
+      if (openSequence !== splitArchiveOpenSequence || isIdentityStale(epoch, expectedUserId)) return;
+      if (!promo?.ok) return;
+      if (state.status === "generating" && state.clientSaveId === activeKey) keepCurrentBuildInBackground();
+    }
     state.mode = "build";
     state.view = "home";
     applySplitArchive(record);

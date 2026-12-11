@@ -17,6 +17,7 @@ export class DistributedResearchService extends ResearchService {
     this.subClients = new Set();
     this.hubUnsubscribes = new Set();
     this.cancelUnsubscribe = null;
+    this.promoteUnsubscribe = null;
     this.stopping = false;
     if (this.redis?.isReady || this.pubsubHub?.isSupported?.()) this.initDistributedSignals().catch(() => {});
     this.recoveryTimer = setInterval(() => this.resumeOrphanedJobs().catch(() => {}), recoveryIntervalMs);
@@ -26,14 +27,58 @@ export class DistributedResearchService extends ResearchService {
   async initDistributedSignals() {
     const handleCancel = (message) => {
       try {
+        const { jobId, ownerId, userInitiated } = JSON.parse(message);
+        const job = this.activeJobs.get(jobId);
+        if (job && ownerId === job.ownerId) {
+          if (userInitiated !== false) {
+            job.userCancelled = true;
+            job.abortController.abort(Object.assign(new Error('USER_CANCELLED'), { code: 'USER_CANCELLED' }));
+          } else {
+            job.abortController.abort(revoked());
+          }
+        }
+      } catch {}
+    };
+    const handlePromote = async (message) => {
+      try {
         const { jobId, ownerId } = JSON.parse(message);
         const job = this.activeJobs.get(jobId);
-        if (job && ownerId === job.ownerId) job.abortController.abort(revoked());
+        if (!job || ownerId !== job.ownerId) return;
+        const ackKey = `helmer:research:promote-ack:${jobId}`;
+        try {
+          await this.promoteJobToBackground(jobId, ownerId, { allowReclaim: true });
+          if (this.redis?.isReady) {
+            await this.redis.set(ackKey, JSON.stringify({ ok: true }), { EX: 30 }).catch(() => {});
+          }
+        } catch (err) {
+          if (this.redis?.isReady) {
+            await this.redis.set(ackKey, JSON.stringify({
+              ok: false,
+              status: err?.status || 429,
+              code: err?.code || 'EXECUTION_BUSY',
+              limitReason: err?.limitReason,
+              retryAfterSeconds: err?.retryAfterSeconds,
+              nextAvailableAt: err?.nextAvailableAt,
+              limit: err?.limit,
+              windowMinutes: err?.windowMinutes,
+            }), { EX: 30 }).catch(() => {});
+          }
+        }
+      } catch {}
+    };
+    const handleFgStream = (raw) => {
+      try {
+        const { jobId, ownerId, action } = JSON.parse(raw);
+        if (!jobId || !ownerId || !this.activeJobs.has(jobId)) return;
+        if (action === 'attach') super.attachForegroundStream(jobId, ownerId);
+        else if (action === 'detach') super.detachForegroundStream(jobId, ownerId);
       } catch {}
     };
     if (this.pubsubHub?.isSupported?.()) {
       try {
         this.cancelUnsubscribe = await this.pubsubHub.subscribe('helmer:research:cancel', handleCancel);
+        this.promoteUnsubscribe = await this.pubsubHub.subscribe('helmer:research:promote', handlePromote);
+        this.fgStreamUnsubscribe = await this.pubsubHub.subscribe('helmer:research:fg-stream', handleFgStream);
       } catch {}
       return;
     }
@@ -45,6 +90,8 @@ export class DistributedResearchService extends ResearchService {
     try {
       await sub.connect();
       await sub.subscribe('helmer:research:cancel', handleCancel);
+      await sub.subscribe('helmer:research:promote', handlePromote);
+      await sub.subscribe('helmer:research:fg-stream', handleFgStream);
     } catch { this.subClients.delete(sub); await sub.quit().catch(() => {}); }
   }
 
@@ -88,7 +135,7 @@ export class DistributedResearchService extends ResearchService {
   }
 
   snapshot(job) {
-    return Object.fromEntries(['executionFence', 'id', 'messageId', 'ownerId', 'sessionId', 'chatId', 'prompt', 'language', 'googleSearchEnabled', 'strategyId', 'briefId', 'taskId', 'strategyContext', 'taskContext', 'privacySnapshot', 'status', 'steps', 'sources', 'verifiedResearchSources', 'artifacts', 'content', 'error', 'groundingMetadata', 'createdAt', 'deadlineAt', 'checkpoint', 'usageByModel', 'model', 'provider'].map(key => [key, structuredClone(job[key])]));
+    return Object.fromEntries(['executionFence', 'id', 'messageId', 'ownerId', 'sessionId', 'chatId', 'limitOperationId', 'backgroundPromoted', 'userCancelled', 'prompt', 'language', 'googleSearchEnabled', 'strategyId', 'briefId', 'taskId', 'strategyContext', 'taskContext', 'privacySnapshot', 'status', 'steps', 'sources', 'verifiedResearchSources', 'artifacts', 'content', 'error', 'groundingMetadata', 'createdAt', 'deadlineAt', 'checkpoint', 'usageByModel', 'model', 'provider'].map(key => [key, structuredClone(job[key])]));
   }
 
   readCheckpoint(jobId, ownerId) {
@@ -136,24 +183,35 @@ export class DistributedResearchService extends ResearchService {
 
   async createResearchJob(args) {
     if (!this.acceptNewJobs) throw Object.assign(new Error("Research is disabled"), { code: "RESEARCH_DISABLED", status: 503 });
-    if (this.stopping || this.pendingOwners.has(args.ownerId) || this.hasActiveJobForOwner(args.ownerId)) throw Object.assign(new Error('Execution busy'), { code: 'EXECUTION_BUSY', status: 429 });
+    if (this.stopping || this.pendingOwners.has(args.ownerId) || this.hasActiveJobForOwner(args.ownerId)) {
+      throw Object.assign(new Error('Execution busy'), {
+        code: 'EXECUTION_BUSY',
+        limitReason: 'RESEARCH_ALREADY_RUNNING',
+        status: 429,
+      });
+    }
     this.pendingOwners.add(args.ownerId);
     const controller = new AbortController();
     const request = executionContext.getStore();
     let lease, admission;
     try {
       await request?.assertAuthorized?.();
-      lease = request?.transferToBackground ? request.transferToBackground() : await acquireOwnerExecutionLease(this.redis, args.ownerId, controller);
+      lease = request?.transferToBackground ? request.transferToBackground() : await acquireOwnerExecutionLease(this.redis, args.ownerId, controller, { lane: 'research' });
       // prepareJob runs before execution starts, so admission is held through persistence.
       // Per-call lease is passed through args rather than shared mutable callback state.
       admission = { lease, controller };
       const result = await super.createResearchJob({ ...args, sessionId: request?.sessionId, executionLease: admission });
       return result;
     } catch (error) {
-      for (const [id, job] of this.activeJobs) if (job.ownerId === args.ownerId && !job.executionPromise) {
-        job.detachLease?.(); job.abortController.abort(error); this.activeJobs.delete(id);
+      const failedJobId = admission?.intent?.id;
+      const failedJob = failedJobId ? this.activeJobs.get(failedJobId) : null;
+      if (failedJob && failedJob.ownerId === args.ownerId && !failedJob.executionPromise) {
+        failedJob.detachLease?.();
+        failedJob.abortController.abort(error);
+        this.activeJobs.delete(failedJobId);
       }
       if (admission?.intent) await this.persistCheckpoint(admission.intent.id, { ownerId: args.ownerId, status: 'failed', error: 'Research initialization failed.', prompt: null, strategyContext: null, taskContext: null, checkpoint: null }, { worker: { ...admission.intent, executionLease: admission } }).catch(() => {});
+      await admission?.backgroundReservation?.release().catch(() => {});
       if (request && !request.mutationPending && !request.mutationCommitted) {
         request.isBackgroundJob = false;
         if (!error?.status || error.status >= 500) request.preCommitFailure = true;
@@ -173,13 +231,16 @@ export class DistributedResearchService extends ResearchService {
       try { await this.assertJobAuthorized(job); } catch {} finally { checking = false; }
     }, 1000);
     authority.unref();
+    let delegated = false;
+    let isRestart = false;
     try {
       if (job.executionFence === undefined) await this.claimJob(job);
       await this.assertJobAuthorized(job);
+      delegated = true;
       await super.executeJob(jobId);
     } catch (error) {
       job.abortController.abort(error);
-      const isRestart = job.abortController.signal.reason?.code === 'RESEARCH_RESTART' || error?.code === 'RESEARCH_RESTART';
+      isRestart = job.abortController.signal.reason?.code === 'RESEARCH_RESTART' || error?.code === 'RESEARCH_RESTART';
       job.status = isRestart ? 'pending' : 'cancelled';
       job.error = isRestart ? null : (job.language === 'en' ? 'Research was canceled.' : 'Araşdırma dayandırıldı.');
       await this.persistJobMessage(job).catch(() => {});
@@ -191,6 +252,15 @@ export class DistributedResearchService extends ResearchService {
       });
     } finally {
       clearInterval(authority);
+      if (!delegated && job.backgroundReservation) {
+        if (isRestart) {
+          job.backgroundReservation.stopHeartbeat();
+        } else if (job.userCancelled || job.abortController?.signal?.reason?.code === 'USER_CANCELLED') {
+          await job.backgroundReservation.commit('user_cancelled').catch(() => {});
+        } else {
+          await job.backgroundReservation.release().catch(() => {});
+        }
+      }
       job.detachLease?.();
       await job.executionLease?.lease.release();
     }
@@ -237,6 +307,82 @@ export class DistributedResearchService extends ResearchService {
     }).catch(() => {});
   }
 
+  attachForegroundStream(jobId, ownerId) {
+    if (super.attachForegroundStream(jobId, ownerId)) return true;
+    if (this.redis?.isReady && jobId && ownerId) {
+      void this.redis.publish('helmer:research:fg-stream', JSON.stringify({ jobId, ownerId, action: 'attach' })).catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
+  detachForegroundStream(jobId, ownerId) {
+    if (super.detachForegroundStream(jobId, ownerId)) return true;
+    if (this.redis?.isReady && jobId && ownerId) {
+      void this.redis.publish('helmer:research:fg-stream', JSON.stringify({ jobId, ownerId, action: 'detach' })).catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
+  async promoteJobToBackground(jobId, ownerId, { allowReclaim = false } = {}) {
+    if (this.activeJobs.has(jobId)) {
+      return super.promoteJobToBackground(jobId, ownerId, { allowReclaim });
+    }
+    const remote = ownerId ? await this.readCheckpoint(jobId, ownerId) : null;
+    if (!remote || remote.ownerId !== ownerId || remote.status === 'deleted') {
+      throw Object.assign(new Error('Araşdırma işi tapılmadı.'), { code: 'NOT_FOUND', status: 404 });
+    }
+    if (terminal(remote.status)) {
+      throw Object.assign(new Error('Araşdırma işi artıq tamamlanıb.'), { code: 'JOB_ALREADY_FINISHED', status: 409 });
+    }
+    if (remote.backgroundPromoted) {
+      return { ok: true, background: true, alreadyBackground: true, jobId };
+    }
+    if (!this.redis?.isReady) {
+      throw Object.assign(new Error('Execution unavailable'), { code: 'EXECUTION_UNAVAILABLE', status: 503 });
+    }
+    let reservation = null;
+    const ackKey = `helmer:research:promote-ack:${jobId}`;
+    try {
+      if (this.backgroundExecutionLimiter) {
+        reservation = await this.backgroundExecutionLimiter.reserve({
+          ownerId,
+          kind: 'research',
+          operationId: remote.limitOperationId || jobId,
+        });
+      }
+      await this.redis.del(ackKey).catch(() => {});
+      await this.redis.publish('helmer:research:promote', JSON.stringify({ jobId, ownerId })).catch(() => {});
+      for (let i = 0; i < 80; i++) {
+        const rawAck = await this.redis.get(ackKey).catch(() => null);
+        if (rawAck) {
+          const ack = JSON.parse(rawAck);
+          if (ack.ok) {
+            reservation?.stopHeartbeat?.();
+            return { ok: true, background: true, jobId };
+          }
+          if (reservation) await reservation.release().catch(() => {});
+          throw Object.assign(new Error(ack.code || 'EXECUTION_BUSY'), {
+            code: ack.code || 'EXECUTION_BUSY',
+            status: ack.status || 429,
+            ...(ack.limitReason ? { limitReason: ack.limitReason } : {}),
+            ...(Number.isSafeInteger(ack.retryAfterSeconds) ? { retryAfterSeconds: ack.retryAfterSeconds } : {}),
+            ...(Number.isFinite(ack.nextAvailableAt) ? { nextAvailableAt: ack.nextAvailableAt } : {}),
+            ...(Number.isSafeInteger(ack.limit) ? { limit: ack.limit } : {}),
+            ...(Number.isSafeInteger(ack.windowMinutes) ? { windowMinutes: ack.windowMinutes } : {}),
+          });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      if (reservation) await reservation.release().catch(() => {});
+      throw Object.assign(new Error('Araşdırma işini arxa plana keçirmək mümkün olmadı.'), { code: 'JOB_UNAVAILABLE', status: 409 });
+    } catch (err) {
+      if (reservation) await reservation.release().catch(() => {});
+      throw err;
+    }
+  }
+
   async getJob(jobId, ownerId) {
     if (!ownerId || !/^[A-Za-z0-9_-]{1,80}$/.test(String(jobId || ''))) return null;
     const active = this.activeJobs.get(jobId);
@@ -250,7 +396,7 @@ export class DistributedResearchService extends ResearchService {
       return null;
     }
     const verified = remote.verifiedResearchSources === true;
-    return { id: remote.id || jobId, chatId: remote.chatId, status: remote.status, steps: remote.steps || [], sources: verified ? remote.sources || [] : [], artifacts: remote.completionPending ? [] : remote.artifacts || [], groundingMetadata: verified && !remote.completionPending ? remote.groundingMetadata || null : null, content: remote.completionPending ? '' : remote.content || '', error: remote.error || null, createdAt: remote.createdAt, updatedAt: remote.updatedAt };
+    return { id: remote.id || jobId, chatId: remote.chatId, status: remote.status, backgroundPromoted: Boolean(remote.backgroundPromoted), steps: remote.steps || [], sources: verified ? remote.sources || [] : [], artifacts: remote.completionPending ? [] : remote.artifacts || [], groundingMetadata: verified && !remote.completionPending ? remote.groundingMetadata || null : null, content: remote.completionPending ? '' : remote.content || '', error: remote.error || null, createdAt: remote.createdAt, updatedAt: remote.updatedAt };
   }
 
   subscribe(jobId, ownerId, listener) {
@@ -310,13 +456,33 @@ export class DistributedResearchService extends ResearchService {
     };
   }
 
-  async cancelJob(jobId, ownerId) {
+  async cancelJob(jobId, ownerId, { userInitiated = true } = {}) {
     const visible = ownerId ? await this.getJob(jobId, ownerId) : null;
     if (!visible || terminal(visible.status)) return false;
     const current = await this.readCheckpoint(jobId, ownerId);
-    if (current && !terminal(current.status)) await this.persistCheckpoint(jobId, { ownerId, status: 'cancelled' }, { control: true });
-    await super.cancelJob(jobId, ownerId);
-    if (this.redis?.isReady) await this.redis.publish('helmer:research:cancel', JSON.stringify({ jobId, ownerId })).catch(() => {});
+    const opId = current?.limitOperationId || jobId;
+    if (userInitiated !== false) {
+      await this.backgroundExecutionLimiter?.markUserCancelled({
+        ownerId,
+        kind: 'research',
+        operationId: opId,
+      }).catch(() => {});
+    }
+    if (current && !terminal(current.status)) {
+      await this.persistCheckpoint(jobId, {
+        ownerId,
+        status: 'cancelled',
+        ...(userInitiated !== false ? { userCancelled: true } : {}),
+      }, { control: true });
+    }
+    await super.cancelJob(jobId, ownerId, { userInitiated });
+    if (this.redis?.isReady) {
+      await this.redis.publish('helmer:research:cancel', JSON.stringify({
+        jobId,
+        ownerId,
+        userInitiated: userInitiated !== false,
+      })).catch(() => {});
+    }
     return true;
   }
 
@@ -341,12 +507,17 @@ export class DistributedResearchService extends ResearchService {
         if (this.openAIClient && saved.provider !== 'openai' && !saved.completionPending) continue;
         if (!this.openAIClient && saved.provider === 'openai' && !saved.completionPending) continue;
         if (this.redis?.isReady && await this.redis.get(`helmer:research:lease:${saved.id}`)) continue;
-        if (this.pendingOwners.has(saved.ownerId) || this.hasActiveJobForOwner(saved.ownerId)) continue;
+        if (this.pendingOwners.has(saved.ownerId)) continue;
+        if (this.hasActiveJobForOwner(saved.ownerId)) continue;
+        if (this.backgroundExecutionLimiter && saved.backgroundPromoted === false && !saved.completionPending) {
+          await this.persistCheckpoint(saved.id, { ownerId: saved.ownerId, status: 'interrupted', error: saved.language === 'en' ? 'Research interrupted when connection ended.' : 'Bağlantı kəsildiyi üçün araşdırma dayandı.' }, { control: true }).catch(() => {});
+          continue;
+        }
         this.pendingOwners.add(saved.ownerId);
         let lease;
         const job = { ...saved, steps: saved.steps?.length ? saved.steps : this.createInitialSteps(saved.language), modelImprovement: false, startedAt: Date.now(), subscribers: new Set(), abortController: new AbortController() };
         try {
-          lease = await acquireOwnerExecutionLease(this.redis, job.ownerId, job.abortController);
+          lease = await acquireOwnerExecutionLease(this.redis, job.ownerId, job.abortController, { lane: 'research' });
           if (this.stopping) { await lease.release(); break; }
           job.executionLease = { lease };
           if (saved.completionPending) {
@@ -366,6 +537,12 @@ export class DistributedResearchService extends ResearchService {
               if (!chatRemoved && saved.status !== 'cancelled') {
                 job.status = 'completed';
                 if (await this.publishCompletion(job)) {
+                  await this.backgroundExecutionLimiter?.commitExisting({
+                    ownerId: job.ownerId,
+                    kind: 'research',
+                    operationId: job.limitOperationId || job.id,
+                    outcome: 'completed',
+                  }).catch(() => {});
                   this.recordCompletion(job);
                   continue;
                 }
@@ -385,6 +562,11 @@ export class DistributedResearchService extends ResearchService {
                 { ...this.snapshot(job), artifacts: [], prompt: null, strategyContext: null, taskContext: null, checkpoint: null, completionPending: false },
                 { worker: job },
               );
+              await this.backgroundExecutionLimiter?.releaseUnowned({
+                ownerId: job.ownerId,
+                kind: 'research',
+                operationId: job.limitOperationId || job.id,
+              }).catch(() => {});
             } finally { await lease.release(); }
             continue;
           }
@@ -392,10 +574,23 @@ export class DistributedResearchService extends ResearchService {
           if (saved.version !== 1 || !saved.privacySnapshot || !saved.deadlineAt || saved.deadlineAt <= Date.now()) {
             job.status = 'interrupted';
             await this.persistJobMessage(job);
+            await this.backgroundExecutionLimiter?.releaseUnowned({
+              ownerId: job.ownerId,
+              kind: 'research',
+              operationId: job.limitOperationId || job.id,
+            }).catch(() => {});
             await lease.release();
             continue;
           }
           await this.assertJobAuthorized(job);
+          if (this.backgroundExecutionLimiter && !job.backgroundReservation) {
+            job.backgroundReservation = await this.backgroundExecutionLimiter.reserve({
+              ownerId: job.ownerId,
+              kind: 'research',
+              operationId: job.limitOperationId || job.id,
+              allowReclaim: true,
+            });
+          }
           this.activeJobs.set(job.id, job);
           const context = { ownerId: job.ownerId, privacySnapshot: job.privacySnapshot, signal: job.abortController.signal, controller: job.abortController, guest: false, isBackgroundJob: true, assertAuthorized: () => this.assertJobAuthorized(job) };
           context.onProviderUsage = usage => this.recordProviderUsage(job, usage);
@@ -416,6 +611,11 @@ export class DistributedResearchService extends ResearchService {
             }
             if (job.executionFence !== undefined) await this.persistJobMessage(job).catch(() => {});
             if (error?.code === 'EXECUTION_REVOKED') await this.jobStore.removeActive?.(job).catch(() => {});
+            await this.backgroundExecutionLimiter?.releaseUnowned({
+              ownerId: job.ownerId,
+              kind: 'research',
+              operationId: job.limitOperationId || job.id,
+            }).catch(() => {});
           }
           await lease?.release();
         } finally { this.pendingOwners.delete(saved.ownerId); }
@@ -442,6 +642,10 @@ export class DistributedResearchService extends ResearchService {
     }
     try { this.cancelUnsubscribe?.(); } catch {}
     this.cancelUnsubscribe = null;
+    try { this.promoteUnsubscribe?.(); } catch {}
+    this.promoteUnsubscribe = null;
+    try { this.fgStreamUnsubscribe?.(); } catch {}
+    this.fgStreamUnsubscribe = null;
     for (const unsub of [...this.hubUnsubscribes]) {
       try { unsub(); } catch {}
     }
