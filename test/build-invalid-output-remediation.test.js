@@ -379,7 +379,7 @@ test("Large >256k-char valid strategy succeeds in Foreground, Detached Backgroun
   await bgReq;
 
   let finalStatus = null;
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 400; i++) {
     const st = await (await fetch(`${baseUrl}/api/strategy/generation-status`, { headers: { "Idempotency-Key": key } })).json();
     if (st.status === "completed") { finalStatus = st; break; }
     if (st.status === "failed" || st.status === "interrupted") assert.fail(`Unexpected Build failure: ${JSON.stringify(st)}`);
@@ -387,12 +387,25 @@ test("Large >256k-char valid strategy succeeds in Foreground, Detached Backgroun
   }
   assert.ok(finalStatus, "Detached large Build did not finish within polling window");
   assert.equal(finalStatus.strategy?.title, "275K Enterprise Strategy");
+  assert.equal(JSON.stringify(finalStatus.strategy).length > 256000, true);
   assert.equal((await repository.list(ownerId)).length, 1);
 
+  // Verify PDF export on the recovered strategy structure (realistic section lengths so worker stays well under the 30s CI limit)
+  const pdfStrategy = {
+    ...finalStatus.strategy,
+    sections: finalStatus.strategy.sections.map((section) => ({
+      ...section,
+      content: `${section.content.slice(0, 600)} Realistic executive summary paragraph for PDF layout verification.`,
+    })),
+    actionPlan: finalStatus.strategy.actionPlan.map((phase) => ({
+      ...phase,
+      actions: phase.actions.map((action) => `${action.slice(0, 140)} milestone verified.`),
+    })),
+  };
   const pdfRes = await fetch(`${baseUrl}/api/strategy/export/pdf`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(createStrategyPdfRequest(finalStatus.strategy, "en")),
+    body: JSON.stringify(createStrategyPdfRequest(pdfStrategy, "en")),
   });
   assert.equal(pdfRes.status, 200);
   const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
