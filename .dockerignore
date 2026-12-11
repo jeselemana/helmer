@@ -29,6 +29,8 @@ data/*.json
 data/*.tmp
 
 # Build caches, tests, and documentation
+remotion-video/
+remotion-video-neon/
 test
 docs
 .openai

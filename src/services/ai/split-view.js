@@ -380,9 +380,11 @@ export function resolveSplitAskRoute(prompt, requested = "low") {
   return { model: terra ? ASK_RESPONSES_MODEL : BUILD_ROUTER_MODEL, effort: terra && ["none", "low"].includes(requested) ? "medium" : requested };
 }
 
-export function createSplitView({ enabled = false, redis = null, chats, strategies, recoverGeneration, now = Date.now, requireRedis = false, linkedGroundedAsk = false } = {}) {
+export function createSplitView({ enabled = false, redis = null, pubsubHub = null, chats, strategies, recoverGeneration, now = Date.now, requireRedis = false, linkedGroundedAsk = false } = {}) {
   const local = new Map();
   const monitors = new Map();
+  const activeHubUnsubscribes = new Set();
+  const activeFallbackSubs = new Set();
   let totalMonitors = 0;
   const signals = new EventEmitter();
   signals.setMaxListeners(0);
@@ -555,9 +557,22 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
       ids.forEach(id => signals.on(id, wake));
       return () => ids.forEach(id => signals.off(id, wake));
     }
+    if (pubsubHub?.isSupported?.()) {
+      const channels = ids.map(id => CHANNEL + id);
+      const unsub = await pubsubHub.subscribe(channels, wake);
+      activeHubUnsubscribes.add(unsub);
+      return () => {
+        activeHubUnsubscribes.delete(unsub);
+        unsub();
+      };
+    }
     const sub = redis.duplicate({ socket: { connectTimeout: 5000, reconnectStrategy: false } });
-    const close = () => { if (sub.isOpen) sub.destroy(); };
-    sub.on("error", failed);
+    activeFallbackSubs.add(sub);
+    const close = () => {
+      activeFallbackSubs.delete(sub);
+      if (sub.isOpen) sub.destroy();
+    };
+    sub.on("error", (err) => failed?.(err));
     try {
       await sub.connect();
       await sub.subscribe(ids.map(id => CHANNEL + id), wake);
@@ -635,6 +650,16 @@ export function createSplitView({ enabled = false, redis = null, chats, strategi
     },
     acquireMonitor,
     subscribe,
+    shutdown() {
+      for (const unsub of [...activeHubUnsubscribes]) {
+        try { unsub(); } catch {}
+      }
+      activeHubUnsubscribes.clear();
+      for (const sub of [...activeFallbackSubs]) {
+        try { if (sub.isOpen) sub.destroy(); } catch {}
+      }
+      activeFallbackSubs.clear();
+    },
     observe(req, operation, payload, signal, savedId = null) {
       const identity = splitReferenceSchema.safeParse({
         workspaceId: req.get("X-Helmer-Workspace-Id"), linkId: req.get("X-Helmer-Build-Id"),

@@ -171,19 +171,17 @@ test("buildPersonalizationContext compiles full brand profile, tone directives, 
 });
 
 test("SSO account names are excluded from model context", async () => {
-  for (const identity of [{ googleSub: "google-user" }, { microsoftIdentity: { subject: "microsoft-user" } }]) {
-    const context = await buildPersonalizationContext({
-      user: {
-        id: "sso-user",
-        fullName: "Provider Profile Name",
-        settings: { personalIntelligence: true, brandName: "User-entered brand" },
-        ...identity,
-      },
-      userMessage: "What is my name and brand?",
-    });
-    assert.match(context, /User-entered brand/);
-    assert.doesNotMatch(context, /Provider Profile Name/);
-  }
+  const context = await buildPersonalizationContext({
+    user: {
+      id: "sso-user",
+      fullName: "Provider Profile Name",
+      settings: { personalIntelligence: true, brandName: "User-entered brand" },
+      googleSub: "google-user",
+    },
+    userMessage: "What is my name and brand?",
+  });
+  assert.match(context, /User-entered brand/);
+  assert.doesNotMatch(context, /Provider Profile Name/);
 });
 
 test("buildPersonalizationContext returns empty if personalIntelligence is disabled", async () => {

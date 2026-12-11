@@ -37,5 +37,5 @@ USER node
 # Expose container port for Cloud Run
 EXPOSE 8080
 
-# Start the web server
-CMD ["npm", "start"]
+# Start the web server directly as PID 1 for clean SIGTERM propagation on Cloud Run
+CMD ["node", "server.js"]

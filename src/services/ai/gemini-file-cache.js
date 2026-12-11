@@ -9,6 +9,7 @@ import {
   listTenantObjects,
 } from "../../http/r2-storage.js";
 import { writeJsonAtomically } from "../../repositories/atomic-json-store.js";
+import { runWithLeaderLock } from "../security/leader-lock.js";
 
 const VALID_FILE_ID_RE = /^gfc_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ASK_FILES_PREFIX = "ask-files-v1";
@@ -40,6 +41,9 @@ export class GeminiFileCache {
     this.hashToId = new Map();
     this.inFlightPersists = new Map();
     this.inFlightHydrations = new Map();
+    this.redis = options.redis || null;
+    this.persistedCleanupMinIntervalMs = options.persistedCleanupMinIntervalMs ?? 5 * 60 * 1000;
+    this.lastPersistedCleanupAt = 0;
     this.minTokenThresholdForGeminiCache = 32768; // Gemini API requirement for cachedContent
 
     // Periodic cleanup every 10 minutes
@@ -500,10 +504,14 @@ export class GeminiFileCache {
     }
   }
 
-  async cleanupPersistedExpired(now = Date.now()) {
+  async cleanupPersistedExpired(now = Date.now(), { force = false } = {}) {
     if (!this.persist) return 0;
+    if (!force && this.lastPersistedCleanupAt && (now - this.lastPersistedCleanupAt) < this.persistedCleanupMinIntervalMs) {
+      return 0;
+    }
     if (this._persistedCleanupPromise) return this._persistedCleanupPromise;
-    this._persistedCleanupPromise = (async () => {
+    const runSweep = async () => {
+      this.lastPersistedCleanupAt = now;
       let deleted = 0;
       if (this._isCloud()) {
         const keys = await this.listCloud(`${ASK_FILES_PREFIX}/`);
@@ -564,10 +572,27 @@ export class GeminiFileCache {
         await fs.rmdir(ownerDir).catch(() => {});
       }
       return deleted;
+    };
+    this._persistedCleanupPromise = (async () => {
+      if (this.redis?.isReady) {
+        const res = await runWithLeaderLock({
+          redis: this.redis,
+          key: "helmer:leader:ask-files-cleanup",
+          ttlMs: Math.max(60000, this.persistedCleanupMinIntervalMs),
+          fn: runSweep,
+        });
+        return res.ran ? (res.result || 0) : 0;
+      }
+      return runSweep();
     })().finally(() => {
       this._persistedCleanupPromise = null;
     });
     return this._persistedCleanupPromise;
+  }
+
+  stop() {
+    clearInterval(this.cleanupInterval);
+    this.cleanupInterval = null;
   }
 
   deleteFile(fileId) {

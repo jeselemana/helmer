@@ -39,7 +39,8 @@ import {
   applyGroundedProvenanceToStrategy,
   rememberGroundedStrategyProvenance,
 } from "../services/ai/grounded-chat-retention.js";
-import { aiConfig } from "../services/ai/config.js";
+import { aiConfig, hasOpenAIConfiguration } from "../services/ai/config.js";
+import { resolveBuildVertexClientOptions } from "../services/ai/client.js";
 import { logWithoutBlocking } from "../services/learning/learning-loop-service.js";
 import { isModelImprovementEnabled } from "./auth-middleware.js";
 import { renderArtifact } from "../services/artifacts/render.js";
@@ -129,7 +130,21 @@ function publicBuildFailure(error) {
     AI_AUTH_ERROR: "AI bağlantısı doğrulanmadı. Serverin giriş icazələrini yoxlayın.",
     AI_PROVIDER_CONFIG_ERROR: "AI bağlantısının server konfiqurasiyasını yoxlamaq lazımdır.",
     AI_MODEL_UNAVAILABLE: "Seçilmiş AI modeli layihə və ya region üçün əlçatan deyil.",
+    AI_PROVIDER_UNAVAILABLE: "AI xidməti ilə əlaqə yaratmaq mümkün olmadı. Yenidən cəhd edin.",
+    AI_QUOTA_EXHAUSTED: "AI xidmətinin istifadə limiti dolub. Bir az sonra yenidən cəhd edin.",
     AI_TIMEOUT: "Strategiyanın hazırlanması vaxt limitinə çatdı. Yenidən cəhd edin.",
+    EXECUTION_TIMEOUT: "Strategiyanın hazırlanması vaxt limitinə çatdı. Yenidən cəhd edin.",
+    EXECUTION_BUSY: "Hazırda başqa tapşırıq icra olunur. Bir az sonra yenidən cəhd edin.",
+    EXECUTION_DISABLED: "AI icrası hazırda müvəqqəti dayandırılıb. Bir az sonra yenidən cəhd edin.",
+    EXECUTION_UNAVAILABLE: "Sorğunu təhlükəsiz şəkildə başlatmaq mümkün olmadı. Yenidən cəhd edin.",
+    EXECUTION_LOCK_LOST: "İcra sessiyası kəsildi. Yenidən cəhd edin.",
+    DAILY_BUDGET_EXCEEDED: "Gündəlik AI istifadə limitinə çatılıb. Sabah yenidən cəhd edin.",
+    BUILD_CONTEXT_LIMIT: "Brif məzmunu icazə verilən maksimum həddi aşır. Mətni qısaldıb yenidən cəhd edin.",
+    IDEMPOTENCY_CONFLICT: "Eyni sorğu açarı fərqli parametrlərlə istifadə edilib. Yeni cəhd başladın.",
+    REQUEST_ALREADY_SUBMITTED: "Eyni sorğu artıq icra olunur.",
+    BUILD_CANCELLED: "Strategiyanın hazırlanması ləğv edildi.",
+    BUILD_DISCONNECTED: "Bağlantı kəsildiyi üçün strategiyanın hazırlanması dayandı.",
+    BUILD_INTERRUPTED: "Strategiyanın hazırlanması serverdə dayandı. Yenidən cəhd edin.",
     AI_RATE_LIMITED: "AI xidmətlərində hazırda sorğu sıxlığı var. Bir az sonra yenidən cəhd edin.",
     AI_INVALID_OUTPUT: "Strategiyanın cavab formatını tamamlamaq mümkün olmadı. Yenidən cəhd edin.",
     AI_MAX_TOKENS: "Strategiyanın cavab həcmi limitə çatdı. Yenidən cəhd edin.",
@@ -138,11 +153,11 @@ function publicBuildFailure(error) {
     GROUNDING_UNAVAILABLE: "Canlı araşdırma üçün mənbə ilə dəstəklənən məlumat tapılmadı. Yenidən cəhd edin.",
     GROUNDED_STRATEGY_RESTRICTED: "Veb araşdırması olan strategiyanı model ilə redaktə etmək mümkün deyil. Orijinal brifdən yeni strategiya yaradın.",
   };
-  const code = typeof error.code === "string" ? error.code : "STRATEGY_ERROR";
+  const code = typeof error.code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code) ? error.code : "STRATEGY_ERROR";
   return {
-    error: messages[code] || "Strategiya generasiyası uğursuz oldu. Yenidən cəhd edin.",
+    error: Object.hasOwn(messages, code) ? messages[code] : "Strategiya generasiyası uğursuz oldu. Yenidən cəhd edin.",
     code, status: httpStatusOf(error),
-    retryable: ["AI_TIMEOUT", "AI_RATE_LIMITED", "AI_INVALID_OUTPUT", "AI_MAX_TOKENS", "AI_PROVIDER_UNAVAILABLE"].includes(code),
+    retryable: ["AI_TIMEOUT", "EXECUTION_TIMEOUT", "BUILD_INTERRUPTED", "BUILD_DISCONNECTED", "AI_RATE_LIMITED", "AI_INVALID_OUTPUT", "AI_MAX_TOKENS", "AI_PROVIDER_UNAVAILABLE"].includes(code),
     ...(typeof error.requestId === "string" && /^[a-f0-9-]{36}$/i.test(error.requestId) ? { requestId: error.requestId } : {}),
   };
 }
@@ -458,7 +473,7 @@ export function readBuildGenerationExecution(repository, { ownerId, idempotencyK
   return readExecutionStatus({
     ownerId, idempotencyKey, operation: "generate", redis: redis || repository.redis,
     locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
-    storage,
+    storage, requireRedisAuthority: true,
   });
 }
 
@@ -468,6 +483,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
   const routeIdempotencyState = new Map();
   const workerInstanceId = randomUUID();
   const localBuildJobs = new Map();
+  let localBuildJobsCleanup = null;
   const BUILD_JOB_TTL_MS = 30 * 60 * 1000;
   const CancelBuildRequestSchema = z.object({
     idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/),
@@ -477,15 +493,22 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     const client = options.redis || repository.redis;
     return client?.isReady ? client : null;
   };
+  const buildJobStore = options.buildJobStore || null;
+  const BUILD_JOB_DURABLE_TTL_MS = 24 * 60 * 60 * 1000;
+  const tenantBuildJobStoreKey = (ownerId) => `tenants/${createHash("sha256").update(String(ownerId)).digest("hex")}`;
   const buildJobsKey = (ownerId) => `helmer:build-jobs:v1:${createHash("sha256").update(String(ownerId)).digest("hex")}`;
   const buildCancelKey = (ownerId, idempotencyKey) => `helmer:build-cancel:v1:${createHash("sha256").update(`${ownerId}:${idempotencyKey}`).digest("hex")}`;
   const buildCancelChannel = "helmer:build-cancel:events:v1";
   const createBuildCancelledError = () => Object.assign(new Error("Build explicitly cancelled by user"), { code: "BUILD_CANCELLED", status: 499 });
   const cancelWatchers = new Map();
+  const committingBuilds = new Set();
   let cancelSubscriber = null;
   let cancelSubscriberInit = null;
+  let cancelHubUnsub = null;
+  let shuttingDown = false;
 
   function abortLocalBuildByKey(requestKey, ownerId) {
+    if (committingBuilds.has(requestKey)) return false;
     const cancelError = createBuildCancelledError();
     let aborted = false;
     const genEntry = activeGenerations.get(requestKey);
@@ -516,12 +539,28 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
   }
 
   function ensureCancelSubscriber() {
+    if (shuttingDown || cancelHubUnsub || cancelSubscriber?.isOpen || cancelSubscriberInit) return;
+    if (options.pubsubHub?.isSupported?.()) {
+      cancelSubscriberInit = options.pubsubHub.subscribe(buildCancelChannel, (raw) => {
+        try {
+          const msg = JSON.parse(raw);
+          if (!msg?.ownerId || !msg?.idempotencyKey) return;
+          abortLocalBuildByKey(`${msg.ownerId}:${msg.idempotencyKey}`, msg.ownerId);
+        } catch {}
+      }).then((unsub) => {
+        cancelHubUnsub = unsub;
+      }).catch(() => {}).finally(() => {
+        cancelSubscriberInit = null;
+      });
+      return;
+    }
     const r = buildJobsRedis();
     if (!r || typeof r.duplicate !== "function") return;
-    if (cancelSubscriber?.isReady || cancelSubscriberInit) return;
     cancelSubscriberInit = (async () => {
+      let sub;
       try {
-        const sub = r.duplicate();
+        sub = r.duplicate({ socket: { keepAlive: true, keepAliveInitialDelay: 15000, connectTimeout: 10000 } });
+        cancelSubscriber = sub;
         sub.on?.("error", () => {});
         await sub.connect();
         await sub.subscribe(buildCancelChannel, (raw) => {
@@ -531,8 +570,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             abortLocalBuildByKey(`${msg.ownerId}:${msg.idempotencyKey}`, msg.ownerId);
           } catch {}
         });
-        cancelSubscriber = sub;
       } catch {
+        if (sub?.isOpen) sub.destroy?.();
         cancelSubscriber = null;
       } finally {
         cancelSubscriberInit = null;
@@ -542,6 +581,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
   async function isBuildCancelled(ownerId, idempotencyKey) {
     if (!ownerId || !idempotencyKey) return false;
+    if (localBuildJobs.get(ownerId)?.some(job => job.idempotencyKey === idempotencyKey &&
+        job.status === "cancelled" && Date.now() - job.updatedAt < 300_000)) return true;
     const r = buildJobsRedis();
     if (!r || typeof r.get !== "function") return false;
     try {
@@ -568,10 +609,14 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }
     set.add(trigger);
     ensureCancelSubscriber();
+    let checking = false;
     const check = async () => {
-      if (stopped || triggered) return;
-      if (await isBuildCancelled(ownerId, idempotencyKey)) {
-        trigger(createBuildCancelledError());
+      if (stopped || triggered || checking) return;
+      checking = true;
+      try {
+        if (await isBuildCancelled(ownerId, idempotencyKey)) trigger(createBuildCancelledError());
+      } finally {
+        checking = false;
       }
     };
     void check();
@@ -588,7 +633,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     };
   }
 
-  async function saveOwnerBuildJob(ownerId, patch) {
+  async function saveOwnerBuildJob(ownerId, patch, { checkpoint = false } = {}) {
     if (!ownerId || !patch?.idempotencyKey) return null;
     const now = Date.now();
     const record = {
@@ -597,63 +642,137 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       operation: patch.operation || "generate",
       status: patch.status || "running",
       stage: patch.stage || patch.status || "running",
+      dispatchState: patch.dispatchState || null,
+      ...(patch.dispatchUncertain !== undefined ? { dispatchUncertain: Boolean(patch.dispatchUncertain) } : {}),
+      ...(patch.modelTier ? { modelTier: String(patch.modelTier).slice(0, 60) } : {}),
       title: typeof patch.title === "string" ? patch.title.slice(0, 140) : "",
       savedId: patch.savedId || null,
       ...(typeof patch.autoSave === "boolean" ? { autoSave: patch.autoSave } : {}),
       startedAt: patch.startedAt || now,
       updatedAt: now,
       completedAt: patch.completedAt || null,
+      ...(patch.failure ? { failure: patch.failure } : {}),
       workerInstanceId: patch.workerInstanceId || workerInstanceId,
     };
-    const updateList = (existing = []) => {
-      const filtered = (Array.isArray(existing) ? existing : [])
-        .filter((item) => item && item.ownerId === ownerId && item.idempotencyKey !== record.idempotencyKey && (now - (item.updatedAt || item.startedAt || 0)) < BUILD_JOB_TTL_MS);
-      const prev = (Array.isArray(existing) ? existing : []).find((item) => item?.idempotencyKey === record.idempotencyKey);
+    const updateList = (existing = [], ttlMs = BUILD_JOB_TTL_MS, maxEntries = 5) => {
+      const list = Array.isArray(existing) ? existing : [];
+      const filtered = list
+        .filter((item) => item && item.ownerId === ownerId && item.idempotencyKey !== record.idempotencyKey && (now - (item.updatedAt || item.startedAt || 0)) < ttlMs);
+      const prev = list.find((item) => item?.ownerId === ownerId &&
+        item.idempotencyKey === record.idempotencyKey && now - (item.updatedAt || item.startedAt || 0) < ttlMs);
+      const terminalSet = new Set(["completed", "failed", "interrupted", "cancelled"]);
+      if (record.status === "cancelled" && ["completed", "failed", "interrupted"].includes(prev?.status)) return existing;
+      if (record.status === "running" && terminalSet.has(prev?.status)) return existing;
+      const resolvedDispatchState = prev?.dispatchState === "settled"
+        ? "settled"
+        : (record.dispatchState || prev?.dispatchState || "pre_dispatch");
       const merged = {
-        ...(prev || {}),
         ...record,
+        executionFence: (prev?.executionFence || 0) + 1,
+        dispatchState: resolvedDispatchState,
+        dispatchUncertain: record.dispatchUncertain ?? prev?.dispatchUncertain ?? (record.status === "interrupted" && resolvedDispatchState === "dispatched"),
+        modelTier: record.modelTier || prev?.modelTier || null,
         startedAt: prev?.startedAt || record.startedAt,
         title: record.title || prev?.title || "",
-        savedId: record.savedId || prev?.savedId || null,
+        autoSave: record.autoSave ?? prev?.autoSave,
       };
-      return [merged, ...filtered].slice(0, 5);
+      return [merged, ...filtered].slice(0, maxEntries);
     };
     const nextLocal = updateList(localBuildJobs.get(ownerId));
     localBuildJobs.set(ownerId, nextLocal);
+    if (!localBuildJobsCleanup) {
+      localBuildJobsCleanup = setInterval(() => {
+        const expiresBefore = Date.now() - BUILD_JOB_TTL_MS;
+        for (const [owner, jobs] of localBuildJobs) {
+          const live = jobs.filter(job => job.updatedAt > expiresBefore);
+          if (live.length) localBuildJobs.set(owner, live);
+          else localBuildJobs.delete(owner);
+        }
+        if (!localBuildJobs.size) {
+          clearInterval(localBuildJobsCleanup);
+          localBuildJobsCleanup = null;
+        }
+      }, BUILD_JOB_TTL_MS);
+      localBuildJobsCleanup.unref();
+    }
+    let durableOk = true;
+    if (checkpoint && buildJobStore) {
+      try {
+        await buildJobStore.mutate(tenantBuildJobStoreKey(ownerId), (current) => ({
+          value: updateList(current, BUILD_JOB_DURABLE_TTL_MS, 10),
+          result: true,
+        }));
+      } catch {
+        durableOk = false;
+      }
+    }
     const r = buildJobsRedis();
     if (r) {
       try {
-        const raw = await r.get(buildJobsKey(ownerId));
-        const parsed = raw ? JSON.parse(raw) : [];
-        const merged = updateList(parsed);
-        await r.set(buildJobsKey(ownerId), JSON.stringify(merged), { PX: BUILD_JOB_TTL_MS });
+        const key = buildJobsKey(ownerId);
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const raw = await r.get(key);
+          const parsed = raw ? JSON.parse(raw) : [];
+          const merged = updateList(parsed);
+          if (merged === parsed || await r.eval(
+            "if (redis.call('get', KEYS[1]) or '') ~= ARGV[1] then return 0 end; redis.call('set', KEYS[1], ARGV[2], 'PX', ARGV[3]); return 1",
+            { keys: [key], arguments: [raw || "", JSON.stringify(merged), String(BUILD_JOB_TTL_MS)] },
+          )) return durableOk;
+        }
       } catch {}
     }
-    return nextLocal[0];
+    return !(options.redis || repository.redis) && durableOk;
   }
 
-  async function listOwnerBuildJobs(ownerId) {
+  async function readOwnerBuildJobs(ownerId) {
     if (!ownerId) return [];
     const now = Date.now();
     let jobs = localBuildJobs.get(ownerId) || [];
     const r = buildJobsRedis();
+    if (!r && (options.redis || repository.redis)) {
+      throw Object.assign(new Error("Build job state unavailable"), { code: "EXECUTION_UNAVAILABLE", status: 503 });
+    }
     if (r) {
+      const raw = await r.get(buildJobsKey(ownerId));
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) jobs = parsed;
+    }
+    if (buildJobStore) {
       try {
-        const raw = await r.get(buildJobsKey(ownerId));
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) jobs = parsed;
+        const durable = await buildJobStore.read(tenantBuildJobStoreKey(ownerId));
+        if (Array.isArray(durable) && durable.length) {
+          const byKey = new Map();
+          const terminalSet = new Set(["completed", "failed", "interrupted", "cancelled"]);
+          for (const item of [...durable, ...jobs]) {
+            if (!item || item.ownerId !== ownerId || !item.idempotencyKey) continue;
+            const prev = byKey.get(item.idempotencyKey);
+            if (!prev) {
+              byKey.set(item.idempotencyKey, item);
+              continue;
+            }
+            const prevTerm = terminalSet.has(prev.status);
+            const curTerm = terminalSet.has(item.status);
+            if ((curTerm && !prevTerm) || (curTerm === prevTerm && (item.updatedAt || 0) >= (prev.updatedAt || 0))) {
+              byKey.set(item.idempotencyKey, item);
+            }
+          }
+          jobs = [...byKey.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
         }
       } catch {}
     }
-    const recent = jobs.filter((item) => item && item.ownerId === ownerId && (now - (item.updatedAt || item.startedAt || 0)) < BUILD_JOB_TTL_MS);
+    return jobs.filter((item) => item && item.ownerId === ownerId && (now - (item.updatedAt || item.startedAt || 0)) < BUILD_JOB_TTL_MS);
+  }
+
+  async function listOwnerBuildJobs(ownerId) {
+    const recent = await readOwnerBuildJobs(ownerId);
     if (recent.length === 0) return [];
+    const now = Date.now();
     let tenantRecords = null;
     const loadTenantRecords = async () => {
       if (tenantRecords !== null) return tenantRecords;
       tenantRecords = typeof repository.readTenant === "function"
-        ? await repository.readTenant(ownerId, { coalesce: false }).catch(() => [])
-        : await repository.readAll(ownerId).catch(() => []);
+        ? await repository.readTenant(ownerId, { coalesce: false })
+        : await repository.readAll(ownerId);
       return tenantRecords;
     };
     const reconciled = [];
@@ -668,7 +787,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         const records = await loadTenantRecords();
         const saved = records.find((rec) => rec.ownerId === ownerId && rec.clientSaveId === job.idempotencyKey && rec.saveOrigin !== "manual" && !isExpiredGroundedStrategyRecord(rec));
         if (saved) {
-          const completed = await saveOwnerBuildJob(ownerId, {
+          reconciled.push({
             ...job,
             status: "completed",
             stage: "completed",
@@ -676,7 +795,6 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             title: saved.title || saved.strategy?.title || job.title,
             completedAt: saved.createdAt ? Date.parse(saved.createdAt) || now : now,
           });
-          reconciled.push(completed || job);
           continue;
         }
         const backend = await readExecutionStatus({
@@ -686,11 +804,12 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           redis: options.redis || repository.redis,
           locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
           storage: options.leaseStorage,
-        }).catch(() => ({ running: false, result: null }));
+          requireRedisAuthority: job.operation !== "refine",
+        });
         if (backend.running) {
           reconciled.push(job);
         } else if (backend.result?.tracked?.result) {
-          const completed = await saveOwnerBuildJob(ownerId, {
+          reconciled.push({
             ...job,
             status: "completed",
             stage: "completed",
@@ -698,15 +817,14 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             title: backend.result.tracked.result?.title || job.title,
             completedAt: now,
           });
-          reconciled.push(completed || job);
         } else {
-          const interrupted = await saveOwnerBuildJob(ownerId, {
+          reconciled.push({
             ...job,
             status: "interrupted",
             stage: "interrupted",
             completedAt: now,
+            failure: publicBuildFailure({ code: "BUILD_INTERRUPTED", status: 503 }),
           });
-          reconciled.push(interrupted || job);
         }
       } else {
         reconciled.push(job);
@@ -1212,12 +1330,16 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
   const estimateRateLimit = rateLimit(20, 10 * 60 * 1000, "estimate", options?.redis);
   const generationRateLimit = rateLimit(30, 10 * 60 * 1000, "generation", options?.redis);
+  const archiveRateLimit = rateLimit(30, 10 * 60 * 1000, "strategy-archive", options?.redis);
+  const cancelRateLimit = rateLimit(30, 10 * 60 * 1000, "strategy-cancel", options?.redis);
   const statusRateLimit = rateLimit(180, 10 * 60 * 1000, "generation-status", options?.redis);
   const pdfRateLimit = rateLimit(12, 60 * 1000, "pdf-export", options?.redis);
   router.use((req, res, next) => {
     if (req.method === "POST" && /^\/export\/pdf\/?$/i.test(req.path)) return pdfRateLimit(req, res, next);
-    if (req.method === "GET" && req.path === "/generation-status") return statusRateLimit(req, res, next);
-    return (req.path === "/estimate" ? estimateRateLimit : generationRateLimit)(req, res, next);
+    if (req.method === "GET" && /^\/generation-status\/?$/i.test(req.path)) return statusRateLimit(req, res, next);
+    if (req.method === "POST" && /^\/cancel\/?$/i.test(req.path)) return cancelRateLimit(req, res, next);
+    if (req.method === "POST" && /^\/estimate\/?$/i.test(req.path)) return estimateRateLimit(req, res, next);
+    return (isGenerationRequest(req) ? generationRateLimit : archiveRateLimit)(req, res, next);
   });
   router.use((req, res, next) => {
     if (isGenerationRequest(req)) {
@@ -1239,6 +1361,25 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }
     if (isGenerationRequest(req) && !req.user && req.body?.buildMode === "neon") {
       return res.status(401).json(publicBuildFailure({ code: "NEON_AUTH_REQUIRED", status: 401 }));
+    }
+    if (options.preflightProviderCheck && !options.generationServices && !options.buildOrchestrator &&
+        req.method === "POST" && /^\/(?:assess|generate|generate-stream|refine|[0-9a-f-]{36}\/refine)\/?$/i.test(req.path)) {
+      const requestedMode = req.body?.buildMode;
+      if (requestedMode === "neon") {
+        try {
+          resolveBuildVertexClientOptions();
+        } catch {
+          return res.status(503).json(publicBuildFailure({ code: "AI_NOT_CONFIGURED", status: 503 }));
+        }
+      } else if (!hasOpenAIConfiguration()) {
+        return res.status(503).json(publicBuildFailure({ code: "AI_NOT_CONFIGURED", status: 503 }));
+      }
+      if (requestedMode === "astra" && !options.astraAdmission) {
+        const astraRedis = options.redis || repository?.redis;
+        if (!astraRedis?.isReady || typeof astraRedis.eval !== "function") {
+          return res.status(503).json(publicBuildFailure({ code: "ASTRA_ADMISSION_UNAVAILABLE", status: 503 }));
+        }
+      }
     }
     return next();
   });
@@ -1487,18 +1628,19 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       locksDir,
       timeoutMs: 120000,
       storage: options.leaseStorage,
+      requireRedisAuthority: true,
     });
 
     if (!distLock) {
       // Another instance holds the lock! Wait and poll for authoritative result or lock release
-      const maxWaitMs = 60000;
+      const maxWaitMs = Math.min(buildConfig.clientTimeoutMs || 300000, 300000);
       const pollStart = Date.now();
       while (Date.now() - pollStart < maxWaitMs) {
         if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
           const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
           throw abortErr;
         }
-        await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 500));
         if (req.aborted || req.res?.destroyed || req.securityContext?.signal?.aborted) {
           const abortErr = Object.assign(new Error("Sorğu müştəri tərəfindən dayandırıldı."), { code: "CLIENT_ABORTED", status: 499 });
           throw abortErr;
@@ -1516,6 +1658,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           locksDir,
           timeoutMs: 120000,
           storage: options.leaseStorage,
+          requireRedisAuthority: true,
         });
         if (distLock) break;
       }
@@ -1539,22 +1682,12 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
     // 4. Create in-flight generation with subscriber tracking
     const masterAbortController = createExecutionController();
-    const generationSignal = AbortSignal.any([masterAbortController.signal, distLock.signal, backgroundLease?.signal].filter(Boolean));
+    const generationSignal = AbortSignal.any([masterAbortController.signal, distLock.signal,
+      backgroundLease?.signal || req.securityContext?.signal].filter(Boolean));
     const subscribers = new Set([subscriberId]);
     const onChunkListeners = new Map();
     if (onChunk) {
       onChunkListeners.set(subscriberId, onChunk);
-    }
-
-    if (user) {
-      void saveOwnerBuildJob(ownerId, {
-        idempotencyKey: payload.idempotencyKey,
-        operation: "generate",
-        status: "running",
-        stage: "generating",
-        autoSave: typeof req.body?.autoSave === "boolean" ? req.body.autoSave : user.settings?.autoSaveStrategies !== false,
-        title: typeof payload.brief === "string" ? payload.brief.trim().slice(0, 80) : "",
-      });
     }
 
     const stopGenCancelWatch = watchBuildCancellation(ownerId, payload.idempotencyKey, (cancelError) => {
@@ -1567,6 +1700,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
 
     const generationPromise = (async () => {
       let permit, success = false;
+      let jobStarted = false;
+      let commitMarker = null;
       try {
         if (await isBuildCancelled(ownerId, payload.idempotencyKey)) {
           if (req.securityContext) {
@@ -1595,7 +1730,32 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         }
         generationSignal.throwIfAborted();
         await distLock.assertOwned();
+        if (user) {
+          const previous = (await readOwnerBuildJobs(ownerId)).find(job => job.idempotencyKey === payload.idempotencyKey);
+          if (previous?.status === "running" ||
+              (previous?.status === "interrupted" && (previous.dispatchUncertain || previous.dispatchState === "dispatched"))) {
+            throw Object.assign(new Error("The previous Build stopped before publishing a result"), { code: "BUILD_INTERRUPTED", status: 503 });
+          }
+        }
+        generationSignal.throwIfAborted();
         permit = await admitBuild(req, payload, payload.idempotencyKey, "generate");
+        if (user) {
+          jobStarted = true;
+          const registered = await saveOwnerBuildJob(ownerId, {
+            idempotencyKey: payload.idempotencyKey,
+            operation: "generate",
+            status: "running",
+            stage: "generating",
+            dispatchState: "pre_dispatch",
+            dispatchUncertain: false,
+            modelTier: payload.buildMode || "auto",
+            autoSave: typeof req.body?.autoSave === "boolean" ? req.body.autoSave : user.settings?.autoSaveStrategies !== false,
+            title: payload.brief.trim().slice(0, 80),
+          }, { checkpoint: true });
+          if (!registered) {
+            throw Object.assign(new Error("Build job state unavailable"), { code: "EXECUTION_UNAVAILABLE", status: 503 });
+          }
+        }
         return await astraDispatchContext.run(permit, () => observeBuild(req, "generating", payload, generationSignal, async (splitObserver) => {
           generationSignal.throwIfAborted();
           const effectivePayload = executionPayload(payload, permit);
@@ -1610,6 +1770,9 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             isBriefGeneration: true,
             signal: generationSignal,
           });
+          let dispatchState = "pre_dispatch";
+          let modelTier = payload.buildMode || "auto";
+          const entryRef = activeGenerations.get(requestKey);
           const tracked = await runTrackedBuild({
             learningLoop,
             telemetryService,
@@ -1632,6 +1795,34 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
                 personalizationContext,
                 signal: generationSignal,
                 onUsage, splitObserver,
+                onDispatchIntent: async (info) => {
+                  dispatchState = "dispatched";
+                  modelTier = info?.model || modelTier;
+                  if (entryRef) entryRef.dispatchState = "dispatched";
+                  if (user) {
+                    await saveOwnerBuildJob(ownerId, {
+                      idempotencyKey: payload.idempotencyKey,
+                      operation: "generate",
+                      status: "running",
+                      stage: "provider_dispatched",
+                      dispatchState: "dispatched",
+                      modelTier,
+                    }, { checkpoint: true });
+                  }
+                },
+                onProgress: (stageName, info) => {
+                  if (info?.model) modelTier = info.model;
+                  if (user) {
+                    void saveOwnerBuildJob(ownerId, {
+                      idempotencyKey: payload.idempotencyKey,
+                      operation: "generate",
+                      status: "running",
+                      stage: stageName,
+                      dispatchState,
+                      modelTier,
+                    }).catch(() => {});
+                  }
+                },
                 onChunk: (chunkInfo) => {
                   for (const listener of onChunkListeners.values()) {
                     try { listener(chunkInfo); } catch {}
@@ -1681,6 +1872,31 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
               ? explicitAutoSave
               : (user?.settings?.autoSaveStrategies !== false);
 
+          // Cancellation and publication compete before any result is committed.
+          // Once publication starts, the committed result wins over a later Stop.
+          generationSignal.throwIfAborted();
+          if (user && redis) {
+            if (!redis.isReady) throw Object.assign(new Error("Build job state unavailable"), { code: "EXECUTION_UNAVAILABLE", status: 503 });
+            const key = buildCancelKey(ownerId, payload.idempotencyKey);
+            const token = `commit:${distLock.token}`;
+            if (!await redis.set(key, token, { NX: true, EX: 300 })) {
+              if (await isBuildCancelled(ownerId, payload.idempotencyKey)) throw createBuildCancelledError();
+              throw Object.assign(new Error("Build publication unavailable"), { code: "EXECUTION_UNAVAILABLE", status: 503 });
+            }
+            commitMarker = { key, token };
+          }
+          generationSignal.throwIfAborted();
+          committingBuilds.add(requestKey);
+          if (user) {
+            await saveOwnerBuildJob(ownerId, {
+              idempotencyKey: payload.idempotencyKey,
+              operation: "generate",
+              status: "running",
+              stage: "committing",
+              dispatchState,
+              modelTier,
+            }, { checkpoint: true });
+          }
           let savedRecord = null;
           if (shouldAutoSave) {
             const now = new Date().toISOString();
@@ -1747,41 +1963,63 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           markProviderCostMilestone(req.securityContext, "ai_result_committed");
           success = true;
           if (user) {
-            void saveOwnerBuildJob(ownerId, {
+            await saveOwnerBuildJob(ownerId, {
               idempotencyKey: payload.idempotencyKey,
               operation: "generate",
               status: "completed",
               stage: "completed",
+              dispatchState: "settled",
+              dispatchUncertain: false,
+              modelTier,
               title: savedRecord?.title || completedResult.result?.title || "",
               savedId: savedRecord ? savedRecord.id : null,
               completedAt: Date.now(),
-            });
+            }, { checkpoint: true });
           }
           return { ...completedResult, splitGrounded: isGroundedGeneration };
         }));
       } catch (genError) {
-        if (user) {
-          const isExplicitCancel = Boolean(req.securityContext?.explicitCancel || genError?.code === "BUILD_CANCELLED");
-          const isInterrupted = Boolean(genError?.code === "SERVER_SHUTDOWN");
-          void saveOwnerBuildJob(ownerId, {
+        if (req.securityContext && !req.securityContext.mutationPending && !req.securityContext.mutationCommitted) {
+          req.securityContext.preCommitFailure = true;
+        }
+        const reason = typeof generationSignal.reason?.code === "string" ? generationSignal.reason : genError;
+        const isExplicitCancel = Boolean(req.securityContext?.explicitCancel || reason?.code === "BUILD_CANCELLED");
+        const isInterrupted = reason?.code === "SERVER_SHUTDOWN" || reason?.name === "AbortError";
+        const failure = isExplicitCancel ? createBuildCancelledError()
+          : isInterrupted ? { code: reason?.code === "SERVER_SHUTDOWN" ? "BUILD_INTERRUPTED" : "BUILD_DISCONNECTED", status: 503 }
+            : reason;
+        const entryRef = activeGenerations.get(requestKey);
+        const wasDispatched = entryRef?.dispatchState === "dispatched";
+        if (user && (jobStarted || isExplicitCancel)) {
+          await saveOwnerBuildJob(ownerId, {
             idempotencyKey: payload.idempotencyKey,
             operation: "generate",
             status: isExplicitCancel ? "cancelled" : isInterrupted ? "interrupted" : "failed",
             stage: isExplicitCancel ? "cancelled" : isInterrupted ? "interrupted" : "failed",
+            dispatchState: isInterrupted ? (entryRef?.dispatchState || "pre_dispatch") : "settled",
+            dispatchUncertain: Boolean(isInterrupted && wasDispatched),
             completedAt: Date.now(),
-          });
+            failure: publicBuildFailure(failure),
+          }, { checkpoint: true });
         }
-        throw genError;
+        throw isExplicitCancel ? failure : reason;
       } finally {
         stopGenCancelWatch();
-        await finishAstra(permit, success);
-        if (distLock) {
-          await distLock.release().catch(() => {});
+        committingBuilds.delete(requestKey);
+        if (commitMarker && !success) {
+          await redis.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end; return 0",
+            { keys: [commitMarker.key], arguments: [commitMarker.token] },
+          ).catch(() => {});
         }
+        await finishAstra(permit, success);
         if (backgroundLease) {
           req.securityContext.isBackgroundJob = false;
           req.securityContext.detachedBackground = false;
           await Promise.allSettled([backgroundLease.release(), releaseBackgroundGuard?.()]);
+        }
+        if (distLock) {
+          await distLock.release().catch(() => {});
         }
       }
     })();
@@ -1883,6 +2121,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       const onClose = () => {
         if (req.complete && !res.destroyed && !res.closed) return;
         disconnected = true;
+        clearInterval(heartbeat);
         onDrain();
         if (generationEntry) {
           generationEntry.subscribers?.delete(subscriberId);
@@ -1892,6 +2131,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           }
         }
       };
+      let heartbeat;
 
       if (typeof req?.on === "function") req.on("close", onClose);
       if (typeof res?.on === "function") res.on("close", onClose);
@@ -1924,7 +2164,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       res.on("drain", onDrain);
       res.once("finish", disposeDrain);
       res.once("close", disposeDrain);
-      const heartbeat = setInterval(() => {
+      heartbeat = setInterval(() => {
         if (!res.writableNeedDrain && writeFrame(": keepalive\n\n")) {
           if (typeof res.flush === "function") res.flush();
         }
@@ -1973,7 +2213,8 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         });
         if (writeFrame("data: [DONE]\n\n")) res.end();
       } catch (streamError) {
-        if (streamError.name === "AbortError" || generationEntry?.masterAbortController?.signal?.aborted) {
+        if (disconnected || streamError.name === "AbortError" ||
+            (generationEntry?.masterAbortController?.signal?.aborted && !streamError.code)) {
           return res.end();
         }
 
@@ -2369,9 +2610,22 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     if (!req.ownerId) return res.status(401).json({ code: "AUTH_REQUIRED" });
     res.set("Cache-Control", "private, no-store");
     const { ownerId } = req;
+    const lookupJob = async () => req.user
+      ? (await readOwnerBuildJobs(ownerId)).find(item => item.idempotencyKey === idempotencyKey) : null;
+    const initialJob = await lookupJob();
     const backend = await readBuildGenerationExecution(repository, {
       ownerId, idempotencyKey, redis: options.redis, storage: options.leaseStorage,
     });
+    if (backend.running || activeGenerations.has(`${ownerId}:${idempotencyKey}`)) {
+      return res.json({
+        status: "running",
+        stage: initialJob?.stage || "generating",
+        dispatchState: initialJob?.dispatchState || "pre_dispatch",
+        modelTier: initialJob?.modelTier || null,
+        startedAt: initialJob?.startedAt || null,
+        updatedAt: initialJob?.updatedAt || null,
+      });
+    }
     const records = typeof repository.readTenant === "function"
       ? await repository.readTenant(ownerId, { coalesce: false })
       : await repository.readAll(ownerId);
@@ -2388,8 +2642,29 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         ...(req.user && !saved && backend.result?.buildRequest ? { buildRequest: backend.result.buildRequest } : {}),
       });
     }
-    const running = backend.running || activeGenerations.has(`${ownerId}:${idempotencyKey}`);
-    return res.json({ status: running ? "running" : "unknown" });
+    // A running job's terminal update can land while the lease and result are being read.
+    const job = initialJob?.status === "running" ? await lookupJob() : initialJob;
+    if (["failed", "cancelled", "interrupted"].includes(job?.status)) {
+      await req.securityContext?.assertAuthorized?.();
+      const code = job.status === "cancelled" ? "BUILD_CANCELLED"
+        : job.status === "interrupted" ? "BUILD_INTERRUPTED" : "STRATEGY_ERROR";
+      return res.json({
+        status: job.status,
+        stage: job.stage || job.status,
+        dispatchUncertain: Boolean(job.dispatchUncertain ?? job.dispatchState === "dispatched"),
+        failure: job.failure || publicBuildFailure({ code }),
+      });
+    }
+    if (initialJob?.status === "running" && job?.status === "completed") return res.json({ status: "running", stage: "committing" });
+    if (job?.status === "running") {
+      return res.json({
+        status: "interrupted",
+        stage: "interrupted",
+        dispatchUncertain: Boolean(job.dispatchUncertain ?? job.dispatchState === "dispatched"),
+        failure: publicBuildFailure({ code: "BUILD_INTERRUPTED", status: 503 }),
+      });
+    }
+    return res.json({ status: "unknown" });
   }));
 
   router.get("/jobs/active", asyncRoute(async (req, res) => {
@@ -2407,22 +2682,35 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }
     res.set("Cache-Control", "private, no-store");
     const { idempotencyKey } = parsed.data;
+    const jobs = await readOwnerBuildJobs(req.ownerId).catch(() => localBuildJobs.get(req.ownerId) || []);
+    const job = jobs.find(item => item.idempotencyKey === idempotencyKey);
+    if (["completed", "failed", "interrupted"].includes(job?.status)) {
+      return res.json({ cancelled: false, status: job.status, idempotencyKey });
+    }
     const requestKey = `${req.ownerId}:${idempotencyKey}`;
-    const cancelled = abortLocalBuildByKey(requestKey, req.ownerId);
+    if (committingBuilds.has(requestKey)) return res.json({ cancelled: false, status: "committing", idempotencyKey });
     const r = buildJobsRedis();
     if (r) {
-      await r.set(buildCancelKey(req.ownerId, idempotencyKey), "1", { EX: 300 }).catch(() => {});
+      const key = buildCancelKey(req.ownerId, idempotencyKey);
+      if (!await r.set(key, "1", { NX: true, EX: 300 }) && await r.get(key) !== "1") {
+        return res.json({ cancelled: false, status: "committing", idempotencyKey });
+      }
       if (typeof r.publish === "function") {
         await r.publish(buildCancelChannel, JSON.stringify({ ownerId: req.ownerId, idempotencyKey })).catch(() => {});
       }
+    }
+    const cancelled = abortLocalBuildByKey(requestKey, req.ownerId);
+    if (!r && !cancelled && (options.redis || repository.redis)) {
+      return res.status(503).json({ code: "EXECUTION_UNAVAILABLE", error: "Ləğv əməliyyatını təsdiqləmək mümkün olmadı." });
     }
     await saveOwnerBuildJob(req.ownerId, {
       idempotencyKey,
       operation: "generate",
       status: "cancelled",
       stage: "cancelled",
+      dispatchState: "settled",
       completedAt: Date.now(),
-    });
+    }, { checkpoint: true });
     return res.json({ cancelled: true, activeAborted: cancelled, idempotencyKey });
   }));
 
@@ -2484,17 +2772,27 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }),
   );
 
-  router.shutdown = async () => {
+  router.shutdown = async ({ commitGraceMs = 4500, abortGraceMs = 3000 } = {}) => {
+    shuttingDown = true;
+    try { cancelHubUnsub?.(); } catch {}
+    cancelHubUnsub = null;
+    if (cancelSubscriber?.isOpen) cancelSubscriber.destroy();
+    clearInterval(localBuildJobsCleanup);
     const shutdownError = Object.assign(new Error("Server shutting down"), { code: "SERVER_SHUTDOWN", status: 503 });
-    const pending = [];
-    for (const entry of activeGenerations.values()) {
+    const committingPending = [];
+    const abortablePending = [];
+    for (const [requestKey, entry] of activeGenerations.entries()) {
+      if (committingBuilds.has(requestKey)) {
+        if (entry.promise) committingPending.push(entry.promise.catch(() => {}));
+        continue;
+      }
       if (entry.securityContext && !entry.securityContext.mutationCommitted) {
         entry.securityContext.preCommitFailure = true;
         entry.securityContext.isBackgroundJob = false;
         entry.securityContext.detachedBackground = false;
       }
       entry.masterAbortController?.abort(shutdownError);
-      if (entry.promise) pending.push(entry.promise.catch(() => {}));
+      if (entry.promise) abortablePending.push(entry.promise.catch(() => {}));
     }
     for (const entry of activeRefinements.values()) {
       if (entry.baseContext && !entry.baseContext.mutationCommitted) {
@@ -2503,14 +2801,24 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         entry.baseContext.detachedBackground = false;
       }
       entry.abortController?.abort(shutdownError);
-      if (entry.promise) pending.push(entry.promise.catch(() => {}));
+      if (entry.promise) abortablePending.push(entry.promise.catch(() => {}));
     }
-    if (pending.length) {
-      await Promise.race([
-        Promise.allSettled(pending),
-        new Promise((resolve) => setTimeout(resolve, 3000).unref?.()),
-      ]);
+    const waits = [];
+    if (abortablePending.length) {
+      let abortTimer;
+      waits.push(Promise.race([
+        Promise.allSettled(abortablePending),
+        new Promise((resolve) => { abortTimer = setTimeout(resolve, abortGraceMs); abortTimer.unref?.(); }),
+      ]).finally(() => clearTimeout(abortTimer)));
     }
+    if (committingPending.length) {
+      let commitTimer;
+      waits.push(Promise.race([
+        Promise.allSettled(committingPending),
+        new Promise((resolve) => { commitTimer = setTimeout(resolve, commitGraceMs); commitTimer.unref?.(); }),
+      ]).finally(() => clearTimeout(commitTimer)));
+    }
+    if (waits.length) await Promise.allSettled(waits);
   };
 
   return router;

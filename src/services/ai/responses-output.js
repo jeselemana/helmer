@@ -24,7 +24,21 @@ export function responsesRetryAfterMs(headers) {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : 0;
 }
 
+export function responsesErrorFailure(errorInfo) {
+  const code = String(errorInfo?.code || errorInfo?.type || "").toLowerCase();
+  if (code === "insufficient_quota") return responsesFailure("AI_QUOTA_EXHAUSTED", 429);
+  if (code === "rate_limit_exceeded" || code === "too_many_requests") return responsesFailure("AI_RATE_LIMITED", 429);
+  if (code === "invalid_api_key" || code === "authentication_error") return responsesFailure("AI_AUTH_ERROR", 503);
+  if (code === "model_not_found") return responsesFailure("AI_MODEL_UNAVAILABLE", 503);
+  if (code === "timeout" || code === "request_timeout") return responsesFailure("AI_TIMEOUT", 504);
+  if (/^(?:content_filter|content_policy|safety|moderation)/.test(code)) return responsesFailure("AI_SAFETY_BLOCKED", 400);
+  return responsesFailure("AI_PROVIDER_UNAVAILABLE", 503);
+}
+
 export function assertResponsesComplete(response) {
+  if (response?.status === "failed") {
+    throw responsesErrorFailure(response.error);
+  }
   if (!Array.isArray(response?.output)) throw responsesFailure("AI_INVALID_OUTPUT");
   const parts = response.output.flatMap(item => item.type === "message" && Array.isArray(item.content) ? item.content : []);
   if (parts.some(part => part.type === "refusal") || response?.incomplete_details?.reason === "content_filter") {

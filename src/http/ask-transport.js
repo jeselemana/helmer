@@ -2,7 +2,7 @@ import { publicAskErrorCode } from './ask-errors.js';
 import { once } from 'node:events';
 import { createExecutionController } from '../services/security/execution-control.js';
 
-const PUBLIC_ERROR_MESSAGES = Object.freeze({
+export const PUBLIC_ERROR_MESSAGES = Object.freeze({
   DAILY_BUDGET_EXCEEDED: 'Gündəlik istifadə limitinə çatmısınız. Sabah yenidən cəhd edin.',
   REVISION_CONFLICT: 'Söhbət başqa tabda yenilənib. Səhifəni yeniləyib təkrar cəhd edin.',
   EXECUTION_BUSY: 'Hazırda başqa tapşırıq icra olunur. Bir az sonra yenidən cəhd edin.',
@@ -58,6 +58,13 @@ export function createAskTransport(req, res, { requestTimeoutMs = 180000, maxBuf
     }
     if (res.destroyed || res.writableEnded) throw Object.assign(new Error('Connection closed'), { name: 'AbortError' });
     if (res.writableLength > maxBufferedBytes) {
+      if (backgroundCompletion) {
+        clientDisconnected = true;
+        clearInterval(heartbeat);
+        heartbeat = undefined;
+        try { res.destroy(); } catch {}
+        return;
+      }
       controller.abort(Object.assign(new Error('Slow Ask consumer'), { code: 'ASK_SLOW_CONSUMER', status: 503 }));
       controller.signal.throwIfAborted();
     }

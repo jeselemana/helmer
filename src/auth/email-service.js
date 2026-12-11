@@ -12,19 +12,43 @@ export class PasswordResetEmailService {
   constructor({ dataDir, env = process.env } = {}) {
     this.dataDir = dataDir;
     this.env = env;
+    this.inFlight = new Set();
     this.transport = env.SMTP_HOST
       ? nodemailer.createTransport({
           host: env.SMTP_HOST,
           port: Number(env.SMTP_PORT || 587),
           secure: String(env.SMTP_SECURE || "false") === "true",
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 15000,
           auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASSWORD || env.SMTP_PASS } : undefined,
         })
       : null;
   }
 
+  _track(promise) {
+    this.inFlight.add(promise);
+    return promise.finally(() => {
+      this.inFlight.delete(promise);
+    });
+  }
+
+  async drain(timeoutMs = 1500) {
+    if (!this.inFlight.size) return;
+    let timer;
+    await Promise.race([
+      Promise.allSettled([...this.inFlight]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
   async sendWithResend({ to, subject, text, html, replyTo }) {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
+      signal: AbortSignal.timeout(10000),
       headers: {
         Authorization: `Bearer ${this.env.RESEND_API_KEY}`,
         "Content-Type": "application/json",
@@ -46,17 +70,16 @@ export class PasswordResetEmailService {
   }
 
   async deliver({ to, subject, text, html, replyTo }) {
-    if (this.env.RESEND_API_KEY) return this.sendWithResend({ to, subject, text, html, replyTo });
+    if (this.env.RESEND_API_KEY) return this._track(this.sendWithResend({ to, subject, text, html, replyTo }));
     if (this.transport) {
-      await this.transport.sendMail({
+      return this._track(this.transport.sendMail({
         from: this.env.EMAIL_FROM || "Helmer <no-reply@helmeros.com>",
         to,
         subject,
         text,
         html,
         replyTo,
-      });
-      return;
+      }));
     }
     if (this.env.NODE_ENV !== "test") throw new Error("Email transport is not configured.");
     const outboxPath = path.join(this.dataDir, "email-outbox.json");

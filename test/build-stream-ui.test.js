@@ -5,7 +5,9 @@ import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 const source = await readFile(new URL('../public/script.js', import.meta.url), 'utf8');
-const recovery = source.slice(source.indexOf('async function waitForBuildGeneration('), source.indexOf('async function resumeBackgroundJobs('));
+const recovery = source.slice(source.indexOf('function buildObserverLockName('), source.indexOf('let backgroundJobsResume ='));
+const resume = source.slice(source.indexOf('let backgroundJobsResume ='), source.indexOf('function openBackgroundJob('));
+const assessment = source.slice(source.indexOf('async function startAssessment('), source.indexOf('function renderClarification('));
 const generation = source.slice(source.indexOf('async function startGeneration('), source.indexOf('function calcReadingTime('));
 
 function harness(parts, beforeRead = () => {}, statuses = []) {
@@ -13,7 +15,8 @@ function harness(parts, beforeRead = () => {}, statuses = []) {
   const errors = [], requests = [], statusChecks = [];
   let index = 0;
   const context = {
-    state, errors, AbortController, TextDecoder, currentAbortController: null, backgroundJobs: [],
+    state, errors, AbortController, AbortSignal, TextDecoder, currentAbortController: null, backgroundJobs: [],
+    activeBuildGenerations: new Map(), buildRecoveryControllers: new Map(),
     clearError() {}, render() {}, showToast() {}, trackEvent() {},
     setStatus(status) { state.status = status; },
     setError(error) { errors.push(error); },
@@ -29,12 +32,15 @@ function harness(parts, beforeRead = () => {}, statuses = []) {
       }) } };
     },
     setTimeout: callback => callback(),
+    clearTimeout() {},
     api: async (url, options) => {
       assert.equal(url, '/api/strategy/generation-status');
       assert.equal(options.method, undefined);
       assert.equal(options.headers['Idempotency-Key'], state.clientSaveId);
       statusChecks.push(url);
-      return statuses.shift() || { status: 'unknown' };
+      const status = statuses.shift();
+      if (status instanceof Error) throw status;
+      return status || { status: 'unknown' };
     },
   };
   vm.createContext(context);
@@ -59,6 +65,173 @@ test('Build stream: a reconnect recovers the same execution with status reads on
   assert.equal(h.requests.length, 1);
   assert.equal(h.statusChecks.length, 2);
   assert.equal(h.state.strategy.title, 'Recovered');
+});
+
+test('Build stream: status throttling and network errors do not fail a running build', async () => {
+  const rateLimited = Object.assign(new Error('Status throttled'), { status: 429, code: 'RATE_LIMITED', retryAfterMs: 1000 });
+  const h = harness([], undefined, [
+    { status: 'running' }, rateLimited, new TypeError('Offline'),
+    { status: 'completed', strategy: { title: 'Recovered' } },
+  ]);
+  await h.run();
+  assert.equal(h.errors.length, 0);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.statusChecks.length, 4);
+  assert.equal(h.state.strategy.title, 'Recovered');
+});
+
+test('Build stream: a detached backend failure retains its code after the stream closes', async () => {
+  const h = harness([], undefined, [
+    { status: 'running' },
+    { status: 'failed', failure: { code: 'AI_INVALID_OUTPUT', status: 502, error: 'Invalid strategy' } },
+  ]);
+  await h.run();
+  assert.equal(h.errors[0].code, 'AI_INVALID_OUTPUT');
+  assert.equal(h.errors[0].status, 502);
+  assert.equal(h.requests.length, 1);
+});
+
+test('Build stream: completing a reopened local job updates the foreground instead of leaving it loading', async () => {
+  const h = harness([Buffer.from('data: {"done":true,"strategy":{"title":"Reopened"}}\n\n')], (c, index) => {
+    if (index === 0) c.backgroundJobs.push({ id: 'job', idempotencyKey: c.state.clientSaveId, status: 'generating' });
+  });
+  h.context.removeBackgroundJob = id => {
+    h.context.backgroundJobs = h.context.backgroundJobs.filter(job => job.id !== id);
+  };
+  await h.run();
+  assert.equal(h.state.strategy.title, 'Reopened');
+  assert.equal(h.state.status, 'ready');
+  assert.deepEqual(h.context.backgroundJobs, []);
+});
+
+test('Build recovery coalesces discovery triggers and skips jobs with a local SSE subscriber', async () => {
+  const h = harness([]);
+  let finishDiscovery, reads = 0, statusReads = 0, archiveLoads = 0;
+  const document = new EventTarget();
+  document.visibilityState = 'visible';
+  const window = new EventTarget();
+  const owner = h.state.currentUser.id;
+  const controller = new AbortController();
+  h.context.activeBuildGenerations.set('local-stream-key', controller);
+  Object.assign(h.state, { savedStrategies: [], savedStrategiesLoaded: true, view: 'home' });
+  Object.assign(h.context, {
+    document, window, crypto, backgroundResumeAbortControllers: new Set(), dismissedBuildFailures: new Set(),
+    currentOwnerId: () => owner, loadBackgroundJobs: () => h.context.backgroundJobs,
+    isExpiredGroundedBackgroundJob: () => false, renderRecentList() {},
+    async loadSavedStrategies() { archiveLoads++; },
+    async api(url, options) {
+      if (url.endsWith('/jobs/active')) {
+        reads++;
+        return new Promise(resolve => { finishDiscovery = resolve; });
+      }
+      statusReads++;
+      assert.equal(options.headers['Idempotency-Key'], 'server-only-key');
+      return { status: 'completed', strategy: { title: 'Recovered off-screen' } };
+    },
+  });
+  vm.runInContext(resume, h.context);
+  const pending = h.context.resumeBackgroundJobs();
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('online'));
+  assert.equal(h.context.resumeBackgroundJobs(), pending);
+  finishDiscovery({ jobs: [
+    { idempotencyKey: 'local-stream-key', status: 'running' },
+    { idempotencyKey: 'server-only-key', status: 'running', autoSave: false },
+    { idempotencyKey: 'saved-one-key', status: 'completed', savedId: 'first' },
+    { idempotencyKey: 'saved-two-key', status: 'completed', savedId: 'second' },
+  ] });
+  await pending;
+  assert.equal(reads, 1);
+  assert.equal(statusReads, 1);
+  assert.equal(archiveLoads, 1);
+  assert.equal(h.context.backgroundJobs.length, 1);
+  assert.equal(h.context.backgroundJobs[0].strategy.title, 'Recovered off-screen');
+  assert.equal(controller.signal.aborted, false);
+});
+
+test('Build recovery in another tab waits for the existing stream observer', async () => {
+  const otherTab = harness([], undefined, [{ status: 'completed', strategy: { title: 'Cross-tab result' } }]);
+  const controller = new AbortController();
+  const streamTab = harness([]);
+  let streamLock;
+  const locks = {
+    async request(name, { ifAvailable }, observe) {
+      assert.equal(name, 'helmer:build-observer:a:stable-generation-key');
+      if (ifAvailable) return streamLock = observe({ name });
+      await streamLock;
+      return observe({ name });
+    },
+  };
+  streamTab.context.navigator = otherTab.context.navigator = { locks };
+  const release = streamTab.context.holdBuildStreamObservation(streamTab.state.clientSaveId, controller.signal, 'a');
+  const recovered = otherTab.context.waitForBuildGeneration(otherTab.state.clientSaveId, controller.signal, 1, 'a');
+  await Promise.resolve();
+  assert.equal(otherTab.statusChecks.length, 0);
+  release();
+  assert.equal((await recovered).strategy.title, 'Cross-tab result');
+  assert.equal(otherTab.statusChecks.length, 1);
+});
+
+test('Build opened from the archive leaves the spinner after the observation deadline and retains the job to resume', async () => {
+  const h = harness([]);
+  const owner = h.state.currentUser.id;
+  const job = { id: 'job', ownerId: owner, idempotencyKey: h.state.clientSaveId, status: 'generating' };
+  Object.assign(h.state, { savedStrategies: [], savedStrategiesLoaded: true, status: 'generating' });
+  Object.assign(h.context, {
+    document: new EventTarget(), window: new EventTarget(), backgroundJobs: [job],
+    backgroundResumeAbortControllers: new Set(), dismissedBuildFailures: new Set(),
+    currentOwnerId: () => owner, loadBackgroundJobs: () => h.context.backgroundJobs,
+    isExpiredGroundedBackgroundJob: () => false, renderRecentList() {},
+    api: async url => {
+      if (url.endsWith('/jobs/active')) return { jobs: [] };
+      throw Object.assign(new Error('Temporarily unavailable'), { status: 429, retryAfterMs: 700_000 });
+    },
+    setError(error, retry, status) { h.errors.push(error); assert.equal(typeof retry, 'function'); h.state.status = status; },
+  });
+  vm.runInContext(resume, h.context);
+  await h.context.resumeBackgroundJobs();
+  assert.equal(h.errors[0].code, 'BUILD_STATUS_UNAVAILABLE');
+  assert.equal(h.state.status, 'draft');
+  assert.equal(job.status, 'status-unavailable');
+  assert.equal(h.requests.length, 0);
+});
+
+test('Build archive discards an older read that finishes after a newer read', async () => {
+  const h = harness([]);
+  const requests = [];
+  Object.assign(h.context, {
+    api: () => new Promise(resolve => requests.push(resolve)),
+    document: { querySelector: () => null }, strategyCount: null, renderRecentList() {},
+  });
+  const loader = source.slice(source.indexOf('async function loadSavedStrategies('), source.indexOf('async function loadSavedChats('));
+  vm.runInContext(loader, h.context);
+  const older = h.context.loadSavedStrategies();
+  const newer = h.context.loadSavedStrategies();
+  requests[1]({ strategies: [{ id: 'new' }] });
+  await newer;
+  requests[0]({ strategies: [{ id: 'old' }] });
+  await older;
+  assert.equal(h.state.savedStrategies[0].id, 'new');
+});
+
+test('Build assessment cannot update or start generation for a replacement draft', async () => {
+  const h = harness([]);
+  let respond, generations = 0;
+  Object.assign(h.state, { round: 0 });
+  Object.assign(h.context, {
+    hasAcceptedFirstQueryDisclaimer: () => true, cancelBuildEstimate() {}, updateBuildEstimate() {},
+    isBuildBriefSufficientClient: () => false,
+    startGeneration: () => generations++,
+    api: () => new Promise(resolve => { respond = resolve; }),
+  });
+  vm.runInContext(assessment, h.context);
+  const awaitingAssessment = h.context.startAssessment();
+  Object.assign(h.state, { clientSaveId: 'replacement-draft', status: 'draft' });
+  respond({ assessment: { status: 'ready', understanding: 'Stale assessment', assumptions: [] } });
+  await awaitingAssessment;
+  assert.equal(generations, 0);
+  assert.equal(h.state.understanding, undefined);
+  assert.equal(h.state.status, 'draft');
 });
 
 test('Build stream: fragmented UTF-8 terminal event without a trailing newline completes', async () => {

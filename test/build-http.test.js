@@ -14,8 +14,9 @@ import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { PrivacyPolicy } from '../src/services/security/privacy-policy.js';
 import { configureProviderPolicy, wrapProvider } from '../src/services/security/provider-policy.js';
 import { getBuildVertexClient } from '../src/services/ai/client.js';
+import { createClient } from 'redis';
 
-async function fixture(t) {
+async function fixture(t, { authStore, ...routerOptions } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'helmer-build-http-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   process.env.GOOGLE_CLOUD_PROJECT ||= 'test-helmer-project';
@@ -23,7 +24,7 @@ async function fixture(t) {
   const users = new Map([ownerA, ownerB].map(id => [id, { id, status: 'active', emailVerifiedAt: 'now', authVersion: 1, privacyEpoch: 0,
     settings: { modelImprovement: false, personalIntelligence: true, strategyPersonalization: true, industry: 'Software', brandName: 'UnneededSecretBrand' } }]));
   const f = { ownerA, ownerB, users, calls: [], learning: [], route: { needs_search: true, target_model: 'gemini-4-carbon', thinking_level: 'high', facts: ['Reported evidence'], focus_area: 'Launch' }, hold: null, background: null, failure: null };
-  const policy = new AiPolicy({ redis: null, env: { NODE_ENV: 'test' } });
+  const policy = new AiPolicy({ redis: routerOptions.redis || null, env: { NODE_ENV: 'test' } });
   f.policy = policy;
   configureProviderPolicy(policy); t.after(() => configureProviderPolicy(undefined));
   const googleResponse = params => {
@@ -57,17 +58,19 @@ async function fixture(t) {
   const repository = new FileStrategyRepository(path.join(directory, 'strategies.json'), null, { cloud: false });
   f.repository = repository;
   const app = express(); app.use(express.json());
-  app.use((req, _res, next) => { req.ownerId = req.get('X-Test-Owner') || ownerA; req.user = users.get(req.ownerId); req.auth = { user: req.user }; next(); });
+  app.use((req, _res, next) => { req.ownerId = req.get('X-Test-Owner') || ownerA; req.user = users.get(req.ownerId); req.auth = { user: req.user, sessionId: req.get('X-Test-Session') || req.ownerId }; next(); });
   app.use((req, res, next) => {
     if (f.streamBuffer !== undefined && req.path === '/api/strategy/generate-stream') {
       Object.defineProperty(res, 'writableLength', { get: () => f.streamBuffer });
     }
     next();
   });
-  app.use(new PrivacyPolicy({ findById: async id => users.get(id) }).middleware());
+  app.use(new PrivacyPolicy({ findById: async id => users.get(id) }, authStore).middleware());
   app.use(policy.middleware());
   const learning = { createInteractionId: randomUUID, recordInteraction: async data => f.learning.push(data) };
-  app.use('/api/strategy', createStrategyRouter(repository, learning, { buildOrchestrator: legacyBuildOrchestrator, hasActiveJobForOwner: owner => f.background === owner }));
+  const router = createStrategyRouter(repository, learning, { buildOrchestrator: legacyBuildOrchestrator, hasActiveJobForOwner: owner => f.background === owner, ...routerOptions });
+  app.use('/api/strategy', router);
+  t.after(() => router.shutdown());
   app.use(strategyErrorHandler);
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -611,4 +614,271 @@ test('Build generation status reads running, saved and cached results without di
   assert.equal(cached.status, 'completed');
   assert.equal(cached.savedId, null);
   assert.deepEqual(cached.strategy, generated.strategy);
+});
+
+test('Build archive, job discovery and status do not spend the 30-request generation allowance', async t => {
+  const f = await fixture(t);
+  const generated = await (await f.post('/generate', f.payload())).json();
+  assert.ok(generated.savedId);
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await f.get('/')).status, 200);
+    assert.equal((await f.get('/jobs/active')).status, 200);
+    assert.equal((await f.get('/' + generated.savedId)).status, 200);
+  }
+  const status = await fetch(f.baseUrl + '/GENERATION-STATUS/', { headers: { 'Idempotency-Key': randomUUID() } });
+  assert.equal(status.status, 200);
+  for (let i = 0; i < 29; i++) {
+    const response = await f.post('/assess', { brief: 'Assessment of this strategy', assumptions: [] });
+    assert.notEqual(response.status, 429, `assessment ${i + 1} reached the generation limit early`);
+  }
+  const blocked = await f.post('/generate-stream', f.payload());
+  assert.equal(blocked.status, 429);
+  assert.equal((await blocked.json()).code, 'RATE_LIMITED');
+  assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
+  assert.equal((await f.get('/jobs/active')).status, 429);
+  assert.equal((await fetch(f.baseUrl + '/generation-status', { headers: { 'Idempotency-Key': randomUUID() } })).status, 200);
+});
+
+test('Build detached status exposes sanitized terminal failure after an SSE disconnect', async t => {
+  const error = Object.assign(new Error('private upstream diagnostic'), { code: 'AI_INVALID_OUTPUT', status: 502 });
+  let called, release;
+  const entered = new Promise(resolve => { called = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const f = await fixture(t, {
+    detachBuildOnDisconnect: true,
+    generationServices: { async generateStrategy() { called(); await gate; throw error; } },
+  });
+  const payload = { ...f.payload(), webSearch: false };
+  const controller = new AbortController();
+  const stream = await f.post('/generate-stream', payload, { signal: controller.signal });
+  await entered;
+  const status = async () => (await fetch(f.baseUrl + '/generation-status', { headers: { 'Idempotency-Key': payload.idempotencyKey } })).json();
+  assert.equal((await status()).status, 'running');
+  controller.abort();
+  await assert.rejects(stream.text());
+  release();
+  let terminal;
+  for (let i = 0; i < 100; i++) {
+    terminal = await status();
+    if (terminal.status !== 'running') break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(terminal.status, 'failed');
+  assert.equal(terminal.failure.code, 'AI_INVALID_OUTPUT');
+  assert.doesNotMatch(JSON.stringify(terminal), /private upstream diagnostic/);
+  assert.deepEqual(await f.repository.list(f.ownerA), []);
+});
+
+test('Build survives a passive disconnect, enforces owner admission and archives once', async t => {
+  let entered, release;
+  const providerEntered = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  let calls = 0;
+  const f = await fixture(t, {
+    detachBuildOnDisconnect: true,
+    generationServices: { async generateStrategy({ signal }) {
+      calls++;
+      entered();
+      await gate;
+      signal.throwIfAborted();
+      return strategyFixture();
+    } },
+  });
+  const payload = { ...f.payload(), webSearch: false };
+  const controller = new AbortController();
+  const stream = await f.post('/generate-stream', payload, { signal: controller.signal });
+  await providerEntered;
+  controller.abort();
+  await assert.rejects(stream.text());
+  const status = () => fetch(f.baseUrl + '/generation-status', { headers: { 'Idempotency-Key': payload.idempotencyKey } }).then(response => response.json());
+  assert.deepEqual((await Promise.all([status(), status()])).map(data => data.status), ['running', 'running']);
+  assert.equal((await f.post('/generate', f.payload())).status, 429);
+  release();
+  let completed;
+  for (let i = 0; i < 100; i++) {
+    completed = await status();
+    if (completed.status === 'completed') break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(completed.status, 'completed');
+  assert.ok(completed.savedId);
+  assert.equal((await f.repository.list(f.ownerA)).length, 1);
+  const replay = await f.post('/generate', payload);
+  assert.equal((await replay.json()).savedId, completed.savedId);
+  assert.equal(calls, 1);
+  const lateCancel = await f.post('/cancel', { idempotencyKey: payload.idempotencyKey });
+  assert.equal((await lateCancel.json()).cancelled, false);
+  assert.equal((await status()).savedId, completed.savedId);
+});
+
+test('Build explicit cancel is terminal and fences a same-key late submission', async t => {
+  const f = await fixture(t, { detachBuildOnDisconnect: true });
+  const payload = { ...f.payload(), webSearch: false };
+  const cancel = await f.post('/cancel', { idempotencyKey: payload.idempotencyKey });
+  assert.equal(cancel.status, 200);
+  const stream = await f.post('/generate-stream', payload);
+  assert.match(await stream.text(), /"code":"BUILD_CANCELLED"/);
+  const status = await fetch(f.baseUrl + '/generation-status', { headers: { 'Idempotency-Key': payload.idempotencyKey } });
+  assert.equal((await status.json()).status, 'cancelled');
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(await f.repository.list(f.ownerA), []);
+});
+
+test('Build Redis outage leaves status unverified and does not fall back to a different lease backend', async t => {
+  let alternateReads = 0;
+  const f = await fixture(t, {
+    redis: { isReady: false },
+    leaseStorage: {
+      async read() { alternateReads++; return { record: null }; },
+      async write() { assert.fail('must not acquire a second lease during Redis outage'); },
+    },
+  });
+  const payload = f.payload();
+  const status = await fetch(f.baseUrl + '/generation-status', { headers: { 'Idempotency-Key': payload.idempotencyKey } });
+  assert.equal(status.status, 503);
+  assert.equal((await status.json()).code, 'EXECUTION_UNAVAILABLE');
+  assert.equal((await f.get('/jobs/active')).status, 503);
+  const stream = await f.post('/generate-stream', payload);
+  assert.match(await stream.text(), /"code":"EXECUTION_UNAVAILABLE"/);
+  assert.equal(alternateReads, 0);
+  assert.equal(f.calls.length, 0);
+});
+
+test('Build Stop during archive commit reports that publication won and saves exactly once', async t => {
+  const f = await fixture(t, {
+    detachBuildOnDisconnect: true,
+    generationServices: { async generateStrategy() { return strategyFixture(); } },
+  });
+  const create = f.repository.create.bind(f.repository);
+  let entered, release;
+  const writing = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  t.mock.method(f.repository, 'create', async (...args) => {
+    entered();
+    await gate;
+    return create(...args);
+  });
+  const payload = { ...f.payload(), webSearch: false };
+  const stream = await f.post('/generate-stream', payload);
+  await writing;
+  const cancel = await f.post('/cancel', { idempotencyKey: payload.idempotencyKey });
+  assert.deepEqual(await cancel.json(), { cancelled: false, status: 'committing', idempotencyKey: payload.idempotencyKey });
+  release();
+  assert.match(await stream.text(), /"done":true/);
+  assert.equal((await f.repository.list(f.ownerA)).length, 1);
+});
+
+test('Detached Build survives single-session logout but rejects a revoked account version before saving', async t => {
+  const sessions = new Map();
+  let entered, gate;
+  const f = await fixture(t, {
+    authStore: { getSession: async id => sessions.get(id) },
+    detachBuildOnDisconnect: true,
+    generationServices: { async generateStrategy() {
+      entered();
+      await gate;
+      return strategyFixture();
+    } },
+  });
+  for (const revokeAccount of [false, true]) {
+    sessions.set(f.ownerA, { userId: f.ownerA, protocolVersion: 2, authVersion: 1 });
+    const started = new Promise(resolve => { entered = resolve; });
+    let release;
+    gate = new Promise(resolve => { release = resolve; });
+    t.after(release);
+    const payload = { ...f.payload(), webSearch: false };
+    const ctrl = new AbortController();
+    const stream = await f.post('/generate-stream', payload, { signal: ctrl.signal });
+    await started;
+    sessions.delete(f.ownerA);
+    if (revokeAccount) f.users.get(f.ownerA).authVersion++;
+    ctrl.abort();
+    await assert.rejects(stream.text());
+    release();
+    const newSession = randomUUID();
+    sessions.set(newSession, { userId: f.ownerA, protocolVersion: 2, authVersion: f.users.get(f.ownerA).authVersion });
+    let outcome;
+    for (let i = 0; i < 100; i++) {
+      const response = await fetch(f.baseUrl + '/generation-status', {
+        headers: { 'Idempotency-Key': payload.idempotencyKey, 'X-Test-Session': newSession },
+      });
+      outcome = await response.json();
+      if (outcome.status !== 'running') break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(outcome.status, revokeAccount ? 'failed' : 'completed');
+    if (revokeAccount) assert.equal(outcome.failure.code, 'EXECUTION_REVOKED');
+    assert.equal((await f.repository.list(f.ownerA)).length, 1);
+  }
+});
+
+test('Build preserves both owner job updates when Redis replicas read the same prior state', async t => {
+  const redisPort = Number(process.env.HELMER_ASTRA_TEST_REDIS_PORT);
+  const records = new Map();
+  const primary = redisPort ? createClient({ socket: { host: '127.0.0.1', port: redisPort, reconnectStrategy: false } }) : {
+    isReady: true,
+    async get(key) { return records.get(key) ?? null; },
+    async set(key, value) { records.set(key, value); return 'OK'; },
+    async eval(script, { keys: [key], arguments: args }) {
+      if (script.includes("redis.call('incr'")) {
+        const count = Number(records.get(key) || 0) + 1;
+        records.set(key, count);
+        return count;
+      }
+      if ((records.get(key) || '') !== args[0]) return 0;
+      records.set(key, args[1]);
+      return 1;
+    },
+  };
+  const other = redisPort ? primary.duplicate() : { ...primary };
+  if (redisPort) {
+    await Promise.all([primary.connect(), other.connect()]);
+    t.after(() => { primary.destroy(); other.destroy(); });
+  }
+  const routers = [primary, other].map(redis => createStrategyRouter({}, null, { redis }));
+  const owner = randomUUID();
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.ownerId = owner;
+    req.user = { id: owner };
+    routers[req.get('X-Replica') === 'B' ? 1 : 0](req, res, next);
+  });
+  app.use(strategyErrorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(async () => {
+    await Promise.all(routers.map(router => router.shutdown()));
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  let reads = 0, release;
+  const bothRead = new Promise(resolve => { release = resolve; });
+  for (const redis of [primary, other]) {
+    const get = redis.get.bind(redis);
+    let jobReads = 0;
+    t.mock.method(redis, 'get', async key => {
+      const value = await get(key);
+      if (key.startsWith('helmer:build-jobs:') && ++jobReads === 2) {
+        if (++reads === 2) release();
+        await bothRead;
+      }
+      return value;
+    });
+  }
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const keys = [randomUUID(), randomUUID()];
+  const cancellations = await Promise.all(keys.map((idempotencyKey, i) => fetch(base + '/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Replica': i ? 'B' : 'A' },
+    body: JSON.stringify({ idempotencyKey }),
+  })));
+  assert.deepEqual(cancellations.map(response => response.status), [200, 200]);
+  const discovery = await fetch(base + '/jobs/active', { headers: { 'X-Replica': 'B' } }).then(response => response.json());
+  assert.deepEqual(discovery.jobs.map(job => job.idempotencyKey).sort(), keys.sort());
+  assert.ok(discovery.jobs.every(job => job.status === 'cancelled'));
 });

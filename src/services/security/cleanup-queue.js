@@ -1,12 +1,14 @@
 import { isWithinGroundedRetention } from '../ai/grounded-chat-retention.js';
+import { runWithLeaderLock } from './leader-lock.js';
 
 export class CleanupQueue {
-  constructor(store, artifacts, cache, researchStore = null) {
+  constructor(store, artifacts, cache, researchStore = null, redis = null) {
     this.store = store;
     this.artifacts = artifacts;
     this.cache = cache;
     this.researchStore = researchStore;
-    this.timer = setInterval(() => this.process().catch(() => {}), 60000);
+    this.redis = redis;
+    this.timer = setInterval(() => this.process({ scheduled: true }).catch(() => {}), 60000);
     this.timer.unref();
   }
   async enqueue(ownerIdOrChat, id, type = 'chat', metadata = {}) {
@@ -70,9 +72,34 @@ export class CleanupQueue {
     await this.artifacts?.deleteChatArtifacts({ id: job.chatId || chatId, ownerId, messages: [{ artifacts: job.artifacts || [] }] });
     await this.store.mutate(key, current => ({ value: removable(current) ? null : current, result: true }));
   }
-  process() {
-    this.processing ??= this.processBatch().finally(() => { this.processing = null; });
+  process({ scheduled = false } = {}) {
+    if (this.processing) return this.processing;
+    const run = scheduled && this.redis?.isReady
+      ? () => runWithLeaderLock({
+          redis: this.redis,
+          key: 'helmer:leader:cleanup-queue',
+          ttlMs: 55000,
+          fn: () => this.processBatch(),
+        })
+      : () => this.processBatch();
+    this.processing = run().finally(() => { this.processing = null; });
     return this.processing;
+  }
+  stop() {
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+  async shutdown({ drainMs = 1500 } = {}) {
+    this.stop();
+    if (!this.processing) return;
+    let timer;
+    await Promise.race([
+      this.processing.catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, drainMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
   }
   async processBatch() {
     const now = Date.now();

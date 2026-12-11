@@ -17,7 +17,6 @@ test("the development launcher uses canonical loopback services and preserves pa
   assert.equal(env.ALLOWED_ORIGINS, LOCAL_ORIGIN);
   assert.equal(env.TRUSTED_ORIGINS, LOCAL_ORIGIN);
   assert.equal(env.GOOGLE_REDIRECT_URI, LOCAL_ORIGIN + "/api/auth/google/callback");
-  assert.equal(env.MICROSOFT_REDIRECT_URI, LOCAL_ORIGIN + "/api/auth/microsoft/callback");
   assert.equal(env.HELMER_LISTEN_HOST, "127.0.0.1");
   assert.equal(new URL(env.REDIS_URL).hostname, "127.0.0.1");
   assert.equal(env.REQUIRE_REDIS, "true");

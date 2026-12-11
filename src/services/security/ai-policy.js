@@ -442,6 +442,9 @@ export class AiPolicy {
           req.securityContext.askTerminalFailure = true;
           return res.end('data: {"code":"EXECUTION_TIMEOUT","error":"Sorğunu tamamlamaq mümkün olmadı."}\n\n');
         }
+        if (isBuildGeneration && String(res.getHeader('Content-Type')).startsWith('text/event-stream')) {
+          return res.end('data: {"code":"EXECUTION_TIMEOUT","status":504,"retryable":true,"error":"Strategiyanın hazırlanması vaxt limitinə çatdı. Yenidən cəhd edin."}\n\ndata: [DONE]\n\n');
+        }
         res.end();
       };
       const token = randomUUID();
@@ -590,8 +593,9 @@ export class AiPolicy {
             req.securityContext?._finishLocalAsk?.();
           };
         };
-        req.securityContext.transferToBackground = () => {
+        req.securityContext.transferToBackground = ({ detachedBackground = false } = {}) => {
           req.securityContext.isBackgroundJob = true;
+          if (detachedBackground) req.securityContext.detachedBackground = true;
           lease.allowSubscribers();
           clearTimeout(memoryTimer);
           memoryTimer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), 10 * 60 * 1000);

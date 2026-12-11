@@ -9,6 +9,7 @@ import { FileAuthStore, RedisAuthStore } from "../src/auth/auth-store.js";
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
 import { createIdentityMiddleware } from "../src/http/auth-middleware.js";
 import { authErrorHandler, createAuthRouter } from "../src/http/auth-router.js";
+import { guestSession } from "../src/http/session.js";
 import { DISPOSABLE_EMAIL_DOMAINS, extractEmailDomain, isDisposableEmail } from "../src/auth/disposable-emails.js";
 import { verifyTurnstileToken } from "../src/auth/turnstile.js";
 
@@ -26,6 +27,10 @@ function createFakeRedis() {
 
   return {
     isReady: true,
+    async set(key, value, options) {
+      const [result] = await this.multi().set(key, value, options).exec();
+      return result;
+    },
     async eval(_script, { keys = [], arguments: args = [] } = {}) {
       if (keys.length === 2 && keys[0].startsWith("auth:verify-current:")) {
         const old = kv.get(keys[0]);
@@ -220,6 +225,7 @@ test("POST /api/auth/signup enforces 3-layer bot defense (Turnstile, Disposable 
   const app = express();
   app.set("trust proxy", 1);
   app.use(express.json());
+  app.use(guestSession);
   app.use(createIdentityMiddleware({ authStore, userRepository: users }));
   app.use("/api/auth", createAuthRouter({
     userRepository: users,

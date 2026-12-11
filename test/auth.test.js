@@ -9,7 +9,7 @@ import { hashOpaqueToken, hashPassword, verifyPassword } from "../src/auth/passw
 import { FileAuthStore } from "../src/auth/auth-store.js";
 import { SignupSchema, AccountUpdateSchema, GoogleOAuthAuthorizeSchema, GoogleOAuthCallbackSchema, normalizeEmail, normalizeUsername } from "../src/auth/validation.js";
 import { createIdentityMiddleware, requireAuth } from "../src/http/auth-middleware.js";
-import { guestSession, resolveGuestSecret } from "../src/http/session.js";
+import { guestSession, resolveGuestSecret, shouldIssueGuestCookie } from "../src/http/session.js";
 import {
   authErrorHandler,
   computeCodeChallenge,
@@ -96,6 +96,49 @@ test("guest session creates a stable anonymous workspace owner", async (t) => {
   assert.notEqual((await forged.json()).ownerId, "guest_11111111-2222-3333-4444-555555555555");
 });
 
+test("a delayed public page or auth config cannot replace a guest cookie assigned by the bootstrap request", async t => {
+  const app = express();
+  app.use((req, res, next) => guestSession(req, res, next, { issueCookie: shouldIssueGuestCookie(req) }));
+  const pageStarted = Promise.withResolvers();
+  const configStarted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  app.get("/login", async (_req, res) => {
+    pageStarted.resolve();
+    await release.promise;
+    res.end();
+  });
+  app.get("/api/auth/config", async (_req, res) => {
+    configStarted.resolve();
+    await release.promise;
+    res.end();
+  });
+  app.get("/api/auth/me", (req, res) => res.json({ ownerId: req.ownerId }));
+  app.post("/api/auth/google/nonce", (req, res) => res.json({ ownerId: req.ownerId }));
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise(resolve => {
+    release.resolve();
+    server.close(resolve);
+  }));
+  await new Promise(resolve => server.once("listening", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const publicReads = Promise.all([fetch(base + "/login"), fetch(base + "/api/auth/config")]);
+  await Promise.all([pageStarted.promise, configStarted.promise]);
+  try {
+    const bootstrapped = await fetch(base + "/api/auth/me");
+    const { ownerId } = await bootstrapped.json();
+    const cookie = bootstrapped.headers.getSetCookie()[0].split(";")[0];
+    const requests = await Promise.all(Array.from({ length: 2 }, () =>
+      fetch(base + "/api/auth/google/nonce", { method: "POST", headers: { Cookie: cookie } })));
+    for (const response of requests) {
+      assert.equal(response.headers.get("set-cookie"), null);
+      assert.equal((await response.json()).ownerId, ownerId);
+    }
+  } finally {
+    release.resolve();
+  }
+  for (const response of await publicReads) assert.equal(response.headers.get("set-cookie"), null);
+});
+
 test("signup, session, login, reset, and single-use reset token work end to end", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-auth-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
@@ -108,6 +151,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
     sendEmailVerificationCode: async (message) => verificationMessages.push(message),
   };
   const app = express();
+  app.use(guestSession);
   app.use(express.json());
   app.use(createIdentityMiddleware({ authStore: store, userRepository: users }));
   app.use("/api/auth", createAuthRouter({
@@ -150,9 +194,18 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   assert.equal(acceptance.privacyVersion, LEGAL_REVISION);
   assert.equal(verificationMessages.length, 1);
 
-  const verification = await fetch(`${base}/api/auth/email-verification/confirm`, {
+  const mailboxOnly = await fetch(`${base}/api/auth/email-verification/confirm`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "lead@example.com", code: verificationMessages[0].code }),
+  });
+  assert.equal(mailboxOnly.status, 403);
+  assert.equal((await mailboxOnly.json()).code, "SIGNUP_VERIFICATION_SESSION_REQUIRED");
+  assert.equal((await users.findByEmail(created.email)).emailVerifiedAt, null);
+
+  const verification = await fetch(`${base}/api/auth/email-verification/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: signup.headers.getSetCookie().map(value => value.split(";")[0]).join("; ") },
     body: JSON.stringify({ email: "lead@example.com", code: verificationMessages[0].code }),
   });
   assert.equal(verification.status, 200);
@@ -243,7 +296,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
     body: JSON.stringify({ identifier: "MARKET.LEAD", password: "strongpass1" }),
   });
   assert.equal(usernameLogin.status, 200);
-  const usernameCookie = usernameLogin.headers.get("set-cookie").split(";")[0];
+  const usernameCookie = usernameLogin.headers.getSetCookie().find(value => value.startsWith("helmer_session=")).split(";")[0];
   const logout = await fetch(`${base}/api/auth/logout`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: usernameCookie },
@@ -258,7 +311,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
     body: JSON.stringify({ identifier: "LEAD@example.com", password: "strongpass1" }),
   });
   assert.equal(emailLogin.status, 200);
-  const otherSessionCookie = emailLogin.headers.get("set-cookie").split(";")[0];
+  const otherSessionCookie = emailLogin.headers.getSetCookie().find(value => value.startsWith("helmer_session=")).split(";")[0];
 
   const wrongChange = await fetch(`${base}/api/auth/change-password`, {
     method: "POST",
@@ -286,7 +339,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
     body: JSON.stringify({ identifier: "lead@example.com", password: "changedpass2" }),
   });
   assert.equal(changedPasswordLogin.status, 200);
-  const changedPasswordCookie = changedPasswordLogin.headers.get("set-cookie").split(";")[0];
+  const changedPasswordCookie = changedPasswordLogin.headers.getSetCookie().find(value => value.startsWith("helmer_session=")).split(";")[0];
 
   const unknownForgot = await fetch(`${base}/api/auth/forgot-password`, {
     method: "POST",
@@ -475,9 +528,14 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     else process.env.GOOGLE_CLIENT_ID = originalClientId;
   });
 
+  const googleClaims = {
+    aud: "test-google-client-id.apps.googleusercontent.com",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  };
   let lastGeneratedAuthOpts = null;
   let lastTokenExchangeOpts = null;
   let mockIdTokenPayload = null;
+  const verificationCodes = new Map();
 
   const mockGoogleClient = {
     generateAuthUrl(opts) {
@@ -497,7 +555,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
       assert.equal(audience, "test-google-client-id.apps.googleusercontent.com");
       if (idToken !== "mock.valid.id_token") throw new Error("Invalid token");
       return {
-        getPayload: () => mockIdTokenPayload,
+        getPayload: () => ({ ...googleClaims, ...mockIdTokenPayload }),
       };
     },
   };
@@ -511,7 +569,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   app.use("/api/auth", createAuthRouter({
     userRepository: users,
     authStore: store,
-    emailService: { sendPasswordResetEmail: async () => {}, sendEmailVerificationCode: async () => {} },
+    emailService: { sendPasswordResetEmail: async () => {}, sendEmailVerificationCode: async ({ email, code }) => verificationCodes.set(email, code) },
     strategyRepository: {
       claimOwner: async (fromId, toId) => {
         claimedGuestFrom = fromId;
@@ -579,8 +637,8 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   assert.equal(replayStateRes.status, 401);
   assert.equal((await replayStateRes.json()).code, "INVALID_GOOGLE_STATE");
 
-  // 4. Server-managed PKCE redirect flow (GET /api/auth/google/authorize -> GET /api/auth/google/callback)
-  const redirectInit = await fetch(`${base}/api/auth/google/authorize?returnTo=%2Fprofile&ageConfirmed=true&legalRevision=${LEGAL_REVISION}`, {
+  // 4. Server-managed PKCE redirect flow (GET /api/auth/google/authorize -> GET /api/auth/google/callback -> pending registration confirm)
+  const redirectInit = await fetch(`${base}/api/auth/google/authorize?returnTo=%2Fprofile`, {
     redirect: "manual",
   });
   assert.equal(redirectInit.status, 302);
@@ -612,13 +670,28 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     },
   );
   assert.equal(callbackRes.status, 302);
-  assert.equal(callbackRes.headers.get("location"), "/profile");
+  assert.equal(callbackRes.headers.get("location"), "/complete-registration");
   assert.ok(lastTokenExchangeOpts?.codeVerifier?.length >= 43, "Server must send PKCE codeVerifier during token exchange");
+  assert.equal(await users.findByGoogleSub("google_sub_987654321"), null, "New Google account must not be created before confirmation");
 
   const callbackCookies = (callbackRes.headers.getSetCookie ? callbackRes.headers.getSetCookie() : [callbackRes.headers.get("set-cookie")])
     .map((c) => c.split(";")[0]);
-  const sessionCookie = callbackCookies.find((c) => c.startsWith("helmer_session="));
-  assert.ok(sessionCookie, "Callback must issue helmer_session cookie");
+  const pendingPkceCookie = callbackCookies.find((c) => c.startsWith("helmer_pending_registration="));
+  assert.ok(pendingPkceCookie, "Callback must issue signed helmer_pending_registration cookie");
+  assert.equal(callbackCookies.find((c) => c.startsWith("helmer_session=")), undefined, "Callback must not issue active session before confirmation");
+
+  const confirmPkceRes = await fetch(`${base}/api/auth/pending-registration/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: `${redirectCookies}; ${pendingPkceCookie}` },
+    body: JSON.stringify({ ageConfirmed: true, legalRevision: LEGAL_REVISION }),
+  });
+  assert.equal(confirmPkceRes.status, 200);
+  const confirmPkceBody = await confirmPkceRes.json();
+  assert.equal(confirmPkceBody.returnTo, "/profile");
+  const confirmPkceCookies = (confirmPkceRes.headers.getSetCookie ? confirmPkceRes.headers.getSetCookie() : [confirmPkceRes.headers.get("set-cookie")])
+    .map((c) => c.split(";")[0]);
+  const sessionCookie = confirmPkceCookies.find((c) => c.startsWith("helmer_session="));
+  assert.ok(sessionCookie, "Pending registration confirm must issue helmer_session cookie");
   assert.ok(claimedGuestFrom && claimedGuestTo, "Guest workspace data must be claimed by authenticated user");
 
   const unconfirmedInit = await fetch(`${base}/api/auth/google/authorize?format=json`);
@@ -636,8 +709,11 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     headers: { "Content-Type": "application/json", Cookie: unconfirmedCookies },
     body: JSON.stringify({ code: "valid_code_123", state: unconfirmedState }),
   });
-  assert.equal(unconfirmedCallback.status, 400);
-  assert.equal((await unconfirmedCallback.json()).code, "REGISTRATION_CONSENT_REQUIRED");
+  assert.equal(unconfirmedCallback.status, 202);
+  const unconfirmedBody = await unconfirmedCallback.json();
+  assert.equal(unconfirmedBody.pendingRegistration, true);
+  assert.equal(unconfirmedBody.code, "PENDING_REGISTRATION_REQUIRED");
+  assert.equal(unconfirmedBody.redirectTo, "/complete-registration");
   assert.equal(await users.findByGoogleSub(mockIdTokenPayload.sub), null);
   mockIdTokenPayload = previousProfile;
 
@@ -736,29 +812,28 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     nonce: gisNonce1,
   };
 
-  const deniedSignup = await fetch(`${base}/api/auth/google`, {
+  const pendingGisRes = await fetch(`${base}/api/auth/google`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
     body: JSON.stringify({ credential: "mock.valid.id_token", nonce: deniedNonce }),
   });
-  assert.equal(deniedSignup.status, 400);
-  assert.equal((await deniedSignup.json()).code, "REGISTRATION_CONSENT_REQUIRED");
+  assert.equal(pendingGisRes.status, 202);
+  const pendingGisBody = await pendingGisRes.json();
+  assert.equal(pendingGisBody.pendingRegistration, true);
+  assert.equal(pendingGisBody.code, "PENDING_REGISTRATION_REQUIRED");
+  assert.equal(pendingGisBody.redirectTo, "/complete-registration");
   assert.equal(await users.findByGoogleSub(mockIdTokenPayload.sub), null);
-  const retryNonce = await fetch(`${base}/api/auth/google/nonce`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
-    body: "{}",
-  });
-  ({ nonce: gisNonce1 } = await retryNonce.json());
-  mockIdTokenPayload.nonce = gisNonce1;
+  const pendingGisCookie = (pendingGisRes.headers.getSetCookie ? pendingGisRes.headers.getSetCookie() : [pendingGisRes.headers.get("set-cookie")])
+    .map((c) => c.split(";")[0])
+    .find((c) => c.startsWith("helmer_pending_registration="));
+  assert.ok(pendingGisCookie, "POST /api/auth/google must issue helmer_pending_registration for new users");
 
-  const gisSignupRes = await fetch(`${base}/api/auth/google`, {
+  const gisSignupRes = await fetch(`${base}/api/auth/pending-registration/confirm`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
+    headers: { "Content-Type": "application/json", Cookie: `${gisGuestCookie}; ${pendingGisCookie}` },
     body: JSON.stringify({
-      credential: "mock.valid.id_token",
-      nonce: gisNonce1,
-      registrationConsent: { ageConfirmed: true, legalRevision: LEGAL_REVISION },
+      ageConfirmed: true,
+      legalRevision: LEGAL_REVISION,
     }),
   });
   assert.equal(gisSignupRes.status, 200);
@@ -778,7 +853,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   const gisSessionCookie = (gisSignupRes.headers.getSetCookie ? gisSignupRes.headers.getSetCookie() : [gisSignupRes.headers.get("set-cookie")])
     .map((c) => c.split(";")[0])
     .find((c) => c.startsWith("helmer_session="));
-  assert.ok(gisSessionCookie, "POST /api/auth/google must set helmer_session cookie");
+  assert.ok(gisSessionCookie, "POST /api/auth/pending-registration/confirm must set helmer_session cookie");
 
   // Re-authenticate with Google via POST /api/auth/reauth
   const reauthNonceRes = await fetch(`${base}/api/auth/google/nonce`, {
@@ -840,8 +915,59 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     headers: { "Content-Type": "application/json", Cookie: gisGuestCookie },
     body: JSON.stringify({ credential: "mock.valid.id_token", nonce }),
   });
-  assert.equal(externalLogin.status, 403);
-  assert.equal((await externalLogin.json()).code, "GOOGLE_CONTACT_VERIFICATION_REQUIRED");
+  assert.equal(externalLogin.status, 202);
+  assert.equal((await externalLogin.json()).code, "PENDING_REGISTRATION_REQUIRED");
+  assert.equal(await users.findByGoogleSub(mockIdTokenPayload.sub), null);
+
+  const post = (path, body, cookie = gisGuestCookie) => fetch(`${base}/api/auth${path}`, {
+    method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify(body),
+  });
+  const registrationConsent = { ageConfirmed: true, legalRevision: LEGAL_REVISION };
+  const loginNonce = (await (await post("/google/nonce", {})).json()).nonce;
+  mockIdTokenPayload.nonce = loginNonce;
+  const unknownLogin = await post("/google", { credential: "mock.valid.id_token", nonce: loginNonce, intent: "login", registrationConsent });
+  assert.equal(unknownLogin.status, 409);
+  assert.equal((await unknownLogin.json()).code, "GOOGLE_REGISTRATION_REQUIRED");
+
+  const enrollmentNonce = (await (await post("/google/nonce", {})).json()).nonce;
+  mockIdTokenPayload.nonce = enrollmentNonce;
+  const startEnrollment = { credential: "mock.valid.id_token", nonce: enrollmentNonce, intent: "signup" };
+  const foreign = await post("/google", startEnrollment, "");
+  assert.equal((await foreign.json()).code, "INVALID_GOOGLE_NONCE");
+  const attempts = await Promise.all([post("/google", startEnrollment), post("/google", startEnrollment)]);
+  assert.deepEqual(attempts.map(res => res.status).sort(), [202, 401]);
+  const pendingExternal = attempts.find(res => res.status === 202);
+  const pendingExternalCookie = pendingExternal.headers.getSetCookie().map(value => value.split(";")[0]).find(c => c.startsWith("helmer_pending_registration="));
+  assert.ok(pendingExternalCookie);
+  const enrollment = await post("/pending-registration/confirm", registrationConsent, `${gisGuestCookie}; ${pendingExternalCookie}`);
+  assert.equal(enrollment.status, 202);
+  const { email } = await enrollment.json();
+  assert.equal(email, "external@example.net");
+  const enrollmentCookies = [gisGuestCookie, ...enrollment.headers.getSetCookie().map(value => value.split(";")[0]).filter(c => c.startsWith("helmer_google_enrollment="))].join("; ");
+  assert.equal(await users.findByGoogleSub(mockIdTokenPayload.sub), null);
+  assert.equal((await post("/google/enrollment/email", { email: "other@example.net" }, enrollmentCookies)).status, 401);
+  assert.equal((await post("/google/enrollment/email", { email }, enrollmentCookies)).status, 200);
+  const confirmEnrollment = { email, code: verificationCodes.get(email) };
+  assert.equal((await post("/google/enrollment/confirm", confirmEnrollment)).status, 401);
+  assert.equal(await users.findByGoogleSub(mockIdTokenPayload.sub), null);
+  const completed = await post("/google/enrollment/confirm", confirmEnrollment, enrollmentCookies);
+  assert.equal(completed.status, 200);
+  assert.equal((await completed.json()).user.emailVerified, true);
+  assert.equal((await post("/google/enrollment/confirm", confirmEnrollment, enrollmentCookies)).status, 401);
+
+  const expiredNonce = (await (await post("/google/nonce", {})).json()).nonce;
+  mockIdTokenPayload = { ...mockIdTokenPayload, nonce: expiredNonce, exp: Math.floor(Date.now() / 1000) - 1 };
+  const expired = await post("/google", { credential: "mock.valid.id_token", nonce: expiredNonce, intent: "login" });
+  assert.equal((await expired.json()).code, "INVALID_GOOGLE_TOKEN");
+
+  const cancel = await fetch(`${base}/api/auth/google/authorize?intent=signup&returnTo=%2Fworkspace%3Fmode%3Dask`, { redirect: "manual" });
+  const cancelState = new URL(cancel.headers.get("location")).searchParams.get("state");
+  const cancelCookies = cancel.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  const cancelOptions = { redirect: "manual", headers: { Cookie: cancelCookies } };
+  const cancelled = await fetch(`${base}/api/auth/google/callback?error=access_denied&state=${cancelState}`, cancelOptions);
+  assert.equal(cancelled.headers.get("location"), "/signup?error=GOOGLE_OAUTH_CANCELLED&returnTo=%2Fworkspace%3Fmode%3Dask");
+  const replay = await fetch(`${base}/api/auth/google/callback?code=valid&state=${cancelState}`, cancelOptions);
+  assert.match(replay.headers.get("location"), /INVALID_GOOGLE_STATE/);
 });
 
 test("Cloud Run multi-replica FileUserRepository force revalidation prevents stale authVersion session deletion", async (t) => {
@@ -1442,10 +1568,21 @@ test("Regression 3 & 4: Google OAuth sub-first identification on email change an
   }
 
   // --- Scenario 3: Google email change with same `sub` opens existing profile and preserves data ---
-  const initialGoogleRes = await googleLoginWithPayload({
+  const initialGooglePendingRes = await googleLoginWithPayload({
     sub: "google_immutable_sub_001",
     email: "founder.old@example.com",
     name: "Founder Profile",
+  });
+  assert.equal(initialGooglePendingRes.status, 202);
+  const initialPendingCookie = (initialGooglePendingRes.headers.getSetCookie ? initialGooglePendingRes.headers.getSetCookie() : [initialGooglePendingRes.headers.get("set-cookie")])
+    .filter(Boolean)
+    .map((c) => c.split(";")[0])
+    .find((c) => c.startsWith("helmer_pending_registration="));
+  assert.ok(initialPendingCookie);
+  const initialGoogleRes = await fetch(`${base}/api/auth/pending-registration/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: initialPendingCookie },
+    body: JSON.stringify({ ageConfirmed: true, legalRevision: LEGAL_REVISION }),
   });
   assert.equal(initialGoogleRes.status, 200);
   const initialUser = (await initialGoogleRes.json()).user;
@@ -1645,6 +1782,52 @@ test("Regression 3 & 4: Google OAuth sub-first identification on email change an
   const afterDel = await users.scheduleDeletion(victimUser.id, 14);
   assert.equal(afterDel.authVersion, (beforeDel.authVersion || 1) + 1);
 });
+
+test("Microsoft OAuth routes and config flags are completely removed", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ms-removed-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+
+  const users = new FileUserRepository(path.join(directory, "users.json"), null, { cloud: false });
+  const store = new FileAuthStore(path.join(directory, "auth.json"), null, { cloud: false });
+  await users.ensure();
+
+  const app = express();
+  app.use(guestSession);
+  app.use(express.json());
+  app.use(createIdentityMiddleware({ authStore: store, userRepository: users }));
+  app.use("/api/auth", createAuthRouter({
+    userRepository: users,
+    authStore: store,
+    emailService: { sendPasswordResetEmail: async () => {}, sendEmailVerificationCode: async () => {} },
+    appUrl: "http://localhost:8080",
+  }));
+  app.use(authErrorHandler);
+
+  const server = app.listen(0);
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await new Promise((resolve) => server.once("listening", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const config = await (await fetch(`${base}/api/auth/config`)).json();
+  assert.equal(Object.hasOwn(config, "microsoftOAuthEnabled"), false);
+
+  for (const [method, endpoint] of [
+    ["GET", "/api/auth/microsoft/authorize"],
+    ["GET", "/api/auth/microsoft/callback"],
+    ["POST", "/api/auth/microsoft/callback"],
+    ["POST", "/api/auth/microsoft/reauth/complete"],
+    ["POST", "/api/auth/microsoft/enrollment/email"],
+    ["POST", "/api/auth/microsoft/enrollment/confirm"],
+  ]) {
+    const res = await fetch(`${base}${endpoint}`, {
+      method,
+      headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
+      body: method === "POST" ? "{}" : undefined,
+    });
+    assert.equal(res.status, 404, `${method} ${endpoint} must return 404`);
+  }
+});
+
 
 
 

@@ -8,7 +8,7 @@ import { aiConfig, hasGeminiConfiguration, hasOpenAIConfiguration } from '../ser
 import { ASK_RESPONSES_MODEL, SOL_RESPONSES_MODEL, requiresModelAuthentication } from '../services/ai/responses-config.js';
 import { createAskConfig } from '../services/ai/ask-config.js';
 import { createAskRunManager } from '../services/ai/ask-run-manager.js';
-import { createAskTransport } from './ask-transport.js';
+import { createAskTransport, PUBLIC_ERROR_MESSAGES } from './ask-transport.js';
 import { ASK_BODY_VALIDATED_SYMBOL, askRequestSchema } from './capability-router.js';
 import { CreateResearchJobSchema } from '../services/ai/research-service.js';
 import { resolveAskThinkingLevel } from '../services/ai/ask-routing.js';
@@ -727,6 +727,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           idempotentPersisted = true;
         };
         req.securityContext?.markMutationPending?.();
+        activeRunHandle?.updateStatus?.("committing", "");
         let savedChat;
         try {
           savedChat = await chatRepository.saveChat({
@@ -751,6 +752,16 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           await persistCommitPayload(savedChat);
         }
         markProviderCostMilestone(req.securityContext, "ai_result_committed");
+        await activeRunHandle?.complete?.({
+          chatId: savedChat?.id || allocatedChatId,
+          chatRevision: savedChat?.revision || 1,
+          reply,
+          interactionId: learningInteractionId,
+          model: selectedAskModel,
+          groundingMetadata,
+          searchVerificationOffer,
+          restrictedFeature,
+        });
         transport.signal.throwIfAborted();
         if (res.writableEnded || res.destroyed || transport.disconnected) return;
         if (isStreamingRequest) {
@@ -819,11 +830,19 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         idempotencyKey: req.get('Idempotency-Key') || '',
         prompt: lastUserMsg,
         model: selectedAskModel,
+        thinkingLevel: requestedThinkingLevel,
         requestTimeoutMs: limits.requestTimeoutMs,
         requestStartedAt: learningStartedAt,
-        onCancel: () => {
+        onCancel: (reason) => {
+          if (reason?.code === "SERVER_SHUTDOWN") {
+            if (req.securityContext && !chatCommitted && !req.securityContext.mutationPending) {
+              req.securityContext.preCommitFailure = true;
+            }
+            transport.abortExplicit(reason);
+            return;
+          }
           if (req.securityContext) req.securityContext.explicitCancel = true;
-          transport.abortExplicit();
+          transport.abortExplicit(reason);
         },
       });
       if (activeRunHandle?.alreadyCancelled) {
@@ -831,12 +850,10 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         transport.abortExplicit();
         transport.signal.throwIfAborted();
       }
-      // Passive TCP disconnect after pre-flight must NOT kill generation; only explicit Stop aborts.
-      if (!nativeResponses) {
-        transport.enableBackgroundCompletion();
-        releaseDetachedGuard = req.detachAskExecutionGuard?.() || null;
-        releaseDetachedPolicy = req.securityContext?.enableAskBackgroundCompletion?.(limits.requestTimeoutMs) || null;
-      }
+      // Passive TCP disconnect after pre-flight must NOT kill generation; only explicit Stop or auth/privacy revocation aborts.
+      transport.enableBackgroundCompletion();
+      releaseDetachedGuard = req.detachAskExecutionGuard?.() || null;
+      releaseDetachedPolicy = req.securityContext?.enableAskBackgroundCompletion?.(limits.requestTimeoutMs) || null;
 
       const googleSearchEnabled = req.body.googleSearchEnabled !== false;
       const mandatorySearch = forceWebSearch;
@@ -878,6 +895,7 @@ ${req.splitBuildContext}
         transport.send({ status: "searching", statusText: "Vebdə axtarıram", model: activeModel });
       }
       if (req.askTimings) req.askTimings.providerStartMs = Date.now() - req.askTimings.startedAt;
+      await activeRunHandle?.markDispatched?.();
       const generated = await generateAsk({
         model: selectedAskModel, instructions: buildAskPrompt({ isGuest }), referenceContext,
         ...(req.splitBuildContext ? { useCurrentTurnReference: true } : {}),
@@ -887,13 +905,17 @@ ${req.splitBuildContext}
         ownerId: req.ownerId, signal: transport.signal,
         onSearchStart: async () => {
           learningContext.searchGrounded = true;
+          activeRunHandle?.updateStatus?.("searching", "Vebdə axtarıram");
           if (isStreamingRequest && !preEmitSearching) {
             transport.send({ status: "searching", statusText: "Vebdə axtarıram", model: activeModel });
           }
         },
         ...(isStreamingRequest ? { onChunk: async (chunk, groundingMetadata) => {
+          activeRunHandle?.appendChunk?.(chunk, groundingMetadata);
           sendChunk(chunk, groundingMetadata);
           await transport.drain();
+        } } : nativeResponses ? { onChunk: async (chunk, groundingMetadata) => {
+          activeRunHandle?.appendChunk?.(chunk, groundingMetadata);
         } } : {}),
       });
       reply = generated.text;
@@ -996,6 +1018,25 @@ ${req.splitBuildContext}
       console.error("Ask mode error:", { code: publicAskErrorCode(error) });
       if (req.securityContext && !chatCommitted && !req.securityContext.mutationPending) {
         req.securityContext.askTerminalFailure = true;
+      }
+      if (activeRunHandle) {
+        const reasonCode = transport.signal.reason?.code || error?.code;
+        if (reasonCode === "SERVER_SHUTDOWN") {
+          await activeRunHandle.markInterrupted?.({
+            code: "ASK_INTERRUPTED",
+            message: "Server yeniləndiyi üçün cavab yarımçıq qaldı. Yenidən cəhd edin.",
+            dispatchUncertain: true,
+          }).catch(() => {});
+        } else if (req.securityContext?.explicitCancel || reasonCode === "ASK_CANCELLED") {
+          await activeRunHandle.markCancelled?.().catch(() => {});
+        } else {
+          const errCode = publicAskErrorCode(error);
+          await activeRunHandle.fail?.({
+            code: errCode,
+            message: PUBLIC_ERROR_MESSAGES[errCode] || "Cavabı hazırlamaq mümkün olmadı.",
+            retryable: !["DAILY_BUDGET_EXCEEDED", "AI_SAFETY_BLOCKED", "AI_CONTENT_BLOCKED", "EXECUTION_REVOKED", "ASK_CANCELLED"].includes(errCode),
+          }).catch(() => {});
+        }
       }
       await cleanupOrphanedFiles();
       if (res.writableEnded || res.destroyed) return;

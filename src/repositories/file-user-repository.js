@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { TenantLockManager } from "./tenant-lock.js";
 import { storageCorruption, writeJsonAtomically } from "./atomic-json-store.js";
 import { migrateAuthUserStore, migrateUser } from "./auth-store-migrations.js";
-import { EmailVerificationRequestSchema, MicrosoftIdentitySchema, normalizeEmail, normalizeUsername, isReservedUsername } from "../auth/validation.js";
+import { normalizeEmail, normalizeUsername, isReservedUsername } from "../auth/validation.js";
 import { hasVerifiedWorkspaceIdentity } from "../auth/workspace-identity.js";
 import {
   isR2Configured,
@@ -282,13 +282,6 @@ export class FileUserRepository {
     return users.find((user) => user.googleSub && String(user.googleSub).trim() === sub) || null;
   }
 
-  async findByMicrosoftIdentity(identity) {
-    const { tenantId, subject } = MicrosoftIdentitySchema.parse(identity);
-    const { users } = await this.readStore();
-    return users.find(user => user.microsoftIdentity?.tenantId === tenantId &&
-      user.microsoftIdentity.subject === subject) || null;
-  }
-
   async findByIdentifier(identifier) {
     const raw = String(identifier || "").trim();
     if (!raw) return null;
@@ -307,30 +300,23 @@ export class FileUserRepository {
     return uniqueUsername(desiredUsername, users);
   }
 
-  create(payload, { allowSystemFields = false, microsoftProfile = null } = {}) {
-    const microsoftIdentity = allowSystemFields && payload.microsoftIdentity
-      ? MicrosoftIdentitySchema.parse(payload.microsoftIdentity)
-      : null;
+  create(payload, { googleUsernameBase = null } = {}) {
     return this.mutateUsers(async (store) => {
-      const username = microsoftIdentity && microsoftProfile
-        ? uniqueUsername(microsoftProfile.usernameBase, store.users, { checkReserved: true })
+      const username = googleUsernameBase
+        ? uniqueUsername(googleUsernameBase, store.users, { checkReserved: true })
         : normalizeUsername(payload.username).replace(/^@+/, "");
-      const email = microsoftIdentity && payload.email === null ? null : normalizeEmail(payload.email);
+      const email = normalizeEmail(payload.email);
       if (isReservedUsername(username) && !payload.allowReservedUsername) {
         throw new UserConflictError("username");
       }
       if (store.users.some((user) => normalizeUsername(user.username).replace(/^@+/, "") === username)) {
         throw new UserConflictError("username");
       }
-      if (email !== null && store.users.some((user) => (normalizeEmail(user.email) === email || (user.pendingEmailExpiresAt > Date.now() && normalizeEmail(user.pendingEmail) === email)))) {
+      if (store.users.some((user) => (normalizeEmail(user.email) === email || (user.pendingEmailExpiresAt > Date.now() && normalizeEmail(user.pendingEmail) === email)))) {
         throw new UserConflictError("email");
       }
       if (payload.googleSub && store.users.some((user) => user.googleSub && String(user.googleSub).trim() === String(payload.googleSub).trim())) {
         throw new UserConflictError("googleSub");
-      }
-      if (microsoftIdentity && store.users.some(user => user.microsoftIdentity?.tenantId === microsoftIdentity.tenantId &&
-        user.microsoftIdentity.subject === microsoftIdentity.subject)) {
-        throw new UserConflictError("microsoftIdentity");
       }
       const now = new Date().toISOString();
       const user = {
@@ -346,13 +332,6 @@ export class FileUserRepository {
         googleEmail: payload.googleEmail
           ? normalizeEmail(payload.googleEmail)
           : (payload.googleSub ? email : null),
-        ...(microsoftIdentity ? { microsoftIdentity } : {}),
-        ...(microsoftIdentity && microsoftProfile
-          ? {
-              microsoftProfileEmail: EmailVerificationRequestSchema.shape.email.nullable().parse(microsoftProfile.email),
-              microsoftUsernameInitialized: true,
-            }
-          : {}),
         emailCustomisedAt: payload.emailCustomisedAt || null,
         onboardingFocus: payload.onboardingFocus || null,
         onboardingRole: payload.onboardingRole || null,
@@ -388,7 +367,7 @@ export class FileUserRepository {
     });
   }
 
-  update(id, changes, { allowSystemFields = false, preserveEmailVerification = false, expectedAuthVersion = null, resumeOnVerifiedLogin = false, microsoftProfile = null } = {}) {
+  update(id, changes, { allowSystemFields = false, preserveEmailVerification = false, expectedAuthVersion = null, expectedGoogleSub = undefined, resumeOnVerifiedLogin = false } = {}) {
     return this.mutateUsers(async (store) => {
       const index = store.users.findIndex((user) => user.id === id);
       if (index === -1) return { store, result: null, modified: false };
@@ -399,6 +378,9 @@ export class FileUserRepository {
       const effectiveChanges = Object.fromEntries(fields.filter(key => changes[key] !== undefined).map(key => [key, changes[key]]));
       const current = store.users[index];
       if (expectedAuthVersion !== null && (current.authVersion || 1) !== expectedAuthVersion) throw Object.assign(new Error('Session changed'), { status: 401, code: 'SESSION_CHANGED' });
+      if (expectedGoogleSub !== undefined && (current.googleSub || null) !== expectedGoogleSub) {
+        throw new UserConflictError("googleSub");
+      }
       if (allowSystemFields && resumeOnVerifiedLogin) {
         const deadline = current.scheduledDeletionAt ? Date.parse(current.scheduledDeletionAt) : null;
         if (!hasVerifiedWorkspaceIdentity(current) || (deadline !== null && (!Number.isFinite(deadline) || deadline <= Date.now()))) {
@@ -409,23 +391,13 @@ export class FileUserRepository {
           effectiveChanges.deletionRequestedAt = null;
           effectiveChanges.scheduledDeletionAt = null;
         }
-        if (current.microsoftIdentity && microsoftProfile) {
-          effectiveChanges.microsoftProfileEmail = EmailVerificationRequestSchema.shape.email.nullable().parse(microsoftProfile.email);
-          if (!current.microsoftUsernameInitialized && /^ms_[a-f0-9]{20}$/.test(current.username)) {
-            effectiveChanges.username = uniqueUsername(microsoftProfile.usernameBase, store.users, { checkReserved: true });
-          }
-          effectiveChanges.microsoftUsernameInitialized = true;
-        }
       }
       const username = effectiveChanges.username
         ? normalizeUsername(effectiveChanges.username).replace(/^@+/, "")
         : normalizeUsername(current.username).replace(/^@+/, "");
-      if (current.microsoftIdentity && username !== current.username) {
-        effectiveChanges.microsoftUsernameInitialized = true;
-      }
       const email = effectiveChanges.email
         ? normalizeEmail(effectiveChanges.email)
-        : current.email === null ? null : normalizeEmail(current.email);
+        : normalizeEmail(current.email);
 
       if (store.users.some((user, i) => i !== index && normalizeUsername(user.username).replace(/^@+/, "") === username)) {
         throw new UserConflictError("username");
@@ -531,11 +503,10 @@ export class FileUserRepository {
     });
   }
 
-  markLogin(id, { resumeOnVerifiedLogin = false, microsoftProfile = null } = {}) {
+  markLogin(id, { resumeOnVerifiedLogin = false } = {}) {
     return this.update(id, { lastLoginAt: new Date().toISOString() }, {
       allowSystemFields: resumeOnVerifiedLogin,
       resumeOnVerifiedLogin,
-      microsoftProfile,
     });
   }
 

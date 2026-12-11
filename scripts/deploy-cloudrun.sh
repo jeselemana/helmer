@@ -48,14 +48,21 @@ echo "=== 2. Təmiz Docker Image Build (Google Cloud Build vasitəsilə) ==="
 # Lokal Docker tələb olunmur, birbaşa GCP Cloud Build üzərində təmiz build olunur
 gcloud builds submit --tag "${IMAGE_NAME}" .
 
+# Per-region capacity defaults for instance-based autonomous execution
+US_MIN_INSTANCES="${US_MIN_INSTANCES:-1}"
+EU_MIN_INSTANCES="${EU_MIN_INSTANCES:-0}"
+MAX_INSTANCES="${MAX_INSTANCES:-10}"
+CONTAINER_CONCURRENCY="${CONTAINER_CONCURRENCY:-30}"
+
 # Regions to deploy
 TARGET_REGIONS=("us-central1" "europe-west3")
 for REGION in "${TARGET_REGIONS[@]}"; do
-  LOCATION="us"
+  LOCATION="global"
+  MIN_INSTANCES="${US_MIN_INSTANCES}"
   if [[ "$REGION" =~ ^europe- ]]; then
-    LOCATION="eu"
+    MIN_INSTANCES="${EU_MIN_INSTANCES}"
   fi
-  echo "=== 3. Cloud Run Deploy: ${REGION} (location: ${LOCATION}) ==="
+  echo "=== 3. Cloud Run Deploy: ${REGION} (vertex: ${LOCATION}, min=${MIN_INSTANCES}, max=${MAX_INSTANCES}) ==="
   gcloud run deploy "${SERVICE_NAME}" \
     --image "${IMAGE_NAME}" \
     --platform managed \
@@ -65,11 +72,17 @@ for REGION in "${TARGET_REGIONS[@]}"; do
     --allow-unauthenticated \
     --port 8080 \
     --timeout 3600 \
-    --memory 1Gi \
-    --cpu 1 \
-    --min-instances 0 \
-    --max-instances 10 \
-    --update-env-vars "^##^NODE_ENV=production##GEMINI_USE_VERTEX=true##GOOGLE_CLOUD_PROJECT=${PROJECT_ID}##GOOGLE_CLOUD_LOCATION=${LOCATION}##GOOGLE_CLOUD_REGION=${REGION}"
+    --memory 2Gi \
+    --cpu 2 \
+    --concurrency "${CONTAINER_CONCURRENCY}" \
+    --no-cpu-throttling \
+    --cpu-boost \
+    --min-instances "${MIN_INSTANCES}" \
+    --max-instances "${MAX_INSTANCES}" \
+    --startup-probe="httpGet.path=/api/health,httpGet.port=8080,initialDelaySeconds=5,periodSeconds=10,timeoutSeconds=5,failureThreshold=6" \
+    --readiness-probe="httpGet.path=/ready,httpGet.port=8080,periodSeconds=10,timeoutSeconds=5,failureThreshold=3" \
+    --liveness-probe="httpGet.path=/live,httpGet.port=8080,periodSeconds=20,timeoutSeconds=5,failureThreshold=3" \
+    --update-env-vars "^##^NODE_ENV=production##REQUIRE_REDIS=true##ENABLE_BUILD_ADAPTIVE_ROUTING=true##HELMER_SPLIT_VIEW=true##GEMINI_USE_VERTEX=true##GOOGLE_CLOUD_PROJECT=${PROJECT_ID}##GOOGLE_CLOUD_LOCATION=${LOCATION}##BUILD_VERTEX_LOCATION=${LOCATION}##GOOGLE_CLOUD_REGION=${REGION}"
   echo "✅ ${REGION} deploy uğurla tamamlandı!"
 done
 

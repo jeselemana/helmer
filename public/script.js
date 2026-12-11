@@ -1,7 +1,7 @@
 import "./legal-navigation.js";
 import { createDocumentExport, createExcelExport, createSpreadsheetExport, exportStrategyToPDF } from "./exporters.js";
 import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
-import { authRequest, initializeAuthentication, logout } from "./auth.js?v=1.1";
+import { authRequest, cancelGoogleOneTap, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import "/artifacts.js";
 import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
@@ -1800,6 +1800,8 @@ const ASK_SOL_MODEL = "gpt-6.2-sol";
 const ASK_DEFAULT_MODEL = "gpt-6.1-terra";
 const BUILD_ASTRA_MODE = "astra";
 const NEON_MANUAL_SELECTION_ENABLED = false;
+// Restore autonomous durable Build background execution (disabling only via rollback).
+const BUILD_BACKGROUND_EXECUTION_ENABLED = true;
 
 function askPickerName() {
   return state.askModel === ASK_SOL_MODEL ? "GPT-6.2 Sol" : "Ask";
@@ -3679,15 +3681,42 @@ function slugify(value) {
 let currentAbortController = null;
 const detachedBuildAbortControllers = new Set();
 const backgroundResumeAbortControllers = new Set();
+const activeBuildGenerations = new Map();
+const buildRecoveryControllers = new Map();
+const savingBackgroundJobs = new WeakSet();
+const dismissedBuildFailures = new Set();
 let currentAskAbortController = null;
 let activeAskRunMeta = null;
 let activeAskPollController = null;
+let activeAskReconnectController = null;
+const stoppedAskRunKeys = new Set();
 
 function stopAskRunPolling() {
   if (activeAskPollController) {
     try { activeAskPollController.abort(); } catch { }
     activeAskPollController = null;
   }
+  if (activeAskReconnectController) {
+    try { activeAskReconnectController.abort(); } catch { }
+    activeAskReconnectController = null;
+  }
+}
+
+function detachActiveAskUiObserver({ clearMeta = true } = {}) {
+  stopAskRunPolling();
+  if (currentAskAbortController) {
+    try { currentAskAbortController.abort(); } catch { }
+    currentAskAbortController = null;
+  }
+  if (activeAskReader) {
+    try { activeAskReader.cancel().catch(() => { }); } catch { }
+    activeAskReader = null;
+  }
+  if (activeAskTypewriter) {
+    try { activeAskTypewriter.flush(); } catch { }
+    activeAskTypewriter = null;
+  }
+  if (clearMeta) activeAskRunMeta = null;
 }
 let activeAskReader = null;
 let activeAskTypewriter = null;
@@ -3816,6 +3845,8 @@ function abortAskMessage() {
     activeAskRunMeta = null;
   }
   if (cancelTarget && (cancelTarget.runId || cancelTarget.chatId || cancelTarget.idempotencyKey)) {
+    if (cancelTarget.runId) stoppedAskRunKeys.add(String(cancelTarget.runId).toLowerCase());
+    if (cancelTarget.chatId) stoppedAskRunKeys.add(String(cancelTarget.chatId).toLowerCase());
     const cancelPayload = {};
     if (cancelTarget.runId && /^[0-9a-f-]{36}$/i.test(cancelTarget.runId)) cancelPayload.runId = cancelTarget.runId;
     if (cancelTarget.chatId && /^[0-9a-f-]{36}$/i.test(cancelTarget.chatId)) cancelPayload.chatId = cancelTarget.chatId;
@@ -3927,6 +3958,9 @@ async function api(path, options = {}) {
     if (response.status === 401 && data.code === "AUTH_REQUIRED" && !isIdentityStale(epoch, expectedUserId)) {
       window.dispatchEvent(new CustomEvent("helmer:auth-required"));
     }
+    if (response.status === 403 && data.code === "PENDING_REGISTRATION_REQUIRED" && !isIdentityStale(epoch, expectedUserId)) {
+      window.dispatchEvent(new CustomEvent("helmer:pending-registration-required", { detail: { redirectTo: data.redirectTo || "/complete-registration" } }));
+    }
     const safeMessage = data.error || (path === "/api/ask"
       ? (isEn ? "Unable to generate response." : "Cavabı hazırlamaq mümkün olmadı.")
       : (isEn ? "Unable to generate strategy. Please try again in a few seconds." : "Strategiyanı hazırlamaq mümkün olmadı. Bir neçə saniyə sonra yenidən yoxla."));
@@ -3934,6 +3968,11 @@ async function api(path, options = {}) {
     error.code = data.code;
     error.status = response.status;
     error.model = data.model;
+    if (path === "/api/strategy/generation-status") {
+      const retryAfter = response.headers.get("Retry-After");
+      const seconds = Number(retryAfter);
+      error.retryAfterMs = Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now()) || 0;
+    }
     throw error;
   }
   return data;
@@ -4546,6 +4585,7 @@ function syncWorkspaceRoute(view, { replace = false } = {}) {
   const currentPath = window.location.pathname;
   if (view === "deep-research") {
     if (currentPath !== DEEP_RESEARCH_ROUTE_PATH) {
+      cancelGoogleOneTap();
       const method = replace ? "replaceState" : "pushState";
       window.history[method]({ view: "deep-research" }, "", DEEP_RESEARCH_ROUTE_PATH);
     }
@@ -4571,6 +4611,7 @@ function settingsTabFromLocation() {
 function pushSettingsLocation(tab) {
   const currentTab = settingsTabFromLocation();
   if (currentTab === tab) return;
+  cancelGoogleOneTap();
   if (!currentTab) {
     window.history.replaceState({ ...window.history.state, settingsReturnView: state.view }, "");
   }
@@ -4740,8 +4781,9 @@ function setMode(mode, { persistDefault = false } = {}) {
   renderRecentList();
   render();
   closeSidebar();
-  if (mode === "ask" && !state.savedChats.length) {
-    loadSavedChats();
+  if (mode === "ask") {
+    if (!state.savedChats.length) loadSavedChats();
+    if (typeof resumeActiveAskRuns === "function") resumeActiveAskRuns();
   }
 }
 
@@ -4751,8 +4793,8 @@ function startNewChat() {
     return;
   }
   clearInterval(progressTimer);
-  stopAskRunPolling();
-  activeAskRunMeta = null;
+  if (typeof detachActiveAskUiObserver === "function") detachActiveAskUiObserver({ clearMeta: true });
+  else currentAskAbortController?.abort();
   state.askLoading = false;
   state.mode = "ask";
   state.view = "home";
@@ -4781,6 +4823,12 @@ function resetStrategy() {
     showToast(t("split.buildBusy"), "info");
     return;
   }
+  if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED && state.status === "generating") {
+    const isEn = getLanguage() === "en";
+    showToast(isEn ? "A strategy is currently generating. Stop it first to start a new one." : "Strategiya hazırda hazırlanır. Yenisini başlatmaq üçün əvvəlcə dayandırın.", "info");
+    return;
+  }
+  keepCurrentBuildInBackground();
   splitArchiveOpenSequence++;
   clearInterval(progressTimer);
   Object.assign(state, {
@@ -6913,7 +6961,23 @@ function renderIntake() {
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    state.brief = textarea.value.trim();
+    const nextBrief = textarea.value.trim();
+    const previousSubmitted = state.buildGenerationRequest;
+    if (previousSubmitted || state.error) {
+      const briefChanged = previousSubmitted && String(previousSubmitted.brief || "").trim() !== nextBrief;
+      state.clientSaveId = crypto.randomUUID();
+      state.buildGenerationRequest = null;
+      if (briefChanged) {
+        state.questions = [];
+        state.clarificationIndex = 0;
+        state.clarificationDrafts = {};
+        state.answers = [];
+        state.assumptions = [];
+        state.understanding = "";
+        state.round = 0;
+      }
+    }
+    state.brief = nextBrief;
     if (state.brief.length >= 8) startAssessment();
   });
 
@@ -9651,7 +9715,7 @@ async function pollResearchJob(message) {
 
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
-  const maxAttempts = 60;
+  const maxAttempts = 220;
   for (let i = 0; i < maxAttempts; i++) {
     await new Promise((r) => setTimeout(r, 3000));
     if (isIdentityStale(epoch, expectedUserId)) return;
@@ -11464,8 +11528,10 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   let accumulatedFullText = "";
   let finalEventReceived = false;
   let askResponseSaved = false;
+  let handedOffToReconnect = false;
 
-  currentAskAbortController?.abort();
+  if (typeof detachActiveAskUiObserver === "function") detachActiveAskUiObserver({ clearMeta: true });
+  else currentAskAbortController?.abort();
   const controller = new AbortController();
   currentAskAbortController = controller;
   const clearAcknowledgment = scheduleAskAcknowledgment(assistantMsg, controller.signal);
@@ -11662,7 +11728,31 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
 
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
 
-      if (!finalEventReceived) throw new Error(getLanguage() === "en" ? "The connection ended before the task completed. Please retry." : "Tapşırıq tamamlanmadan bağlantı kəsildi. Yenidən cəhd edin.");
+      if (!finalEventReceived) {
+        const reconnectRunId = activeAskRunMeta?.runId;
+        const reconnectChatId = state.askChatId;
+        const metaKey = reconnectRunId ? String(reconnectRunId).toLowerCase() : (reconnectChatId ? String(reconnectChatId).toLowerCase() : null);
+        if (reconnectRunId && reconnectChatId && !(metaKey && stoppedAskRunKeys.has(metaKey)) && typeof connectToActiveAskRunStream === "function") {
+          handedOffToReconnect = true;
+          if (accumulatedFullText) assistantMsg.content = accumulatedFullText;
+          clearAcknowledgment?.();
+          typewriter?.flush();
+          if (activeAskTypewriter === typewriter) activeAskTypewriter = null;
+          if (currentAskAbortController === controller) {
+            currentAskAbortController = null;
+            activeAskReader = null;
+          }
+          void connectToActiveAskRunStream(
+            reconnectChatId,
+            { runId: reconnectRunId, model: assistantMsg.model, partialContent: accumulatedFullText, sequence: 0 },
+            epoch,
+            expectedUserId,
+            { assistantMsg, retryContext: { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation } }
+          );
+          return;
+        }
+        throw new Error(getLanguage() === "en" ? "The connection ended before the task completed. Please retry." : "Tapşırıq tamamlanmadan bağlantı kəsildi. Yenidən cəhd edin.");
+      }
 
       if (typewriter) {
         typewriter.finish(accumulatedFullText);
@@ -11696,6 +11786,25 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     }
   } catch (error) {
     const isAborted = error?.name === "AbortError" || currentAskAbortController?.signal?.aborted || controller.signal.aborted || isIdentityStale(epoch, expectedUserId);
+    const reconnectRunId = activeAskRunMeta?.runId;
+    const reconnectChatId = state.askChatId;
+    const metaKey = reconnectRunId ? String(reconnectRunId).toLowerCase() : (reconnectChatId ? String(reconnectChatId).toLowerCase() : null);
+    if (!isAborted && !finalEventReceived && reconnectRunId && reconnectChatId && !(metaKey && stoppedAskRunKeys.has(metaKey)) && typeof connectToActiveAskRunStream === "function") {
+      handedOffToReconnect = true;
+      if (accumulatedFullText) assistantMsg.content = accumulatedFullText;
+      if (currentAskAbortController === controller) {
+        currentAskAbortController = null;
+        activeAskReader = null;
+      }
+      void connectToActiveAskRunStream(
+        reconnectChatId,
+        { runId: reconnectRunId, model: assistantMsg.model, partialContent: accumulatedFullText, sequence: 0 },
+        epoch,
+        expectedUserId,
+        { assistantMsg, retryContext: { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation } }
+      );
+      return;
+    }
     if (!isAborted) {
       state.askError = error.message;
       state.askRetry = error?.noRetry ? null : { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation };
@@ -11705,6 +11814,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       if (idx !== -1) state.askMessages.splice(idx, 1);
     }
   } finally {
+    if (handedOffToReconnect) return;
     clearAcknowledgment?.();
     clearAskWaitStages(assistantMsg);
     typewriter?.flush();
@@ -12027,7 +12137,7 @@ function renderLoading() {
   topActions.setAttribute("aria-label", isEn ? "Build actions" : "Build əməliyyatları");
   topActions.id = "loadingTopActions";
 
-  if (!isAssessment) {
+  if (!isAssessment && typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && BUILD_BACKGROUND_EXECUTION_ENABLED) {
     const bgBtn = element("button", "loading-back-button");
     bgBtn.type = "button";
     bgBtn.setAttribute("aria-label", isEn ? "Continue in background" : "İşi arxa planda davam etdir");
@@ -12078,7 +12188,8 @@ function renderLoading() {
     ${state.answers && state.answers.length > 0 ? `<span class="loading-history-badge">${state.answers.length}</span>` : ""}
   `;
   desktopHistoryBtn.addEventListener("click", () => showAnalysisHistoryModal(isAssessment));
-  if (isAssessment) topActions.append(desktopCancelBtn, desktopHistoryBtn);
+  topActions.append(desktopCancelBtn);
+  if (isAssessment) topActions.append(desktopHistoryBtn);
 
   view.append(
     statusLine,
@@ -12108,29 +12219,52 @@ function cancelCurrentAnalysis() {
   const isEn = getLanguage() === "en";
   const wasGenerating = state.status === "generating";
   const cancelKey = state.clientSaveId;
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
   clearInterval(progressTimer);
   clearInterval(loadingAskPlaceholderTimer);
-  if (wasGenerating && state.currentUser && cancelKey) {
-    void fetch("/api/strategy/cancel", {
+  if (wasGenerating && expectedUserId && cancelKey) {
+    void api("/api/strategy/cancel", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ idempotencyKey: cancelKey }),
       keepalive: true,
-    }).catch(() => {});
+    }).then(result => {
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      if (result.cancelled === false) {
+        resumeBackgroundJobs();
+        return;
+      }
+      showToast(isEn ? "Brief analysis canceled." : "Brif analizi dayandırıldı.", "default");
+    }).catch(() => {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(isEn ? "Could not confirm cancellation." : "Ləğv əməliyyatını təsdiqləmək mümkün olmadı.", "error");
+        resumeBackgroundJobs();
+      }
+    });
+  } else {
+    showToast(isEn ? "Brief analysis canceled." : "Brif analizi dayandırıldı.", "default");
+  }
+  if (wasGenerating) {
+    activeBuildGenerations.get(cancelKey)?.abort();
+    buildRecoveryControllers.get(cancelKey)?.abort();
+    const job = backgroundJobs.find(candidate => candidate.idempotencyKey === cancelKey);
+    if (job) removeBackgroundJob(job.id);
+    state.clientSaveId = crypto.randomUUID();
+    state.buildGenerationRequest = null;
   }
   if (currentAbortController) {
     currentAbortController.abort();
     currentAbortController = null;
   }
   document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn, .loading-ask-modal-overlay").forEach((el) => el.remove());
-  state.status = "draft";
-  showToast(isEn ? "Brief analysis canceled." : "Brif analizi dayandırıldı.", "default");
+  clearError();
+  setStatus("draft");
   render();
 }
 
-function minimizeToBackground() {
+function keepCurrentBuildInBackground() {
+  if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED) return;
   if (state.status !== "generating") return;
-  const isEn = getLanguage() === "en";
 
   const existingJob = backgroundJobs.find((j) => j.idempotencyKey === state.clientSaveId);
   const job = existingJob || {
@@ -12158,11 +12292,18 @@ function minimizeToBackground() {
   }
 
   // Detach the controller so resetStrategy doesn't abort it, while still tracking it for logout/identity reset
-  const detachedController = currentAbortController;
-  if (detachedController) {
+  const detachedController = activeBuildGenerations.get(state.clientSaveId);
+  if (detachedController && detachedController === currentAbortController) {
     detachedBuildAbortControllers.add(detachedController);
+    currentAbortController = null;
   }
-  currentAbortController = null;
+}
+
+function minimizeToBackground() {
+  if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED) return;
+  if (state.status !== "generating") return;
+  const isEn = getLanguage() === "en";
+  keepCurrentBuildInBackground();
 
   // Reset state to home without aborting
   clearInterval(progressTimer);
@@ -12196,6 +12337,8 @@ function minimizeToBackground() {
 }
 
 async function autoSaveBackgroundJob(job) {
+  if (savingBackgroundJobs.has(job) || job.ownerId !== currentOwnerId()) return;
+  savingBackgroundJobs.add(job);
   const isEn = getLanguage() === "en";
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
@@ -12223,27 +12366,138 @@ async function autoSaveBackgroundJob(job) {
     if (error?.name === "AbortError" || isIdentityStale(epoch, expectedUserId)) return;
     console.error("Auto-save background job failed:", error);
   } finally {
+    savingBackgroundJobs.delete(job);
     backgroundResumeAbortControllers.delete(saveController);
   }
 }
 
+function buildObserverLockName(ownerId, idempotencyKey) {
+  return `helmer:build-observer:${ownerId}:${idempotencyKey}`;
+}
+
+function holdBuildStreamObservation(idempotencyKey, signal, expectedUserId) {
+  if (!expectedUserId || !globalThis.navigator?.locks) return () => {};
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  signal.addEventListener("abort", release, { once: true });
+  // An observing tab can keep its lock if it started first.
+  void navigator.locks.request(buildObserverLockName(expectedUserId, idempotencyKey), { ifAvailable: true },
+    lock => lock ? hold : undefined).catch(() => {});
+  return () => {
+    signal.removeEventListener("abort", release);
+    release();
+  };
+}
+
 async function waitForBuildGeneration(idempotencyKey, signal, epoch, expectedUserId) {
-  let status;
+  const deadline = Date.now() + 10 * 60_000;
+  const poll = () => pollBuildGeneration(idempotencyKey, signal, epoch, expectedUserId, deadline);
+  if (!expectedUserId || !globalThis.navigator?.locks) return poll();
+  const lockSignal = AbortSignal.any([signal, AbortSignal.timeout(deadline - Date.now())]);
+  try {
+    // A tab joining a running stream or observer reads the authoritative result after the lock is released.
+    return await navigator.locks.request(buildObserverLockName(expectedUserId, idempotencyKey), { signal: lockSignal }, poll);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (lockSignal.aborted) return { status: "unavailable" };
+    throw error;
+  }
+}
+
+async function pollBuildGeneration(idempotencyKey, signal, epoch, expectedUserId, deadline) {
+  let unknowns = 0;
+  let consecutiveErrors = 0;
+  let observedRunning = false;
+  let retryDelay = 1000;
   // A fetch can fail before admission on the other replica. Give its lease
-  // a short window to appear, then poll only while an existing job is running.
-  for (let poll = 0; poll < 120; poll++) {
+  // a short window to appear. A missing or failed read cannot undo an observed start.
+  for (let poll = 0; poll < 120 && Date.now() < deadline; poll++) {
     signal.throwIfAborted();
     if (isIdentityStale(epoch, expectedUserId)) return null;
-    status = await api("/api/strategy/generation-status", {
-      headers: { "Idempotency-Key": idempotencyKey },
-      signal,
-    });
+    let delay;
+    try {
+      const status = await api("/api/strategy/generation-status", {
+        headers: { "Idempotency-Key": idempotencyKey },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      });
+      if (isIdentityStale(epoch, expectedUserId) || signal.aborted) return null;
+      consecutiveErrors = 0;
+      if (["completed", "failed", "cancelled", "interrupted"].includes(status.status)) return status;
+      if (status.status === "running") {
+        observedRunning = true;
+        unknowns = 0;
+        if (status.stage) {
+          const activeBg = backgroundJobs.find((j) => j.idempotencyKey === idempotencyKey);
+          if (activeBg && activeBg.stage !== status.stage) {
+            activeBg.stage = status.stage;
+          }
+        }
+      } else if (!observedRunning && ++unknowns >= 3) {
+        return { status: "unknown" };
+      }
+      delay = observedRunning ? 5000 : 300;
+      retryDelay = 1000;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.status && ![408, 429].includes(error.status) && error.status < 500) throw error;
+      unknowns = 0;
+      consecutiveErrors += 1;
+      if ((!observedRunning && consecutiveErrors >= 3) || consecutiveErrors >= 6) {
+        return { status: "unavailable" };
+      }
+      delay = Math.max(retryDelay, error.retryAfterMs || 0);
+      retryDelay = Math.min(retryDelay * 2, 30_000);
+    }
     if (isIdentityStale(epoch, expectedUserId) || signal.aborted) return null;
-    if (status.status === "completed") return status;
-    if (status.status !== "running" && poll >= 2) break;
-    await new Promise(resolve => setTimeout(resolve, status.status === "running" ? 5000 : 300));
+    if (Date.now() + delay >= deadline) break;
+    await new Promise(resolve => {
+      let timer;
+      const wake = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", wake);
+        resolve();
+      };
+      signal.addEventListener("abort", wake, { once: true });
+      timer = setTimeout(wake, delay);
+    });
   }
-  return null;
+  return { status: "unavailable" };
+}
+
+function buildRecoveryError(status) {
+  const isEn = getLanguage() === "en";
+  const failure = status?.failure;
+  const messages = {
+    AI_NOT_CONFIGURED: "AI server configuration is incomplete.",
+    AI_AUTH_ERROR: "AI provider authentication failed. Please check server credentials.",
+    AI_MODEL_UNAVAILABLE: "The selected AI model is currently unavailable.",
+    AI_PROVIDER_UNAVAILABLE: "Unable to reach the AI service. Please try again.",
+    AI_QUOTA_EXHAUSTED: "The AI service quota has been reached. Please try again later.",
+    AI_INVALID_OUTPUT: "The strategy response could not be formatted. Please try again.",
+    AI_MAX_TOKENS: "The strategy response reached the output limit. Please try again.",
+    AI_TIMEOUT: "Strategy generation timed out. Please try again.",
+    EXECUTION_TIMEOUT: "Strategy generation timed out. Please try again.",
+    EXECUTION_BUSY: "Another task is currently running. Please try again shortly.",
+    EXECUTION_DISABLED: "AI execution is temporarily paused. Please try again later.",
+    EXECUTION_UNAVAILABLE: "Unable to start this request safely. Please try again.",
+    EXECUTION_LOCK_LOST: "The execution session was interrupted. Please try again.",
+    DAILY_BUDGET_EXCEEDED: "Daily AI usage budget has been reached. Please try again tomorrow.",
+    IDEMPOTENCY_CONFLICT: "This request key was already used with different parameters. Please start a new attempt.",
+    AI_RATE_LIMITED: "The AI service is busy. Please try again later.",
+    BUILD_CANCELLED: "Strategy generation was canceled.",
+    BUILD_INTERRUPTED: "The server stopped preparing this strategy. Please try again.",
+    BUILD_DISCONNECTED: "Strategy generation stopped when the connection was lost.",
+  };
+  if (failure) {
+    return Object.assign(new Error(isEn ? messages[failure.code] || "Strategy generation failed. Please try again." : failure.error), {
+      code: failure.code, status: failure.status,
+    });
+  }
+  if (status?.status === "unavailable") {
+    return Object.assign(new Error(isEn ? "Unable to check this strategy’s status. Try checking again."
+      : "Strategiyanın vəziyyətini yoxlamaq mümkün olmadı. Yenidən yoxlayın."), { code: "BUILD_STATUS_UNAVAILABLE" });
+  }
+  return interruptedBuildError();
 }
 
 function interruptedBuildError() {
@@ -12254,24 +12508,52 @@ function interruptedBuildError() {
   return error;
 }
 
-async function resumeBackgroundJobs() {
-  backgroundJobs = loadBackgroundJobs();
-  const isEn = getLanguage() === "en";
+function retryInterruptedBuild(request) {
+  const idempotencyKey = crypto.randomUUID();
+  state.clientSaveId = idempotencyKey;
+  return startGeneration({ ...request, idempotencyKey }, { freshAttempt: true });
+}
+
+let backgroundJobsResume = null;
+
+function resumeBackgroundJobs() {
+  if (backgroundJobsResume) return backgroundJobsResume.promise;
+  const controller = new AbortController();
+  const run = { controller, promise: null };
+  backgroundJobsResume = run;
+  backgroundResumeAbortControllers.add(controller);
+  run.promise = recoverBackgroundJobs(controller.signal).finally(() => {
+    backgroundResumeAbortControllers.delete(controller);
+    if (backgroundJobsResume === run) backgroundJobsResume = null;
+  });
+  return run.promise;
+}
+
+async function recoverBackgroundJobs(signal) {
   const activeOwner = currentOwnerId();
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  const isCurrent = () => !signal.aborted && !isIdentityStale(epoch, expectedUserId);
+  backgroundJobs = loadBackgroundJobs();
+  let refreshArchive = false;
+  let discoveredJobs = false;
 
   // Discover active or recently-completed Build jobs from backend (survives reload, tab close & re-login)
   if (expectedUserId) {
     try {
-      const serverData = await api("/api/strategy/jobs/active");
-      if (isIdentityStale(epoch, expectedUserId)) return;
+      const serverData = await api("/api/strategy/jobs/active", {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      });
+      if (!isCurrent()) return;
       const serverJobs = Array.isArray(serverData?.jobs) ? serverData.jobs : [];
       for (const sJob of serverJobs) {
-        if (!sJob?.idempotencyKey) continue;
+        const localGeneration = activeBuildGenerations.get(sJob?.idempotencyKey);
+        if (!sJob?.idempotencyKey || (localGeneration && !localGeneration.signal.aborted)) continue;
         const recoverUnsaved = sJob.status === "completed" && !sJob.savedId;
         const openResult = state.clientSaveId === sJob.idempotencyKey && state.strategy;
-        if ((sJob.status === "running" || recoverUnsaved && !openResult) && !backgroundJobs.some(j => j.idempotencyKey === sJob.idempotencyKey)) {
+        const existing = backgroundJobs.find(job => job.idempotencyKey === sJob.idempotencyKey);
+        const failure = ["failed", "interrupted"].includes(sJob.status) && !dismissedBuildFailures.has(sJob.idempotencyKey);
+        if ((sJob.status === "running" || recoverUnsaved && !openResult || failure) && !existing) {
           backgroundJobs.unshift({
             id: crypto.randomUUID(),
             ownerId: activeOwner,
@@ -12280,34 +12562,41 @@ async function resumeBackgroundJobs() {
             assumptions: [],
             idempotencyKey: sJob.idempotencyKey,
             generationRequest: { autoSave: recoverUnsaved ? false : (sJob.autoSave ?? isAutoSaveStrategiesEnabled()) },
-            status: recoverUnsaved ? "recovering" : "generating",
+            status: failure ? "error" : recoverUnsaved ? "recovering" : "generating",
+            stage: sJob.stage || (failure ? "failed" : recoverUnsaved ? "recovering" : "generating"),
             strategy: null,
             versions: [],
             startedAt: sJob.startedAt ? new Date(sJob.startedAt).toISOString() : new Date().toISOString(),
             completedAt: null,
-            error: null,
+            error: failure ? buildRecoveryError(sJob).message : null,
             savedId: sJob.savedId || null,
           });
+          discoveredJobs = true;
+        } else if (recoverUnsaved && existing?.status === "error") {
+          existing.status = "recovering";
+          existing.error = null;
         } else if (sJob.status === "completed" && sJob.savedId) {
-          void loadSavedStrategies();
+          refreshArchive ||= !state.savedStrategies.some(strategy => strategy.id === sJob.savedId);
         }
       }
     } catch {}
   }
 
-  if (!backgroundJobs.length) return;
-
-  // Ensure saved strategies are loaded
-  if (!state.savedStrategies || !state.savedStrategies.length) {
-    try {
-      await loadSavedStrategies();
-    } catch { }
+  if (!isCurrent()) return;
+  if (refreshArchive || (expectedUserId && backgroundJobs.length && !state.savedStrategiesLoaded)) {
+    await loadSavedStrategies();
+    if (!isCurrent()) return;
   }
-  if (isIdentityStale(epoch, expectedUserId)) return;
+  if (discoveredJobs) {
+    if (state.view === "list") renderStrategyList();
+    renderRecentList();
+  }
 
   const jobsToProcess = [...backgroundJobs];
   for (const job of jobsToProcess) {
-    if (isIdentityStale(epoch, expectedUserId)) return;
+    if (!isCurrent()) return;
+    const localGeneration = activeBuildGenerations.get(job.idempotencyKey);
+    if (!backgroundJobs.includes(job) || (localGeneration && !localGeneration.signal.aborted)) continue;
     if (job.ownerId && job.ownerId !== activeOwner) {
       removeBackgroundJob(job.id);
       continue;
@@ -12316,11 +12605,12 @@ async function resumeBackgroundJobs() {
       removeBackgroundJob(job.id);
       continue;
     }
-    // Check if the strategy was already saved on server by idempotencyKey or brief
+    const foreground = () => state.clientSaveId === job.idempotencyKey && state.status === "generating";
+    // Check if the strategy was already saved on the server.
     const alreadySaved = state.savedStrategies.find(
       (s) => s.clientSaveId && s.clientSaveId === job.idempotencyKey
     );
-    if (alreadySaved) {
+    if (alreadySaved && !foreground()) {
       removeBackgroundJob(job.id);
       if (state.view === "list") renderStrategyList();
       continue;
@@ -12328,29 +12618,22 @@ async function resumeBackgroundJobs() {
 
     // If ready but not saved to server yet, retry autoSave if enabled
     if (job.status === "ready" && job.strategy && !job.savedId) {
-      if (isAutoSaveStrategiesEnabled()) {
+      if (job.generationRequest?.autoSave ?? isAutoSaveStrategiesEnabled()) {
         await autoSaveBackgroundJob(job);
       }
       continue;
     }
 
-    if (!["generating", "recovering"].includes(job.status)) continue;
+    if (!["generating", "recovering", "status-unavailable"].includes(job.status)) continue;
     const resumeController = new AbortController();
-    backgroundResumeAbortControllers.add(resumeController);
+    buildRecoveryControllers.set(job.idempotencyKey, resumeController);
+    const jobSignal = AbortSignal.any([signal, resumeController.signal]);
     try {
       const autoSaveActive = job.generationRequest?.autoSave ?? isAutoSaveStrategiesEnabled();
-      const data = job.status === "recovering"
-        ? await api("/api/strategy/generation-status", {
-          headers: { "Idempotency-Key": job.idempotencyKey }, signal: resumeController.signal,
-        })
-        : await waitForBuildGeneration(job.idempotencyKey, resumeController.signal, epoch, expectedUserId);
-      if (isIdentityStale(epoch, expectedUserId) || resumeController.signal.aborted) return;
-      if (!data || data.status !== "completed") {
-        if (job.status === "recovering") {
-          removeBackgroundJob(job.id);
-          continue;
-        }
-        throw interruptedBuildError();
+      const data = await waitForBuildGeneration(job.idempotencyKey, jobSignal, epoch, expectedUserId);
+      if (!isCurrent() || jobSignal.aborted || !backgroundJobs.includes(job)) continue;
+      if (data.status !== "completed") {
+        throw buildRecoveryError(data);
       }
       if (data.buildRequest) {
         job.brief = data.buildRequest.brief;
@@ -12359,7 +12642,8 @@ async function resumeBackgroundJobs() {
       }
 
       // Check if user restored this job to foreground while in flight
-      if (state.clientSaveId === job.idempotencyKey && state.status === "generating") {
+      if (foreground()) {
+        const isEn = getLanguage() === "en";
         if (data.savedStrategy) {
           state.brief = data.savedStrategy.brief;
           state.answers = data.savedStrategy.clarification?.answers || [];
@@ -12369,58 +12653,54 @@ async function resumeBackgroundJobs() {
           state.assumptions = job.assumptions;
         }
         state.strategy = data.strategy;
-        state.updatedAt = new Date().toISOString();
-        state.versions = [{ versionNumber: 1, data: data.strategy, changeRequest: isEn ? "Initial Strategy" : "İlkin strategiya", createdAt: state.updatedAt }];
+        state.updatedAt = data.savedStrategy?.updatedAt || new Date().toISOString();
+        state.versions = data.savedStrategy?.versions?.length ? data.savedStrategy.versions
+          : [{ versionNumber: 1, data: data.strategy, changeRequest: isEn ? "Initial Strategy" : "İlkin strategiya", createdAt: state.updatedAt }];
         if (data.savedId) state.savedId = data.savedId;
         removeBackgroundJob(job.id);
         setStatus(data.savedId ? "saved" : "ready");
         render();
         showToast(data.savedId ? (isEn ? "Strategy generated and saved to archive ✓" : "Strategiya hazırlandı və arxivə saxlanıldı ✓") : (isEn ? "Strategy is ready ✓" : "Strategiya hazırdır ✓"));
         if (data.savedId) await loadSavedStrategies();
-        return;
+        continue;
       }
 
       job.status = "ready";
+      if (data.savedStrategy) {
+        job.brief = data.savedStrategy.brief;
+        job.answers = data.savedStrategy.clarification?.answers || [];
+      }
       job.strategy = data.strategy;
       if (data.savedId) job.savedId = data.savedId;
       job.completedAt = new Date().toISOString();
-      job.versions = [{ versionNumber: 1, data: data.strategy, changeRequest: isEn ? "Initial Strategy" : "İlkin strategiya", createdAt: job.completedAt }];
-      if (autoSaveActive && !job.savedId) {
+      job.versions = data.savedStrategy?.versions?.length ? data.savedStrategy.versions
+        : [{ versionNumber: 1, data: data.strategy, changeRequest: "İlkin strategiya", createdAt: job.completedAt }];
+      if (job.savedId) {
+        await loadSavedStrategies();
+        if (!isCurrent() || jobSignal.aborted) continue;
+        if (state.savedStrategies.some(record => record.id === job.savedId)) removeBackgroundJob(job.id);
+      } else if (autoSaveActive) {
         await autoSaveBackgroundJob(job);
       }
+      if (isCurrent() && !jobSignal.aborted && state.view === "list") renderStrategyList();
     } catch (err) {
-      if (err.name === "AbortError" || resumeController.signal.aborted || isIdentityStale(epoch, expectedUserId)) continue;
-
-      // If temporary network disconnection, keep in generating status and retry on reconnect
-      if (!navigator.onLine) {
-        continue;
-      }
-
-      // Check if server already finished and saved it
-      try {
-        await loadSavedStrategies();
-        if (isIdentityStale(epoch, expectedUserId)) return;
-        const savedNow = state.savedStrategies.find(
-          (s) => s.clientSaveId && s.clientSaveId === job.idempotencyKey
-        );
-        if (savedNow) {
-          removeBackgroundJob(job.id);
-          if (state.view === "list") renderStrategyList();
-          continue;
+      if (err.name === "AbortError" || jobSignal.aborted || !isCurrent() || !backgroundJobs.includes(job)) continue;
+      if (foreground()) {
+        let retry = null;
+        if (err.code === "BUILD_STATUS_UNAVAILABLE") retry = () => resumeBackgroundJobs();
+        else if (job.generationRequest?.idempotencyKey && err.code !== "BUILD_CANCELLED") {
+          retry = err.code === "BUILD_INTERRUPTED" ? () => retryInterruptedBuild(job.generationRequest)
+            : () => startGeneration(job.generationRequest);
         }
-      } catch { }
-
-      if (isIdentityStale(epoch, expectedUserId)) return;
-      if (state.clientSaveId === job.idempotencyKey && state.status === "generating") {
-        setError(err, () => startGeneration(job.generationRequest || null), state.questions?.length ? "needs_clarification" : "draft");
-        continue;
+        setError(err, retry, state.questions?.length ? "needs_clarification" : "draft");
       }
-
-      job.status = "error";
-      job.error = err.message || (isEn ? "An error occurred." : "Xəta baş verdi");
+      job.status = err.code === "BUILD_STATUS_UNAVAILABLE" ? "status-unavailable" : "error";
+      job.error = err.message;
       if (state.view === "list") renderStrategyList();
     } finally {
-      backgroundResumeAbortControllers.delete(resumeController);
+      if (buildRecoveryControllers.get(job.idempotencyKey) === resumeController) {
+        buildRecoveryControllers.delete(job.idempotencyKey);
+      }
     }
   }
 }
@@ -12428,10 +12708,12 @@ async function resumeBackgroundJobs() {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     resumeBackgroundJobs();
+    if (typeof resumeActiveAskRuns === "function") resumeActiveAskRuns();
   }
 });
 window.addEventListener("online", () => {
   resumeBackgroundJobs();
+  if (typeof resumeActiveAskRuns === "function") resumeActiveAskRuns();
 });
 
 function openBackgroundJob(jobId) {
@@ -12446,11 +12728,13 @@ function openBackgroundJob(jobId) {
     showToast(t("split.buildBusy"), "info");
     return;
   }
+  if (state.clientSaveId !== job.idempotencyKey) keepCurrentBuildInBackground();
   splitArchiveOpenSequence++;
   state.splitOpenedSavedId = null;
 
   if (job.status === "ready" && job.strategy) {
     Object.assign(state, {
+      mode: "build",
       view: "home",
       status: job.savedId ? "saved" : "ready",
       brief: job.brief,
@@ -12466,11 +12750,13 @@ function openBackgroundJob(jobId) {
       retry: null,
     });
     removeBackgroundJob(jobId);
+    syncMode();
     render();
     closeSidebar();
   } else if (job.status === "generating") {
     // Restore to loading view
     Object.assign(state, {
+      mode: "build",
       view: "home",
       status: "generating",
       strategy: null, versions: [], savedId: null, updatedAt: null,
@@ -12481,11 +12767,14 @@ function openBackgroundJob(jobId) {
       clientSaveId: job.idempotencyKey,
       buildGenerationRequest: job.generationRequest || null,
     });
+    syncMode();
     render();
     closeSidebar();
+    resumeBackgroundJobs();
   } else if (job.status === "error") {
     showToast(job.error || (isEn ? "An error occurred." : "Xəta baş verdi"), "error");
     removeBackgroundJob(jobId);
+    dismissedBuildFailures.add(job.idempotencyKey);
     if (state.view === "list") renderStrategyList();
   }
 }
@@ -12932,10 +13221,12 @@ async function startAssessment() {
   if ((state.buildModel === BUILD_ASTRA_MODE || state.buildModel === "neon") && blockGuestPremiumModel()) return;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  const buildId = state.clientSaveId;
+  const isCurrent = () => !isIdentityStale(epoch, expectedUserId) && state.clientSaveId === buildId;
   const selectedBuildMode = state.buildModel;
   if (!hasAcceptedFirstQueryDisclaimer()) {
     const accepted = await openFirstQueryDisclaimerModal();
-    if (!accepted || isIdentityStale(epoch, expectedUserId)) return;
+    if (!accepted || !isCurrent()) return;
   }
   if (state.round === 0 && state.answers.length === 0) trackEvent("strategy_started");
   clearError();
@@ -12969,7 +13260,7 @@ async function startAssessment() {
       }),
     });
     if (currentAbortController === controller) currentAbortController = null;
-    if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+    if (!isCurrent() || state.status !== "analyzing" || controller.signal.aborted) return;
     updateBuildEstimate(data.preparationEstimate);
     const assessment = data.assessment;
     state.understanding = assessment.understanding;
@@ -12985,7 +13276,7 @@ async function startAssessment() {
     }
     await startGeneration();
   } catch (error) {
-    if (error.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) {
+    if (error.name === "AbortError" || controller.signal.aborted || !isCurrent() || state.status !== "analyzing") {
       return;
     }
     const returnStatus = state.answers.length ? "needs_clarification" : "draft";
@@ -12994,6 +13285,8 @@ async function startAssessment() {
       startAssessment();
     }, returnStatus)) return;
     setError(error, startAssessment, returnStatus);
+  } finally {
+    if (currentAbortController === controller) currentAbortController = null;
   }
 }
 
@@ -13122,16 +13415,20 @@ function renderClarification() {
   setTimeout(() => textInput?.focus(), 0);
 }
 
-async function startGeneration(retryRequest = null) {
+async function startGeneration(retryRequest = null, { observeOnly = false, freshAttempt = false } = {}) {
   const requestedBuildMode = retryRequest?.buildMode ?? state.buildModel;
   if ((requestedBuildMode === BUILD_ASTRA_MODE || requestedBuildMode === "neon") && blockGuestPremiumModel()) return;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  const generationKey = state.clientSaveId;
+  if (activeBuildGenerations.has(generationKey) || buildRecoveryControllers.has(generationKey)) return;
   clearError();
   currentAbortController?.abort();
   const controller = new AbortController();
   currentAbortController = controller;
-  const generationKey = state.clientSaveId;
+  activeBuildGenerations.set(generationKey, controller);
+  const foreground = () => state.clientSaveId === generationKey && state.status === "generating";
+  let releaseStreamObservation = () => {};
   const autoSaveActive = retryRequest?.autoSave ?? isAutoSaveStrategiesEnabled();
   const generationRequest = retryRequest || {
     brief: state.brief,
@@ -13159,10 +13456,17 @@ async function startGeneration(retryRequest = null) {
     let finalStrategy = null;
     let savedStrategy = null;
     let savedId = null;
+    let observingBeforeSubmission = Boolean(retryRequest) && !freshAttempt;
     try {
-      const recovered = retryRequest ? await waitForBuildGeneration(generationKey, controller.signal, epoch, expectedUserId) : null;
+      const recovered = observingBeforeSubmission ? await waitForBuildGeneration(generationKey, controller.signal, epoch, expectedUserId) : null;
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
-      const response = recovered ? new Response(JSON.stringify(recovered), {
+      if (recovered && (recovered.status === "unavailable" || recovered.status === "cancelled" ||
+          (observeOnly && recovered.status !== "completed"))) throw buildRecoveryError(recovered);
+      observingBeforeSubmission = false;
+      if (recovered?.status !== "completed") {
+        releaseStreamObservation = holdBuildStreamObservation(generationKey, controller.signal, expectedUserId);
+      }
+      const response = recovered?.status === "completed" ? new Response(JSON.stringify(recovered), {
         headers: { "Content-Type": "application/json" },
       }) : await fetch("/api/strategy/generate-stream", {
         method: "POST",
@@ -13184,7 +13488,13 @@ async function startGeneration(retryRequest = null) {
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
         const err = new Error(errData.error || "Strategiyanı hazırlamaq mümkün olmadı.");
-        err.code = errData.code;
+        err.code = errData.code || (
+          response.status === 504 ? "AI_TIMEOUT"
+            : response.status === 429 ? "AI_RATE_LIMITED"
+              : response.status === 401 ? "AUTH_REQUIRED"
+                : response.status >= 500 ? "AI_PROVIDER_UNAVAILABLE"
+                  : "STRATEGY_ERROR"
+        );
         err.status = response.status;
         err.model = errData.model;
         throw err;
@@ -13219,26 +13529,27 @@ async function startGeneration(retryRequest = null) {
                 streamErr.code = evt.code;
                 streamErr.status = evt.status;
                 streamErr.model = evt.model;
+                streamErr.terminalBuild = true;
                 throw streamErr;
               }
 
-              if (evt.preparationEstimate) updateBuildEstimate(evt.preparationEstimate);
-              if (evt.escalatedToFlagship === true && state.buildModel !== "faster") {
+              if (foreground() && evt.preparationEstimate) updateBuildEstimate(evt.preparationEstimate);
+              if (foreground() && evt.escalatedToFlagship === true && state.buildModel !== "faster") {
                 state.buildCarbonEscalated = true;
                 syncBuildEscalationBanner();
-              } else if (evt.escalatedToFlagship === false) {
+              } else if (foreground() && evt.escalatedToFlagship === false) {
                 state.buildCarbonEscalated = false;
                 syncBuildEscalationBanner();
               }
-              if (evt.resetStream) {
+              if (foreground() && evt.resetStream) {
                 state.buildStreamingText = "";
                 state.buildStreamingFinishReason = null;
               }
-              if (evt.chunk) {
+              if (foreground() && evt.chunk) {
                 state.buildStreamingText = (state.buildStreamingText || "") + evt.chunk;
               }
 
-              if (evt.finishReason) {
+              if (foreground() && evt.finishReason) {
                 state.buildStreamingFinishReason = evt.finishReason;
               }
 
@@ -13261,7 +13572,7 @@ async function startGeneration(retryRequest = null) {
       } else {
         const data = await response.json();
         if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
-        if (data.escalatedToFlagship === true && state.buildModel !== "faster") {
+        if (foreground() && data.escalatedToFlagship === true && state.buildModel !== "faster") {
           state.buildCarbonEscalated = true;
           syncBuildEscalationBanner();
         }
@@ -13270,14 +13581,17 @@ async function startGeneration(retryRequest = null) {
         if (data.savedStrategy) savedStrategy = data.savedStrategy;
       }
     } catch (streamFetchErr) {
+      releaseStreamObservation();
       if (streamFetchErr.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) throw streamFetchErr;
+      if (observingBeforeSubmission || streamFetchErr.terminalBuild) throw streamFetchErr;
       if (generationRequest.buildMode === BUILD_ASTRA_MODE && streamFetchErr.code === "EXECUTION_BUSY") throw streamFetchErr;
       if (streamFetchErr.code && !["AI_PROVIDER_ERROR", "BUILD_STREAM_INCOMPLETE", "EXECUTION_BUSY", "REQUEST_ALREADY_SUBMITTED"].includes(streamFetchErr.code)) throw streamFetchErr;
 
       const data = await waitForBuildGeneration(generationKey, controller.signal, epoch, expectedUserId);
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
-      if (!data) throw streamFetchErr;
-      if (data.escalatedToFlagship === true && state.buildModel !== "faster") {
+      if (!data || data.status === "unknown") throw streamFetchErr;
+      if (data.status !== "completed") throw buildRecoveryError(data);
+      if (foreground() && data.escalatedToFlagship === true && state.buildModel !== "faster") {
         state.buildCarbonEscalated = true;
         syncBuildEscalationBanner();
       }
@@ -13286,27 +13600,33 @@ async function startGeneration(retryRequest = null) {
       if (data.savedStrategy) savedStrategy = data.savedStrategy;
     }
 
+    releaseStreamObservation();
     if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
 
     if (!finalStrategy) {
       throw new Error("Strategiya generasiyası tamamlanmadı.");
     }
 
-    if (currentAbortController === controller) currentAbortController = null;
-
     // Check if this generation was moved to background while awaiting
     const bgJob = backgroundJobs.find((j) => j.idempotencyKey === generationKey);
-    if (bgJob) {
+    if (!foreground()) {
+      if (!bgJob) return;
       bgJob.status = "ready";
       bgJob.strategy = finalStrategy;
       if (savedId) bgJob.savedId = savedId;
       bgJob.completedAt = new Date().toISOString();
       bgJob.versions = [{ versionNumber: 1, data: finalStrategy, changeRequest: "İlkin strategiya", createdAt: bgJob.completedAt }];
-      if (autoSaveActive && !bgJob.savedId) {
-        autoSaveBackgroundJob(bgJob);
+      if (bgJob.savedId) {
+        await loadSavedStrategies();
+        if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+        if (state.savedStrategies.some(record => record.id === bgJob.savedId)) removeBackgroundJob(bgJob.id);
+      } else if (autoSaveActive) {
+        await autoSaveBackgroundJob(bgJob);
       }
+      if (!isIdentityStale(epoch, expectedUserId) && !controller.signal.aborted && state.view === "list") renderStrategyList();
       return;
     }
+    if (bgJob) removeBackgroundJob(bgJob.id);
 
     state.strategy = finalStrategy;
     state.updatedAt = new Date().toISOString();
@@ -13346,6 +13666,7 @@ async function startGeneration(retryRequest = null) {
         try {
           const saveData = await api("/api/strategy/save", {
             method: "POST",
+            signal: controller.signal,
             body: JSON.stringify({
               clientSaveId: state.clientSaveId,
               brief: state.brief,
@@ -13355,7 +13676,7 @@ async function startGeneration(retryRequest = null) {
               acceptForLearning: true,
             }),
           });
-          if (isIdentityStale(epoch, expectedUserId)) return;
+          if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted || !foreground()) return;
           state.savedId = saveData.strategy.id;
           state.updatedAt = saveData.strategy.updatedAt;
           state.versions = saveData.strategy.versions;
@@ -13364,7 +13685,7 @@ async function startGeneration(retryRequest = null) {
           showToast(isEn ? "Strategy generated and saved to archive ✓" : "Strategiya hazırlandı və arxivə saxlanıldı ✓");
           await loadSavedStrategies();
         } catch (saveErr) {
-          if (isIdentityStale(epoch, expectedUserId)) return;
+          if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted || !foreground()) return;
           console.error("Auto-save fallback failed:", saveErr);
           setStatus("ready");
           render();
@@ -13383,12 +13704,9 @@ async function startGeneration(retryRequest = null) {
     }
     // Check if this generation was moved to background
     const bgJob = backgroundJobs.find((j) => j.idempotencyKey === generationKey && j.status === "generating");
-    if (bgJob) {
-      if (!navigator.onLine) {
-        // Keep in generating status so online event can resume
-        return;
-      }
-      bgJob.status = "error";
+    if (!foreground()) {
+      if (!bgJob) return;
+      bgJob.status = error.code === "BUILD_STATUS_UNAVAILABLE" ? "status-unavailable" : "error";
       bgJob.error = error.message || "Xəta baş verdi";
       if (state.view === "list") renderStrategyList();
       return;
@@ -13399,8 +13717,16 @@ async function startGeneration(retryRequest = null) {
       state.clientSaveId = crypto.randomUUID();
       startGeneration();
     }, returnStatus)) return;
-    setError(error, () => startGeneration(generationRequest), returnStatus);
+    if (bgJob) removeBackgroundJob(bgJob.id);
+    const isAmbiguousRecoveryError = ["BUILD_STREAM_INCOMPLETE", "BUILD_STATUS_UNAVAILABLE"].includes(error.code);
+    const retry = !isAmbiguousRecoveryError
+      ? () => retryInterruptedBuild(generationRequest)
+      : () => startGeneration(generationRequest, { observeOnly: error.code === "BUILD_STATUS_UNAVAILABLE" });
+    setError(error, error.code === "BUILD_CANCELLED" ? null : retry, returnStatus);
   } finally {
+    releaseStreamObservation();
+    if (currentAbortController === controller) currentAbortController = null;
+    if (activeBuildGenerations.get(generationKey) === controller) activeBuildGenerations.delete(generationKey);
     if (typeof detachedBuildAbortControllers !== "undefined") {
       detachedBuildAbortControllers.delete(controller);
     }
@@ -16000,9 +16326,11 @@ async function loadSavedStrategies() {
   }
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
+  const sequence = (state.savedStrategiesLoadSequence || 0) + 1;
+  state.savedStrategiesLoadSequence = sequence;
   try {
     const data = await api("/api/strategy");
-    if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
+    if (isIdentityStale(epoch, expectedUserId) || sequence !== state.savedStrategiesLoadSequence) return;
     state.savedStrategies = data.strategies || [];
     state.savedStrategiesLoaded = true;
     if (strategyCount) {
@@ -16020,7 +16348,7 @@ async function loadSavedStrategies() {
     const railPopover = document.querySelector("#railArchivePopover");
     if (railPopover && !railPopover.hidden) renderRailArchivePopover();
   } catch {
-    if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
+    if (isIdentityStale(epoch, expectedUserId) || sequence !== state.savedStrategiesLoadSequence) return;
     recentList.replaceChildren(element("p", "recent-empty", "Strategiyaları yükləmək mümkün olmadı."));
   }
 }
@@ -16063,6 +16391,136 @@ async function loadSavedChats() {
   }
 }
 
+async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, { assistantMsg = null, retryContext = null } = {}) {
+  if (!run?.runId || !chatId) {
+    return pollActiveAskRun(chatId, run?.runId || null, epoch, expectedUserId);
+  }
+  stopAskRunPolling();
+  const streamController = new AbortController();
+  activeAskReconnectController = streamController;
+  const isEn = getLanguage() === "en";
+  let lastSequence = Number.isInteger(run.sequence) ? run.sequence : 0;
+  let targetMsg = assistantMsg || state.askMessages.find((m) => m && m.isStreaming && m.role === "assistant") || null;
+
+  const isStillActive = () => !isIdentityStale(epoch, expectedUserId) && !streamController.signal.aborted && state.askChatId === chatId;
+  const clearStreamingPlaceholder = () => {
+    if (targetMsg && !targetMsg.content) {
+      const idx = state.askMessages.indexOf(targetMsg);
+      if (idx !== -1) state.askMessages.splice(idx, 1);
+    } else if (targetMsg) {
+      targetMsg.isStreaming = false;
+    }
+  };
+  const cleanupObserver = () => {
+    if (activeAskReconnectController === streamController) activeAskReconnectController = null;
+    if (activeAskRunMeta?.runId === run.runId || activeAskRunMeta?.chatId === chatId) activeAskRunMeta = null;
+    if (targetMsg) clearAskWaitStages(targetMsg);
+    state.askLoading = false;
+  };
+
+  let terminalHandled = false;
+  try {
+    const response = await fetch(`/api/ask/runs/${encodeURIComponent(run.runId)}/stream?startingAfter=${lastSequence}`, {
+      headers: { Accept: "text/event-stream" },
+      signal: streamController.signal,
+    });
+    if (!isStillActive()) return;
+    if (!response.ok) {
+      if (response.status === 404 || response.status === 401 || response.status === 403) {
+        return pollActiveAskRun(chatId, run.runId, epoch, expectedUserId);
+      }
+      throw new Error(isEn ? "Reconnect stream unavailable" : "Axın bağlantısını bərpa etmək mümkün olmadı");
+    }
+
+    const contentType = response.headers?.get?.("content-type") || "";
+    if (!contentType.includes("text/event-stream") || !response.body?.getReader) {
+      return pollActiveAskRun(chatId, run.runId, epoch, expectedUserId);
+    }
+
+    const reader = response.body.getReader();
+    await consumeAskEventStream(reader, async (data) => {
+      if (!isStillActive()) return;
+      if (Number.isInteger(data.sequence) && data.sequence > lastSequence) {
+        lastSequence = data.sequence;
+      }
+
+      if (data.type === "snapshot") {
+        if (targetMsg) {
+          if (typeof data.partialContent === "string" && data.partialContent.length >= (targetMsg.content || "").length) {
+            targetMsg.content = data.partialContent;
+            if (data.partialContent) {
+              clearAskWaitStages(targetMsg);
+              targetMsg.status = "";
+              targetMsg.statusText = "";
+              updateActiveAskMessageContent(targetMsg, true);
+            }
+          }
+          if (data.model) targetMsg.model = data.model;
+          if (!targetMsg.content && (data.statusText || data.stage)) {
+            targetMsg.status = data.stage || "thinking";
+            targetMsg.statusText = data.statusText || (isEn ? "Generating response..." : "Cavab hazırlanır...");
+            updateActiveAskThinkingStatus(targetMsg);
+          }
+        }
+      } else if (data.type === "status" && targetMsg) {
+        targetMsg.status = data.stage || data.status || "thinking";
+        targetMsg.statusText = data.statusText || "";
+        if (targetMsg.status === "searching" && !targetMsg.statusText) startAskSearchStages(targetMsg);
+        else updateActiveAskThinkingStatus(targetMsg);
+      } else if (data.type === "chunk" && data.chunk && targetMsg) {
+        clearAskWaitStages(targetMsg);
+        targetMsg.status = "";
+        targetMsg.statusText = "";
+        targetMsg.content = `${targetMsg.content || ""}${data.chunk}`;
+        if (data.model) targetMsg.model = data.model;
+        if (data.groundingMetadata) targetMsg.groundingMetadata = data.groundingMetadata;
+        updateActiveAskMessageContent(targetMsg, true);
+      } else if (data.done || data.type === "done") {
+        terminalHandled = true;
+        cleanupObserver();
+        let savedChat = data.chat || null;
+        if (!savedChat) {
+          const fresh = await api(`/api/ask/chats/${chatId}`).catch(() => null);
+          savedChat = fresh?.chat || null;
+        }
+        if (!isStillActive() && state.askChatId !== chatId) return;
+        if (savedChat) {
+          state.askMessages = Array.isArray(savedChat.messages) ? savedChat.messages : [];
+          rememberSavedAskChat(savedChat);
+          if (state.currentUser) loadSavedChats().catch(() => { });
+        } else if (targetMsg) {
+          targetMsg.isStreaming = false;
+          if (data.reply) targetMsg.content = data.reply;
+        }
+        state.askError = "";
+        render();
+        scrollToLatestAskTurn();
+      } else if (data.type === "cancelled" || data.status === "cancelled") {
+        terminalHandled = true;
+        stoppedAskRunKeys.add(String(run.runId).toLowerCase());
+        cleanupObserver();
+        clearStreamingPlaceholder();
+        render();
+      } else if (data.type === "failed" || data.type === "interrupted" || data.status === "failed" || data.status === "interrupted") {
+        terminalHandled = true;
+        cleanupObserver();
+        clearStreamingPlaceholder();
+        state.askError = data.error || (isEn ? "The background response could not be completed." : "Cavabı tamamlamaq mümkün olmadı. Yenidən cəhd edin.");
+        if (retryContext) state.askRetry = retryContext;
+        render();
+      }
+    });
+
+    if (isStillActive() && !terminalHandled) {
+      return pollActiveAskRun(chatId, run.runId, epoch, expectedUserId);
+    }
+  } catch (err) {
+    if (!isStillActive()) return;
+    if (err?.name === "AbortError") return;
+    return pollActiveAskRun(chatId, run.runId, epoch, expectedUserId);
+  }
+}
+
 async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
   stopAskRunPolling();
   const pollController = new AbortController();
@@ -16089,6 +16547,17 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
       if (isIdentityStale(epoch, expectedUserId) || pollController.signal.aborted || state.askChatId !== chatId) {
         return;
       }
+      if (data?.activeRun && data.activeRun.status === "running") {
+        const streamingMsg = state.askMessages.find((m) => m && m.isStreaming && m.role === "assistant");
+        if (streamingMsg && typeof data.activeRun.partialContent === "string" && data.activeRun.partialContent.length > (streamingMsg.content || "").length) {
+          clearAskWaitStages(streamingMsg);
+          streamingMsg.status = "";
+          streamingMsg.statusText = "";
+          streamingMsg.content = data.activeRun.partialContent;
+          updateActiveAskMessageContent(streamingMsg, true);
+        }
+        continue;
+      }
       if (!data?.activeRun || (runId && data.activeRun.runId && data.activeRun.runId !== runId && !data.chat)) {
         const mobileThread = getMobileAskThread();
         const pendingRow = mobileThread?.querySelector(".ask-message-assistant:last-child");
@@ -16097,12 +16566,18 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
         if (activeAskPollController === pollController) activeAskPollController = null;
         if (activeAskRunMeta?.chatId === chatId) activeAskRunMeta = null;
         state.askLoading = false;
-        if (data?.chat) {
+        const latestRun = data?.latestRun || null;
+        if (data?.chat && (!latestRun || latestRun.status === "completed")) {
           state.askMessages = Array.isArray(data.chat.messages) ? data.chat.messages : [];
           rememberSavedAskChat(data.chat);
           if (state.currentUser) loadSavedChats().catch(() => { });
         } else {
           state.askMessages = state.askMessages.filter((m) => m && !m.isStreaming);
+          if (latestRun && ["failed", "interrupted"].includes(latestRun.status)) {
+            state.askError = latestRun.error?.message || (isEn ? "The background response could not be completed." : "Cavabı tamamlamaq mümkün olmadı.");
+          } else if (latestRun?.status === "cancelled" && latestRun.runId) {
+            stoppedAskRunKeys.add(String(latestRun.runId).toLowerCase());
+          }
         }
         render();
         if (position) restoreMobileAskScroll(position, state.askMessages.length - 1);
@@ -16124,6 +16599,36 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
   }
 }
 
+function resumeActiveAskRuns() {
+  if (document.hidden || currentAskAbortController) return;
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  if (!expectedUserId) return;
+  if (state.mode !== "ask" || state.view !== "home") return;
+  if (state.askChatId && /^[0-9a-f-]{36}$/i.test(state.askChatId)) {
+    const targetChatId = state.askChatId;
+    api(`/api/ask/chats/${targetChatId}`).then((data) => {
+      if (isIdentityStale(epoch, expectedUserId) || state.askChatId !== targetChatId || currentAskAbortController) return;
+      if (data?.activeRun && data.activeRun.status === "running" && !activeAskReconnectController) {
+        openSavedChat(targetChatId).catch(() => { });
+      } else if (!data?.activeRun && state.askLoading && !activeAskReconnectController) {
+        if (data?.chat) {
+          state.askLoading = false;
+          state.askMessages = Array.isArray(data.chat.messages) ? data.chat.messages : [];
+          rememberSavedAskChat(data.chat);
+          render();
+          scrollToLatestAskTurn();
+        } else if (data?.latestRun && ["failed", "interrupted"].includes(data.latestRun.status)) {
+          state.askLoading = false;
+          state.askMessages = state.askMessages.filter((m) => m && !m.isStreaming);
+          state.askError = data.latestRun.error?.message || "";
+          render();
+        }
+      }
+    }).catch(() => { });
+  }
+}
+
 async function openSavedChat(chatId) {
   if (state.splitControl?.state.open && state.askLoading && chatId !== state.askChatId) {
     showToast(t("split.askBusy"), "info");
@@ -16132,21 +16637,24 @@ async function openSavedChat(chatId) {
   const isEn = getLanguage() === "en";
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
-  if (typeof stopAskRunPolling === "function") stopAskRunPolling();
+  if (typeof detachActiveAskUiObserver === "function") detachActiveAskUiObserver({ clearMeta: true });
+  else if (typeof stopAskRunPolling === "function") stopAskRunPolling();
   try {
     const data = await api(`/api/ask/chats/${chatId}`);
     if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
-    if (!data.chat && !data.activeRun) return;
+    if (!data.chat && !data.activeRun && !data.latestRun) return;
     if (data.chat) {
       rememberSavedAskChat(data.chat);
-    } else if (data.activeRun?.chatId) {
-      state.askChatId = data.activeRun.chatId;
-      rememberActiveAskChat(data.activeRun.chatId);
+    } else if (data.activeRun?.chatId || data.latestRun?.chatId) {
+      const recoveredId = data.activeRun?.chatId || data.latestRun?.chatId;
+      state.askChatId = recoveredId;
+      rememberActiveAskChat(recoveredId);
     }
     const msgs = Array.isArray(data.chat?.messages) ? [...data.chat.messages] : [];
     const activeRun = data.activeRun && data.activeRun.status === "running" ? data.activeRun : null;
-    if (!data.chat && activeRun?.promptPreview) {
-      msgs.push({ role: "user", content: activeRun.promptPreview });
+    const latestRun = data.latestRun || null;
+    if (!data.chat && (activeRun?.promptPreview || latestRun?.promptPreview)) {
+      msgs.push({ role: "user", content: activeRun?.promptPreview || latestRun?.promptPreview });
     }
     const isResearchChat = msgs.length > 0 && msgs.some((m) => m && (m.type === "research" || m.jobId)) && !msgs.some((m) => m && m.role === "assistant" && m.type !== "research" && !m.jobId);
     state.currentChatId = data.chat?.id || chatId;
@@ -16175,11 +16683,11 @@ async function openSavedChat(chatId) {
       if (activeRun) {
         const pendingAssistant = {
           role: "assistant",
-          content: "",
+          content: typeof activeRun.partialContent === "string" ? activeRun.partialContent : "",
           model: activeRun.model || "gpt-6.1-terra",
           isStreaming: true,
-          status: "thinking",
-          statusText: isEn ? "Generating response..." : "Cavab hazırlanır...",
+          status: activeRun.stage || "thinking",
+          statusText: activeRun.statusText || (isEn ? "Generating response..." : "Cavab hazırlanır..."),
         };
         msgs.push(pendingAssistant);
         state.askMessages = msgs;
@@ -16197,11 +16705,17 @@ async function openSavedChat(chatId) {
         syncNav();
         render({ scrollToSavedAsk: true });
         closeSidebar();
-        startAskWaitStages(pendingAssistant);
-        if (typeof pollActiveAskRun === "function") {
+        if (!pendingAssistant.content) startAskWaitStages(pendingAssistant);
+        else updateActiveAskMessageContent(pendingAssistant, true);
+        if (typeof connectToActiveAskRunStream === "function") {
+          connectToActiveAskRunStream(state.askChatId, activeRun, epoch, expectedUserId, { assistantMsg: pendingAssistant }).catch(() => { });
+        } else if (typeof pollActiveAskRun === "function") {
           pollActiveAskRun(state.askChatId, activeRun.runId, epoch, expectedUserId).catch(() => { });
         }
         return;
+      }
+      if (latestRun && ["failed", "interrupted"].includes(latestRun.status) && (!data.chat || msgs.at(-1)?.role === "user")) {
+        state.askError = latestRun.error?.message || (isEn ? "The previous response could not be completed." : "Cavabı tamamlamaq mümkün olmadı. Yenidən cəhd edin.");
       }
       state.askMessages = msgs;
       state.askLoading = false;
@@ -16961,6 +17475,13 @@ function clearUserScopedWorkspaceState() {
     }
     backgroundResumeAbortControllers.clear();
   }
+  if (typeof backgroundJobsResume !== "undefined") backgroundJobsResume = null;
+  if (typeof activeBuildGenerations !== "undefined") {
+    for (const controller of activeBuildGenerations.values()) controller.abort();
+    activeBuildGenerations.clear();
+  }
+  if (typeof buildRecoveryControllers !== "undefined") buildRecoveryControllers.clear();
+  if (typeof dismissedBuildFailures !== "undefined") dismissedBuildFailures.clear();
   if (typeof progressTimer !== "undefined" && progressTimer) {
     clearInterval(progressTimer);
     progressTimer = null;
@@ -16974,6 +17495,7 @@ function clearUserScopedWorkspaceState() {
   }
   if (typeof stopAskRunPolling === "function") stopAskRunPolling();
   if (typeof activeAskRunMeta !== "undefined") activeAskRunMeta = null;
+  if (typeof stoppedAskRunKeys !== "undefined") stoppedAskRunKeys.clear();
   if (activeAskReader) {
     try { activeAskReader.cancel().catch(() => {}); } catch {}
     activeAskReader = null;
@@ -18299,10 +18821,8 @@ function buildAccountPanel() {
     const unavailable = t("settings.account.notAvailable");
     renderIdentity(currentUser, handle);
     usernameRow.value.textContent = handle || unavailable;
-    const microsoftEmailOnly = currentUser.email === null && Object.hasOwn(currentUser, "microsoftProfileEmail");
-    emailRow.label.textContent = t(microsoftEmailOnly ? "settings.account.microsoftEmail" : "settings.account.emailAddress");
-    emailRow.value.textContent = (microsoftEmailOnly ? currentUser.microsoftProfileEmail : currentUser.email)
-      || t(microsoftEmailOnly ? "settings.account.microsoftNoEmail" : "settings.account.noEmail");
+    emailRow.label.textContent = t("settings.account.emailAddress");
+    emailRow.value.textContent = currentUser.email || t("settings.account.noEmail");
 
     const createdAt = typeof currentUser.createdAt === "string" && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(currentUser.createdAt)
       ? new Date(currentUser.createdAt)
@@ -18348,16 +18868,14 @@ function buildAccountPanel() {
       return;
     }
     const profileUser = state.currentUser;
-    const microsoftEmailOnly = profileUser.email === null && Object.hasOwn(profileUser, "microsoftProfileEmail");
     const form = element("form", "settings-form account-settings-form");
     const nameField = settingsField(t("settings.account.fullName"), "fullName", profileUser.fullName, "text", "name");
     const usernameField = settingsField(t("settings.account.username"), "username", profileUser.username, "text", "username");
-    const emailField = settingsField(t(microsoftEmailOnly ? "settings.account.contactEmail" : "settings.account.email"),
-      "email", profileUser.email, "email", "email");
+    const emailField = settingsField(t("settings.account.email"), "email", profileUser.email, "email", "email");
     const fullNameInput = nameField.querySelector("input");
     const usernameInput = usernameField.querySelector("input");
     const emailInput = emailField.querySelector("input");
-    emailInput.required = !microsoftEmailOnly;
+    emailInput.required = true;
     emailInput.maxLength = 254;
     usernameInput.autocapitalize = "none";
     usernameInput.spellcheck = false;
@@ -18388,7 +18906,7 @@ function buildAccountPanel() {
       const validEmail = emailInput.validity.valid && (!email ||
         /^(?:[a-z0-9_'+-]+\.)*[a-z0-9_'+-]*[a-z0-9_+-]@(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/.test(email));
       if (!changed || !validName || !validUsername || !validEmail) return null;
-      return microsoftEmailOnly && !email ? { fullName, username } : { fullName, username, email };
+      return { fullName, username, email };
     }
 
     let saving = false;
@@ -18414,7 +18932,7 @@ function buildAccountPanel() {
       try {
         const emailChanged = (payload.email || "") !== (profileUser.email || "").trim().toLowerCase();
         if (emailChanged && window.helmerSecurity?.reauthenticate) {
-          const proof = await window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(profileUser, "microsoftProfileEmail") });
+          const proof = await window.helmerSecurity.reauthenticate();
           if (isIdentityStale(epoch, expectedUserId)) return;
           Object.assign(payload, proof);
         }
@@ -19137,6 +19655,9 @@ function createStrategyRowContextMenu(record) {
 }
 
 function renderArchiveBackgroundCta() {
+  if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED) {
+    return null;
+  }
   try {
     if (localStorage.getItem("helmer_archive_bg_cta_dismissed") === "1") {
       return null;
@@ -19461,7 +19982,7 @@ function renderStrategyList() {
     return;
   }
 
-  const activeBgJobs = backgroundJobs.filter((j) => j.status === "generating" || j.status === "ready" || j.status === "error");
+  const activeBgJobs = backgroundJobs.filter((j) => ["generating", "ready", "error", "status-unavailable"].includes(j.status));
 
   if (!state.savedStrategies.length && !activeBgJobs.length) {
     const empty = element("div", "archive-empty-state");
@@ -19573,7 +20094,8 @@ function renderStrategyList() {
       if (currentFilterKey !== "saved") {
         matchingBgJobs.forEach((job) => {
           const isGenerating = job.status === "generating";
-          const isError = job.status === "error";
+          const unavailable = job.status === "status-unavailable";
+          const isError = job.status === "error" || unavailable;
           const row = element("article", "strategy-library-row");
 
           const briefTitle = job.brief ? (job.brief.length > 70 ? job.brief.slice(0, 70) + "…" : job.brief) : (isEn ? "New Strategy" : "Yeni Strategiya");
@@ -19587,7 +20109,8 @@ function renderStrategyList() {
           const copy = element("div", "archive-row-copy");
           const metaLine = element("div", "archive-row-meta-line");
           const startedAt = element("span", "", `${isEn ? "Started " : "Başladı "}${formatArchiveDate(job.startedAt)} · ${isGenerating ? (isEn ? "Background" : "Arxa planda") : isError ? (isEn ? "Error" : "Xəta") : "v1"}`);
-          const status = isGenerating ? (isEn ? "Generating" : "Hazırlanır") : isError ? (isEn ? "Error" : "Xəta") : (isEn ? "Ready" : "Hazırdır");
+          const status = unavailable ? (isEn ? "Status unavailable" : "Vəziyyət məlum deyil")
+            : isGenerating ? (isEn ? "Generating" : "Hazırlanır") : isError ? (isEn ? "Error" : "Xəta") : (isEn ? "Ready" : "Hazırdır");
           metaLine.append(startedAt, element("span", isError ? "archive-row-status is-error" : "archive-row-status", status));
           copy.append(element("h2", "archive-row-title", title), element("p", "archive-row-desc", subtitle), metaLine);
           row.append(copy);
@@ -19602,6 +20125,7 @@ function renderStrategyList() {
             });
             const deleteBtn = button(isEn ? "Delete" : "Sil", "bg-job-delete-btn", (e) => {
               e.stopPropagation();
+              dismissedBuildFailures.add(job.idempotencyKey);
               removeBackgroundJob(job.id);
               render();
             });
@@ -19725,6 +20249,12 @@ async function openSavedStrategy(id) {
       showToast(t("split.buildBusy"), "info");
       return;
     }
+    if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED && state.status === "generating") {
+      const isEn = getLanguage() === "en";
+      showToast(isEn ? "A strategy is currently generating. Stop it first to open another strategy." : "Strategiya hazırda hazırlanır. Başqa strategiyanı açmaq üçün əvvəlcə dayandırın.", "info");
+      return;
+    }
+    if (state.status === "generating") keepCurrentBuildInBackground();
     state.mode = "build";
     state.view = "home";
     applySplitArchive(record);
@@ -22079,7 +22609,7 @@ function openDeleteAccountModal() {
     const expectedUserId = state.currentUser?.id || null;
     try {
       card.inert = true;
-      const reauthentication = window.helmerSecurity.reauthenticate({ microsoft: Object.hasOwn(state.currentUser || {}, "microsoftProfileEmail") });
+      const reauthentication = window.helmerSecurity.reauthenticate();
       const password = document.querySelector("#helmer-reauth-pw");
       const reauthOverlay = password?.closest(".modal-backdrop");
       if (reauthOverlay) {
@@ -23689,7 +24219,7 @@ window.addEventListener("popstate", (event) => {
 });
 
 // Render the workspace immediately while authentication and saved data load in the background.
-if (!new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "/reset-password", "/verify-email"]).has(window.location.pathname)) {
+if (!new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "/reset-password", "/verify-email", "/complete-registration"]).has(window.location.pathname)) {
   const tab = settingsTabFromLocation();
   if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
     state.view = "deep-research";

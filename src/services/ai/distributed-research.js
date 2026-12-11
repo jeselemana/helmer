@@ -3,36 +3,48 @@ import { ResearchService } from './research-service.js';
 import { PrivacyPolicy, executionContext } from '../security/privacy-policy.js';
 import { acquireOwnerExecutionLease } from '../security/owner-execution-lease.js';
 import { isWithinGroundedRetention } from './grounded-chat-retention.js';
+import { runWithLeaderLock } from '../security/leader-lock.js';
 
 const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', 'deleted'].includes(status);
 const revoked = () => Object.assign(new Error('Execution authorization revoked'), { code: 'EXECUTION_REVOKED', status: 403 });
 
 export class DistributedResearchService extends ResearchService {
-  constructor({ jobStore, redis, userRepository, authStore, recoveryIntervalMs = 60000, acceptNewJobs = true, ...options }) {
+  constructor({ jobStore, redis, pubsubHub = null, userRepository, authStore, recoveryIntervalMs = 60000, acceptNewJobs = true, ...options }) {
     super(options);
-    Object.assign(this, { jobStore, redis, userRepository, acceptNewJobs });
+    Object.assign(this, { jobStore, redis, pubsubHub, userRepository, acceptNewJobs });
     this.privacyPolicy = userRepository ? new PrivacyPolicy(userRepository, authStore) : null;
     this.pendingOwners = new Set();
     this.subClients = new Set();
+    this.hubUnsubscribes = new Set();
+    this.cancelUnsubscribe = null;
     this.stopping = false;
-    if (this.redis?.isReady) this.initDistributedSignals().catch(() => {});
+    if (this.redis?.isReady || this.pubsubHub?.isSupported?.()) this.initDistributedSignals().catch(() => {});
     this.recoveryTimer = setInterval(() => this.resumeOrphanedJobs().catch(() => {}), recoveryIntervalMs);
     this.recoveryTimer.unref();
   }
 
   async initDistributedSignals() {
+    const handleCancel = (message) => {
+      try {
+        const { jobId, ownerId } = JSON.parse(message);
+        const job = this.activeJobs.get(jobId);
+        if (job && ownerId === job.ownerId) job.abortController.abort(revoked());
+      } catch {}
+    };
+    if (this.pubsubHub?.isSupported?.()) {
+      try {
+        this.cancelUnsubscribe = await this.pubsubHub.subscribe('helmer:research:cancel', handleCancel);
+      } catch {}
+      return;
+    }
     if (!this.redis?.duplicate) return;
-    const sub = this.redis.duplicate();
+    const sub = this.redis.duplicate({ socket: { keepAlive: true, keepAliveInitialDelay: 15000, connectTimeout: 10000 } });
+    // Attach error handler BEFORE connect() so TLS resets never crash the Node process.
+    sub.on?.('error', () => {});
     this.subClients.add(sub);
     try {
       await sub.connect();
-      await sub.subscribe('helmer:research:cancel', message => {
-        try {
-          const { jobId, ownerId } = JSON.parse(message);
-          const job = this.activeJobs.get(jobId);
-          if (job && ownerId === job.ownerId) job.abortController.abort(revoked());
-        } catch {}
-      });
+      await sub.subscribe('helmer:research:cancel', handleCancel);
     } catch { this.subClients.delete(sub); await sub.quit().catch(() => {}); }
   }
 
@@ -243,8 +255,13 @@ export class DistributedResearchService extends ResearchService {
 
   subscribe(jobId, ownerId, listener) {
     const unsubscribeLocal = super.subscribe(jobId, ownerId, listener);
-    let remoteSub, closed = false;
+    let remoteSub, hubUnsub, closed = false;
     const releaseRemote = () => {
+      if (hubUnsub) {
+        this.hubUnsubscribes.delete(hubUnsub);
+        try { hubUnsub(); } catch {}
+        hubUnsub = undefined;
+      }
       if (!remoteSub) return;
       this.subClients.delete(remoteSub);
       try {
@@ -253,21 +270,38 @@ export class DistributedResearchService extends ResearchService {
       } catch {}
       remoteSub = undefined;
     };
-    if (this.redis?.isReady && !this.activeJobs.has(jobId)) {
-      (async () => {
-        try {
-          if (!await this.getJob(jobId, ownerId) || closed) return;
-          const sub = this.redis.duplicate({ socket: { connectTimeout: 5000, reconnectStrategy: false } });
-          remoteSub = sub;
-          this.subClients.add(sub);
-          sub.on?.('error', () => { if (remoteSub === sub) releaseRemote(); });
-          await sub.connect();
-          if (closed || remoteSub !== sub) return;
-          await sub.subscribe(`helmer:research:${jobId}`, async message => {
-            try { if (!closed && await this.getJob(jobId, ownerId)) listener(JSON.parse(message)); } catch {}
-          });
-        } catch { releaseRemote(); }
-      })();
+    if (!this.activeJobs.has(jobId)) {
+      if (this.pubsubHub?.isSupported?.()) {
+        (async () => {
+          try {
+            if (!await this.getJob(jobId, ownerId) || closed) return;
+            const unsub = await this.pubsubHub.subscribe(`helmer:research:${jobId}`, async message => {
+              try { if (!closed && await this.getJob(jobId, ownerId)) listener(JSON.parse(message)); } catch {}
+            });
+            if (closed) {
+              unsub?.();
+              return;
+            }
+            hubUnsub = unsub;
+            this.hubUnsubscribes.add(unsub);
+          } catch { releaseRemote(); }
+        })();
+      } else if (this.redis?.isReady && typeof this.redis.duplicate === 'function') {
+        (async () => {
+          try {
+            if (!await this.getJob(jobId, ownerId) || closed) return;
+            const sub = this.redis.duplicate({ socket: { connectTimeout: 5000, reconnectStrategy: false } });
+            remoteSub = sub;
+            this.subClients.add(sub);
+            sub.on?.('error', () => { if (remoteSub === sub) releaseRemote(); });
+            await sub.connect();
+            if (closed || remoteSub !== sub) return;
+            await sub.subscribe(`helmer:research:${jobId}`, async message => {
+              try { if (!closed && await this.getJob(jobId, ownerId)) listener(JSON.parse(message)); } catch {}
+            });
+          } catch { releaseRemote(); }
+        })();
+      }
     }
     return () => {
       closed = true;
@@ -290,6 +324,11 @@ export class DistributedResearchService extends ResearchService {
     if (!this.acceptNewJobs || this.stopping || this.recovering || !this.jobStore) return;
     this.recovering = true;
     try {
+      await runWithLeaderLock({
+        redis: this.redis,
+        key: 'helmer:leader:research-orphan-sweep',
+        ttlMs: 45000,
+        fn: async () => {
       const page = this.jobStore.activePage
         ? await this.jobStore.activePage(this.recoveryCursor)
         : { records: (await this.jobStore.entries()).filter(entry => entry.key?.startsWith('research:')) };
@@ -381,14 +420,32 @@ export class DistributedResearchService extends ResearchService {
           await lease?.release();
         } finally { this.pendingOwners.delete(saved.ownerId); }
       }
+        },
+      });
     } finally { this.recovering = false; }
   }
 
-  async shutdown() {
+  async shutdown({ drainMs = 4500 } = {}) {
     this.stopping = true;
     clearInterval(this.recoveryTimer);
     for (const job of this.activeJobs.values()) if (!terminal(job.status)) job.abortController.abort(Object.assign(new Error('Research worker shutting down'), { code: 'RESEARCH_RESTART' }));
-    await this.waitForAllJobs();
+    if (drainMs > 0) {
+      let timer;
+      await Promise.race([
+        this.waitForAllJobs(),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, drainMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    } else {
+      await this.waitForAllJobs();
+    }
+    try { this.cancelUnsubscribe?.(); } catch {}
+    this.cancelUnsubscribe = null;
+    for (const unsub of [...this.hubUnsubscribes]) {
+      try { unsub(); } catch {}
+    }
+    this.hubUnsubscribes.clear();
     await Promise.allSettled([...this.subClients].map(sub => sub.quit()));
     this.subClients.clear();
   }

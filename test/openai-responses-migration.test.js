@@ -196,6 +196,55 @@ test("Build uses one Sol call and keeps the chosen effort and structured validat
   assert.equal(seen.length, 3);
 });
 
+test("Build Responses separates throttling, provider outage, timeout and invalid or interrupted output", async () => {
+  const args = {
+    schema: z.object({ title: z.string(), orchestration: z.unknown().optional() }).strict(),
+    name: "test_build", input: "Synthetic launch plan", ownerId: "test-owner", instructions: "Create a plan.",
+    webSearch: false,
+  };
+  const failure = (status, extra = {}) => Object.assign(new Error("internal fixture detail"), { status, ...extra });
+  const fixtures = [
+    [async () => { throw failure(429, { headers: new Headers({ 'Retry-After': '30' }) }); }, "AI_RATE_LIMITED", 1],
+    [async () => { throw failure(503); }, "AI_PROVIDER_UNAVAILABLE", 2],
+    [async () => { throw failure(408); }, "AI_TIMEOUT", 1],
+    [async () => streamOf(done('{"unexpected":true}')), "AI_INVALID_OUTPUT", 1],
+    [async () => streamOf(delta('{"title":')), "AI_INVALID_OUTPUT", 1],
+    [async () => (async function* () { yield delta('{"title":'); throw failure(503); })(), "AI_PROVIDER_UNAVAILABLE", 1],
+  ];
+  for (const [create, code, expectedCalls] of fixtures) {
+    let calls = 0;
+    const build = createBuildOrchestrator({ responses: clientFor(async (...params) => {
+      calls++;
+      return create(...params);
+    }), logger() {} });
+    await assert.rejects(build(args), { code });
+    assert.equal(calls, expectedCalls, code);
+  }
+});
+
+test("Build Responses waits for delayed terminal evidence before publishing a strategy", async () => {
+  let entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const terminal = new Promise(resolve => { release = resolve; });
+  const text = '{"title":"Late terminal"}';
+  const build = createBuildOrchestrator({ responses: clientFor(async () => (async function* () {
+    yield delta(text);
+    entered();
+    await terminal;
+    yield done(text);
+  })()) });
+  let published = false;
+  const pending = build({
+    schema: z.object({ title: z.string(), orchestration: z.unknown().optional() }).strict(),
+    name: "test_build", input: "Synthetic launch plan", ownerId: "test-owner", instructions: "Create a plan.",
+    webSearch: false,
+  }).then(result => { published = true; return result; });
+  await started;
+  assert.equal(published, false);
+  release();
+  assert.equal((await pending).title, "Late terminal");
+});
+
 test("Build revalidates every published batch without a remote check per provider delta", async () => {
   const title = "a".repeat(2300);
   const answer = JSON.stringify({ title });

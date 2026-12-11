@@ -11,6 +11,7 @@ function harness(t, reduced = false) {
   w.arcs = [];
   w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (_, key) => key === 'arc' ? (...args) => w.arcs.push(args) : key === 'createRadialGradient' ? () => ({addColorStop(){}}) : () => {}, set: () => true });
   w.eval(`
+    const BUILD_BACKGROUND_EXECUTION_ENABLED = false;
     const workspace=document.querySelector('main');
     const state={status:'analyzing',identityEpoch:1,currentUser:{id:'a'},answers:[]};
     function element(tag,cls,text){const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n;}
@@ -37,8 +38,8 @@ test('Build workflow follows actual lifecycle and never advances with animation 
   w.document.querySelector('.build-rail-actions').remove();
   w.h.stopBuildIntelligence();w.h.workspace.replaceChildren();w.h.state.status='generating';w.h.renderLoading();
   assert.equal(w.document.querySelector('[aria-current]').textContent,'Strategy');
-  assert.equal(w.document.querySelectorAll('.build-rail-action').length,1);
-  assert.equal(w.document.querySelector('.build-rail-action').getAttribute('aria-label'),'Continue in background');
+  assert.deepEqual([...w.document.querySelectorAll('.build-rail-action')].map(action => action.getAttribute('aria-label')),
+    ['Stop brief analysis']);
   assert.equal(w.document.querySelectorAll('.intelligence-workflow .is-complete').length,1);
   w.h.stopBuildIntelligence();assert.equal(w.frames.size,0);
 });
@@ -126,9 +127,10 @@ test('Menu mirrors Build stage actions, preserves navigation and delegates to th
   w.h.stopBuildIntelligence();w.h.workspace.replaceChildren();w.document.querySelector('.build-rail-actions').remove();
   w.h.state.status='generating';w.h.renderLoading();
   buttons=sidebar.querySelectorAll('.build-menu-actions button');
-  assert.equal(buttons.length,1);assert.equal(buttons[0].textContent.trim(),'Continue in background');
-  buttons[0].click();assert.equal(background,1);
-  oldButton.click();assert.equal(stopped,1,'detached rail handlers cannot be invoked by stale Menu items');
+  assert.deepEqual([...buttons].map(b=>b.textContent.trim()),['Stop']);
+  buttons[0].click();assert.equal(stopped,2);
+  assert.equal(background,0);
+  oldButton.click();assert.equal(stopped,2,'detached rail handlers cannot be invoked by stale Menu items');
   assert.equal(sidebar.querySelectorAll('.build-menu-actions').length,1);
   assert.equal(nav.contains(home),true);
   w.h.stopBuildIntelligence();

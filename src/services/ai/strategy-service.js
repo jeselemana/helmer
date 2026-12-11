@@ -321,6 +321,8 @@ export async function generateStrategy({
   personalizationContext = "",
   onChunk,
   onUsage,
+  onDispatchIntent = null,
+  onProgress = null,
   splitObserver,
 }, orchestrate = runBuildOrchestration) {
   const isEn = language === "en";
@@ -334,7 +336,7 @@ export async function generateStrategy({
   const instructions = buildStrategyPrompt({ brief, answers, buildMode: normalizedMode });
   const rawStrategyData = await orchestrate({
     schema: StrategySchema, name: "helmer_strategy", instructions, input,
-    personalizationContext, ownerId, signal, onChunk, onUsage, splitObserver,
+    personalizationContext, ownerId, signal, onChunk, onUsage, onDispatchIntent, onProgress, splitObserver,
     routingInput: buildRoutingInput({ brief, answers, assumptions, buildMode: normalizedMode, fasterThinkingLevel: normalizedFasterThinking }),
     onEstimate: preparationEstimate => onChunk?.({ preparationEstimate }),
     buildMode: normalizedMode,

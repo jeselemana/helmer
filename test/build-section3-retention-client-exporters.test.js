@@ -568,6 +568,8 @@ test('Client isolation (script.js): grounded bg job retention, detached Build st
 
   // 2. Detach Build stream + in-flight background autosave + research stream -> helmer:logout aborts all of them
   const streamCtrl = context.currentAbortController;
+  context.activeBuildGenerations = new Map([[state.clientSaveId, streamCtrl]]);
+  context.savingBackgroundJobs = new WeakSet();
   const askCtrl = context.currentAskAbortController;
   const researchCtrl = new AbortController();
   context.activeResearchStreams.set('job-1', researchCtrl);
@@ -592,6 +594,7 @@ test('Client isolation (script.js): grounded bg job retention, detached Build st
     state.clientSaveId = `k_${randomUUID()}`;
     const ctrl = new AbortController();
     context.currentAbortController = ctrl;
+    context.activeBuildGenerations.set(state.clientSaveId, ctrl);
     context.minimizeToBackground();
     assert.equal(ctrl.signal.aborted, false);
     evt();

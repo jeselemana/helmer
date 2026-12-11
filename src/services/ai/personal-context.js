@@ -472,7 +472,7 @@ export async function buildPersonalizationContext({
   if (settings.personalIntelligence !== true) return "";
 
   // SSO profile names may come from provider claims and are restricted to account use.
-  const profileName = user.googleSub || user.microsoftIdentity ? "" : user.fullName;
+  const profileName = user.googleSub ? "" : user.fullName;
   const followupTurn = Boolean(isFollowup || currentChatId);
   const skipRetrieval = shouldSkipPersonalizationForMessage({ userMessage, user, hasAttachedContext, isFollowup: followupTurn });
   if (skipRetrieval && !minimizeProfile) {

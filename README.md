@@ -11,7 +11,7 @@ Helmer is an AI strategy workspace built on the project's existing Express and v
 
 For local development, use `npm run dev` and open `http://localhost:5050`. The launcher binds to loopback, uses the existing local `data/` records, and requires a dedicated loopback Redis instance (`HELMER_LOCAL_REDIS_URL`, default `redis://127.0.0.1:6380`). In the ignored `.env.local` file, set `HELMER_LOCAL_SESSION_SECRET` and `HELMER_LOCAL_AUTH_SECRET` to independently generated random secrets. Keep this file readable only by your user.
 
-Google Identity Services needs `http://localhost:5050` in the OAuth client's authorized JavaScript origins. For Google authorization code flow, configure the client secret and register `http://localhost:5050/api/auth/google/callback`. For Microsoft, register `http://localhost:5050/api/auth/microsoft/callback` as a Web redirect. Local OAuth client credentials can be set in `.env.local`. Email verification and recovery use an explicitly configured local delivery service via `HELMER_LOCAL_RESEND_API_KEY` or `HELMER_LOCAL_SMTP_HOST` and its local credentials. To use a localhost-authorized Turnstile widget for signup and guest generation, set both `HELMER_LOCAL_TURNSTILE_SITE_KEY` and `HELMER_LOCAL_TURNSTILE_SECRET_KEY`.
+Google Identity Services needs `http://localhost:5050` in the OAuth client's authorized JavaScript origins. For Google authorization code flow, configure the client secret and register `http://localhost:5050/api/auth/google/callback`. Local OAuth client credentials can be set in `.env.local`. Email verification and recovery use an explicitly configured local delivery service via `HELMER_LOCAL_RESEND_API_KEY` or `HELMER_LOCAL_SMTP_HOST` and its local credentials. To use a localhost-authorized Turnstile widget for signup and guest generation, set both `HELMER_LOCAL_TURNSTILE_SITE_KEY` and `HELMER_LOCAL_TURNSTILE_SECRET_KEY`.
 
 Authorized live model testing uses `npm run dev -- --allow-paid-api-tests`. Set `ALLOW_PAID_API_TESTS=true`, a dedicated `PAID_API_TEST_OPENAI_API_KEY`, and the approved `PAID_API_MAX_CALLS`, `PAID_API_MAX_TOKENS`, and `PAID_API_MAX_USD_MICROS` in `.env.local`. Hosted search reserves its worst-case input before dispatch. Use the approved limits for that run. Standard test commands use fixtures.
 
@@ -42,9 +42,6 @@ Password reset tokens are random, stored only as hashes, expire after 20 minutes
 
 ## Authentication API
 
-- `GET /api/auth/microsoft/authorize` starts Entra ID OpenID Connect sign-in.
-- `GET /api/auth/microsoft/callback` serves the first-party page that submits the OAuth response from the browser fragment to `POST /api/auth/microsoft/callback`.
-- `POST /api/auth/microsoft/reauth/complete` returns the one-time proof for a fresh Microsoft reauthentication in the same browser and Helmer session.
 - `POST /api/auth/signup`
 - `POST /api/auth/login`
 - `POST /api/auth/logout`
@@ -56,20 +53,7 @@ Password reset tokens are random, stored only as hashes, expire after 20 minutes
 - `POST /api/auth/reset-password`
 - `POST /api/auth/onboarding`
 
-To enable Microsoft sign-in, register a **Web** platform in Microsoft Entra with the exact redirect URI `https://helmeros.com/api/auth/microsoft/callback`. Select **Accounts in any organizational directory and personal Microsoft accounts**, then set the following server variables.
-
-- `MICROSOFT_CLIENT_ID` is the app registration's Application (client) ID.
-- `MICROSOFT_CLIENT_SECRET` is the client secret value, managed through the production secret store.
-- `MICROSOFT_REDIRECT_URI` is the registered HTTPS callback from the canonical `APP_URL` origin.
-- `MICROSOFT_TENANT_ID=common` enables personal and work or school accounts. Use `organizations`, `consumers`, or a tenant GUID to limit the account audience.
-
-For local development on port 5050, register `http://localhost:5050/api/auth/microsoft/callback` as an additional **Web** redirect URI and set `MICROSOFT_REDIRECT_URI` to that URI in the local `.env`. Open the app at `http://localhost:5050/login` so the callback returns to the same browser host.
-
-Signing in with Microsoft opens Helmer directly. Helmer identifies the account by the Entra tenant ID and OIDC subject. New Microsoft accounts start without a contact email or local password. Email-based recovery still requires a verified contact address.
-
-Before enabling public Microsoft sign-in, configure the same Microsoft registration and HTTPS callback in both Cloud Run regions. Route sign-in to the canonical host so the browser can return its host-bound state cookie. Use version-pinned Secret Manager references for server credentials, verify their rotation and access configuration, and review the OAuth request-log policy at the edge and Cloud Run. Microsoft recommends certificate credentials for confidential production clients.
-
-In Entra, set the app registration's Terms and Privacy links to `https://helmeros.com/terms` and `https://helmeros.com/privacy`. Complete publisher verification for the intended organizational rollout. Verify that fresh sign-ins return a signed `auth_time` for step-up, configure the ID token optional claim where required, and test both personal and organizational accounts. Also verify external email delivery through the configured production sender before relying on contact verification or password recovery.
+Google GIS uses a single-use nonce bound to the browser's guest owner or Helmer session. Google authorization-code callbacks also require state, nonce and S256 PKCE. Google accounts with an email hosted outside Google must verify that mailbox with a Helmer code before Helmer creates a new account. An email already registered in Helmer requires signing in to that account before connecting Google.
 
 ## Export status
 

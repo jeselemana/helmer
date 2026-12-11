@@ -5,6 +5,7 @@ import { hasOpenAIConfiguration } from "./src/services/ai/config.js";
 import { publicAskErrorCode } from './src/http/ask-errors.js';
 import { sanitizeAskGroundingMetadata } from './src/services/ai/ask-grounding.js';
 import { createAskHandler, createAskCancelHandler } from './src/http/ask-handler.js';
+import { createAskRunStreamHandler } from './src/http/ask-run-stream.js';
 import { createAskResponsesService } from './src/services/ai/ask-responses.js';
 import { createAskRunManager } from './src/services/ai/ask-run-manager.js';
 import { readTenantObject } from "./src/http/r2-storage.js";
@@ -21,9 +22,9 @@ import { fileURLToPath } from "url";
 import { FileUserRepository } from "./src/repositories/file-user-repository.js";
 import { FileAuthStore, RedisAuthStore } from "./src/auth/auth-store.js";
 import { PasswordResetEmailService } from "./src/auth/email-service.js";
-import { createIdentityMiddleware, requireAuth } from "./src/http/auth-middleware.js";
+import { createIdentityMiddleware, enforcePendingRegistrationGate, requireAuth } from "./src/http/auth-middleware.js";
 import { hasVerifiedWorkspaceIdentity } from "./src/auth/workspace-identity.js";
-import { guestSession } from "./src/http/session.js";
+import { guestSession, shouldIssueGuestCookie } from "./src/http/session.js";
 import { authErrorHandler, createAuthRouter } from "./src/http/auth-router.js";
 import {
   createStrategyRouter, readBuildGenerationExecution,
@@ -57,6 +58,8 @@ import { AiPolicy, ASK_REQUESTS_PER_MINUTE, createReplayResourceCheck } from "./
 import { configureProviderPolicy } from "./src/services/security/provider-policy.js";
 import { CleanupQueue } from "./src/services/security/cleanup-queue.js";
 import { DurableStore } from "./src/services/security/durable-store.js";
+import { createRedisPubSubHub } from "./src/services/security/redis-pubsub-hub.js";
+import { runWithLeaderLock } from "./src/services/security/leader-lock.js";
 import { PrivacyPolicy, executionContext } from "./src/services/security/privacy-policy.js";
 import { ResearchJobStore } from "./src/services/security/research-job-store.js";
 import { createRequireAdmin } from "./src/http/admin-authorization.js";
@@ -85,8 +88,18 @@ const __dirname = path.dirname(__filename);
 
 // 🔥 REDIS (Cache & Session store)
 const redis = process.env.REDIS_URL
-  ? createClient({ url: process.env.REDIS_URL })
+  ? createClient({
+      url: process.env.REDIS_URL,
+      pingInterval: 30000,
+      socket: {
+        keepAlive: true,
+        keepAliveInitialDelay: 15000,
+        connectTimeout: 10000,
+        reconnectStrategy: (retries) => Math.min(250 * 2 ** Math.min(retries, 6), 10000),
+      },
+    })
   : null;
+const pubsubHub = createRedisPubSubHub(redis);
 
 // Event listeners — createClient-dən SONRA gəlməlidir
 redis?.on("connect", () => console.log("🔥 Redis connected"));
@@ -219,12 +232,6 @@ app.get("/manifest.json", (req, res) => {
   return res.sendFile(path.join(__dirname, "public", "manifest.json"));
 });
 
-app.get("/.well-known/microsoft-identity-association.json", (_req, res) => {
-  return res.sendFile("microsoft-identity-association.json", {
-    root: path.join(__dirname, "public", ".well-known"),
-  });
-});
-
 // 🩺 Health & Readiness Diagnostics
 let shuttingDown = false;
 const healthHandler = (req, res) => {
@@ -249,6 +256,21 @@ const healthHandler = (req, res) => {
     timestamp: new Date().toISOString(),
   });
 };
+const liveHandler = (req, res) => {
+  if (shuttingDown) {
+    return res.status(503).json({
+      status: "shutting_down",
+      app: "Helmer",
+      timestamp: new Date().toISOString(),
+    });
+  }
+  return res.json({
+    status: "alive",
+    app: "Helmer",
+    timestamp: new Date().toISOString(),
+  });
+};
+app.get("/live", liveHandler);
 app.get("/api/health", healthHandler);
 app.get("/ready", healthHandler);
 
@@ -301,12 +323,14 @@ const AI_LEARNING_PATH = path.join(DATA_DIR, "ai-learning-v1.json");
 const TELEMETRY_PATH = path.join(DATA_DIR, "telemetry.json");
 const strategyRepository = new FileStrategyRepository(STRATEGIES_PATH, redis);
 const chatRepository = new FileChatRepository(CHATS_PATH, redis);
-const askRunManager = createAskRunManager({ redis });
+const askRunManager = createAskRunManager({ redis, pubsubHub });
 const durableStore = new DurableStore(path.join(DATA_DIR, 'security-v4'));
+const buildJobStore = new DurableStore(path.join(DATA_DIR, 'build-jobs-v1'), { prefix: 'build-jobs-v1', scoped: true });
 const researchJobStore = new ResearchJobStore(path.join(DATA_DIR, 'research-jobs-v1'));
 const artifactRepository = new ArtifactRepository(path.join(DATA_DIR, "artifacts"), redis);
 chatRepository.artifactRepository = artifactRepository;
-const cleanupQueue = new CleanupQueue(durableStore, artifactRepository, geminiFileCache, researchJobStore);
+geminiFileCache.redis = redis;
+const cleanupQueue = new CleanupQueue(durableStore, artifactRepository, geminiFileCache, researchJobStore, redis);
 chatRepository.cleanupQueue = cleanupQueue;
 const pluginRegistry = createPluginRegistry();
 const plannerRepository = new FilePlannerRepository(PLANNER_PATH, redis);
@@ -395,19 +419,28 @@ async function syncAllStores() {
   chatRepository.pruneInactiveGroundedData().catch(() => {});
 }
 
-// Periodic background check for expired account deletion (every 1 hour)
-setInterval(() => {
-  refreshAdminIdentities().catch(() => {});
-  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
-  guestRetention.prune().catch(() => {});
-  strategyRepository.pruneInactiveGroundedData().catch(() => {});
-  chatRepository.pruneInactiveGroundedData().catch(() => {});
-}, 60 * 60 * 1000).unref();
+// Periodic background check for expired account deletion (every 1 hour, leader-locked across replicas)
+const hourlyMaintenanceTimer = setInterval(() => {
+  void runWithLeaderLock({
+    redis,
+    key: "helmer:leader:hourly-maintenance",
+    ttlMs: 10 * 60 * 1000,
+    fn: async () => {
+      await refreshAdminIdentities().catch(() => {});
+      await userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
+      await guestRetention.prune().catch(() => {});
+      await strategyRepository.pruneInactiveGroundedData().catch(() => {});
+      await chatRepository.pruneInactiveGroundedData().catch(() => {});
+    },
+  }).catch(() => {});
+}, 60 * 60 * 1000);
+hourlyMaintenanceTimer.unref();
 
 // Keep ADMIN_USERNAMES allowlist synchronized across running replicas (every 5 minutes)
-setInterval(() => {
+const adminRefreshTimer = setInterval(() => {
   refreshAdminIdentities().catch(() => {});
-}, 5 * 60 * 1000).unref();
+}, 5 * 60 * 1000);
+adminRefreshTimer.unref();
 
 const requireAdmin = createRequireAdmin(adminUsernames);
 const allowParallelAskChats = true;
@@ -421,8 +454,9 @@ const aiPolicy = new AiPolicy({
 configureProviderPolicy(aiPolicy);
 
 
-app.use(guestSession);
+app.use((req, res, next) => guestSession(req, res, next, { issueCookie: shouldIssueGuestCookie(req) }));
 app.use(createIdentityMiddleware({ authStore, userRepository }));
+app.use(enforcePendingRegistrationGate);
 app.use(privacyPolicy.middleware());
 app.use((req, res, next) => {
   const rawPath = String(req.path || "");
@@ -441,14 +475,15 @@ const askResearchJsonParser = express.json({ limit: '64kb' });
 const askGuestJsonParser = express.json({ limit: '512kb' });
 const askAuthJsonParser = express.json({ limit: '25mb' });
 const preParseAskWindows = new Map();
-setInterval(() => {
+const preParseCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [key, history] of preParseAskWindows.entries()) {
     const valid = history.filter((ts) => now - ts < 60000);
     if (valid.length === 0) preParseAskWindows.delete(key);
     else preParseAskWindows.set(key, valid);
   }
-}, 5 * 60 * 1000).unref();
+}, 5 * 60 * 1000);
+preParseCleanupTimer.unref();
 async function askPreParseLoadGuard(req, res, next) {
   const isResearchSubpath = Boolean(req.baseUrl?.endsWith('/research')) || req.path === '/research' || req.path.startsWith('/research/');
   const maxBytes = isResearchSubpath
@@ -538,13 +573,16 @@ app.use((req, res, next) => {
 });
 const splitView = createSplitView({
   enabled: process.env.HELMER_SPLIT_VIEW === "true",
-  redis, chats: chatRepository, strategies: strategyRepository, linkedGroundedAsk: true,
+  redis, pubsubHub, chats: chatRepository, strategies: strategyRepository, linkedGroundedAsk: true,
   recoverGeneration: (ownerId, idempotencyKey) => readBuildGenerationExecution(strategyRepository, { ownerId, idempotencyKey, redis }),
   requireRedis: process.env.NODE_ENV === "production",
 });
 app.post("/api/ask", guardSplitAsk(splitView));
 app.use(aiPolicy.middleware());
 app.use("/api/split-view", createSplitViewRouter(splitView, { rateLimit: askRateLimit(48, 60_000, "split-view") }));
+// Durable Build background execution restored with Redis + R2 checkpoints, dispatch-intent fencing, and shutdown grace.
+const BUILD_BACKGROUND_EXECUTION_ENABLED = true;
+
 app.get('/api/security/config', (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({
@@ -553,6 +591,7 @@ app.get('/api/security/config', (req, res) => {
     guestAskPerMinuteLimit: guestAskPerMinuteLimit(),
     guestBuildPerMinuteLimit: guestBuildPerMinuteLimit(),
     guestRetentionDays: 7,
+    buildBackgroundExecutionEnabled: BUILD_BACKGROUND_EXECUTION_ENABLED,
   });
 });
 app.use("/api/auth", createAuthRouter({
@@ -582,7 +621,9 @@ app.use("/api/auth/admin-mfa", createAdminMfaRouter({
   },
 }));
 const strategyRouter = createStrategyRouter(strategyRepository, learningLoop, {
-  telemetryService, redis, splitView, detachBuildOnDisconnect: true,
+  telemetryService, redis, pubsubHub, buildJobStore, splitView,
+  detachBuildOnDisconnect: BUILD_BACKGROUND_EXECUTION_ENABLED,
+  preflightProviderCheck: true,
   hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId),
 });
 app.use("/api/strategy", strategyRouter);
@@ -683,14 +724,15 @@ async function isLegalReportRateLimited(key) {
 }
 
 // Periodic cleanup for legalReportRateMap to prevent memory leaks
-setInterval(() => {
+const legalReportCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [key, record] of legalReportRateMap.entries()) {
     if (now > record.resetAt) {
       legalReportRateMap.delete(key);
     }
   }
-}, 5 * 60 * 1000).unref();
+}, 5 * 60 * 1000);
+legalReportCleanupTimer.unref();
 
 async function mutateLegalReports(operation) {
   return durableStore.mutate('legal-reports', async current => {
@@ -997,12 +1039,13 @@ app.get("/api/ask/chats/:id", async (req, res) => {
     if (!/^[0-9a-f-]{36}$/i.test(id)) {
       return res.status(400).json({ error: "Söhbət ID-si düzgün deyil.", code: "VALIDATION_ERROR" });
     }
-    const [chat, activeRun] = await Promise.all([
+    const [chat, activeRun, latestRun] = await Promise.all([
       chatRepository.getById(id, req.ownerId),
       askRunManager.getActiveRunForChat(req.ownerId, id),
+      askRunManager.getLatestTerminalRunForChat?.(req.ownerId, id) || Promise.resolve(null),
     ]);
-    if (!chat && !activeRun) return res.status(404).json({ error: "Söhbət tapılmadı." });
-    return res.json({ chat: chat || null, activeRun: activeRun || null });
+    if (!chat && !activeRun && !latestRun) return res.status(404).json({ error: "Söhbət tapılmadı." });
+    return res.json({ chat: chat || null, activeRun: activeRun || null, latestRun: latestRun || null });
   } catch (error) {
     console.error("Ask chat get error:", { code: publicAskErrorCode(error) });
     return res.status(500).json({ error: "Söhbəti yükləmək mümkün olmadı." });
@@ -1031,7 +1074,7 @@ function getClientIp(req) {
 const askRequestWindows = new Map();
 
 // Periodic cleanup for askRequestWindows to prevent memory leaks
-setInterval(() => {
+const askRateCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [key, history] of askRequestWindows.entries()) {
     const valid = (history || []).filter((timestamp) => now - timestamp < 10 * 60 * 1000);
@@ -1041,7 +1084,8 @@ setInterval(() => {
       askRequestWindows.set(key, valid);
     }
   }
-}, 5 * 60 * 1000).unref();
+}, 5 * 60 * 1000);
+askRateCleanupTimer.unref();
 
 function askRateLimit(limit = 60, windowMs = 10 * 60 * 1000, scope = "ask") {
   const applyLocalRateLimit = (req, res, next) => {
@@ -1137,7 +1181,7 @@ const capabilityWorkflow = new CapabilityWorkflow({
   },
 });
 const researchService = new ResearchService({
-  jobStore: researchJobStore, redis, userRepository, authStore,
+  jobStore: researchJobStore, redis, pubsubHub, userRepository, authStore,
   acceptNewJobs: Boolean(openai),
   openAIClient: openai,
   chatRepository,
@@ -1162,10 +1206,13 @@ app.get("/api/ask/runs/active", askRateLimit(120, 60000, "ask-runs-read"), async
     return res.status(500).json({ error: "Aktiv sorğuları yoxlamaq mümkün olmadı." });
   }
 });
+app.get("/api/ask/runs/:runId/stream", askRateLimit(120, 60000, "ask-runs-stream"), createAskRunStreamHandler({
+  askRunManager, chatRepository, authStore, userRepository,
+}));
 
 app.post("/api/ask/cancel", askRateLimit(60, 60000, "ask-cancel"), createAskCancelHandler({ askRunManager }));
 
-app.use("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowParallelChats: allowParallelAskChats, hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId) }), createCapabilityRouter({ allowGuestChat: true, registry: pluginRegistry, workflow: capabilityWorkflow, artifacts: artifactRepository, chats: chatRepository, strategies: strategyRepository, planner: plannerRepository, rateLimit: foregroundAskRateLimit, cleanupQueue,
+app.use("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowParallelChats: allowParallelAskChats, hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId) }), createCapabilityRouter({ allowGuestChat: true, registry: pluginRegistry, workflow: capabilityWorkflow, artifacts: artifactRepository, chats: chatRepository, strategies: strategyRepository, planner: plannerRepository, rateLimit: foregroundAskRateLimit, cleanupQueue, askRunManager,
   hydrateFile: (file, ownerId) => geminiFileCache.resolveFileAsync(file, ownerId),
   onComplete: ({ req, result }) => telemetryService.trackAskQuery({ ownerId: req.ownerId, sessionId: req.guestOwnerId, model: result.model, latencyMs: Date.parse(result.execution.completedAt) - Date.parse(result.execution.startedAt), usage: result.usage, groundingActive: Boolean(result.groundingMetadata), status: "success", querySnippet: "", onlyNecessaryData: true, modelImprovement: false }).catch(() => {}),
 }));
@@ -1326,32 +1373,53 @@ async function startServer() {
     console.log(`✅ Helmer is live on port ${PORT}`);
   });
 
-  // 🔁 Render üçün keep-alive
-  const keepAlive = localRuntime ? null : setInterval(() => {
+  // Keep-alive self-ping is disabled on Cloud Run (K_SERVICE) and local runtime.
+  const keepAlive = (localRuntime || process.env.K_SERVICE) ? null : setInterval(() => {
     fetch(process.env.APP_URL || "https://helmeros.com").catch(() =>
       console.log("⚠️ Keep-alive ping alınmadı")
     );
   }, 10 * 60 * 1000);
   keepAlive?.unref();
 
+  let exitStarted = false;
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`🛑 ${signal} received, draining connections...`);
     clearInterval(keepAlive);
-    askRunManager.dispose();
-    const strategyShutdown = strategyRouter.shutdown?.().catch(error => console.error('Strategy shutdown failed', { code: error?.code })) || Promise.resolve();
-    const researchShutdown = researchService.shutdown().catch(error => console.error('Research shutdown failed', { code: error?.code }));
+    clearInterval(hourlyMaintenanceTimer);
+    clearInterval(adminRefreshTimer);
+    clearInterval(preParseCleanupTimer);
+    clearInterval(legalReportCleanupTimer);
+    clearInterval(askRateCleanupTimer);
+    cleanupQueue.stop?.();
+    geminiFileCache.stop?.();
+
+    const askShutdown = askRunManager.shutdown({ drainMs: 3500 }).catch(error => console.error('Ask shutdown failed', { code: error?.code }));
+    const strategyShutdown = strategyRouter.shutdown?.({ commitGraceMs: 4500, abortGraceMs: 3000 }).catch(error => console.error('Strategy shutdown failed', { code: error?.code })) || Promise.resolve();
+    const researchShutdown = researchService.shutdown({ drainMs: 4500 }).catch(error => console.error('Research shutdown failed', { code: error?.code }));
+    const splitShutdown = Promise.resolve().then(() => splitView.shutdown?.()).catch(() => {});
+    const cleanupShutdown = cleanupQueue.shutdown?.({ drainMs: 1500 }).catch(() => {}) || Promise.resolve();
+    const emailShutdown = emailService.drain?.(1500).catch(() => {}) || Promise.resolve();
+
     const finishExit = async () => {
-      await Promise.allSettled([strategyShutdown, researchShutdown]);
-      if (redis?.isOpen) await redis.quit().catch(() => {});
+      if (exitStarted) return;
+      exitStarted = true;
+      await Promise.allSettled([askShutdown, strategyShutdown, researchShutdown, splitShutdown, cleanupShutdown, emailShutdown]);
+      await pubsubHub.shutdown().catch(() => {});
+      if (redis?.isOpen) {
+        await Promise.race([
+          redis.quit().catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1000).unref?.()),
+        ]);
+      }
       process.exit(0);
     };
     server.close(() => { void finishExit(); });
-    // Close active SSE/keep-alive streams cleanly after drain grace so Redis quit finishes before SIGKILL.
-    setTimeout(() => { server.closeAllConnections?.(); }, 4_000).unref();
-    setTimeout(() => { void finishExit(); }, 8_000).unref();
     server.closeIdleConnections?.();
+    // Close active SSE/keep-alive streams cleanly before Cloud Run's 10s SIGKILL window.
+    setTimeout(() => { server.closeAllConnections?.(); }, 5_500).unref();
+    setTimeout(() => { void finishExit(); }, 8_500).unref();
   };
   process.once("SIGTERM", () => shutdown("SIGTERM"));
   process.once("SIGINT", () => shutdown("SIGINT"));

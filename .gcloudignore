@@ -36,6 +36,8 @@ yarn-error.log*
 **/* 2.*
 
 # Tests and documentation
+remotion-video/
+remotion-video-neon/
 test/
 docs/
 .openai/

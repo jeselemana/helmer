@@ -5,7 +5,14 @@ import { TenantLockManager } from "../repositories/tenant-lock.js";
 import { writeJsonAtomically } from "../repositories/atomic-json-store.js";
 import { isR2Configured, readTenantObject, writeTenantObject } from "./r2-storage.js";
 
-export async function readExecutionStatus({ ownerId, idempotencyKey, operation, redis, locksDir, storage }) {
+function requireReadyRedis(redis, requireRedisAuthority) {
+  if (requireRedisAuthority && redis && !redis.isReady) {
+    throw Object.assign(new Error("Execution state is unavailable"), { code: "EXECUTION_UNAVAILABLE", status: 503 });
+  }
+}
+
+export async function readExecutionStatus({ ownerId, idempotencyKey, operation, redis, locksDir, storage, requireRedisAuthority }) {
+  requireReadyRedis(redis, requireRedisAuthority);
   const identifier = `${ownerId}:${operation}:${idempotencyKey}`;
   const safeId = createHash("sha256").update(identifier).digest("hex");
   if (redis?.isReady) {
@@ -38,7 +45,8 @@ export async function readExecutionStatus({ ownerId, idempotencyKey, operation, 
 }
 
 // A lease must renew while work is running, and cancellation must propagate if it is lost.
-export async function acquireIdempotencyLock({ ownerId, idempotencyKey, operation, redis, locksDir, timeoutMs = 120000, storage }) {
+export async function acquireIdempotencyLock({ ownerId, idempotencyKey, operation, redis, locksDir, timeoutMs = 120000, storage, requireRedisAuthority }) {
+  requireReadyRedis(redis, requireRedisAuthority);
   const token = randomUUID();
   const identifier = `${ownerId}:${operation}:${idempotencyKey}`;
   const controller = new AbortController();

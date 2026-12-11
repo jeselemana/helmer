@@ -33,7 +33,6 @@ export function configureLocalRuntime(env) {
     ALLOWED_ORIGINS: LOCAL_ORIGIN,
     TRUSTED_ORIGINS: LOCAL_ORIGIN,
     GOOGLE_REDIRECT_URI: `${LOCAL_ORIGIN}/api/auth/google/callback`,
-    MICROSOFT_REDIRECT_URI: `${LOCAL_ORIGIN}/api/auth/microsoft/callback`,
     SESSION_SECRET: env.HELMER_LOCAL_SESSION_SECRET,
     AUTH_SECRET: env.HELMER_LOCAL_AUTH_SECRET,
     REDIS_URL: redisUrl.href,

@@ -155,11 +155,11 @@ function sanitizeArtifactSpecForPrompt(spec) {
   return stripInternalStrategyMetadata(spec);
 }
 
-export function createCapabilityRouter({ allowGuestChat = false, registry, workflow, artifacts, chats, strategies, planner, rateLimit, hydrateFile, deleteFiles = null, cleanupQueue = null, onComplete, limits = createAskConfig() }) {
+export function createCapabilityRouter({ allowGuestChat = false, registry, workflow, artifacts, chats, strategies, planner, rateLimit, hydrateFile, deleteFiles = null, cleanupQueue = null, onComplete, limits = createAskConfig(), askRunManager = null }) {
   const router = express.Router();
   router.get("/plugins", requireAuth, (_req, res) => res.json({ plugins: registry.list().filter(plugin => plugin.id !== "deep-research" && plugin.id !== "web") }));
   router.post("/", (req, res, next) => allowGuestChat && !req.user && req.ownerId?.startsWith("guest_") ? next() : requireAuth(req, res, next), async (req, res, next) => {
-    let transport, completedResult, committed = false, allocatedChatId, initialChat;
+    let transport, completedResult, committed = false, allocatedChatId, initialChat, activeRunHandle = null, releaseDetachedGuard = null, releaseDetachedPolicy = null;
     const newlyPersistedFileIds = new Set();
     let activeOwnerId = null;
     const cleanupOrphanedFiles = async () => {
@@ -405,6 +405,11 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
         }
       }
       allocatedChatId = chat?.id || randomUUID();
+      const activeRunId = randomUUID();
+      if (!res.headersSent) {
+        res.setHeader("X-Helmer-Ask-Run-Id", activeRunId);
+        res.setHeader("X-Helmer-Ask-Chat-Id", allocatedChatId);
+      }
       // Establish an owner-scoped chat before artifact persistence; failed runs stay retryable.
       const safeHistory = history.map((message, index) => (
         chat && index < chat.messages.length
@@ -413,6 +418,36 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
       ));
       await assertExecutionAuthorized(transport.signal);
       initialChat = await chats.saveChat({ id: allocatedChatId, ownerId: req.ownerId, messages: safeHistory, strategyId, briefId, taskId, mustExist: Boolean(chat), expectedRevision: chat ? expectedRevision : null });
+      if (askRunManager) {
+        activeRunHandle = await askRunManager.registerRun({
+          runId: activeRunId,
+          ownerId: req.ownerId,
+          chatId: allocatedChatId,
+          idempotencyKey: req.get("Idempotency-Key") || "",
+          prompt,
+          model: payload.model || "gpt-6.1-terra",
+          requestTimeoutMs: limits.requestTimeoutMs,
+          onCancel: (reason) => {
+            if (reason?.code === "SERVER_SHUTDOWN") {
+              if (req.securityContext && !committed && !req.securityContext.mutationPending) {
+                req.securityContext.preCommitFailure = true;
+              }
+              transport.abortExplicit(reason);
+              return;
+            }
+            if (req.securityContext) req.securityContext.explicitCancel = true;
+            transport.abortExplicit(reason);
+          },
+        });
+        if (activeRunHandle?.alreadyCancelled) {
+          if (req.securityContext) req.securityContext.explicitCancel = true;
+          transport.abortExplicit();
+          transport.signal.throwIfAborted();
+        }
+      }
+      transport.enableBackgroundCompletion();
+      releaseDetachedGuard = req.detachAskExecutionGuard?.() || null;
+      releaseDetachedPolicy = req.securityContext?.enableAskBackgroundCompletion?.(limits.requestTimeoutMs) || null;
       if (req.securityContext) req.securityContext.assertResources = async () => {
         const [authorizedChat, authorizedStrategy, authorizedBrief, authorizedTasks] = await Promise.all([
           chats.getById(allocatedChatId, req.ownerId, { coalesce: false }),
@@ -430,6 +465,8 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
         transport.start();
         transport.send({ status: "analyzing", statusText: "Məlumatları analiz edirəm...", chatId: allocatedChatId, chatRevision: initialChat.revision });
       }
+      activeRunHandle?.updateStatus?.("analyzing", "Məlumatları analiz edirəm...");
+      await activeRunHandle?.markDispatched?.();
       transport.signal.throwIfAborted();
       const workflowMessages = history
         .filter((message) => !isGroundedAssistantMessage(message))
@@ -438,21 +475,35 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
         preferEdit: Boolean(payload.artifactId),
         requestedModel: payload.model, scopes: new Set(["context:read", "artifacts:write", "web:search"]), signal: transport.signal,
         language: req.user?.settings?.language || (req.headers["accept-language"]?.includes("en") ? "en" : "az"),
-        onStatus: streaming ? transport.send : undefined,
+        onStatus: (ev) => {
+          if (ev?.status || ev?.statusText) activeRunHandle?.updateStatus?.(ev.status || "running", ev.statusText || "");
+          if (streaming) transport.send(ev);
+        },
       });
       const assistant = { role: "assistant", content: result.reply, artifacts: result.artifacts, execution: result.execution, model: result.model, groundingMetadata: result.groundingMetadata, createdAt: new Date().toISOString() };
       await req.securityContext?.assertAuthorized?.();
       transport.signal.throwIfAborted();
       req.securityContext?.markMutationPending?.();
+      activeRunHandle?.updateStatus?.("committing", "");
       const savedChat = await chats.saveChat({ id: allocatedChatId, ownerId: req.ownerId, messages: [...safeHistory, assistant], strategyId, briefId, taskId, mustExist: true, expectedRevision: initialChat.revision || 1 });
       committed = true;
-      const response = { done: true, reply: result.reply, artifacts: result.artifacts, execution: result.execution, model: result.model, chat: savedChat, chatId: savedChat.id, chatRevision: savedChat.revision, groundingMetadata: result.groundingMetadata };
+      const response = { done: true, reply: result.reply, artifacts: result.artifacts, execution: result.execution, model: result.model, chat: savedChat, chatId: savedChat.id, chatRevision: savedChat.revision, groundingMetadata: result.groundingMetadata, runId: activeRunId };
       req.securityContext?.recordIdempotentResult?.(200, response);
       await req.securityContext?.persistIdempotentResult?.();
+      await activeRunHandle?.complete?.({
+        chatId: savedChat.id,
+        chatRevision: savedChat.revision,
+        reply: result.reply,
+        model: result.model,
+        groundingMetadata: result.groundingMetadata,
+        artifacts: result.artifacts,
+        execution: result.execution,
+      });
       transport.signal.throwIfAborted();
       onComplete?.({ req, result });
-      if (streaming) { transport.send(response); await transport.drain(); return res.end(); }
-      return res.json(response);
+      if (streaming && !transport.disconnected) { transport.send(response); await transport.drain(); return res.end(); }
+      if (!streaming && !res.destroyed && !res.writableEnded) return res.json(response);
+      return;
     } catch (error) {
       if (completedResult && !committed) for (const artifact of completedResult.artifacts.reverse()) await artifacts.rollback(artifact, req.ownerId).catch(() => {});
       if (error?.code === "PROVENANCE_UNAVAILABLE") {
@@ -471,12 +522,35 @@ export function createCapabilityRouter({ allowGuestChat = false, registry, workf
           ? { error: "Yüklənmiş fayl formatı və ya ölçüsü dəstəklənmir.", code: error.code, retryable: false, chatId: allocatedChatId, chatRevision: initialChat?.revision }
           : { error: "Tapşırığı tamamlamaq mümkün olmadı. Yenidən cəhd edin.", code: "CAPABILITY_EXECUTION_FAILED", retryable: true, execution: error.execution, chatId: allocatedChatId, chatRevision: initialChat?.revision };
       console.error("Capability execution failed:", error.code || error.name);
+      if (activeRunHandle) {
+        const reasonCode = transport?.signal?.reason?.code || error?.code;
+        if (reasonCode === "SERVER_SHUTDOWN") {
+          await activeRunHandle.markInterrupted?.({
+            code: "ASK_INTERRUPTED",
+            message: "Server yeniləndiyi üçün tapşırıq yarımçıq qaldı. Yenidən cəhd edin.",
+            dispatchUncertain: true,
+          }).catch(() => {});
+        } else if (req.securityContext?.explicitCancel || reasonCode === "ASK_CANCELLED") {
+          await activeRunHandle.markCancelled?.().catch(() => {});
+        } else {
+          await activeRunHandle.fail?.({
+            code: response.code,
+            message: response.error,
+            retryable: response.retryable !== false,
+          }).catch(() => {});
+        }
+      }
       await cleanupOrphanedFiles();
       if (transport?.streaming) return transport.fail(error, response);
       if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) return res.status(statusCode).json(response);
     } finally {
-      await cleanupOrphanedFiles();
+      await Promise.allSettled([
+        cleanupOrphanedFiles(),
+        activeRunHandle ? activeRunHandle.finish().catch(() => {}) : Promise.resolve(),
+        releaseDetachedGuard ? releaseDetachedGuard().catch(() => {}) : Promise.resolve(),
+        releaseDetachedPolicy ? releaseDetachedPolicy().catch(() => {}) : Promise.resolve(),
+      ]);
       transport?.dispose();
     }
   });

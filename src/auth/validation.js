@@ -67,14 +67,22 @@ export const LoginSchema = z.object({
   password: z.string().min(1, "Şifrəni daxil et.").max(128),
 }).strict();
 
+const OAuthIntentSchema = z.enum(["login", "signup", "link"]);
+const OAuthConsentSchema = z.object({ ageConfirmed: z.boolean(), legalRevision: z.string().min(1).max(128) }).strict();
+
+export const PendingRegistrationConfirmSchema = RegistrationConsentSchema;
+
 export const GoogleAuthSchema = z.object({
-  registrationConsent: RegistrationConsentSchema.optional(),
+  intent: OAuthIntentSchema.optional(),
+  registrationConsent: OAuthConsentSchema.optional(),
+  returnTo: z.string().trim().max(512).optional(),
   credential: z.string().trim().min(1, "Google giriş məlumatı göndərilməyib.").max(4096),
   nonce: z.string().min(32).max(128),
 }).strict();
 
 export const GoogleOAuthAuthorizeSchema = z.object({
-  registrationConsent: RegistrationConsentSchema.optional(),
+  intent: OAuthIntentSchema.optional(),
+  registrationConsent: OAuthConsentSchema.optional(),
   returnTo: z.string().trim().max(512).optional(),
   codeChallenge: z.string().trim().min(43).max(128).regex(/^[A-Za-z0-9_-]+$/, "PKCE code_challenge formatı yanlışdır.").optional(),
   codeChallengeMethod: z.literal("S256").optional(),
@@ -85,38 +93,6 @@ export const GoogleOAuthCallbackSchema = z.object({
   state: z.string().trim().min(32, "Google state parametri yanlışdır.").max(128),
   codeVerifier: z.string().trim().min(43).max(128).regex(/^[A-Za-z0-9._~-]+$/, "PKCE code_verifier formatı yanlışdır.").optional(),
 }).strict();
-
-export const MicrosoftTenantIdSchema = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
-export const MicrosoftIdentitySchema = z.object({
-  tenantId: MicrosoftTenantIdSchema,
-  subject: z.string().min(1).max(255).regex(/^[\x21-\x7e]+$/),
-}).strict();
-
-export const MicrosoftReauthChallengeSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-export const MicrosoftOAuthAuthorizeSchema = z.object({
-  registrationConsent: RegistrationConsentSchema.optional(),
-  returnTo: z.string().max(512).optional(),
-  reauth: MicrosoftReauthChallengeSchema.optional(),
-}).strict();
-
-const MicrosoftOAuthStateSchema = MicrosoftReauthChallengeSchema;
-export const MicrosoftOAuthCallbackSchema = z.union([
-  z.object({
-    state: MicrosoftOAuthStateSchema,
-    code: z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/),
-    session_state: z.string().max(512).optional(),
-  }).strict(),
-  z.object({
-    state: MicrosoftOAuthStateSchema,
-    error: z.string().min(1).max(100),
-    error_description: z.string().max(4096).optional(),
-    error_uri: z.string().max(512).optional(),
-    suberror: z.string().max(100).optional(),
-    error_codes: z.string().max(512).optional(),
-    trace_id: z.string().max(100).optional(),
-    correlation_id: z.string().max(100).optional(),
-  }).strict(),
-]);
 
 export const ChangePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Cari şifrəni daxil et.").max(128),

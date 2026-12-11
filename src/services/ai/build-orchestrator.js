@@ -3,12 +3,12 @@ import { responseWebToolUsage } from "../security/provider-usage.js";
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
 import { buildConfig, BUILD_SAFETY_SETTINGS } from "./build-config.js";
-import { getBuildVertexClient, getOpenAIBuildDecisionsClient, getOpenAIClient } from "./client.js";
+import { getBuildVertexClient, getOpenAIBuildDecisionsClient, getOpenAIClient, resolveBuildVertexClientOptions } from "./client.js";
 import { formatGeminiResponseSchema, privacySafeIdentifier } from "./llm-router.js";
 import { zodTextFormat } from "openai/helpers/zod";
 import { BUILD_ASTRA_MODEL, BUILD_TERRA_MODEL, requiresModelAuthentication, BUILD_DECISIONS_PRICING, BUILD_REASONING_LEVELS, BUILD_RESPONSES_MODEL, resolveResponsesOutputLimit, RESPONSES_STANDARD_PRICING } from "./responses-config.js";
 import { buildAdaptiveRoutingEnabled, createBuildDecisionRouter } from "./build-decision-router.js";
-import { assertResponsesComplete, responsesRetryAfterMs, responsesText, responsesUsage, responsesWebEvidence, WEB_SEARCH_TOOL } from "./responses-output.js";
+import { assertResponsesComplete, responsesErrorFailure, responsesRetryAfterMs, responsesText, responsesUsage, responsesWebEvidence, WEB_SEARCH_TOOL } from "./responses-output.js";
 import { preparationEstimateForRoute, preparationEstimateForFaster } from "./build-estimate.js";
 import {
   extractCleanDomain,
@@ -967,7 +967,7 @@ export function createBuildOrchestrator({
 } = {}) {
   const routes = new Map();
   const scoutCheckpoints = new Map();
-  return async function orchestrate({ schema, name, instructions, input, routingInput = input, searchIntentInput = routingInput, personalizationContext = "", ownerId, signal, onChunk, onUsage, onEstimate, assessment = false, estimateOnly = false, refinement = false, buildMode = "auto", fasterThinkingLevel = undefined, buildDecision = null, webSearch = true, splitObserver = null, refinementAction = null, refinementScope = null }) {
+  return async function orchestrate({ schema, name, instructions, input, routingInput = input, searchIntentInput = routingInput, personalizationContext = "", ownerId, signal, onChunk, onUsage, onEstimate, onDispatchIntent = null, onProgress = null, assessment = false, estimateOnly = false, refinement = false, buildMode = "auto", fasterThinkingLevel = undefined, buildDecision = null, webSearch = true, splitObserver = null, refinementAction = null, refinementScope = null }) {
     if (!ownerId) throw failure("EXECUTION_UNAVAILABLE", 503);
     if (typeof input !== "string" || input.length > config.maxInputChars || typeof routingInput !== "string" || routingInput.length > config.maxInputChars ||
         typeof personalizationContext !== "string" || personalizationContext.length > 3000) throw failure("BUILD_CONTEXT_LIMIT", 413);
@@ -1042,7 +1042,7 @@ export function createBuildOrchestrator({
       if (["AI_CONTENT_BLOCKED", "AI_SAFETY_BLOCKED"].includes(error?.code) || /^(content_policy|safety|moderation)/i.test(error?.code || "")) {
         return { error: failure("AI_CONTENT_BLOCKED", 422), stageStatus: "failed", passthrough: false };
       }
-      if (["AI_INVALID_OUTPUT", "AI_MAX_TOKENS", "AI_TIMEOUT"].includes(error?.code)) {
+      if (["AI_INVALID_OUTPUT", "AI_MAX_TOKENS", "AI_TIMEOUT", "AI_QUOTA_EXHAUSTED", "AI_RATE_LIMITED", "AI_PROVIDER_UNAVAILABLE", "AI_AUTH_ERROR", "AI_MODEL_UNAVAILABLE", "AI_PROVIDER_CONFIG_ERROR"].includes(error?.code)) {
         return { error, stageStatus: error.code === "AI_TIMEOUT" ? "timeout" : "failed", passthrough: false };
       }
       const status = Number(error?.status);
@@ -1356,6 +1356,8 @@ export function createBuildOrchestrator({
           await assertExecutionAuthorized(executionSignal);
           return estimate;
         }
+        // Fail fast before emitting estimates or reading linked context when Vertex AI is unconfigured.
+        if (gemini === getBuildVertexClient) resolveBuildVertexClientOptions(process.env, undefined, neonLocation);
         if (!assessment) onEstimate?.(estimate);
 
         const askContext = !assessment ? await splitObserver?.askContext() : "";
@@ -1489,6 +1491,11 @@ Automatic native Google Search grounding is active: decide autonomously when cur
           !taskSignals.explicitNoSearch && !disallowsBuildSearch(searchIntentInput));
         const explicitSearch = explicitBuildSearch(searchIntentInput);
         const legacySearch = searchAllowed && !taskSignals.isSimpleRefinement;
+        // Fail fast when OpenAI is unconfigured before calling adaptive routing or emitting estimates.
+        const responsesClient = !estimateOnly ? responses() : null;
+        if (!assessment && !estimateOnly && normalizedBuildMode === "auto" && adaptiveRouter && adaptiveRoutingEnabled()) {
+          await onProgress?.("routing", { buildMode: normalizedBuildMode });
+        }
         const route = !assessment && !estimateOnly && normalizedBuildMode === "auto" && adaptiveRouter && adaptiveRoutingEnabled()
           ? await adaptiveRouter({
             input: routingInput, stage: refinement ? "refinement" : "generation", searchAllowed, explicitSearch,
@@ -1516,10 +1523,21 @@ Automatic native Google Search grounding is active: decide autonomously when cur
         if (!assessment) onEstimate?.(estimate);
         let attempts = 0;
         let executionCost = null;
+        const firstEventTimeoutMs = config.responsesFirstEventTimeoutMs?.[effort.toUpperCase()] ||
+          config.responsesFirstEventTimeoutMs?.MEDIUM || 120000;
+        const idleTimeoutMs = config.responsesIdleTimeoutMs || 90000;
         const run = async (stageSignal, { attemptIndex, stageTimeoutMs }) => {
           attempts++;
           const startedAt = Date.now();
-          let terminal, firstChunkMs = null, outputChars = 0, emittedChunks = false, providerWorkObserved = false;
+          let terminal, firstChunkMs = null, outputChars = 0, emittedChunks = false, providerWorkObserved = false, streamingProgressReported = false;
+          const idleController = new AbortController();
+          const attemptSignal = AbortSignal.any([stageSignal, idleController.signal]);
+          let idleTimer = null;
+          const armIdle = (ms) => {
+            clearTimeout(idleTimer);
+            if (!Number.isFinite(ms) || ms <= 0) return;
+            idleTimer = setTimeout(() => idleController.abort(failure("AI_TIMEOUT", 504)), ms);
+          };
           // Provider deltas may contain a single character. Authorize each
           // outgoing batch without doing a remote auth round-trip per token.
           const publishBatchChars = 1024;
@@ -1558,20 +1576,34 @@ Automatic native Google Search grounding is active: decide autonomously when cur
             ...(search === "off" ? {} : { tools: [WEB_SEARCH_TOOL], tool_choice: search === "required" ? { type: "web_search" } : "auto", max_tool_calls: 2 }),
           };
           try {
-            const stream = await responses().responses.create(params, { signal: stageSignal, timeout: stageTimeoutMs, helmerStage: providerStage, helmerAttempt: attemptIndex + 1 });
+            await onDispatchIntent?.({ model, effort, search, phase, attempt: attemptIndex + 1 });
+            armIdle(Math.min(firstEventTimeoutMs, stageTimeoutMs));
+            const stream = await (responsesClient || responses()).responses.create(params, { signal: attemptSignal, timeout: stageTimeoutMs, helmerStage: providerStage, helmerAttempt: attemptIndex + 1 });
             splitObserver?.stage("provider_started");
+            await onProgress?.("provider_started", { model, effort });
             for await (const event of stream) {
-              active(stageSignal);
-              if (event.type === "response.output_item.added" && event.item?.type === "reasoning") providerWorkObserved = true;
+              active(attemptSignal);
+              if (event.type === "error") throw responsesErrorFailure(event.error || event);
+              if (event.type === "response.output_item.added" && event.item?.type === "reasoning") {
+                providerWorkObserved = true;
+                armIdle(Math.min(Math.max(idleTimeoutMs, firstEventTimeoutMs), stageTimeoutMs));
+              } else {
+                armIdle(Math.min(idleTimeoutMs, stageTimeoutMs));
+              }
               if (!searchAttempted && (event.type?.startsWith("response.web_search_call.") || event.item?.type === "web_search_call")) {
                 searchAttempted = true;
                 splitObserver?.stage("search_started");
+                await onProgress?.("search_started", { model, effort });
                 onUsage?.({ searchAttempted: true });
               }
               if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
                 outputChars += event.delta.length;
                 if (outputChars > config.maxOutputChars) throw failure("AI_INVALID_OUTPUT", 502);
                 if (firstChunkMs === null) firstChunkMs = Date.now() - startedAt;
+                if (!streamingProgressReported && event.delta) {
+                  streamingProgressReported = true;
+                  await onProgress?.("streaming", { model, effort });
+                }
                 if (onChunk && !assessment && event.delta) {
                   pendingChunk += event.delta;
                   if (search !== "required" && pendingChunk.length >= publishBatchChars) await publishPending();
@@ -1588,8 +1620,9 @@ Automatic native Google Search grounding is active: decide autonomously when cur
             if (search === "required" && !evidence.grounded) {
               throw failure("AI_INVALID_OUTPUT", 502);
             }
-            await assertExecutionAuthorized(stageSignal);
+            await assertExecutionAuthorized(attemptSignal);
             splitObserver?.stage("validating_output");
+            await onProgress?.("validating_output", { model, effort });
             const text = responsesText(terminal);
             const result = stripInlineRedirectsDeep(parseOutput(text, finalSchema, config.maxOutputChars));
             await publishPending();
@@ -1620,7 +1653,14 @@ Automatic native Google Search grounding is active: decide autonomously when cur
             return { result, sources, grounded: stageMetric.groundingActive };
           } catch (error) {
             if (emittedChunks || searchAttempted || providerWorkObserved || outputChars > 0 || terminal) error.emittedChunks = true;
+            if (idleController.signal.aborted && !stageSignal.aborted) {
+              const timeoutError = idleController.signal.reason || failure("AI_TIMEOUT", 504);
+              if (error?.emittedChunks || error?.code === "AI_TIMEOUT") timeoutError.emittedChunks = true;
+              throw timeoutError;
+            }
             throw error;
+          } finally {
+            clearTimeout(idleTimer);
           }
         };
         let completed;
@@ -1632,6 +1672,7 @@ Automatic native Google Search grounding is active: decide autonomously when cur
             } catch (error) {
               if (index || error.emittedChunks || error.retryAfterMs > 2500 || !["AI_RATE_LIMITED", "AI_PROVIDER_UNAVAILABLE"].includes(error.code)) throw error;
               splitObserver?.stage("retrying");
+              await onProgress?.("retrying", { model, effort });
               await waitRetryDelay(index, error.retryAfterMs);
             }
           }

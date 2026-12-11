@@ -2,7 +2,7 @@ import { OAuth2Client } from "google-auth-library";
 import express from "express";
 import { LEGAL_REVISION } from "../../public/legal-revision.js";
 import { z } from "zod";
-import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   EmptyBodySchema,
   AccountUpdateSchema,
@@ -14,12 +14,10 @@ import {
   GoogleAuthSchema,
   GoogleOAuthAuthorizeSchema,
   GoogleOAuthCallbackSchema,
-  MicrosoftOAuthAuthorizeSchema,
-  MicrosoftOAuthCallbackSchema,
-  MicrosoftReauthChallengeSchema,
   ImportMemoryPayloadSchema,
   LoginSchema,
   MemorySummaryRequestSchema,
+  PendingRegistrationConfirmSchema,
   UpdateMemoryNotesSchema,
   OnboardingSchema,
   ResetPasswordSchema,
@@ -33,7 +31,6 @@ import {
 import { hashOpaqueToken, hashPassword, verifyPassword } from "../auth/password.js";
 import { isDisposableEmail } from "../auth/disposable-emails.js";
 import { verifyTurnstileToken } from "../auth/turnstile.js";
-import { createMicrosoftOidc } from "../auth/microsoft-oidc.js";
 import { invalidateUserContextCache } from "../services/ai/personal-context.js";
 import { computeMemoriesSourceHash, synthesizeMemorySummary } from "../services/ai/memory-summary-service.js";
 import {
@@ -47,11 +44,17 @@ import {
 } from "../services/ai/memory-import-service.js";
 import { assertExecutionAuthorized, createExecutionController } from "../services/security/execution-control.js";
 import {
+  PENDING_REGISTRATION_PATH,
+  PENDING_REGISTRATION_TTL_SECONDS,
   SESSION_TTL_SECONDS,
   clearGuestCookie,
+  clearPendingRegistrationCookie,
   clearSessionCookie,
+  createPendingRegistrationToken,
   createSessionToken,
   parseCookies,
+  pendingRegistrationStoreKey,
+  setPendingRegistrationCookie,
   setSessionCookie,
 } from "./auth-middleware.js";
 
@@ -59,10 +62,8 @@ const RESET_TTL_SECONDS = 20 * 60;
 const EMAIL_VERIFICATION_TTL_SECONDS = 10 * 60;
 const EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60;
 const OAUTH_STATE_TTL_SECONDS = 5 * 60;
-const MICROSOFT_OAUTH = "microsoft_oauth";
-const MICROSOFT_REAUTH = "microsoft_reauth";
-const MICROSOFT_ENROLLMENT = "microsoft_enrollment";
-const MicrosoftAccountUpdateSchema = AccountUpdateSchema.partial({ email: true }).strict();
+const GOOGLE_ENROLLMENT = "google_enrollment";
+const CREDENTIAL_ENROLLMENT = "credential_enrollment";
 export const OAUTH_STATE_COOKIE = "helmer_oauth_state";
 const DUMMY_PASSWORD_HASH = "$argon2id$v=19$m=19456,p=1,t=2$vcP17Lqj+FV8BaSbIBHvAg$SvwldQJW4f14U7Cv2tgeeuVIFT0LfFBIUNxAGWfNPLU";
 const REGISTRATION_CONSENT_REQUIRED = {
@@ -70,6 +71,17 @@ const REGISTRATION_CONSENT_REQUIRED = {
   code: "REGISTRATION_CONSENT_REQUIRED",
   error: "Hesab yaratmaq üçün 18 yaşınızı təsdiqləyin və İstifadəçi Razılaşmasını qəbul edin.",
 };
+const GOOGLE_LINK_REQUIRED = {
+  status: 409,
+  code: "GOOGLE_ACCOUNT_LINK_REQUIRED",
+  error: "Bu e-poçt ünvanı ilə artıq hesab mövcuddur. Əvvəlcə mövcud giriş üsulundan istifadə edin.",
+};
+const GOOGLE_ACCOUNT_MISMATCH = {
+  status: 401,
+  code: "GOOGLE_ACCOUNT_MISMATCH",
+  error: "Bu e-poçt başqa Google hesabına bağlıdır.",
+};
+const GOOGLE_AUTH_FAILED = { status: 409, code: "GOOGLE_AUTH_FAILED", error: "Google ilə giriş tamamlana bilmədi. Yenidən cəhd edin." };
 
 function registrationAcceptance(consent, method) {
   if (consent?.ageConfirmed !== true || consent.legalRevision !== LEGAL_REVISION) return null;
@@ -92,7 +104,7 @@ function currentRegistrationAcceptance(record) {
     record.privacyVersion === LEGAL_REVISION ? record : null;
 }
 
-const AUTH_LOOP_PATHS = new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "/reset-password", "/verify-email"]);
+const AUTH_LOOP_PATHS = new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "/reset-password", "/verify-email", PENDING_REGISTRATION_PATH]);
 
 export function generateCodeVerifier() {
   return randomBytes(32).toString("base64url");
@@ -163,28 +175,21 @@ function clearOAuthStateCookie(req, res) {
   res.append("Set-Cookie", `${secure ? "__Host-" : ""}${OAUTH_STATE_COOKIE}=; Path=${secure ? "/" : "/api/auth/google"}; HttpOnly; SameSite=Lax; Max-Age=0${secure ? "; Secure" : ""}`);
 }
 
-function microsoftCookieName(req, purpose) {
+function authFlowCookieName(req, purpose) {
   return `${isSecureRequest(req) ? "__Host-" : ""}helmer_${purpose}`;
 }
 
-function setMicrosoftCookie(req, res, purpose, value, ttl) {
-  res.append("Set-Cookie", `${microsoftCookieName(req, purpose)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttl}${isSecureRequest(req) ? "; Secure" : ""}`);
+function setAuthFlowCookie(req, res, purpose, value, ttl) {
+  res.append("Set-Cookie", `${authFlowCookieName(req, purpose)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttl}${isSecureRequest(req) ? "; Secure" : ""}`);
 }
 
-function microsoftBrowserKey(req, purpose, state = "") {
-  const binding = parseCookies(req.headers.cookie)[microsoftCookieName(req, purpose)];
+function authFlowBrowserKey(req, purpose, state = "") {
+  const binding = parseCookies(req.headers.cookie)[authFlowCookieName(req, purpose)];
   const owner = req.auth?.sessionId || req.ownerId;
   if (!owner || !/^[A-Za-z0-9_-]{43}$/.test(binding || "")) return null;
   return { binding, id: hashOpaqueToken(`${purpose}:${owner}:${state}:${binding}`) };
 }
 
-function microsoftCodeVerifier(binding, state) {
-  return createHmac("sha256", binding).update(`microsoft-pkce:${state}`).digest("base64url");
-}
-
-function microsoftReauthToken(binding, challenge) {
-  return createHmac("sha256", binding).update(`microsoft-reauth:${challenge}`).digest("base64url");
-}
 function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
@@ -199,7 +204,6 @@ export function publicUser(user) {
     pendingEmail: user.pendingEmailExpiresAt > Date.now() ? user.pendingEmail || null : null,
     avatarUrl: user.avatarUrl,
     hasGoogleAuth: Boolean(user.googleSub),
-    ...(user.microsoftIdentity ? { microsoftProfileEmail: user.microsoftProfileEmail || null } : {}),
     emailVerified: Boolean(user.emailVerifiedAt),
     onboardingFocus: user.onboardingFocus,
     onboardingRole: user.onboardingRole || null,
@@ -308,17 +312,24 @@ function limit(authStore, scope, count, seconds, identity, { perAccount = false 
 }
 
 async function startSession(req, res, authStore, user) {
+  const rawToken = createSessionToken();
+  const sessionId = hashOpaqueToken(rawToken);
+  await authStore.createSession(sessionId, user.id, SESSION_TTL_SECONDS, {
+    authVersion: user.authVersion || 1,
+  });
   if (req.auth?.sessionId) {
     await authStore.deleteSession(req.auth.sessionId).catch(() => {});
   }
-  const rawToken = createSessionToken();
-  const sessionId = hashOpaqueToken(rawToken);
-  await authStore.createSession(sessionId, user.id, SESSION_TTL_SECONDS, { authVersion: user.authVersion || 1 });
   setSessionCookie(req, res, rawToken);
+  if (req.pendingRegistration?.id) {
+    await authStore.consumeResetToken(req.pendingRegistration.id).catch(() => {});
+    req.pendingRegistration = null;
+    clearPendingRegistrationCookie(req, res);
+  }
   return sessionId;
 }
 
-export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, microsoftEnv = process.env, microsoftFetcher = undefined, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary, memoryImportRouteFn, hasActiveJobForOwner = () => false }) {
+export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary, memoryImportRouteFn, hasActiveJobForOwner = () => false }) {
   const memoryImportSecret = process.env.AUTH_SECRET || process.env.SESSION_SECRET || randomBytes(32);
   const telemetryRepository = telemetryService?.repository;
   const purgeExpired = () => userRepository.purgeExpiredAccounts({
@@ -340,7 +351,6 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
   const canonicalAppUrl = String(appUrl || process.env.APP_URL || "http://localhost:8080").replace(/\/$/, "");
   const googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || `${canonicalAppUrl}/api/auth/google/callback`;
   const googleClient = customGoogleClient || new OAuth2Client(googleClientId, googleClientSecret, googleRedirectUri);
-  const microsoft = createMicrosoftOidc({ env: microsoftEnv, appUrl: canonicalAppUrl, fetcher: microsoftFetcher });
   const resolvedTurnstileSiteKey = String(turnstileSiteKey ?? process.env.TURNSTILE_SITE_KEY ?? process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "").trim();
   const resolvedTurnstileSecretKey = String(turnstileSecretKey ?? process.env.TURNSTILE_SECRET_KEY ?? "").trim();
   const router = express.Router();
@@ -357,12 +367,20 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     const proof = await authStore.consumeResetToken(hashOpaqueToken(payload.reauthToken));
     return proof?.purpose === 'reauth' && proof.userId === req.user.id && proof.sessionId === req.auth.sessionId && proof.authVersion === (req.user.authVersion || 1);
   }
+  async function consumeGoogleNonce(owner, nonce) {
+    if (!owner) return null;
+    const key = hashOpaqueToken(nonce);
+    const record = await authStore.getResetToken(key);
+    if (record?.purpose !== "google-nonce" || record.sessionId !== owner) return null;
+    return authStore.consumeResetToken(key);
+  }
   router.post('/google/nonce', limit(authStore, 'google-nonce', 20, 300), asyncRoute(async (req, res) => {
     parseBody(EmptyBodySchema, req.body || {});
     const nonce = randomBytes(32).toString('base64url');
-    await authStore.createResetToken(hashOpaqueToken(nonce), 'google', 300, {
+    const owner = req.auth?.sessionId || req.ownerId;
+    await authStore.createResetToken(hashOpaqueToken(nonce), 'google', OAUTH_STATE_TTL_SECONDS, {
       purpose: 'google-nonce',
-      sessionId: req.auth?.sessionId || req.ownerId,
+      sessionId: owner,
       guestOwnerId: req.guestOwnerId || req.ownerId || null,
     });
     res.set('Cache-Control', 'no-store');
@@ -374,18 +392,14 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     const payload = ReauthSchema.parse(req.body); let accepted = false;
     if (payload.currentPassword) accepted = await verifyPassword(req.user.passwordHash, payload.currentPassword);
     else if (payload.credential && payload.nonce && googleClientId) {
-      const record = await authStore.consumeResetToken(hashOpaqueToken(payload.nonce));
+      const record = await consumeGoogleNonce(req.auth.sessionId, payload.nonce);
       if (record?.purpose === 'google-nonce' && record.sessionId === req.auth.sessionId) {
         try {
           const ticket = await googleClient.verifyIdToken({ idToken: payload.credential, audience: googleClientId });
           const profile = ticket.getPayload();
           const validIssuer = profile?.iss === 'https://accounts.google.com' || profile?.iss === 'accounts.google.com';
-          const validAudience = !profile?.aud || (
-            Array.isArray(profile.aud)
-              ? (profile.aud.includes(googleClientId) && profile.azp === googleClientId)
-              : (profile.aud === googleClientId && (profile.azp === undefined || profile.azp === googleClientId))
-          );
-          const validExpiry = profile?.exp === undefined || (Number.isFinite(Number(profile.exp)) && Number(profile.exp) * 1000 > Date.now() - 30000);
+          const validAudience = validGoogleAudience(profile);
+          const validExpiry = validGoogleExpiration(profile);
           accepted = Boolean(
             safeEqualStrings(profile?.nonce, payload.nonce) &&
             profile.email_verified === true &&
@@ -440,12 +454,12 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
   }
 
   router.get("/config", (req, res) => {
+    res.set("Cache-Control", "no-store");
     return res.json({
       googleClientId: googleClientId || "",
       googleOAuthEnabled: Boolean(googleClientId),
       googlePkceEnabled: googlePkceConfigured,
       googleCallbackPath: "/api/auth/google/callback",
-      microsoftOAuthEnabled: Boolean(microsoft),
       turnstileSiteKey: resolvedTurnstileSiteKey || "",
       turnstileEnabled: Boolean(resolvedTurnstileSiteKey),
     });
@@ -459,8 +473,81 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     return res.json({ available: !existing, valid: true });
   }));
 
-  async function provisionGoogleUser(req, res, profile, acceptance) {
-    if (!profile?.sub || !profile?.email || profile.email_verified !== true) {
+  function validGoogleAudience(profile) {
+    if (!googleClientId) return false;
+    return Array.isArray(profile?.aud)
+      ? profile.aud.includes(googleClientId) && profile.azp === googleClientId
+      : profile?.aud === googleClientId && (profile.azp === undefined || profile.azp === googleClientId);
+  }
+
+  function validGoogleExpiration(profile) {
+    return Number.isSafeInteger(profile?.exp) && profile.exp > Math.floor(Date.now() / 1000);
+  }
+
+  async function createGoogleAccount(profile, acceptance) {
+    const email = normalizeEmail(profile.email);
+    try {
+      return await userRepository.create({
+        fullName: String(profile.name || email.split("@")[0]).trim().slice(0, 80) || email.split("@")[0].slice(0, 80),
+        email,
+        passwordHash: await hashPassword(generateCodeVerifier()),
+        emailVerifiedAt: new Date().toISOString(),
+        avatarUrl: profile.picture || null,
+        googleSub: profile.sub,
+        googleEmail: email,
+        registrationAcceptance: acceptance,
+      }, { googleUsernameBase: email.split("@")[0] });
+    } catch (error) {
+      if (error.code !== "USER_CONFLICT" || !["email", "googleSub"].includes(error.field)) throw error;
+      // Another valid attempt may have committed the same provider identity first.
+      const existing = await userRepository.findByGoogleSub(profile.sub);
+      if (existing?.emailVerifiedAt && !existing.scheduledDeletionAt && existing.status !== "deleted") return existing;
+      return null;
+    }
+  }
+
+  async function startPendingGoogleRegistration(req, res, { profile, email, googleSub, googleOwnsEmail, method, returnTo }) {
+    if (req.pendingRegistration?.id) {
+      await authStore.consumeResetToken(req.pendingRegistration.id).catch(() => {});
+      req.pendingRegistration = null;
+    }
+    const tokenId = createPendingRegistrationToken();
+    const pendingKey = pendingRegistrationStoreKey(tokenId);
+    const fullName = String(profile.name || email.split("@")[0]).trim().slice(0, 80) || email.split("@")[0].slice(0, 80);
+    const safeReturnTo = sanitizeReturnTo(returnTo);
+    const avatarUrl = typeof profile.picture === "string" && /^https:\/\//i.test(profile.picture) ? profile.picture : null;
+    const expiresAt = Date.now() + PENDING_REGISTRATION_TTL_SECONDS * 1000;
+    await authStore.createResetToken(pendingKey, "pending_registration", PENDING_REGISTRATION_TTL_SECONDS, {
+      purpose: "pending_registration",
+      provider: "google",
+      method: method === "google-pkce" ? "google-pkce" : "google-gis",
+      googleSub,
+      email,
+      fullName,
+      avatarUrl,
+      googleOwnsEmail: Boolean(googleOwnsEmail),
+      returnTo: safeReturnTo,
+      guestOwnerId: req.guestOwnerId || req.ownerId || null,
+      authVersion: req.auth?.session?.authVersion ?? null,
+    });
+    setPendingRegistrationCookie(req, res, tokenId);
+    return {
+      status: 202,
+      pendingRegistration: true,
+      code: "PENDING_REGISTRATION_REQUIRED",
+      redirectTo: PENDING_REGISTRATION_PATH,
+      provider: "google",
+      email,
+      fullName,
+      legalRevision: LEGAL_REVISION,
+      returnTo: safeReturnTo,
+      expiresAt,
+    };
+  }
+
+  async function provisionGoogleUser(req, res, profile, _acceptance, intent, { method = "google-gis", returnTo = "/workspace" } = {}) {
+    const parsedEmail = EmailVerificationRequestSchema.shape.email.safeParse(profile?.email);
+    if (typeof profile?.sub !== "string" || !/^[\x21-\x7e]{1,255}$/.test(profile.sub) || !parsedEmail.success || profile.email_verified !== true) {
       return {
         status: 401,
         error: "Google hesabı təsdiqlənmədi.",
@@ -474,25 +561,14 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         code: "INVALID_GOOGLE_ISSUER",
       };
     }
-    if (profile.aud && googleClientId) {
-      const audMatches = Array.isArray(profile.aud)
-        ? profile.aud.includes(googleClientId) && profile.azp === googleClientId
-        : profile.aud === googleClientId && (profile.azp === undefined || profile.azp === googleClientId);
-      if (!audMatches) {
-        return {
-          status: 401,
-          error: "Google token auditoriyası etibarsızdır.",
-          code: "INVALID_GOOGLE_AUDIENCE",
-        };
-      }
-    } else if (profile.azp !== undefined && googleClientId && profile.azp !== googleClientId) {
+    if (!validGoogleAudience(profile)) {
       return {
         status: 401,
         error: "Google token auditoriyası etibarsızdır.",
         code: "INVALID_GOOGLE_AUDIENCE",
       };
     }
-    if (profile.exp !== undefined && (!Number.isFinite(Number(profile.exp)) || Number(profile.exp) * 1000 <= Date.now() - 30000)) {
+    if (!validGoogleExpiration(profile)) {
       return {
         status: 401,
         error: "Google giriş məlumatının vaxtı bitib.",
@@ -500,8 +576,8 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       };
     }
 
-    const email = normalizeEmail(profile.email);
-    const googleSub = String(profile.sub).trim();
+    const email = parsedEmail.data;
+    const googleSub = profile.sub;
     const googleOwnsEmail = email.endsWith("@gmail.com") || (typeof profile.hd === "string" && Boolean(profile.hd.trim()));
     const contactVerificationRequired = {
       status: 403,
@@ -513,6 +589,8 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     let user = typeof userRepository.findByGoogleSub === "function"
       ? await userRepository.findByGoogleSub(googleSub)
       : null;
+    if (intent === "link" && (!req.user?.emailVerifiedAt || normalizeEmail(req.user.email) !== email ||
+        (user && user.id !== req.user.id))) return GOOGLE_ACCOUNT_MISMATCH;
 
     let restoredFromPendingDeletion = false;
     if (user) {
@@ -526,7 +604,6 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
             code: "ACCOUNT_EXPIRED_DELETED",
           };
         }
-        await userRepository.cancelDeletion(user.id);
         restoredFromPendingDeletion = true;
       }
 
@@ -538,7 +615,6 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       );
 
       const updateFields = {
-        emailVerifiedAt: user.emailVerifiedAt,
         avatarUrl: user.avatarUrl || profile.picture || null,
         googleSub,
         ...(googleOwnsEmail ? { googleEmail: email } : {}),
@@ -557,39 +633,36 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         }
       }
       if (googleOwnsEmail && (email === currentEmail || updateFields.email === email)) {
-        updateFields.emailVerifiedAt ||= new Date().toISOString();
+        updateFields.emailVerifiedAt = user.emailVerifiedAt || new Date().toISOString();
       }
-      if (!updateFields.emailVerifiedAt) return contactVerificationRequired;
+      if (!updateFields.emailVerifiedAt && !user.emailVerifiedAt) return contactVerificationRequired;
 
       user = await userRepository.update(user.id, updateFields, {
         allowSystemFields: true,
         preserveEmailVerification: true,
+        expectedAuthVersion: user.authVersion || 1,
+        expectedGoogleSub: googleSub,
       });
     } else {
       const emailOwner = await verificationUser(email);
       if (emailOwner) {
+        if (emailOwner.googleSub === googleSub && emailOwner.emailVerifiedAt && !emailOwner.scheduledDeletionAt && emailOwner.status !== "deleted") {
+          return finishGoogleLogin(req, res, emailOwner);
+        }
         if (emailOwner.googleSub && String(emailOwner.googleSub).trim() !== googleSub) {
-          return {
-            status: 401,
-            error: "Bu e-poçt başqa Google hesabına bağlıdır.",
-            code: "GOOGLE_ACCOUNT_MISMATCH",
-          };
+          return GOOGLE_ACCOUNT_MISMATCH;
         }
         // Prohibit unsafe automatic account merging based solely on email similarity.
         // Only link Google `sub` if the caller is already authenticated as that verified account owner.
         const isAuthenticatedOwner = Boolean(
           req.auth?.user?.id === emailOwner.id &&
           req.auth.user.emailVerifiedAt &&
+          emailOwner.emailVerifiedAt &&
           !emailOwner.googleSub &&
           normalizeEmail(emailOwner.email) === email
         );
-        if (!isAuthenticatedOwner) {
-          return {
-            status: 409,
-            error: "Bu e-poçt ünvanı ilə artıq hesab mövcuddur. Təhlükəsizlik üçün əvvəlcə şifrə ilə daxil olun.",
-            code: "GOOGLE_ACCOUNT_LINK_REQUIRED",
-          };
-        }
+        if (!isAuthenticatedOwner) return GOOGLE_LINK_REQUIRED;
+        if (!await oauthSessionCurrent(req, req.auth.session.authVersion)) return GOOGLE_AUTH_FAILED;
 
         if (emailOwner.scheduledDeletionAt) {
           const scheduledTime = new Date(emailOwner.scheduledDeletionAt).getTime();
@@ -601,7 +674,6 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
               code: "ACCOUNT_EXPIRED_DELETED",
             };
           }
-          await userRepository.cancelDeletion(emailOwner.id);
           restoredFromPendingDeletion = true;
         }
 
@@ -614,31 +686,31 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
           status: "active",
           deletionRequestedAt: null,
           scheduledDeletionAt: null,
-        }, { allowSystemFields: true });
+        }, { allowSystemFields: true, expectedAuthVersion: req.auth.session.authVersion, expectedGoogleSub: null });
       } else {
-        if (!googleOwnsEmail) return contactVerificationRequired;
-        if (!acceptance) return REGISTRATION_CONSENT_REQUIRED;
-        const baseRaw = email.split("@")[0] || profile.name || "user";
-        const username = await userRepository.findUniqueUsername(baseRaw);
-        const randomPassword = randomBytes(48).toString("base64url");
-        const passwordHash = await hashPassword(randomPassword);
-
-        user = await userRepository.create({
-          fullName: String(profile.name || email.split("@")[0]).trim(),
-          username,
+        if (intent === "link") return GOOGLE_ACCOUNT_MISMATCH;
+        if (intent === "login") return { status: 409, code: "GOOGLE_REGISTRATION_REQUIRED", error: "Bu Google hesabı ilə Helmer-də qeydiyyatdan keçin." };
+        if (isDisposableEmail(email)) return { status: 400, code: "DISPOSABLE_EMAIL_NOT_ALLOWED", error: "Daimi e-poçt ünvanı istifadə edin." };
+        return startPendingGoogleRegistration(req, res, {
+          profile,
           email,
-          passwordHash,
-          emailVerifiedAt: new Date().toISOString(),
-          avatarUrl: profile.picture || null,
           googleSub,
-          googleEmail: email,
-          registrationAcceptance: acceptance,
+          googleOwnsEmail,
+          method,
+          returnTo,
         });
       }
     }
 
+    if (!user) return GOOGLE_AUTH_FAILED;
+    return finishGoogleLogin(req, res, user, restoredFromPendingDeletion);
+  }
+
+  async function finishGoogleLogin(req, res, user, restoredFromPendingDeletion = false, { claimGuest = true } = {}) {
     await startSession(req, res, authStore, user);
-    await claimGuestData(req, user.id, res);
+    if (claimGuest) {
+      await claimGuestData(req, user.id, res).catch(() => console.warn("Google guest workspace claim failed"));
+    }
 
     if (telemetryService) {
       telemetryService.trackAuth({
@@ -658,6 +730,16 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     };
   }
 
+  async function completeGoogleOAuth(req, res, profile, acceptance, intent, options = {}) {
+    try {
+      return await provisionGoogleUser(req, res, profile, acceptance, intent, options);
+    } catch (error) {
+      if (error.code === "USER_CONFLICT" && error.field === "googleSub") return GOOGLE_ACCOUNT_MISMATCH;
+      if (error.code === "USER_CONFLICT" || error.code === "SESSION_CHANGED") return GOOGLE_AUTH_FAILED;
+      throw error;
+    }
+  }
+
   async function handleGoogleAuthorize(req, res) {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     if (req.method === "HEAD") return res.status(405).end();
@@ -667,6 +749,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       ? (req.body || {})
       : {
           registrationConsent: oauthRegistrationConsent(req.query),
+          ...(req.query?.intent !== undefined ? { intent: req.query.intent } : {}),
           ...(req.query?.returnTo ? { returnTo: String(req.query.returnTo) } : {}),
           ...(req.query?.codeChallenge ? { codeChallenge: String(req.query.codeChallenge) } : {}),
           ...(req.query?.codeChallengeMethod ? { codeChallengeMethod: String(req.query.codeChallengeMethod) } : {}),
@@ -700,7 +783,9 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       nonce,
       bindingHash: hashOpaqueToken(oauthBinding),
       sessionId: owner,
+      authVersion: req.auth?.session?.authVersion ?? null,
       returnTo,
+      intent: payload.intent,
       registrationAcceptance: registrationAcceptance(payload.registrationConsent, "google-pkce"),
     });
 
@@ -741,8 +826,15 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     if (req.method === "HEAD") return res.status(405).end();
 
     if (req.method === "GET" && req.query?.error) {
+      const state = req.query.state;
+      const owner = req.auth?.sessionId || req.ownerId;
+      const cancelled = typeof state === "string" && /^[A-Za-z0-9_-]{43}$/.test(state) &&
+        owner && /^[A-Za-z0-9_-]{43}$/.test(rawBindingCookie)
+        ? await authStore.consumeResetToken(hashOpaqueToken(`google-oauth:${owner}:${state}:${rawBindingCookie}`))
+        : null;
+      if (cancelled?.purpose === "google-oauth-pkce") clearOAuthStateCookie(req, res);
       if (isBrowserRedirect) {
-        return res.redirect(302, `/login?error=${encodeURIComponent("GOOGLE_OAUTH_CANCELLED")}`);
+        return oauthFailure(res, "GOOGLE_OAUTH_CANCELLED", cancelled?.returnTo, cancelled?.intent);
       }
       return res.status(400).json({
         error: "Google girişi ləğv edildi və ya rədd olundu.",
@@ -767,7 +859,9 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
           state: typeof req.query?.state === "string" ? req.query.state : "",
           ...(typeof req.query?.codeVerifier === "string" ? { codeVerifier: req.query.codeVerifier } : {}),
         };
-    const payload = parseBody(GoogleOAuthCallbackSchema, rawPayload);
+    const parsed = GoogleOAuthCallbackSchema.safeParse(rawPayload);
+    if (!parsed.success && isBrowserRedirect) return oauthFailure(res, "INVALID_GOOGLE_STATE");
+    const payload = parsed.success ? parsed.data : parseBody(GoogleOAuthCallbackSchema, rawPayload);
 
     const owner = req.auth?.sessionId || req.ownerId;
     const record = owner && /^[A-Za-z0-9_-]{43}$/.test(rawBindingCookie)
@@ -801,11 +895,12 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       });
     }
     clearOAuthStateCookie(req, res);
+    const fail = code => oauthFailure(res, code, record.returnTo, record.intent);
 
     const verifier = payload.codeVerifier || record.codeVerifier;
     if (!verifier || !verifyPkceChallenge(verifier, record.codeChallenge)) {
       if (isBrowserRedirect) {
-        return res.redirect(302, `/login?error=${encodeURIComponent("INVALID_GOOGLE_PKCE")}`);
+        return fail("INVALID_GOOGLE_PKCE");
       }
       return res.status(401).json({
         error: "Google PKCE doğrulaması uğursuz oldu.",
@@ -824,7 +919,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     } catch {
       console.warn("Google OAuth token exchange failed");
       if (isBrowserRedirect) {
-        return res.redirect(302, `/login?error=${encodeURIComponent("INVALID_GOOGLE_CODE")}`);
+        return fail("INVALID_GOOGLE_CODE");
       }
       return res.status(401).json({
         error: "Google avtorizasiya kodu etibarsızdır və ya vaxtı bitib.",
@@ -834,7 +929,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
 
     if (!idToken) {
       if (isBrowserRedirect) {
-        return res.redirect(302, `/login?error=${encodeURIComponent("INVALID_GOOGLE_TOKEN")}`);
+        return fail("INVALID_GOOGLE_TOKEN");
       }
       return res.status(401).json({
         error: "Google ID token alınmadı.",
@@ -851,7 +946,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     } catch {
       console.warn("Google OAuth ID token verification failed");
       if (isBrowserRedirect) {
-        return res.redirect(302, `/login?error=${encodeURIComponent("INVALID_GOOGLE_TOKEN")}`);
+        return fail("INVALID_GOOGLE_TOKEN");
       }
       return res.status(401).json({
         error: "Google giriş məlumatı etibarsızdır və ya vaxtı bitib.",
@@ -862,7 +957,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     const profile = ticket?.getPayload();
     if (!record.nonce || !safeEqualStrings(profile?.nonce, record.nonce)) {
       if (isBrowserRedirect) {
-        return res.redirect(302, `/login?error=${encodeURIComponent("INVALID_GOOGLE_NONCE")}`);
+        return fail("INVALID_GOOGLE_NONCE");
       }
       return res.status(401).json({
         error: "Google təsdiqi (nonce) uyğun gəlmir.",
@@ -870,10 +965,30 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       });
     }
 
-    const outcome = await provisionGoogleUser(req, res, profile, currentRegistrationAcceptance(record.registrationAcceptance));
+    const returnTo = sanitizeReturnTo(record.returnTo);
+    const outcome = await oauthSessionCurrent(req, record.authVersion ?? req.auth?.session?.authVersion ?? null)
+      ? await completeGoogleOAuth(req, res, profile, null, record.intent, { method: "google-pkce", returnTo })
+      : GOOGLE_AUTH_FAILED;
+    if (outcome.pendingRegistration) {
+      if (isBrowserRedirect) return redirectOAuthBrowser(res, PENDING_REGISTRATION_PATH);
+      return res.status(202).json({
+        pendingRegistration: true,
+        code: outcome.code,
+        redirectTo: outcome.redirectTo,
+        provider: outcome.provider,
+        email: outcome.email,
+        fullName: outcome.fullName,
+        legalRevision: outcome.legalRevision,
+        returnTo: outcome.returnTo,
+      });
+    }
+    if (outcome.verificationRequired) {
+      if (isBrowserRedirect) return redirectOAuthBrowser(res, `/verify-email?${new URLSearchParams({ provider: "google", email: outcome.email, returnTo })}`);
+      return res.status(202).json({ verificationRequired: true, email: outcome.email, returnTo });
+    }
     if (outcome.status !== 200) {
       if (isBrowserRedirect) {
-        return res.redirect(302, `/login?error=${encodeURIComponent(outcome.code || "GOOGLE_AUTH_FAILED")}`);
+        return fail(outcome.code || "GOOGLE_AUTH_FAILED");
       }
       return res.status(outcome.status).json({
         error: outcome.error,
@@ -881,9 +996,8 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       });
     }
 
-    const returnTo = sanitizeReturnTo(record.returnTo);
     if (isBrowserRedirect) {
-      return res.redirect(302, returnTo);
+      return redirectOAuthBrowser(res, returnTo);
     }
     return res.json({
       user: outcome.user,
@@ -903,7 +1017,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       .replaceAll(">", "&gt;");
   }
 
-  function redirectMicrosoftBrowser(res, targetUrl) {
+  function redirectOAuthBrowser(res, targetUrl) {
     // Cloudflare Workers with default redirect:follow swallow Set-Cookie headers on 302
     // and throw 1101 on 302 responses to POST callbacks. Returning a 200 HTML meta-refresh
     // preserves Set-Cookie headers and lets the browser perform the navigation.
@@ -919,275 +1033,18 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     );
   }
 
-  function microsoftFailure(res, code, returnTo = "/workspace") {
-    return redirectMicrosoftBrowser(res, `/login?${new URLSearchParams({ error: code, returnTo: sanitizeReturnTo(returnTo) })}`);
+  function oauthFailure(res, code, returnTo = "/workspace", intent) {
+    const path = intent === "signup" ? "/signup" : "/login";
+    const params = new URLSearchParams({ error: code, returnTo: sanitizeReturnTo(returnTo) });
+    if (intent === "link") params.set("linkProvider", "google");
+    return redirectOAuthBrowser(res, `${path}?${params}`);
   }
 
-  async function microsoftSessionCurrent(req, authVersion) {
+  async function oauthSessionCurrent(req, authVersion) {
     if (!req.auth?.sessionId) return authVersion === null;
     const session = await authStore.getSession(req.auth.sessionId);
     return session?.userId === req.user?.id && session?.authVersion === authVersion;
   }
-
-  async function finishMicrosoftLogin(req, res, user) {
-    await startSession(req, res, authStore, user);
-    await claimGuestData(req, user.id, res);
-    telemetryService?.trackAuth({
-      ownerId: user.id,
-      sessionId: req.guestOwnerId,
-      action: "login",
-      provider: "microsoft",
-      ip: req.ip || req.socket?.remoteAddress,
-      status: "success",
-    }).catch(() => {});
-  }
-
-  router.get("/microsoft/authorize", limit(authStore, "microsoft-authorize", 20, 300), asyncRoute(async (req, res) => {
-    res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-    if (req.method !== "GET") return res.status(405).end();
-    const fetchSite = req.get("Sec-Fetch-Site");
-    if (fetchSite && !["none", "same-origin"].includes(fetchSite)) return res.status(403).end();
-    const { ageConfirmed, legalRevision, ...query } = req.query;
-    const payload = MicrosoftOAuthAuthorizeSchema.safeParse({
-      ...query,
-      registrationConsent: oauthRegistrationConsent({ ageConfirmed, legalRevision }),
-    });
-    if (!payload.success) return microsoftFailure(res, "MICROSOFT_OAUTH_FAILED");
-    const returnTo = sanitizeReturnTo(payload.data.returnTo);
-    if (!microsoft) return microsoftFailure(res, "MICROSOFT_AUTH_NOT_CONFIGURED", returnTo);
-    const reauth = payload.data.reauth;
-    if (reauth && (!req.auth?.sessionId || !req.user?.microsoftIdentity)) return res.status(401).end();
-    const canonicalHost = new URL(microsoft.callbackOrigin).host.toLowerCase();
-    const rawHost = String(req.get("Host") || "").split(",")[0].trim().toLowerCase();
-    const forwardedHost = String(req.get("X-Forwarded-Host") || "").split(",")[0].trim().toLowerCase();
-    const refererHost = (() => {
-      try {
-        const referer = req.get("Referer");
-        return referer ? new URL(referer).host.toLowerCase() : "";
-      } catch {
-        return "";
-      }
-    })();
-    const isProxiedCanonical = Boolean(req.get("CF-Ray")) &&
-      (!forwardedHost || forwardedHost === canonicalHost || forwardedHost.endsWith(".run.app")) &&
-      (!refererHost || refererHost === canonicalHost);
-    const isCanonicalHost = rawHost === canonicalHost || forwardedHost === canonicalHost || isProxiedCanonical;
-    if (process.env.NODE_ENV === "production" && !isCanonicalHost) {
-      if (reauth) return res.status(409).type("text").send("Microsoft təsdiqini Helmer-in əsas domenində başlayın.");
-      const login = new URL("/login", microsoft.callbackOrigin);
-      login.searchParams.set("returnTo", returnTo);
-      return redirectMicrosoftBrowser(res, login.href);
-    }
-
-    const state = generateCodeVerifier();
-    const nonce = generateCodeVerifier();
-    const binding = generateCodeVerifier();
-    const codeChallenge = computeCodeChallenge(microsoftCodeVerifier(binding, state));
-    try {
-      const url = await microsoft.authorizationUrl({ state, nonce, codeChallenge, reauth: Boolean(reauth) });
-      const owner = req.auth?.sessionId || req.ownerId;
-      const id = hashOpaqueToken(`${MICROSOFT_OAUTH}:${owner}:${state}:${binding}`);
-      await authStore.createResetToken(id, MICROSOFT_OAUTH, OAUTH_STATE_TTL_SECONDS, {
-        purpose: MICROSOFT_OAUTH,
-        nonceHash: hashOpaqueToken(nonce),
-        codeChallenge,
-        returnTo,
-        authVersion: req.auth?.session?.authVersion ?? null,
-        registrationAcceptance: registrationAcceptance(payload.data.registrationConsent, "microsoft"),
-        ...(reauth ? { reauth, reauthStartedAt: Math.floor(Date.now() / 1000) } : {}),
-      });
-      if (reauth) setMicrosoftCookie(req, res, MICROSOFT_REAUTH, "", 0);
-      setMicrosoftCookie(req, res, MICROSOFT_ENROLLMENT, "", 0);
-      setMicrosoftCookie(req, res, MICROSOFT_OAUTH, binding, OAUTH_STATE_TTL_SECONDS);
-      return redirectMicrosoftBrowser(res, url);
-    } catch {
-      console.warn("Microsoft OAuth initiation failed");
-      return microsoftFailure(res, "MICROSOFT_OAUTH_FAILED", returnTo);
-    }
-  }));
-
-  const microsoftCallbackLimit = limit(authStore, "microsoft-callback", 20, 15 * 60);
-  const handleMicrosoftCallback = asyncRoute(async (req, res) => {
-    res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
-    if (!microsoft) return microsoftFailure(res, "MICROSOFT_AUTH_NOT_CONFIGURED");
-    const payload = MicrosoftOAuthCallbackSchema.safeParse(req.body);
-    if (!payload.success) return microsoftFailure(res, "INVALID_MICROSOFT_STATE");
-    const browser = microsoftBrowserKey(req, MICROSOFT_OAUTH, payload.data.state);
-    if (!browser) return microsoftFailure(res, "INVALID_MICROSOFT_STATE");
-    let returnTo = "/workspace";
-    try {
-      const record = await authStore.consumeResetToken(browser.id);
-      if (record?.purpose !== MICROSOFT_OAUTH || !await microsoftSessionCurrent(req, record.authVersion)) {
-        return microsoftFailure(res, "INVALID_MICROSOFT_STATE");
-      }
-      setMicrosoftCookie(req, res, MICROSOFT_OAUTH, "", 0);
-      returnTo = sanitizeReturnTo(record.returnTo);
-      if (payload.data.error) {
-        if (record.reauth) return res.status(400).type("text").send("Microsoft təsdiqi ləğv edildi. Bu pəncərəni bağlayın.");
-        return microsoftFailure(res, payload.data.error === "access_denied" ? "MICROSOFT_OAUTH_CANCELLED" : "MICROSOFT_OAUTH_FAILED", returnTo);
-      }
-      const codeVerifier = microsoftCodeVerifier(browser.binding, payload.data.state);
-      if (!verifyPkceChallenge(codeVerifier, record.codeChallenge)) {
-        return microsoftFailure(res, "INVALID_MICROSOFT_STATE", returnTo);
-      }
-      const { identity, fullName, profileEmail, preferredUsername } = await microsoft.exchangeAndVerify({
-        code: payload.data.code,
-        codeVerifier,
-        nonceHash: record.nonceHash,
-        reauthStartedAt: record.reauthStartedAt,
-      });
-      if (!await microsoftSessionCurrent(req, record.authVersion)) {
-        return microsoftFailure(res, "INVALID_MICROSOFT_STATE", returnTo);
-      }
-      if (record.reauth) {
-        const stored = req.user?.microsoftIdentity;
-        if (!stored || stored.tenantId !== identity.tenantId || stored.subject !== identity.subject) {
-          return res.status(403).type("text").send("Eyni Microsoft hesabı ilə yenidən təsdiqləyin.");
-        }
-        const binding = generateCodeVerifier();
-        const proof = microsoftReauthToken(binding, record.reauth);
-        await authStore.createResetToken(hashOpaqueToken(proof), req.user.id, 300, {
-          purpose: "reauth",
-          sessionId: req.auth.sessionId,
-          authVersion: record.authVersion,
-        });
-        setMicrosoftCookie(req, res, MICROSOFT_REAUTH, binding, 300);
-        return res.type("text").send("Microsoft təsdiqi tamamlandı. Bu pəncərəni bağlaya bilərsiniz.");
-      }
-      const usernameBase = [preferredUsername?.split("@")[0], profileEmail?.split("@")[0], fullName]
-        .map(value => (value || "").toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "")
-          .replaceAll("ə", "e").replaceAll("ı", "i").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""))
-        .find(value => value.length >= 3 && !/^ms_[a-f0-9]{20}$/.test(value)) || "microsoft_user";
-      const microsoftProfile = { usernameBase, email: profileEmail };
-      let user = await userRepository.findByMicrosoftIdentity(identity);
-      if (!user) {
-        const acceptance = currentRegistrationAcceptance(record.registrationAcceptance);
-        if (!acceptance) return microsoftFailure(res, REGISTRATION_CONSENT_REQUIRED.code, returnTo);
-        try {
-          user = await userRepository.create({
-            fullName: fullName || "Microsoft user",
-            email: null,
-            passwordHash: null,
-            microsoftIdentity: identity,
-            registrationAcceptance: acceptance,
-          }, { allowSystemFields: true, microsoftProfile });
-        } catch (error) {
-          if (error.code !== "USER_CONFLICT" || error.field !== "microsoftIdentity") throw error;
-          user = await userRepository.findByMicrosoftIdentity(identity);
-        }
-      }
-      const current = user && await userRepository.markLogin(user.id, { resumeOnVerifiedLogin: true, microsoftProfile });
-      if (!current) return microsoftFailure(res, "MICROSOFT_OAUTH_FAILED", returnTo);
-      await finishMicrosoftLogin(req, res, current);
-      return redirectMicrosoftBrowser(res, returnTo);
-    } catch {
-      console.warn("Microsoft OAuth callback failed");
-      return microsoftFailure(res, "MICROSOFT_OAUTH_FAILED", returnTo);
-    }
-  });
-
-  router.get("/microsoft/callback", (req, res) => {
-    res.set({
-      "Cache-Control": "no-store",
-      "Referrer-Policy": "same-origin",
-      "Content-Security-Policy": "default-src 'none'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-    });
-    if (req.method !== "GET") return res.status(405).end();
-    if (!microsoft) return microsoftFailure(res, "MICROSOFT_AUTH_NOT_CONFIGURED");
-    if (Object.keys(req.query).length) return microsoftFailure(res, "INVALID_MICROSOFT_STATE");
-    return res.type("html").send('<!doctype html><html lang="az"><meta charset="utf-8"><title>Microsoft girişi</title><p>Microsoft girişi tamamlanır.</p><noscript>Girişi tamamlamaq üçün JavaScript aktiv olmalıdır.</noscript><p><a href="/login">Girişə qayıt</a></p><script src="/microsoft-oauth-callback.js" defer></script></html>');
-  });
-  router.post("/microsoft/callback", microsoftCallbackLimit, handleMicrosoftCallback);
-
-  router.post("/microsoft/reauth/complete", limit(authStore, "microsoft-reauth-complete", 120, 300, req => req.user?.id),
-    asyncRoute(async (req, res) => {
-      res.set("Cache-Control", "no-store");
-      const { challenge } = z.object({ challenge: MicrosoftReauthChallengeSchema }).strict().parse(req.body);
-      if (!req.auth?.sessionId || !req.user?.microsoftIdentity) return res.status(401).end();
-      const binding = parseCookies(req.headers.cookie)[microsoftCookieName(req, MICROSOFT_REAUTH)];
-      if (!MicrosoftReauthChallengeSchema.safeParse(binding).success) return res.status(204).end();
-      const reauthToken = microsoftReauthToken(binding, challenge);
-      const result = await authStore.getResetToken(hashOpaqueToken(reauthToken));
-      if (result?.purpose !== "reauth" || result.userId !== req.user.id ||
-          result.sessionId !== req.auth.sessionId || !await microsoftSessionCurrent(req, result.authVersion)) {
-        return res.status(204).end();
-      }
-      setMicrosoftCookie(req, res, MICROSOFT_REAUTH, "", 0);
-      return res.json({ reauthToken });
-    }));
-
-  // Legacy grants can still complete until their original expiry.
-  async function readMicrosoftEnrollment(req) {
-    const browser = microsoftBrowserKey(req, MICROSOFT_ENROLLMENT);
-    if (!microsoft || !browser) return null;
-    const record = await authStore.getResetToken(browser.id);
-    if (record?.purpose !== MICROSOFT_ENROLLMENT || !await microsoftSessionCurrent(req, record.authVersion)) return null;
-    return { id: browser.id, record };
-  }
-
-  router.post("/microsoft/enrollment/email", limit(authStore, "microsoft-enrollment-email", 8, 15 * 60),
-    limit(authStore, "microsoft-enrollment-email-address", 5, 15 * 60, req => normalizeEmail(req.body?.email), { perAccount: true }),
-    asyncRoute(async (req, res) => {
-      res.set("Cache-Control", "no-store");
-      const { email } = parseBody(EmailVerificationRequestSchema, req.body);
-      const enrollment = await readMicrosoftEnrollment(req);
-      if (!enrollment) return res.status(401).json({ code: "MICROSOFT_ENROLLMENT_EXPIRED", error: "Microsoft girişini yenidən başlat." });
-      if (isDisposableEmail(email)) return res.status(400).json({ code: "INVALID_EMAIL", error: "Daimi e-poçt ünvanı daxil et." });
-      if (await userRepository.findByEmail(email)) {
-        return res.status(409).json({ code: "MICROSOFT_EMAIL_IN_USE", error: "Bu ünvan artıq Helmer hesabına aiddir. Başqa ünvan seç və ya mövcud giriş üsulundan istifadə et." });
-      }
-      const cooldown = await authStore.hitRateLimit(
-        accountRateKey("microsoft-enrollment-email-cooldown", email), 1, EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS,
-      );
-      if (!cooldown.allowed) {
-        return res.status(429).json({
-          code: "EMAIL_VERIFICATION_COOLDOWN",
-          resendAfterSeconds: Math.max(1, Math.ceil((cooldown.resetAt - Date.now()) / 1000)),
-        });
-      }
-      await deliverEmailVerificationCode({
-        userId: enrollment.id, address: email, purpose: MICROSOFT_ENROLLMENT, authVersion: 1, fullName: "Helmer istifadəçisi",
-      });
-      return res.json({ message: "Təsdiq kodu göndərildi." });
-    }));
-
-  router.post("/microsoft/enrollment/confirm", limit(authStore, "microsoft-enrollment-confirm", 10, 15 * 60),
-    limit(authStore, "microsoft-enrollment-confirm-address", 12, 15 * 60, req => normalizeEmail(req.body?.email), { perAccount: true }),
-    asyncRoute(async (req, res) => {
-      res.set("Cache-Control", "no-store");
-      const { email, code } = parseBody(EmailVerificationConfirmSchema, req.body);
-      const enrollment = await readMicrosoftEnrollment(req);
-      if (!enrollment) return res.status(401).json({ code: "MICROSOFT_ENROLLMENT_EXPIRED", error: "Microsoft girişini yenidən başlat." });
-      const tokenId = hashOpaqueToken(`${enrollment.id}:${email}:1:${MICROSOFT_ENROLLMENT}:${code}`);
-      const token = await authStore.consumeEmailVerificationToken(tokenId);
-      if (token?.userId !== enrollment.id || token.email !== email || token.purpose !== MICROSOFT_ENROLLMENT || token.authVersion !== 1) {
-        return res.status(400).json({ code: "INVALID_EMAIL_VERIFICATION_CODE", error: "Təsdiq kodu yanlışdır və ya vaxtı bitib." });
-      }
-      const record = await authStore.consumeResetToken(enrollment.id);
-      if (record?.purpose !== MICROSOFT_ENROLLMENT || !await microsoftSessionCurrent(req, record.authVersion)) {
-        return res.status(401).json({ code: "MICROSOFT_ENROLLMENT_EXPIRED", error: "Microsoft girişini yenidən başlat." });
-      }
-      setMicrosoftCookie(req, res, MICROSOFT_ENROLLMENT, "", 0);
-      const acceptance = currentRegistrationAcceptance(record.registrationAcceptance);
-      if (!acceptance) {
-        return res.status(REGISTRATION_CONSENT_REQUIRED.status).json({
-          code: REGISTRATION_CONSENT_REQUIRED.code,
-          error: REGISTRATION_CONSENT_REQUIRED.error,
-        });
-      }
-      const username = await userRepository.findUniqueUsername(`ms_${email.split("@")[0]}`);
-      const user = await userRepository.create({
-        fullName: record.fullName || username,
-        username,
-        email,
-        passwordHash: await hashPassword(generateCodeVerifier()),
-        emailVerifiedAt: new Date().toISOString(),
-        microsoftIdentity: record.identity,
-        registrationAcceptance: acceptance,
-      }, { allowSystemFields: true });
-      await finishMicrosoftLogin(req, res, user);
-      return res.json({ user: publicUser(user) });
-    }));
 
   router.post(
   "/google",
@@ -1217,13 +1074,33 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       });
     }
 
-    const profile = ticket?.getPayload();
-    const nonce = await authStore.consumeResetToken(hashOpaqueToken(payload.nonce));
     const currentSessionOrOwner = req.auth?.sessionId || req.ownerId;
+    const profile = ticket?.getPayload();
+    const nonce = safeEqualStrings(profile?.nonce, payload.nonce)
+      ? await consumeGoogleNonce(currentSessionOrOwner, payload.nonce) : null;
     const nonceSessionMatches = Boolean(currentSessionOrOwner && nonce?.sessionId === currentSessionOrOwner);
-    if (!nonce || nonce.purpose !== 'google-nonce' || !nonceSessionMatches || profile?.nonce !== payload.nonce) return res.status(401).json({ code: 'INVALID_GOOGLE_NONCE', error: 'Google təsdiqi yenilənməlidir.' });
+    if (!nonce || nonce.purpose !== 'google-nonce' || !nonceSessionMatches) return res.status(401).json({ code: 'INVALID_GOOGLE_NONCE', error: 'Google təsdiqinin vaxtı bitib və ya sessiya dəyişib. Google düyməsindən yenidən istifadə edin.' });
 
-    const outcome = await provisionGoogleUser(req, res, profile, registrationAcceptance(payload.registrationConsent, "google-gis"));
+    const outcome = await oauthSessionCurrent(req, req.auth?.session?.authVersion ?? null)
+      ? await completeGoogleOAuth(req, res, profile, null, payload.intent, {
+          method: "google-gis",
+          returnTo: sanitizeReturnTo(payload.returnTo),
+        })
+      : GOOGLE_AUTH_FAILED;
+    res.set("Cache-Control", "no-store");
+    if (outcome.pendingRegistration) {
+      return res.status(202).json({
+        pendingRegistration: true,
+        code: outcome.code,
+        redirectTo: outcome.redirectTo,
+        provider: outcome.provider,
+        email: outcome.email,
+        fullName: outcome.fullName,
+        legalRevision: outcome.legalRevision,
+        returnTo: outcome.returnTo,
+      });
+    }
+    if (outcome.verificationRequired) return res.status(202).json({ verificationRequired: true, email: outcome.email });
     if (outcome.status !== 200) {
       return res.status(outcome.status).json({
         error: outcome.error,
@@ -1237,6 +1114,228 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     });
   }),
 );
+
+  const pendingRegistrationExpired = (res) => res.status(401).json({
+    pending: false,
+    code: "PENDING_REGISTRATION_EXPIRED",
+    error: "Qeydiyyat təsdiq sessiyası tapılmadı və ya vaxtı bitib. Google ilə yenidən davam edin.",
+  });
+
+  router.get("/pending-registration", limit(authStore, "pending-registration-read", 60, 5 * 60), asyncRoute(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!req.pendingRegistration) return pendingRegistrationExpired(res);
+    return res.json({
+      pending: true,
+      provider: req.pendingRegistration.provider || "google",
+      email: req.pendingRegistration.email,
+      fullName: req.pendingRegistration.fullName,
+      legalRevision: LEGAL_REVISION,
+      returnTo: sanitizeReturnTo(req.pendingRegistration.returnTo),
+      expiresAt: req.pendingRegistration.expiresAt,
+    });
+  }));
+
+  router.post("/pending-registration/confirm", limit(authStore, "pending-registration-confirm", 15, 15 * 60), asyncRoute(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const payload = parseBody(PendingRegistrationConfirmSchema, req.body);
+    if (!req.pendingRegistration) {
+      clearPendingRegistrationCookie(req, res);
+      return pendingRegistrationExpired(res);
+    }
+
+    const pendingId = req.pendingRegistration.id;
+    const record = await authStore.consumeResetToken(pendingId);
+    req.pendingRegistration = null;
+    if (!record || record.purpose !== "pending_registration" || (record.expiresAt !== undefined && record.expiresAt <= Date.now())) {
+      clearPendingRegistrationCookie(req, res);
+      return pendingRegistrationExpired(res);
+    }
+
+    if (isDisposableEmail(record.email)) {
+      clearPendingRegistrationCookie(req, res);
+      return res.status(400).json({
+        code: "DISPOSABLE_EMAIL_NOT_ALLOWED",
+        error: "Daimi e-poçt ünvanı istifadə edin.",
+      });
+    }
+
+    const acceptance = registrationAcceptance(
+      { ageConfirmed: payload.ageConfirmed, legalRevision: payload.legalRevision },
+      record.method === "google-pkce" ? "google-pkce" : "google-gis",
+    );
+    if (!acceptance) {
+      clearPendingRegistrationCookie(req, res);
+      return res.status(REGISTRATION_CONSENT_REQUIRED.status).json({
+        code: REGISTRATION_CONSENT_REQUIRED.code,
+        error: REGISTRATION_CONSENT_REQUIRED.error,
+      });
+    }
+
+    const safeReturnTo = sanitizeReturnTo(record.returnTo);
+    const existingBySub = typeof userRepository.findByGoogleSub === "function"
+      ? await userRepository.findByGoogleSub(record.googleSub)
+      : null;
+    if (existingBySub) {
+      if (existingBySub.status === "deleted" || (existingBySub.scheduledDeletionAt && new Date(existingBySub.scheduledDeletionAt).getTime() <= Date.now())) {
+        await purgeExpired();
+        clearPendingRegistrationCookie(req, res);
+        return res.status(401).json({
+          error: "Hesabınız 14 günlük gözləmə müddəti bitdiyinə görə tamamilə silinib.",
+          code: "ACCOUNT_EXPIRED_DELETED",
+        });
+      }
+      const canClaimGuest = !record.guestOwnerId || !req.guestOwnerId || req.guestOwnerId === record.guestOwnerId;
+      const outcome = await finishGoogleLogin(req, res, existingBySub, false, { claimGuest: canClaimGuest });
+      clearPendingRegistrationCookie(req, res);
+      return res.json({ user: outcome.user, returnTo: safeReturnTo });
+    }
+
+    const emailOwner = await verificationUser(record.email);
+    if (emailOwner) {
+      clearPendingRegistrationCookie(req, res);
+      if (emailOwner.googleSub && String(emailOwner.googleSub).trim() !== record.googleSub) {
+        return res.status(GOOGLE_ACCOUNT_MISMATCH.status).json({
+          code: GOOGLE_ACCOUNT_MISMATCH.code,
+          error: GOOGLE_ACCOUNT_MISMATCH.error,
+        });
+      }
+      return res.status(GOOGLE_LINK_REQUIRED.status).json({
+        code: GOOGLE_LINK_REQUIRED.code,
+        error: GOOGLE_LINK_REQUIRED.error,
+      });
+    }
+
+    if (!record.googleOwnsEmail) {
+      clearPendingRegistrationCookie(req, res);
+      const binding = generateCodeVerifier();
+      const owner = req.auth?.sessionId || req.ownerId;
+      const id = hashOpaqueToken(`${GOOGLE_ENROLLMENT}:${owner}::${binding}`);
+      const ttl = 2 * EMAIL_VERIFICATION_TTL_SECONDS;
+      await authStore.createResetToken(id, GOOGLE_ENROLLMENT, ttl, {
+        purpose: GOOGLE_ENROLLMENT,
+        email: record.email,
+        googleSub: record.googleSub,
+        fullName: record.fullName || "",
+        avatarUrl: record.avatarUrl || null,
+        authVersion: record.authVersion ?? null,
+        registrationAcceptance: acceptance,
+      });
+      setAuthFlowCookie(req, res, GOOGLE_ENROLLMENT, binding, ttl);
+      return res.status(202).json({
+        verificationRequired: true,
+        email: record.email,
+        returnTo: safeReturnTo,
+      });
+    }
+
+    let user;
+    try {
+      user = await createGoogleAccount({
+        sub: record.googleSub,
+        name: record.fullName,
+        email: record.email,
+        picture: record.avatarUrl || null,
+      }, acceptance);
+    } catch (error) {
+      clearPendingRegistrationCookie(req, res);
+      if (error.code === "USER_CONFLICT" && error.field === "googleSub") {
+        return res.status(GOOGLE_ACCOUNT_MISMATCH.status).json({
+          code: GOOGLE_ACCOUNT_MISMATCH.code,
+          error: GOOGLE_ACCOUNT_MISMATCH.error,
+        });
+      }
+      if (error.code === "USER_CONFLICT" || error.code === "SESSION_CHANGED") {
+        return res.status(GOOGLE_AUTH_FAILED.status).json({
+          code: GOOGLE_AUTH_FAILED.code,
+          error: GOOGLE_AUTH_FAILED.error,
+        });
+      }
+      throw error;
+    }
+
+    if (!user) {
+      clearPendingRegistrationCookie(req, res);
+      return res.status(GOOGLE_LINK_REQUIRED.status).json({
+        code: GOOGLE_LINK_REQUIRED.code,
+        error: GOOGLE_LINK_REQUIRED.error,
+      });
+    }
+
+    const canClaimGuest = !record.guestOwnerId || !req.guestOwnerId || req.guestOwnerId === record.guestOwnerId;
+    const outcome = await finishGoogleLogin(req, res, user, false, { claimGuest: canClaimGuest });
+    clearPendingRegistrationCookie(req, res);
+    return res.json({
+      user: outcome.user,
+      returnTo: safeReturnTo,
+    });
+  }));
+
+  router.post("/pending-registration/cancel", limit(authStore, "pending-registration-cancel", 30, 15 * 60), asyncRoute(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    parseBody(EmptyBodySchema, req.body || {});
+    if (req.pendingRegistration?.id) {
+      await authStore.consumeResetToken(req.pendingRegistration.id).catch(() => {});
+      req.pendingRegistration = null;
+    }
+    clearPendingRegistrationCookie(req, res);
+    return res.json({ ok: true });
+  }));
+
+  const googleEnrollmentRateLimit = (action, count) => limit(authStore, action, count, 15 * 60, req => normalizeEmail(req.body?.email), { perAccount: true });
+  async function readGoogleEnrollment(req, email) {
+    const browser = authFlowBrowserKey(req, GOOGLE_ENROLLMENT);
+    if (!browser) return null;
+    const record = await authStore.getResetToken(browser.id);
+    if (record?.purpose !== GOOGLE_ENROLLMENT || record.email !== email || !currentRegistrationAcceptance(record.registrationAcceptance) ||
+        !await oauthSessionCurrent(req, record.authVersion)) return null;
+    return { id: browser.id, record };
+  }
+  const googleEnrollmentExpired = res => res.status(401).json({
+    code: "GOOGLE_ENROLLMENT_EXPIRED", error: "Təsdiq sessiyası bitib. Google ilə qeydiyyatı yenidən başladın.",
+  });
+
+  router.post("/google/enrollment/email", limit(authStore, "google-enrollment-email-ip", 8, 15 * 60),
+    googleEnrollmentRateLimit("google-enrollment-email", 5), asyncRoute(async (req, res) => {
+      res.set("Cache-Control", "no-store");
+      const { email } = parseBody(EmailVerificationRequestSchema, req.body);
+      const enrollment = await readGoogleEnrollment(req, email);
+      if (!enrollment) return googleEnrollmentExpired(res);
+      const cooldown = await authStore.hitRateLimit(accountRateKey("google-enrollment-cooldown", email), 1, EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS);
+      if (!cooldown.allowed) return res.status(429).json({
+        code: "EMAIL_VERIFICATION_COOLDOWN", resendAfterSeconds: Math.max(1, Math.ceil((cooldown.resetAt - Date.now()) / 1000)),
+      });
+      await deliverEmailVerificationCode({ userId: enrollment.id, address: email, purpose: GOOGLE_ENROLLMENT, authVersion: 1, fullName: enrollment.record.fullName || "Helmer istifadəçisi" });
+      return res.json({ message: "Təsdiq kodu göndərildi." });
+    }));
+
+  router.post("/google/enrollment/confirm", limit(authStore, "google-enrollment-confirm-ip", 10, 15 * 60),
+    googleEnrollmentRateLimit("google-enrollment-confirm", 12), asyncRoute(async (req, res) => {
+      res.set("Cache-Control", "no-store");
+      const { email, code } = parseBody(EmailVerificationConfirmSchema, req.body);
+      const enrollment = await readGoogleEnrollment(req, email);
+      if (!enrollment) return googleEnrollmentExpired(res);
+      const token = await authStore.consumeEmailVerificationToken(hashOpaqueToken(`${enrollment.id}:${email}:1:${GOOGLE_ENROLLMENT}:${code}`));
+      if (token?.userId !== enrollment.id || token.email !== email || token.purpose !== GOOGLE_ENROLLMENT || token.authVersion !== 1) {
+        return res.status(400).json({ code: "INVALID_EMAIL_VERIFICATION_CODE", error: "Təsdiq kodu yanlışdır və ya vaxtı bitib." });
+      }
+      const record = await authStore.consumeResetToken(enrollment.id);
+      const acceptance = currentRegistrationAcceptance(record?.registrationAcceptance);
+      if (!acceptance || record.purpose !== GOOGLE_ENROLLMENT || !await oauthSessionCurrent(req, record.authVersion)) return googleEnrollmentExpired(res);
+      setAuthFlowCookie(req, res, GOOGLE_ENROLLMENT, "", 0);
+      const user = await createGoogleAccount({ sub: record.googleSub, name: record.fullName, email }, acceptance);
+      if (!user) return res.status(GOOGLE_LINK_REQUIRED.status).json({ code: GOOGLE_LINK_REQUIRED.code, error: GOOGLE_LINK_REQUIRED.error });
+      const outcome = await finishGoogleLogin(req, res, user);
+      return res.json({ user: outcome.user });
+    }));
+
+  async function issueCredentialEnrollment(req, res, user) {
+    const binding = generateCodeVerifier();
+    const owner = req.auth?.sessionId || req.ownerId;
+    const ttl = 2 * EMAIL_VERIFICATION_TTL_SECONDS;
+    const key = hashOpaqueToken(`${CREDENTIAL_ENROLLMENT}:${owner}::${binding}`);
+    await authStore.createResetToken(key, user.id, ttl, { purpose: CREDENTIAL_ENROLLMENT, authVersion: user.authVersion || 1 });
+    setAuthFlowCookie(req, res, CREDENTIAL_ENROLLMENT, binding, ttl);
+  }
 
   router.post(["/signup", "/register"], limit(authStore, "signup", 5, 60), asyncRoute(async (req, res) => {
     const payload = parseBody(SignupSchema, req.body);
@@ -1271,6 +1370,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       registrationAcceptance: registrationAcceptance(payload, "credentials"),
       passwordHash,
     });
+    await issueCredentialEnrollment(req, res, user);
     if (telemetryService) {
       telemetryService.trackAuth({
         ownerId: user.id,
@@ -1332,6 +1432,13 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     if (purpose === "email-change" && req.auth?.user?.id !== user.id) {
       return res.status(400).json({ error: "Təsdiq kodu yanlışdır və ya vaxtı bitib.", code: "INVALID_EMAIL_VERIFICATION_CODE" });
     }
+    if (user && purpose === "signup") {
+      const browser = authFlowBrowserKey(req, CREDENTIAL_ENROLLMENT);
+      const proof = browser && await authStore.getResetToken(browser.id);
+      if (proof?.purpose !== CREDENTIAL_ENROLLMENT || proof.userId !== user.id || proof.authVersion !== (user.authVersion || 1)) {
+        return res.status(403).json({ code: "SIGNUP_VERIFICATION_SESSION_REQUIRED", error: "E-poçtunuzu təsdiqləmək üçün əvvəlcə şifrənizlə daxil olun." });
+      }
+    }
     const tokenId = user ? hashOpaqueToken(`${user.id}:${payload.email}:${user.authVersion || 1}:${purpose}:${payload.code}`) : hashOpaqueToken(`missing:${payload.code}`);
     const token = await authStore.consumeEmailVerificationToken(tokenId);
     if (!user || !token || token.userId !== user.id || token.email !== payload.email || token.authVersion !== (user.authVersion || 1) || token.purpose !== purpose) {
@@ -1342,6 +1449,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     await authStore.invalidateUserSessions(user.id);
     await startSession(req, res, authStore, verifiedUser);
     if (purpose === "signup") {
+      setAuthFlowCookie(req, res, CREDENTIAL_ENROLLMENT, "", 0);
       await claimGuestData(req, verifiedUser.id, res);
     }
     return res.json({ user: publicUser(verifiedUser) });
@@ -1377,6 +1485,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     }
 
     if (!user.emailVerifiedAt) {
+      await issueCredentialEnrollment(req, res, user);
       const cooldown = await startEmailVerificationCooldown(req, user.email);
       if (cooldown.allowed) {
         await sendEmailVerificationCode(user).catch(() => {});
@@ -1427,6 +1536,14 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
   }));
 
   router.get(["/me", "/profile"], (req, res) => {
+    if (req.pendingRegistration && !req.user) {
+      res.set("Cache-Control", "no-store");
+      return res.status(403).json({
+        error: "Qeydiyyatı tamamlamaq üçün yaş və hüquqi razılıq təsdiqi tələb olunur.",
+        code: "PENDING_REGISTRATION_REQUIRED",
+        redirectTo: PENDING_REGISTRATION_PATH,
+      });
+    }
     if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
     return res.json({ user: publicUser(req.user) });
   });
@@ -1443,11 +1560,15 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       }).catch(() => {});
     }
     if (req.auth?.sessionId) await authStore.deleteSession(req.auth.sessionId);
+    if (req.pendingRegistration?.id) {
+      await authStore.consumeResetToken(req.pendingRegistration.id).catch(() => {});
+      req.pendingRegistration = null;
+    }
     clearSessionCookie(req, res);
     clearGuestCookie(req, res);
-    setMicrosoftCookie(req, res, MICROSOFT_OAUTH, "", 0);
-    setMicrosoftCookie(req, res, MICROSOFT_REAUTH, "", 0);
-    setMicrosoftCookie(req, res, MICROSOFT_ENROLLMENT, "", 0);
+    clearPendingRegistrationCookie(req, res);
+    setAuthFlowCookie(req, res, GOOGLE_ENROLLMENT, "", 0);
+    setAuthFlowCookie(req, res, CREDENTIAL_ENROLLMENT, "", 0);
     return res.status(204).end();
   }));
 
@@ -1537,8 +1658,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     limit(authStore, "account-update", 20, 15 * 60, (req) => req.user?.id, { perAccount: true }),
     asyncRoute(async (req, res) => {
       if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
-      const schema = req.user.microsoftIdentity && req.user.email === null ? MicrosoftAccountUpdateSchema : AccountUpdateSchema;
-      const payload = parseBody(schema, req.body);
+      const payload = parseBody(AccountUpdateSchema, req.body);
       const emailChanged = payload.email !== undefined && normalizeEmail(payload.email) !== normalizeEmail(req.user.email);
       if (emailChanged && !await reauthenticate(req, payload)) return res.status(403).json({ code: 'REAUTH_REQUIRED', error: 'E-poçtu dəyişmək üçün yenidən təsdiq tələb olunur.' });
       const updated = await userRepository.update(req.user.id, {

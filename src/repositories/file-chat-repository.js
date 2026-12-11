@@ -15,6 +15,7 @@ import {
 import { TenantLockManager } from "./tenant-lock.js";
 import { storageCorruption, writeJsonAtomically } from "./atomic-json-store.js";
 import { invalidateUserContextCache, syncCachedTenantChats } from "../services/ai/personal-context.js";
+import { scanRedisKeys } from "../services/security/leader-lock.js";
 
 import { isWithinGroundedRetention, isGroundedAssistantMessage, pruneExpiredGroundedResults } from "../services/ai/grounded-chat-retention.js";
 
@@ -664,8 +665,8 @@ export class FileChatRepository {
           } catch {}
         }
       }
-      if (this.redis?.isReady && typeof this.redis.keys === "function") {
-        const keys = await this.redis.keys("marketify:store:chats:*").catch(() => []);
+      if (this.redis?.isReady) {
+        const keys = await scanRedisKeys(this.redis, "marketify:store:chats:*").catch(() => []);
         for (const key of keys) {
           const ownerId = key.slice("marketify:store:chats:".length);
           if (!ownerId) continue;
