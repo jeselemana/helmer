@@ -1,10 +1,10 @@
 export const ASK_RESPONSES_MODEL = "gpt-6.1-terra";
 export const SOL_RESPONSES_MODEL = "gpt-6.2-sol";
 export const BUILD_RESPONSES_MODEL = SOL_RESPONSES_MODEL;
-export const BUILD_ASTRA_MODEL = "gpt-6.2-astra";
+export const BUILD_ASTRA_MODEL = "gpt-6.3-astra";
 export const BUILD_NEON_MODEL = "gemini-4-neon";
 export function requiresModelAuthentication(model) {
-  return model === SOL_RESPONSES_MODEL || model === BUILD_ASTRA_MODEL || model === BUILD_NEON_MODEL;
+  return model === SOL_RESPONSES_MODEL || model === BUILD_ASTRA_MODEL || model === "gpt-6.2-astra" || model === BUILD_NEON_MODEL;
 }
 export const ASK_REASONING_LEVELS = Object.freeze(["none", "low", "medium", "high"]);
 export const BUILD_REASONING_LEVELS = Object.freeze(["medium", "high", "xhigh"]);

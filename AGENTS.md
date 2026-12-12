@@ -122,7 +122,7 @@ These directives are MANDATORY and NON-NEGOTIABLE across all coding, refactoring
 ### 11. Guest Access & Model Authentication
 - **Guest Identification**: A request without an authenticated `req.user` is a guest request.
 - **Standard Models**: Guests can use standard Ask and Build models without a fixed daily message or brief count. Keep owner/IP rate limits, Turnstile, provider budgets, execution limits, and guest storage and retention protections.
-- **Premium Models**: Direct GPT-6.2 Sol and GPT-6.2 Astra selections require authentication. Enforce this in the model picker and on the server before execution. Keep Astra feature flags, admission, rolling limits, and fallback rules.
+- **Premium Models**: Direct GPT-6.2 Sol and GPT-6.3 Astra selections require authentication. Enforce this in the model picker and on the server before execution. Keep Astra feature flags, admission, rolling limits, and fallback rules.
 - **Auto Routing**: Enforce model eligibility on the final route, including default and fallback routes. Guest Ask defaults to GPT-6.1 Terra. Guest Build uses GPT-6.1 Terra when the OpenAI route would otherwise use Sol or Astra. Auto routing must never admit Astra independently of its explicit admission flow.
 - **Guest UI**: Omit fixed daily quota counters, exhaustion prompts, and quota-based signup notices.
 

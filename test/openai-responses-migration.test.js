@@ -298,11 +298,11 @@ test("Ask personalization selects related memory and omits unrelated profile dat
 test("Provider admission rejects premium models for guests and retains guest IP budget enforcement", async () => {
   const policy = new AiPolicy({ env: { AI_GUEST_IP_DAILY_USD: "0.01" } });
   const guest = { ownerId: "guest_first", ipKey: "fixture-ip" };
-  for (const model of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
+  for (const model of ["gpt-6.2-sol", "gpt-6.3-astra"]) {
     await assert.rejects(policy.reserveProvider(guest, { model }), { code: "AUTH_REQUIRED" });
   }
   await assert.rejects(policy.reserveProvider(guest, { model: "gpt-6.1-terra" }), { code: "DAILY_BUDGET_EXCEEDED" });
-  await Promise.all(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"].map(async model => {
+  await Promise.all(["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"].map(async model => {
     const release = await policy.reserveProvider({ ownerId: "member" }, { model, max_output_tokens: 1 });
     await release();
   }));
@@ -336,7 +336,7 @@ test("explicit Build Astra shares structured streaming, cannot invoke adaptive r
     name: "test_build", input: "Search the web for launch benchmarks.", ownerId: "test-owner", ...settings,
   };
   const result = await build(args);
-  assert.equal(result.orchestration.generatorModel, "gpt-6.2-astra");
+  assert.equal(result.orchestration.generatorModel, "gpt-6.3-astra");
   assert.equal(result.orchestration.buildMode, "astra");
   assert.equal(result.orchestration.fasterThinkingLevel, "high");
   assert.equal(requests[0].max_output_tokens, 32768);

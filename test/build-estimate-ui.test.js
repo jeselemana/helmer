@@ -81,7 +81,7 @@ test('Build picker sends the selected Astra effort and restores the existing Aut
   assert.match(neonBtn.textContent, /Gemini 4 Neon/);
   assert.match(neonBtn.textContent, /Müvəqqəti əlçatan deyil/);
   assert.match(neonBtn.textContent, /Yeni/);
-  assert.match(astraBtn.textContent, /GPT-6\.2 Astra/);
+  assert.match(astraBtn.textContent, /GPT-6\.3 Astra/);
   assert.equal(menu.querySelector('.ask-model-name').textContent, 'Auto');
   assert.equal(autoBtn.classList.contains('is-active'), true);
   assert.equal(astraBtn.classList.contains('is-active'), false);

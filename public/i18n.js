@@ -1419,7 +1419,7 @@ export const TRANSLATIONS = {
               tag: "İntellekt",
               tagType: "feature",
               title: "OpenAI flagship modelləri və çevik düşünmə",
-              desc: "Helmer-ə OpenAI-ın flagship modelləri — GPT-6.2 Sol və GPT-6.2 Astra əlavə edildi. Ask-da sürət və dərinlik balansını tənzimləyin, Build-də isə adaptiv marşrutlama və hədəfli redaktə ilə daha güclü strategiyalar qurun.",
+              desc: "Helmer-ə OpenAI-ın flagship modelləri — GPT-6.2 Sol və GPT-6.3 Astra əlavə edildi. Ask-da sürət və dərinlik balansını tənzimləyin, Build-də isə adaptiv marşrutlama və hədəfli redaktə ilə daha güclü strategiyalar qurun.",
             },
             {
               tag: "Axtarış",
@@ -3046,7 +3046,7 @@ export const TRANSLATIONS = {
               tag: "Intelligence",
               tagType: "feature",
               title: "OpenAI flagship models and adaptive reasoning",
-              desc: "Powered by OpenAI's flagship GPT-6.2 Sol and GPT-6.2 Astra models. Balance speed and reasoning depth directly in Ask, while Build adapts to complexity with smarter routing and targeted refinement.",
+              desc: "Powered by OpenAI's flagship GPT-6.2 Sol and GPT-6.3 Astra models. Balance speed and reasoning depth directly in Ask, while Build adapts to complexity with smarter routing and targeted refinement.",
             },
             {
               tag: "Search",

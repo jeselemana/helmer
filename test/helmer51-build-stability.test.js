@@ -456,9 +456,9 @@ test("Helmer 5.1 E2E Build matrix: simple, medium (clarification + refine), comp
               ? "Medium Retail Strategy"
               : "Simple Coffee Shop Strategy",
           orchestration: {
-            models: [payload.buildMode === "astra" ? "gpt-6.2-astra" : "gpt-6.2-sol"],
+            models: [payload.buildMode === "astra" ? "gpt-6.3-astra" : "gpt-6.2-sol"],
             buildMode: payload.buildMode || "auto",
-            generatorModel: payload.buildMode === "astra" ? "gpt-6.2-astra" : "gpt-6.2-sol",
+            generatorModel: payload.buildMode === "astra" ? "gpt-6.3-astra" : "gpt-6.2-sol",
             searchGrounded: payload.brief.includes("COMPLEX_BRIEF"),
             sources: payload.brief.includes("COMPLEX_BRIEF")
               ? [{ title: "Market Benchmark 2026", domain: "example.com", url: "https://example.com/benchmark-2026" }]
@@ -547,7 +547,7 @@ test("Helmer 5.1 E2E Build matrix: simple, medium (clarification + refine), comp
   assert.equal(archived.strategies.length, 3);
 });
 
-test("Helmer 5.1 GPT-6.2 Astra timeout: Astra uses dedicated astraTimeoutMs ceiling instead of 240s default", async () => {
+test("Helmer 5.1 GPT-6.3 Astra timeout: Astra uses dedicated astraTimeoutMs ceiling instead of 240s default", async () => {
   const { buildConfig } = await import("../src/services/ai/build-config.js");
   const { generateStrategy } = await import("../src/services/ai/strategy-service.js");
   assert.equal(buildConfig.astraTimeoutMs.MEDIUM, 480000);
@@ -584,7 +584,7 @@ test("Helmer 5.1 GPT-6.2 Astra timeout: Astra uses dedicated astraTimeoutMs ceil
   }, orchestrator);
   assert.equal(out.title, "Astra Timeout Verified");
   assert.equal(seenTimeouts.length, 1);
-  assert.equal(seenTimeouts[0].model, "gpt-6.2-astra");
+  assert.equal(seenTimeouts[0].model, "gpt-6.3-astra");
   assert.equal(seenTimeouts[0].effort, "medium");
   assert.equal(seenTimeouts[0].timeout, 480000);
 });
@@ -595,8 +595,8 @@ test("Helmer 5.1 unified timeout policy: Astra delayed reasoning (>120s first te
   const { generateStrategy } = await import("../src/services/ai/strategy-service.js");
 
   // Verify unified hierarchy across models & outer execution timeout
-  const astraMed = resolveBuildResponsesTimeouts({ model: "gpt-6.2-astra", effort: "medium" });
-  const astraHigh = resolveBuildResponsesTimeouts({ model: "gpt-6.2-astra", effort: "high" });
+  const astraMed = resolveBuildResponsesTimeouts({ model: "gpt-6.3-astra", effort: "medium" });
+  const astraHigh = resolveBuildResponsesTimeouts({ model: "gpt-6.3-astra", effort: "high" });
   const solXhigh = resolveBuildResponsesTimeouts({ model: "gpt-6.2-sol", effort: "xhigh" });
   const outerExecMs = aiRequestTimeoutMs({ method: "POST", path: "/api/strategy/generate-stream" });
 

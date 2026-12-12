@@ -106,7 +106,7 @@ test("Astra provider wrapper requires an owner permit and only clears it on term
     if (++attempts === 1) return { status: "completed" };
     throw Object.assign(new Error("connection lost"), { status: 503 });
   } } }, "openai");
-  const params = { model: "gpt-6.2-astra" };
+  const params = { model: "gpt-6.3-astra" };
   const context = { ownerId: "fixture", route: "/API/STRATEGY/GENERATE" };
   const execute = () => executionContext.run(context, () => client.responses.create(params));
   await assert.rejects(execute(), { code: "ASTRA_ADMISSION_UNAVAILABLE" });
@@ -160,7 +160,7 @@ test("HTTP Astra Build and archive preserve the Auto result and generation repla
     },
     async generateStrategy(payload) {
       await run(payload);
-      return { ...strategyFixture(), orchestration: { buildMode: payload.buildMode, generatorModel: payload.buildMode === "astra" ? "gpt-6.2-astra" : "gpt-6.2-sol" } };
+      return { ...strategyFixture(), orchestration: { buildMode: payload.buildMode, generatorModel: payload.buildMode === "astra" ? "gpt-6.3-astra" : "gpt-6.2-sol" } };
     },
   } }));
   app.use(strategyErrorHandler);
@@ -197,7 +197,7 @@ test("HTTP Astra Build and archive preserve the Auto result and generation repla
   const { receipt, ...usage } = diverted.strategy.orchestration.astraUsage;
   assert.match(receipt, /^[A-Za-z0-9_-]{43}$/);
   assert.deepEqual(usage, {
-    requestedModel: "gpt-6.2-astra", effectiveMode: "auto", reason: "rolling_limit",
+    requestedModel: "gpt-6.3-astra", effectiveMode: "auto", reason: "rolling_limit",
   });
   const archived = await (await fetch(`${url}/${diverted.savedId}`)).json();
   assert.deepEqual(archived.strategy.strategy.orchestration, diverted.strategy.orchestration);

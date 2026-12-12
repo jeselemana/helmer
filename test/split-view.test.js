@@ -280,7 +280,7 @@ test("the original Responses paths keep tools and model configuration while pass
   records.get(pair.chatId).messages.push({ role: "user", content: "Ask observation" });
   const observer = split.observe(req, "generating", { brief: "Build's own task" });
   const build = createBuildOrchestrator({ responses: responsesStub(params => {
-    assert.equal(params.model, "gpt-6.2-astra");
+    assert.equal(params.model, "gpt-6.3-astra");
     assert.equal(params.reasoning.effort, "high");
     assert.equal(params.tools, undefined);
     assert.equal(params.store, false);

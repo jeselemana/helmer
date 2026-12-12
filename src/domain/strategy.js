@@ -130,7 +130,7 @@ export const StrategySchema = z.object({
       buildMode: z.enum(["auto", "faster", "astra", "neon"]).nullable().optional(),
       mode: z.enum(["auto", "faster", "astra", "neon"]).nullable().optional(),
       astraUsage: z.object({
-        requestedModel: z.literal("gpt-6.2-astra"),
+        requestedModel: z.literal("gpt-6.3-astra"),
         effectiveMode: z.literal("auto"),
         reason: z.literal("rolling_limit"),
         receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),

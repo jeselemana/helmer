@@ -118,7 +118,7 @@ test("HTTP archive and unsaved refinements enforce scope, replay and stale-write
   const otherReplica = new FileStrategyRepository(path.join(temp, "strategies.json"), null, { cloud: false });
   const strategy = strategyFixture();
   const brief = "Develop a small workshop rollout";
-  const previousAstra = { ...strategy, orchestration: { buildMode: "astra", generatorModel: "gpt-6.2-astra", fasterThinkingLevel: "high" } };
+  const previousAstra = { ...strategy, orchestration: { buildMode: "astra", generatorModel: "gpt-6.3-astra", fasterThinkingLevel: "high" } };
   const record = await repository.create({ strategy: previousAstra, brief, clientSaveId: randomUUID() }, user.id);
   let calls = 0, concurrentUpdate = false;
   const modes = [];
@@ -188,7 +188,7 @@ test("Responses receives a scoped output schema and does not retry after buffere
     logger() {},
     responses: () => ({ responses: { async create(params) {
       calls++;
-      assert.equal(params.model, "gpt-6.2-astra");
+      assert.equal(params.model, "gpt-6.3-astra");
       assert.equal(params.reasoning.effort, "xhigh");
       assert.equal(params.text.format.name, "helmer_scoped_refinement");
       assert.deepEqual(params.prompt_cache_options, { mode: "explicit" });
@@ -216,7 +216,7 @@ test("Responses receives a scoped output schema and does not retry after buffere
   expected.context.objective = patch.changes.edit_1;
   expected.sections[0].bullets = patch.changes.edit_2;
   assert.deepEqual(merged, expected);
-  assert.equal(orchestration.generatorModel, "gpt-6.2-astra");
+  assert.equal(orchestration.generatorModel, "gpt-6.3-astra");
   interrupt = true;
   await assert.rejects(invoke(), { code: "AI_PROVIDER_UNAVAILABLE" });
   assert.equal(calls, 2);

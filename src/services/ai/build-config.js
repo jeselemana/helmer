@@ -162,7 +162,7 @@ export function isValidBuildOutputReservation(modelKey, reservationValue) {
   return false;
 }
 
-export function resolveBuildStageTimeoutMs({ phase = "final", thinkingLevel = "HIGH", model, config = buildConfig, astraModel = "gpt-6.2-astra" } = {}) {
+export function resolveBuildStageTimeoutMs({ phase = "final", thinkingLevel = "HIGH", model, config = buildConfig, astraModel = "gpt-6.3-astra" } = {}) {
   if (phase === "estimate") return config.estimateTimeoutMs || buildConfig.estimateTimeoutMs;
   if (phase === "assessment") return config.assessmentTimeoutMs || buildConfig.assessmentTimeoutMs;
   if (phase === "scout") return config.scoutTimeoutMs || buildConfig.scoutTimeoutMs;
@@ -181,7 +181,7 @@ export function resolveBuildStageTimeoutMs({ phase = "final", thinkingLevel = "H
   return finalTimeouts[levelKey] || 240000;
 }
 
-export function resolveBuildResponsesTimeouts({ model, effort = "medium", phase = "final", stageTimeoutMs, config = buildConfig, astraModel = "gpt-6.2-astra" } = {}) {
+export function resolveBuildResponsesTimeouts({ model, effort = "medium", phase = "final", stageTimeoutMs, config = buildConfig, astraModel = "gpt-6.3-astra" } = {}) {
   const levelKey = String(effort || "MEDIUM").toUpperCase();
   const effectiveStageTimeoutMs = Number.isFinite(stageTimeoutMs) && stageTimeoutMs > 0
     ? stageTimeoutMs

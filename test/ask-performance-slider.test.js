@@ -170,13 +170,13 @@ test("mobile Ask keeps effort in sync and both explicit models are selectable on
     neon.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
     assert.equal(window.localStorage.getItem("helmer_build_model"), null);
     assert.equal(neon.getAttribute("aria-pressed"), "false");
-    const astra = buildMenu.querySelector('[data-model="gpt-6.2-astra"]');
+    const astra = buildMenu.querySelector('[data-model="gpt-6.3-astra"]');
     assert.equal(astra.disabled, false);
-    assert.match(astra.textContent, /GPT-6\.2 Astra/);
+    assert.match(astra.textContent, /GPT-6\.3 Astra/);
   }
-  overlay.querySelector('[data-model="gpt-6.2-astra"]').click();
+  overlay.querySelector('[data-model="gpt-6.3-astra"]').click();
   const selectedBuild = draw().buildPicker;
-  assert.equal(selectedBuild.querySelector(".ask-model-name").textContent, "GPT-6.2 Astra");
+  assert.equal(selectedBuild.querySelector(".ask-model-name").textContent, "GPT-6.3 Astra");
   assert.equal(selectedBuild.querySelector('.build-effort-control [aria-checked="true"]').dataset.effortValue, "medium");
   assert.equal(effortLabel("build").textContent, "Medium");
   effortLabel("build").click();
@@ -302,7 +302,7 @@ test("guest model pickers lock Sol and Astra on desktop and mobile and keep defa
 
   for (const [control, mode, model] of [
     [picker, "ask", "gpt-6.2-sol"],
-    [buildPicker, "build", "gpt-6.2-astra"],
+    [buildPicker, "build", "gpt-6.3-astra"],
   ]) {
     const selector = `[data-model="${model}"]`;
     openMobileModelSheet(mode);

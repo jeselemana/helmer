@@ -927,7 +927,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         ...strategy.orchestration,
         buildMode: "auto",
         astraUsage: {
-          requestedModel: "gpt-6.2-astra", effectiveMode: "auto", reason: "rolling_limit",
+          requestedModel: "gpt-6.3-astra", effectiveMode: "auto", reason: "rolling_limit",
           ...(receipt ? { receipt } : {}),
         },
       },

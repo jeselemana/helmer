@@ -2196,7 +2196,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const astraSelected = state.buildModel === BUILD_ASTRA_MODE;
   const neonSelected = state.buildModel === "neon";
   const autoSelected = !astraSelected && !neonSelected;
-  const nameSpan = element("span", "ask-model-name", astraSelected ? "GPT-6.2 Astra" : neonSelected ? "Gemini 4 Neon" : "Auto");
+  const nameSpan = element("span", "ask-model-name", astraSelected ? "GPT-6.3 Astra" : neonSelected ? "Gemini 4 Neon" : "Auto");
   const chevron = element("span", "ask-model-chevron-icon");
   chevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   trigger.append(nameSpan, chevron);
@@ -2274,8 +2274,8 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   auto.dataset.model = "auto";
   auto.addEventListener("click", () => selectModel("auto"));
   const astraLocked = !state.currentUser;
-  const astra = makeOption("GPT-6.2 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked, "openai");
-  astra.dataset.model = "gpt-6.2-astra";
+  const astra = makeOption("GPT-6.3 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked, "openai");
+  astra.dataset.model = "gpt-6.3-astra";
   astra.addEventListener("click", () => selectModel(BUILD_ASTRA_MODE));
 
   const neon = makeOption(
