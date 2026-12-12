@@ -11,7 +11,7 @@ import {
   setLanguage,
   formatDate as i18nFormatDate,
   TRANSLATIONS,
-} from "./i18n.js?v=8.14";
+} from "./i18n.js?v=8.15";
 
 const workspaceRoot = document.querySelector("#workspace");
 let workspace = workspaceRoot;
@@ -2196,7 +2196,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const astraSelected = state.buildModel === BUILD_ASTRA_MODE;
   const neonSelected = state.buildModel === "neon";
   const autoSelected = !astraSelected && !neonSelected;
-  const nameSpan = element("span", "ask-model-name", astraSelected ? "GPT-6.3 Astra" : neonSelected ? "Gemini 4 Neon" : "Auto");
+  const nameSpan = element("span", "ask-model-name", t(astraSelected ? "buildModels.astra" : neonSelected ? "buildModels.neon" : "buildModels.auto"));
   const chevron = element("span", "ask-model-chevron-icon");
   chevron.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   trigger.append(nameSpan, chevron);
@@ -2270,16 +2270,16 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
     else render();
   };
 
-  const auto = makeOption("Auto", isEn ? "Automatically adapts to your task" : "Tapşırığınıza avtomatik uyğunlaşır", autoSelected);
+  const auto = makeOption(t("buildModels.auto"), isEn ? "Automatically adapts to your task" : "Tapşırığınıza avtomatik uyğunlaşır", autoSelected);
   auto.dataset.model = "auto";
   auto.addEventListener("click", () => selectModel("auto"));
   const astraLocked = !state.currentUser;
-  const astra = makeOption("GPT-6.3 Astra", isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked, "openai");
+  const astra = makeOption(t("buildModels.astra"), isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked, "openai");
   astra.dataset.model = "gpt-6.3-astra";
   astra.addEventListener("click", () => selectModel(BUILD_ASTRA_MODE));
 
   const neon = makeOption(
-    "Gemini 4 Neon",
+    t("buildModels.neon"),
     NEON_MANUAL_SELECTION_ENABLED
       ? (isEn ? "Deep Vertex AI reasoning with auto search" : "Avtomatik axtarışlı dərin Vertex AI analizi")
       : t("intake.neonUnavailable"),
@@ -2296,11 +2296,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const effortHeader = element("button", "ask-performance-header");
   effortHeader.type = "button";
   effortHeader.setAttribute("aria-expanded", "false");
-  const effortLevels = [
-    ["medium", isEn ? "Medium" : "Orta"],
-    ["high", isEn ? "High" : "Yüksək"],
-    ["xhigh", isEn ? "Extra high" : "Çox yüksək"],
-  ];
+  const effortLevels = ["medium", "high", "xhigh"].map(level => [level, t(`buildEfforts.${level}`, {}, isEn ? "en" : "az")]);
   const currentEffort = effortLevels.some(([v]) => v === state.buildFasterThinkingLevel)
     ? state.buildFasterThinkingLevel
     : "medium";
@@ -18372,7 +18368,8 @@ function renderExperienceHubPanel(view, isEn) {
       activateTab(target, true);
     });
   });
-  activateTab(0);
+  const notificationLink = user && new URLSearchParams(window.location.search).get("section") === "notifications";
+  activateTab(notificationLink ? 2 : 0);
 
   const aiContent = element("div", "personalization-tab-content");
   const brandContent = element("div", "personalization-tab-content");
@@ -18592,6 +18589,10 @@ function renderExperienceHubPanel(view, isEn) {
     );
 
     workspacePreferences.append(autoSaveRow, plannerNotifRow);
+    let buildCompletionEmails = userSettings.buildCompletionEmails !== false;
+    const emailLabel = t("settings.experience.buildEmailsTitle");
+    const emailScope = scopeRow(emailLabel, buildCompletionEmails, value => { buildCompletionEmails = value; });
+    workspacePreferences.append(createSettingRow(emailLabel, t("settings.experience.buildEmailsDesc"), emailScope.toggle));
 
     const profileBlock = element("section", "personalization-group");
     const profileGrid = element("div", "experience-grid-fields");
@@ -18620,6 +18621,7 @@ function renderExperienceHubPanel(view, isEn) {
         autoContext: isAutoContext,
         strategyPersonalization: isStrategyPersonalization,
         autoSaveStrategies: isAutoSave,
+        buildCompletionEmails,
         plannerNotifications: isPlannerNotif,
         defaultMode: currentDefaultMode,
       };
@@ -18641,6 +18643,11 @@ function renderExperienceHubPanel(view, isEn) {
       const settings = readSettings();
       const submittedSettings = JSON.stringify(settings);
       if (saving || submittedSettings === savedSettings) return;
+      // An unrelated settings edit in an older tab must not undo an email opt-out.
+      const previousSettings = JSON.parse(savedSettings);
+      if (previousSettings.buildCompletionEmails === settings.buildCompletionEmails) {
+        delete settings.buildCompletionEmails;
+      }
       saving = true;
       syncSaveState();
 
@@ -24719,7 +24726,14 @@ initializeAuthentication(async (user) => {
   }).catch(() => {});
   await Promise.allSettled([loadSavedStrategies(), loadSavedChats(), loadPlannerTasks(), loadUsageStats(), splitConfig]);
   if (isIdentityStale(epoch, expectedUserId)) return;
-  const restoredSplit = await restoreSplitWorkspace(epoch, expectedUserId, previousSplitCheckpoint, previousAskChat);
+  const resultId = params.get("buildResult");
+  const openingBuild = expectedUserId && window.location.pathname === "/workspace" && /^[0-9a-f-]{36}$/i.test(resultId);
+  if (openingBuild) {
+    window.history.replaceState(window.history.state, "", "/workspace");
+    await openSavedStrategy(resultId);
+    if (isIdentityStale(epoch, expectedUserId)) return;
+  }
+  const restoredSplit = openingBuild || await restoreSplitWorkspace(epoch, expectedUserId, previousSplitCheckpoint, previousAskChat);
   if (isIdentityStale(epoch, expectedUserId)) return;
   if (!restoredSplit && expectedUserId && previousAskChat?.ownerId === expectedUserId &&
       /^[0-9a-f-]{36}$/i.test(previousAskChat.chatId) && state.mode === "ask" && state.view === "home" && !state.askMessages.length) {

@@ -284,6 +284,7 @@ export const UserSettingsSchema = z.object({
   autoContext: z.boolean().optional(),
   strategyPersonalization: z.boolean().optional(),
   autoSaveStrategies: z.boolean().optional(),
+  buildCompletionEmails: z.boolean().optional(),
   plannerNotifications: z.boolean().optional(),
   defaultMode: z.enum(["build", "ask"]).optional(),
   language: z.enum(["az", "en"]).optional(),

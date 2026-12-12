@@ -18,6 +18,7 @@ export function migrateUser(user) {
       customInstructions: typeof currentSettings.customInstructions === "string" ? currentSettings.customInstructions : "",
       memories: Array.isArray(currentSettings.memories) ? currentSettings.memories : [],
       autoContext: currentSettings.autoContext !== false,
+      buildCompletionEmails: currentSettings.buildCompletionEmails !== false,
       strategyPersonalization: currentSettings.strategyPersonalization !== false,
       ...(currentSettings.autoSaveStrategies !== undefined ? { autoSaveStrategies: currentSettings.autoSaveStrategies !== false } : {}),
       ...(currentSettings.modelImprovement !== undefined ? { modelImprovement: currentSettings.modelImprovement !== false } : {}),

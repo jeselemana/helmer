@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import nodemailer from "nodemailer";
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
   })[character]);
@@ -45,7 +45,7 @@ export class PasswordResetEmailService {
     ]).finally(() => clearTimeout(timer));
   }
 
-  async sendWithResend({ to, subject, text, html, replyTo }) {
+  async sendWithResend({ to, subject, text, html, replyTo, idempotencyKey }) {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       signal: AbortSignal.timeout(10000),
@@ -53,6 +53,7 @@ export class PasswordResetEmailService {
         Authorization: `Bearer ${this.env.RESEND_API_KEY}`,
         "Content-Type": "application/json",
         "User-Agent": "helmer/1.0",
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       },
       body: JSON.stringify({
         from: this.env.EMAIL_FROM || "Helmer <onboarding@resend.dev>",
@@ -65,12 +66,18 @@ export class PasswordResetEmailService {
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      throw new Error(`Resend email delivery failed (${response.status})`);
+      throw Object.assign(new Error(`Resend email delivery failed (${response.status})`), {
+        providerStatus: response.status,
+      });
     }
   }
 
-  async deliver({ to, subject, text, html, replyTo }) {
-    if (this.env.RESEND_API_KEY) return this._track(this.sendWithResend({ to, subject, text, html, replyTo }));
+  get usesSmtp() {
+    return !this.env.RESEND_API_KEY && Boolean(this.transport);
+  }
+
+  async deliver({ to, subject, text, html, replyTo, idempotencyKey }) {
+    if (this.env.RESEND_API_KEY) return this._track(this.sendWithResend({ to, subject, text, html, replyTo, idempotencyKey }));
     if (this.transport) {
       return this._track(this.transport.sendMail({
         from: this.env.EMAIL_FROM || "Helmer <no-reply@helmeros.com>",
@@ -79,6 +86,10 @@ export class PasswordResetEmailService {
         text,
         html,
         replyTo,
+        ...(idempotencyKey ? {
+          messageId: `<${idempotencyKey}@helmeros.com>`,
+          headers: { "Resend-Idempotency-Key": idempotencyKey },
+        } : {}),
       }));
     }
     if (this.env.NODE_ENV !== "test") throw new Error("Email transport is not configured.");

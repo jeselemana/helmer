@@ -15,6 +15,7 @@ import { generateStrategy } from "../src/services/ai/strategy-service.js";
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 import { DurableStore } from "../src/services/security/durable-store.js";
+import { BuildCompletionEmails } from "../src/services/build-completion-emails.js";
 import { createRedisPubSubHub } from "../src/services/security/redis-pubsub-hub.js";
 import { AiPolicy } from "../src/services/security/ai-policy.js";
 import { PrivacyPolicy } from "../src/services/security/privacy-policy.js";
@@ -45,7 +46,7 @@ async function getRedis(t, prefix) {
   return null;
 }
 
-async function createBuildTestHarness(t, { redis, orchestrate = null, customGenerate = null, wrapRepoCreate = null } = {}) {
+async function createBuildTestHarness(t, { redis, orchestrate = null, customGenerate = null, wrapRepoCreate = null, sessions = null, astraAdmission } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-build-auto-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
@@ -63,6 +64,12 @@ async function createBuildTestHarness(t, { redis, orchestrate = null, customGene
   }
   const chatRepository = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
   const buildJobStore = new DurableStore(path.join(dir, "build-jobs-v1"), { cloud: false, prefix: "build-jobs-v1", scoped: true });
+  const messages = [];
+  users.get(ownerA).email = "owner@example.org";
+  const mail = new BuildCompletionEmails({
+    store: buildJobStore, strategies: repository, users: { findById: async id => users.get(id) },
+    email: { deliver: async message => { messages.push(message); } }, appUrl: "https://helmer.example",
+  });
   const pubsubHub = createRedisPubSubHub(redis);
   t.after(() => pubsubHub.shutdown());
 
@@ -84,6 +91,7 @@ async function createBuildTestHarness(t, { redis, orchestrate = null, customGene
 
   const router = createStrategyRouter(repository, null, {
     redis, pubsubHub, buildJobStore, splitView,
+    buildCompletionEmails: mail, astraAdmission,
     detachBuildOnDisconnect: true,
     preflightProviderCheck: true,
     generationServices,
@@ -99,7 +107,7 @@ async function createBuildTestHarness(t, { redis, orchestrate = null, customGene
     req.auth = { user: actor, sessionId: `sess-${actor.id}` };
     next();
   });
-  app.use(new PrivacyPolicy({ findById: async (id) => users.get(id) || null }).middleware());
+  app.use(new PrivacyPolicy({ findById: async (id) => users.get(id) || null }, sessions).middleware());
   app.use("/api/split-view", createSplitViewRouter(splitView));
   app.post("/api/ask", guardSplitAsk(splitView));
   app.use(policy.middleware());
@@ -115,7 +123,7 @@ async function createBuildTestHarness(t, { redis, orchestrate = null, customGene
   const server = app.listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   t.after(() => { server.closeAllConnections?.(); return new Promise((r) => server.close(r)); });
-  return { baseUrl: `http://127.0.0.1:${server.address().port}`, ownerA, ownerB, repository, buildJobStore, router, dir };
+  return { baseUrl: `http://127.0.0.1:${server.address().port}`, ownerA, ownerB, repository, buildJobStore, router, dir, mail, messages };
 }
 
 test("Restored Build Background Execution: survives disconnect, records real stages + dispatch intent, blocks double-paid retry after shutdown, and isolates tenants", async (t) => {
@@ -184,6 +192,15 @@ test("Restored Build Background Execution: survives disconnect, records real sta
   }
   assert.equal((await h.repository.list(h.ownerA)).length, 1);
   assert.equal((await h.repository.list(h.ownerB)).length, 0);
+  await h.mail.run();
+  assert.equal(h.messages.length, 1);
+  assert.equal(h.messages[0].to, "owner@example.org");
+  assert.match(h.messages[0].text, /Durable Autonomous Strategy/);
+  const [saved] = await h.repository.list(h.ownerA);
+  assert.ok(h.messages[0].html.includes(saved.id));
+  const denied = await fetch(`${h.baseUrl}/api/strategy/${saved.id}`, { headers: { "X-Test-Owner": h.ownerB } });
+  assert.equal(denied.status, 404);
+  assert.doesNotMatch(await denied.text(), /Durable Autonomous Strategy/);
   assert.equal(providerCalls, 1);
 });
 
@@ -364,3 +381,83 @@ test("Build Orchestrator: OpenAI Responses idle/first-event timeouts fire cleanl
     }
   }
 });
+
+for (const scenario of ["background", "manual", "provider timeout", "logout", "foreground", "cancelled", "failed", "archive failure", "auto-save disabled", "queue failure"]) {
+  test(`Build completion email HTTP lifecycle — ${scenario}`, { timeout: 10000 }, async t => {
+    const started = deferred();
+    const finish = deferred();
+    let signedOut = false;
+    const h = await createBuildTestHarness(t, {
+      astraAdmission: scenario === "manual" ? async () => ({ mode: "astra" }) : undefined,
+      sessions: scenario === "logout" ? {
+        getSession: async id => signedOut ? null : { userId: id.slice(5), protocolVersion: 2, authVersion: 1 },
+      } : null,
+      customGenerate: async () => {
+        started.resolve();
+        await finish.promise;
+        if (scenario === "failed") throw new Error("fixture generation failure");
+        if (scenario === "manual") return { ...strategyFixture(), orchestration: { buildMode: "astra", thinkingLevel: "MEDIUM" } };
+        return strategyFixture();
+      },
+      wrapRepoCreate: async (create, ...args) => {
+        if (scenario === "archive failure") throw new Error("fixture storage failure");
+        return create(...args);
+      },
+    });
+    t.after(() => finish.resolve());
+    let attempts = 0;
+    if (scenario === "provider timeout") h.mail.email.deliver = async () => {
+      attempts++;
+      throw new DOMException("fixture", "TimeoutError");
+    };
+    if (scenario === "queue failure") h.mail.enqueue = async () => { throw new Error("queue unavailable"); };
+    const idempotencyKey = randomUUID();
+    const post = (route, data = {}) => fetch(`${h.baseUrl}/api/strategy/${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ idempotencyKey, ...data }),
+    });
+    const request = post("generate", {
+      brief: "Private launch details for the enterprise product", answers: [], assumptions: [],
+      ...(scenario === "manual" ? { buildMode: "astra", fasterThinkingLevel: "high" } : {}),
+      webSearch: false, autoSave: scenario !== "auto-save disabled",
+    });
+    await started.promise;
+    if (scenario !== "foreground") {
+      const promotion = await post("background");
+      assert.equal((await promotion.json()).background, true);
+    }
+    await h.mail.run();
+    assert.equal(h.messages.length, 0);
+    if (scenario === "logout") signedOut = true;
+    if (scenario === "cancelled") assert.equal((await (await post("cancel")).json()).cancelled, true);
+    finish.resolve();
+    const response = await request;
+    const success = !["cancelled", "failed", "archive failure"].includes(scenario);
+    assert.equal(response.ok, success);
+    assert.equal((await h.repository.list(h.ownerA)).length, success && scenario !== "auto-save disabled" ? 1 : 0);
+    await h.mail.run();
+    assert.equal(h.messages.length, ["background", "manual", "logout"].includes(scenario) ? 1 : 0);
+    h.mail.now = () => Date.now() + 120_000;
+    await h.mail.run();
+    assert.equal(h.messages.length, ["background", "manual", "logout", "queue failure"].includes(scenario) ? 1 : 0);
+    if (scenario === "provider timeout") {
+      assert.equal(attempts, 2);
+      const status = await fetch(`${h.baseUrl}/api/strategy/generation-status`, { headers: { "Idempotency-Key": idempotencyKey } });
+      const job = await status.json();
+      assert.equal(job.status, "completed");
+      assert.equal(job.savedId, (await response.json()).savedId);
+      assert.equal((await h.repository.list(h.ownerA)).length, 1);
+    }
+    if (scenario === "manual") {
+      assert.match(h.messages[0].text, /Model — GPT-6\.3 Astra/);
+      assert.match(h.messages[0].text, /Düşünmə səviyyəsi — Orta/);
+    }
+    if (scenario === "background") {
+      assert.match(h.messages[0].text, /Model — Auto/);
+      assert.match(h.messages[0].text, /Düşünmə səviyyəsi — Auto/);
+      assert.ok(h.messages[0].html.includes((await response.json()).savedId));
+      assert.doesNotMatch(h.messages[0].text, /Private launch details/);
+    }
+  });
+}

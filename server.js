@@ -22,6 +22,7 @@ import { fileURLToPath } from "url";
 import { FileUserRepository } from "./src/repositories/file-user-repository.js";
 import { FileAuthStore, RedisAuthStore } from "./src/auth/auth-store.js";
 import { PasswordResetEmailService } from "./src/auth/email-service.js";
+import { BuildCompletionEmails } from "./src/services/build-completion-emails.js";
 import { createIdentityMiddleware, enforcePendingRegistrationGate, requireAuth } from "./src/http/auth-middleware.js";
 import { hasVerifiedWorkspaceIdentity } from "./src/auth/workspace-identity.js";
 import { guestSession, shouldIssueGuestCookie } from "./src/http/session.js";
@@ -352,6 +353,9 @@ const learningLoop = new LearningLoopService(aiLearningRepository, undefined, pr
 const telemetryRepository = new FileTelemetryRepository(TELEMETRY_PATH, redis);
 const telemetryService = new TelemetryService(telemetryRepository, privacyPolicy, { strategyRepository });
 const emailService = new PasswordResetEmailService({ dataDir: DATA_DIR });
+const buildCompletionEmails = new BuildCompletionEmails({
+  store: buildJobStore, users: userRepository, strategies: strategyRepository, email: emailService, appUrl: APP_URL,
+});
 const staticAdminIds = new Set(
   String(process.env.ADMIN_USER_IDS || '').split(',').map(value => value.trim()).filter(Boolean)
 );
@@ -634,6 +638,7 @@ app.use("/api/auth/admin-mfa", createAdminMfaRouter({
 }));
 const strategyRouter = createStrategyRouter(strategyRepository, learningLoop, {
   telemetryService, redis, pubsubHub, buildJobStore, splitView,
+  buildCompletionEmails,
   backgroundExecutionLimiter,
   detachBuildOnDisconnect: BUILD_BACKGROUND_EXECUTION_ENABLED,
   preflightProviderCheck: true,
@@ -1384,6 +1389,7 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, process.env.HELMER_LISTEN_HOST || "0.0.0.0", () => {
+    buildCompletionEmails.start();
     console.log(`✅ Helmer is live on port ${PORT}`);
   });
 
@@ -1407,6 +1413,7 @@ async function startServer() {
     clearInterval(legalReportCleanupTimer);
     clearInterval(askRateCleanupTimer);
     cleanupQueue.stop?.();
+    buildCompletionEmails.stop();
     geminiFileCache.stop?.();
 
     const askShutdown = askRunManager.shutdown({ drainMs: 3500 }).catch(error => console.error('Ask shutdown failed', { code: error?.code }));

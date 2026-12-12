@@ -55,6 +55,7 @@ test("user store migration and uniqueness are deterministic", async (t) => {
       customInstructions: "",
       memories: [],
       autoContext: true,
+      buildCompletionEmails: true,
       strategyPersonalization: true,
       defaultMode: "build",
       language: "az",
@@ -213,6 +214,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   const verified = await verification.json();
   assert.equal(verified.user.username, "market.lead");
   assert.equal(verified.user.settings.personalIntelligence, false);
+  assert.equal(verified.user.settings.buildCompletionEmails, true);
   assert.equal("passwordHash" in verified.user, false);
   const onboarding = await fetch(`${base}/api/auth/onboarding`, {
     method: "POST",
@@ -222,10 +224,16 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   assert.equal(onboarding.status, 200);
   assert.equal((await onboarding.json()).user.settings.personalIntelligence, false);
 
+  for (const invalid of [{ buildCompletionEmails: "false" }, { buildCompletionEmails: true, to: "other@example.org" }]) {
+    const response = await fetch(`${base}/api/auth/settings`, {
+      method: "PATCH", headers: { "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify(invalid),
+    });
+    assert.equal(response.status, 400);
+  }
   const enabledSettings = await fetch(`${base}/api/auth/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", Cookie: cookie },
-    body: JSON.stringify({ personalIntelligence: true, defaultMode: "ask" }),
+    body: JSON.stringify({ personalIntelligence: true, defaultMode: "ask", buildCompletionEmails: false }),
   });
   assert.equal(enabledSettings.status, 200);
   assert.equal((await enabledSettings.json()).user.settings.personalIntelligence, true);
@@ -233,6 +241,7 @@ test("signup, session, login, reset, and single-use reset token work end to end"
   const meJson = await refreshedMe.json();
   assert.equal(meJson.user.settings.personalIntelligence, true);
   assert.equal(meJson.user.settings.defaultMode, "ask");
+  assert.equal(meJson.user.settings.buildCompletionEmails, false);
   assert.equal(meJson.user.createdAt, (await users.findById(meJson.user.id)).createdAt);
 
   const importRes = await fetch(`${base}/api/auth/settings/import-memory`, {

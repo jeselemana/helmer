@@ -7,8 +7,12 @@ const STORAGE_KEY = "helmer_language";
 const DEFAULT_LANGUAGE = "az";
 const SUPPORTED_LANGUAGES = new Set(["az", "en"]);
 
+const buildModels = Object.freeze({ auto: "Auto", astra: "GPT-6.3 Astra", neon: "Gemini 4 Neon" });
+
 export const TRANSLATIONS = {
   az: {
+    buildModels,
+    buildEfforts: { low: "Aşağı", medium: "Orta", high: "Yüksək", xhigh: "Çox yüksək" },
     memoryImport: {
       label: "Yaddaşı köçür",
       back: "Geri",
@@ -999,6 +1003,8 @@ export const TRANSLATIONS = {
         scopeBuildTitle: "Build",
         scopeBuildDesc: "Yeni strategiya yaradarkən və dəqiqləşdirərkən yuxarıdakı brend profili və ton nəzərə alınır.",
         scopeAutoSaveTitle: "Build Arxivləmə",
+        buildEmailsTitle: "Build tamamlandıqda e-poçt bildirişi",
+        buildEmailsDesc: "Arxa planda işləyən Build tapşırıqlarınız tamamlandıqda e-poçtla bildiriş alın.",
         scopeAutoSaveDesc: "Build rejimində hazırlanan strategiyaları avtomatik olaraq arxivə köçürür və saxlayır.",
         autoSaveTitle: "Strategiyaların Avtomatik Saxlanılması (Build)",
         autoSaveDesc: "Build rejimində hazırlanan strategiyaların avtomatik olaraq arxivə köçürülməsini tənzimləyin.",
@@ -1643,6 +1649,8 @@ export const TRANSLATIONS = {
   },
 
   en: {
+    buildModels,
+    buildEfforts: { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" },
     memoryImport: {
       label: "Import memory",
       back: "Back",
@@ -2626,6 +2634,8 @@ export const TRANSLATIONS = {
         scopeBuildTitle: "Strategy Builder",
         scopeBuildDesc: "Applies your brand profile and tone when creating and refining strategies.",
         scopeAutoSaveTitle: "Build Auto-Save",
+        buildEmailsTitle: "Build completion emails",
+        buildEmailsDesc: "Receive an email when your background Build tasks are completed.",
         scopeAutoSaveDesc: "Automatically saves and archives strategies generated in Build mode.",
         autoSaveTitle: "Strategy Auto-Save (Build Mode)",
         autoSaveDesc: "Configure whether strategies created in Build mode are automatically saved to your archive.",

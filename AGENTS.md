@@ -156,3 +156,14 @@ When `!req.user` (anonymous guest session), the user is strictly treated as Unre
 10. Available API credit is not permission to spend it.
 11. When real provider validation is necessary, explain why and wait for approval. Report mocked and live validation accurately.
 12. The default workflow is mock-first, cost-aware and based on explicit approval. The standard verification gates in Section 1 use offline fixtures.
+
+---
+
+### 14. Background Build Completion Emails
+
+- Only a server-promoted, successfully archived Build may trigger a completion email. Preserve the user's archive preference. Exclude foreground, unsaved, manual, failed, interrupted and cancelled work, Deep Research and guest requests.
+- Store `buildCompletionEmails` in the authenticated account's strict settings schema, defaulting to enabled. Before every send, revalidate the active owner, verified account email, current preference, language and matching generated Archive record using authoritative reads. Preserve all execution revocation checks.
+- Use the tenant-scoped Build durable store for recovery and persistent deduplication. Keep provider calls outside generation, use a stable per-owner/job provider key and bounded exponential retries, and suppress ambiguous SMTP replays. Mail failures must never affect Build status or quota.
+- Render only a safe task name and localized copy in HTML and plain text. Never include briefs, generated content, attachments or access credentials. Use the configured application origin and the authenticated, owner-scoped Archive route. Never accept recipients from clients or log email content or addresses.
+- Use mock transports and isolated storage for tests. Never send real test emails to users.
+- Build Execution Summary uses only server-observed execution and successful Archive completion timestamps, never enqueue, retry or delivery time. Render the localized picker labels, mask automatic model and reasoning choices as Auto, and never expose provider IDs, prompts, usage or costs. Use a known account timezone or explicit UTC and mark missing values unavailable. Preserve the full-width 50px pill CTA, plain text alternative and authenticated result link.

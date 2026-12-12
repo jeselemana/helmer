@@ -1874,6 +1874,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           let dispatchState = "pre_dispatch";
           let modelTier = payload.buildMode || "auto";
           const currentEntry = entryRef || activeGenerations.get(requestKey);
+          const executionStartedAt = Date.now();
           const tracked = await runTrackedBuild({
             learningLoop,
             telemetryService,
@@ -2007,8 +2008,22 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
               modelTier,
             }, { checkpoint: true });
           }
+          // Snapshot only user-facing choices. Never store routed provider names in mail jobs.
+          const execution = {
+            startedAt: executionStartedAt,
+            mode: payload.buildMode || "auto",
+            effort: !payload.fasterThinkingLevel || permit?.mode === "auto" ? "auto"
+              : String(strategy.orchestration?.thinkingLevel || strategy.orchestration?.fasterThinkingLevel || "").toLowerCase() || null,
+          };
           let savedRecord = null;
           if (shouldAutoSave) {
+            if (entryRef?.backgroundPromoted && user?.id === ownerId) {
+              try {
+                await options.buildCompletionEmails?.prepare({ ownerId, idempotencyKey: payload.idempotencyKey, execution });
+              } catch {
+                console.warn("Build email recovery index unavailable");
+              }
+            }
             const now = new Date().toISOString();
             req?.securityContext?.markMutationPending?.();
             savedRecord = await repository.create(
@@ -2073,17 +2088,32 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           markProviderCostMilestone(req.securityContext, "ai_result_committed");
           success = true;
           if (user) {
+            const completedAt = Date.now();
+            // A browser can disconnect while the Archive write is in progress.
+            if (entryRef?.promotePromise) await entryRef.promotePromise.catch(() => {});
+            if (entryRef?.backgroundPromoted && user.id === ownerId && savedRecord?.ownerId === ownerId &&
+                savedRecord.clientSaveId === payload.idempotencyKey && savedRecord.saveOrigin === "generate") {
+              // Persist only the reference before publishing completion. The worker owns all delivery I/O.
+              try {
+                await options.buildCompletionEmails?.enqueue({
+                  ownerId, idempotencyKey: payload.idempotencyKey, savedId: savedRecord.id, execution: { ...execution, completedAt },
+                });
+              } catch {
+                console.warn("Build email enqueue failed");
+              }
+            }
             await saveOwnerBuildJob(ownerId, {
               idempotencyKey: payload.idempotencyKey,
               operation: "generate",
               status: "completed",
+              background: Boolean(entryRef?.backgroundPromoted),
               stage: "completed",
               dispatchState: "settled",
               dispatchUncertain: false,
               modelTier,
               title: savedRecord?.title || completedResult.result?.title || "",
               savedId: savedRecord ? savedRecord.id : null,
-              completedAt: Date.now(),
+              completedAt,
             }, { checkpoint: true });
           }
           return { ...completedResult, splitGrounded: isGroundedGeneration };

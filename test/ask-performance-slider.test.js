@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
+import { t as translate } from "../public/i18n.js";
 
 const source = await readFile(new URL("../public/script.js", import.meta.url), "utf8");
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
@@ -11,6 +12,7 @@ function harness(t, { guest = false } = {}) {
     url: "https://helmer.local", runScripts: "outside-only", pretendToBeVisual: true,
   });
   t.after(() => window.close());
+  window.t = (key, params, lang = "en") => translate(key, params, lang);
   window.eval(`
     ${section("function element(", "function setStatus(")}
     ${section("let currentAskThinking", "let activeProfileMenu")}
@@ -26,7 +28,6 @@ function harness(t, { guest = false } = {}) {
     function attachSwipeDownToClose() {}
     function render() { draw(); }
     function cancelBuildEstimate() {}
-    function t(key) { return key; }
     function getLanguage() { return "en"; }
     function isModelImprovementActive() { return false; }
     function fetch(url, { body }) { requests.push({ url, ...JSON.parse(body) }); }

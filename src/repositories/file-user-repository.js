@@ -350,6 +350,7 @@ export class FileUserRepository {
           autoContext: true,
           strategyPersonalization: true,
           autoSaveStrategies: true,
+          buildCompletionEmails: true,
           plannerNotifications: true,
           defaultMode: "build",
           language: "az",
