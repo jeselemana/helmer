@@ -41,12 +41,7 @@
       "uuid": "^11.1.1",
       "unzipper": "0.12.5"
     },
-    "archiver-utils@2.1.0": {
-      "glob": "14.0.6"
-    },
-    "archiver-utils@3.0.4": {
-      "glob": "14.0.6"
-    }
+    "glob": "14.0.6"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
