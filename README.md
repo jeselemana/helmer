@@ -5,7 +5,7 @@ Helmer is an AI strategy workspace built on the project's existing Express and v
 ## Run locally
 
 1. Copy `.env.example` to `.env` and add API keys (`OPENAI_API_KEY`, `GEMINI_API_KEY`).
-2. Install dependencies with `npm install`.
+2. Install the locked dependencies with Node 24 and `npm ci`.
 3. Start with `npm start`.
 4. Open `http://localhost:8080` in the browser.
 
@@ -17,16 +17,16 @@ Authorized live model testing uses `npm run dev -- --allow-paid-api-tests`. Set 
 
 ## Configuration
 
-- `OPENAI_API_KEY` — server-side key for Ask (`gpt-6.1-terra`) and Build (`gpt-6.2-sol`). Ask supports none/low/medium/high and Build supports medium/high/xhigh. Both use the Responses API.
-- Web Search authorizes the hosted OpenAI tool in Ask. Build search availability is controlled by `ENABLE_BUILD_SEARCH_GROUNDING`. Deep Research currently rejects new jobs. See the [migration and rollback notes](docs/openai-migration.md).
-- Google Cloud / Gemini configuration is still used by existing structured artifact generation and retained for rollback.
+- `OPENAI_API_KEY` enables the Responses API. See [Ask](docs/ask-runtime.md) and [Build](docs/build-runtime.md) for the request paths. Deep Research accepts new jobs when the OpenAI client is available.
+- Web Search uses the hosted tool. Build search availability is controlled by `ENABLE_BUILD_SEARCH_GROUNDING`. See the [migration notes](docs/openai-migration.md).
+- Gemini 4 Neon uses Vertex AI. Ask document creation and editing, memory import and memory summaries use GPT-6.1 Terra through OpenAI Responses.
 - `MAX_CLARIFICATION_ROUNDS` — defaults to `2`.
 - `PORT` — defaults to `8080`.
 - `APP_URL` — the canonical public origin, for example `https://helmerworkspace.com`.
 - `TRUSTED_ORIGINS` — optional comma-separated additional browser origins.
 - `REDIS_URL` — required in production; used as the primary session, password-reset-token, rate-limit, and repository cache store.
 - `SESSION_SECRET`, `AUTH_SECRET` — required in production. Missing Redis or secrets prevents startup; unavailable Redis blocks AI admission, quota reads and provider reservations.
-- Guests can use standard Ask and Build models. GPT-6.2 Sol and GPT-6.2 Astra require authentication. Guest Build Auto uses GPT-6.1 Terra for routes that would use Sol.
+- Guests can use standard Ask and Build models. GPT-6.2 Sol and GPT-6.3 Astra require authentication. Guest Build Auto uses GPT-6.1 Terra for routes that would use Sol.
 - Guest Thinking (including automatic Medium/High routing), uploads, saved strategy access and Planner APIs require registration.
 - `RESEND_API_KEY`, `EMAIL_FROM` — Resend HTTP API ilə e-poçt təsdiq kodu və şifrə bərpası göndərişi. `EMAIL_FROM` Resend-də təsdiqlənmiş domenə aid olmalıdır. SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`) alternativ olaraq dəstəklənir.
 - `HELMER_LEGAL_V2_PUBLISHED_ON` — overrides the publication date of legal revision `helmer-terms-privacy-v2` in Azerbaijan (`YYYY-MM-DD`). The default is `2026-12-05`. If explicitly configured, use the same value in both production regions. Both legal pages show a pending publication date for an invalid override.
@@ -34,11 +34,9 @@ Authorized live model testing uses `npm run dev -- --allow-paid-api-tests`. Set 
 
 ## Data and ownership
 
-Helmer uses first-party username/email + password authentication. Passwords are hashed with Argon2id. An opaque, cryptographically random session token is stored only in the `helmer_session` HttpOnly, SameSite cookie; only its SHA-256 digest is used as the server-side session key. Product APIs require an authenticated user and saved strategies are scoped to that immutable user ID.
+Helmer uses first-party username/email + password authentication. Passwords are hashed with Argon2id. An opaque, cryptographically random session token is stored only in the `helmer_session` HttpOnly, SameSite cookie; only its SHA-256 digest is used as the server-side session key. Standard Ask and Build allow guests. Saved strategies and Planner require an authenticated owner.
 
-The MVP user repository is an atomically written, versioned `data/users.json` store. `src/repositories/auth-store-migrations.js` upgrades the persisted schema without rewriting strategy records. Existing guest-owned strategies are claimed by the new user on the first successful signup/login from that browser. For multi-instance production deploys, attach a persistent disk for `data/users.json` and `data/strategies.json`, and configure Redis for sessions. A later SQL migration can replace the repository implementation without changing the auth/API contract.
-
-Password reset tokens are random, stored only as hashes, expire after 20 minutes, and are consumed once. Changing or resetting a password invalidates other/all active sessions respectively. State-changing browser requests are origin-checked, CORS is allowlisted, and security headers are applied globally.
+Account migrations live in `src/repositories/auth-store-migrations.js`. Tenant repositories use owner-scoped shards and atomic writes. The storage backend and Redis serve different purposes. Consult the repository implementation before migrating any data.
 
 ## Authentication API
 
@@ -57,18 +55,20 @@ Google GIS uses a single-use nonce bound to the browser's guest owner or Helmer 
 
 ## Export status
 
-- HTML document export: implemented locally.
-- CSV spreadsheet export: implemented locally with normalized priority, action-plan, KPI, and risk rows.
-- Google Docs, Google Sheets, and connected Excel: visibly marked as coming soon; no connection is faked.
+The Build export menu provides PDF, HTML, Excel (.xls) and CSV through `public/exporters.js`.
 
-## Ask capabilities (V4)
+## Ask and Deep Research
 
-Ask and Strategy Copilot support `@Word`, `@Excel`, `@PowerPoint`, `@PDF` and `@Web`. A registry-driven selector routes requests to grounded research or validated structured specifications and deterministic native files. Cards provide authenticated downloads, structural previews, edits and immutable version history. Saved Build strategies can supply source context.
-
-See [Ask artifacts architecture and deployment](docs/ask-artifacts-v4.md) for provider/storage configuration, API contracts, limits, permissions, extension points and verification.
+Use Web Search in Ask and open the dedicated Deep Research page for research jobs. The Archive action in Ask opens the existing Brief Archive.
 
 ## Verification
 
 - `npm run check` — JavaScript syntax checks.
-- `npm test` — auth/domain regression tests plus capability routing, real file integrity, versioning, ownership, recovery, orchestration and UI tests.
+- `npm test` — auth/domain regression tests plus request routing, file integrity, ownership, recovery, orchestration and UI tests.
 - `npm run build` — static-app syntax validation; run `npm test` separately.
+
+## Five-language release policy
+
+Helmer supports Azərbaycan dili (`az`), English (`en`), Türkçe (`tr`), neutral international Español (`es`) and Русский (`ru`). Every developer and AI coding agent must deliver every new or changed feature, component, message, notification, error, email, document, accessibility label, legal text and other user-visible copy in all five languages in the same change. Keep official product names unchanged. Hardcoded user-facing strings and reliance on fallback to hide missing translations are prohibited.
+
+Use the existing catalogs, matching keys and interpolation variables, locale-appropriate plural rules, and locale-aware date, time and number formatting. Keep the interface language independent of the requested AI response language. Five-language verification is mandatory for the Definition of Done and release readiness. Follow the [localization checklist](docs/localization.md) and block release on gaps.

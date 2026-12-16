@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { hasVerifiedWorkspaceIdentity } from "../auth/workspace-identity.js";
 import { requireAuth } from "./auth-middleware.js";
 
-// Both ordinary Ask and capability runs share the guard, so two tabs cannot overwrite a chat.
+// Ask uses one writer per chat, including across browser tabs.
 // Separate per-chat admission from the platform capacity threshold.
 export function createAskExecutionGuard({
   redis = null,
   allowGuest = false,
   allowParallelChats = false,
-  hasActiveJobForOwner = () => false,
+  hasActiveJobForOwner = (_ownerId) => Boolean(false),
   ownerBusyPayload = null,
   maxConcurrent = Number.parseInt(process.env.ASK_MAX_CONCURRENT || "100", 10),
   matchesRequest = req => req.method === "POST" && req.path === "/",
@@ -188,7 +188,7 @@ export function createAskExecutionGuard({
           try {
             if (locked) {
               const owned = await redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; return redis.call('pexpire',KEYS[1],240000)", { keys: [key], arguments: [token] });
-              if (!owned) req.securityContext?.controller?.abort(new Error('Execution lease lost'));
+              if (!owned) req.securityContext?.controller?.abort(Object.assign(new Error('Execution lease lost'), { code: 'EXECUTION_LOCK_LOST', status: 503 }));
             }
             if (platformSlotAcquired && typeof redis.eval === "function") {
               const now = Date.now();
@@ -197,7 +197,7 @@ export function createAskExecutionGuard({
                 { keys: [platformSlotsKey], arguments: [token, String(now), String(now + 240000)] },
               );
             }
-          } catch { req.securityContext?.controller?.abort(new Error('Execution lease unavailable')); }
+          } catch { req.securityContext?.controller?.abort(Object.assign(new Error('Execution lease unavailable'), { code: 'EXECUTION_UNAVAILABLE', status: 503 })); }
         }, 30000); heartbeat.unref();
       }
       req.detachAskExecutionGuard = () => {

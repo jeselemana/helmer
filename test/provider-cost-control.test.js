@@ -127,6 +127,8 @@ test("paid test budget counts each parallel reservation and closes the run at an
       applyPaidApiTestCharge(state, limits, charge);
     })));
     assert.equal(reserves[0].status, "fulfilled");
+    assert.equal(reserves[1].status, "rejected");
+    assert.equal(reserves[2].status, "rejected");
     assert.equal(reserves[1].reason.code, "PAID_API_TEST_BUDGET_EXCEEDED");
     assert.equal(reserves[2].reason.code, "PAID_API_TEST_RUN_STOPPED");
     assert.deepEqual(Array.from(state.slice(1, 4)), charge);

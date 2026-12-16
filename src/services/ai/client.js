@@ -4,17 +4,17 @@ import { paidApiTestCredential, paidApiTestRequired } from "../security/paid-api
 import { wrapProvider } from "../security/provider-policy.js";
 import OpenAI from "openai";
 import { GoogleGenAI } from "@google/genai";
-import { hasOpenAIConfiguration, hasGeminiConfiguration } from "./config.js";
+import { hasOpenAIConfiguration } from "./config.js";
 
 let client;
 let guardedOpenAI;
-let geminiClient;
 let buildDecisionsClient;
 
 function getOpenAITransport() {
   if (!hasOpenAIConfiguration() && !(paidApiTestRequired() && process.env.PAID_API_TEST_OPENAI_API_KEY)) {
-    const error = new Error("OpenAI is not configured.");
-    error.code = "AI_NOT_CONFIGURED";
+    const error = Object.assign(new Error("OpenAI is not configured."), {
+      code: "AI_NOT_CONFIGURED",
+    });
     throw error;
   }
 
@@ -54,87 +54,6 @@ export function getOpenAIBuildDecisionsClient() {
     }, "openai-decisions", { realTransport: true, testCredential: () => paidApiTestCredential("openai") });
   }
   return buildDecisionsClient;
-}
-
-export function resolveGeminiClientOptions(env = process.env, existsSync = fs.existsSync) {
-  const credPath = env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-  const hasValidCredFile = Boolean(credPath && existsSync(credPath));
-  const apiKey = env.GEMINI_API_KEY?.trim();
-  const isVertexKey = Boolean(apiKey?.startsWith("AQ."));
-  const project = (env.GOOGLE_CLOUD_PROJECT || env.GCP_PROJECT)?.trim() || "";
-  const location = (
-    env.GOOGLE_CLOUD_LOCATION?.trim() ||
-    env.GOOGLE_CLOUD_REGION?.trim() ||
-    "global"
-  ).toLowerCase();
-  const hasServiceAccount = Boolean(hasValidCredFile || project);
-  const isVertex = env.GEMINI_USE_VERTEX === "true" ||
-    isVertexKey ||
-    (!apiKey && hasServiceAccount);
-
-  // Vertex AI with ADC / Service Account / GCP Project must not simultaneously pass a non-Vertex Developer API key
-  const useVertexProjectAuth = Boolean(isVertex && !isVertexKey && hasServiceAccount);
-  const passApiKey = Boolean(apiKey && !useVertexProjectAuth);
-  const vertexBaseUrl = isVertex && !isVertexKey ? resolveVertexBaseUrl(location) : null;
-
-  return {
-    credPath,
-    hasValidCredFile,
-    options: {
-      ...(passApiKey ? { apiKey } : {}),
-      ...(isVertex ? { vertexai: true } : {}),
-      ...(isVertex && !isVertexKey ? { location } : {}),
-      ...(isVertex && !isVertexKey && project ? { project } : {}),
-      httpOptions: {
-        ...(vertexBaseUrl ? { baseUrl: vertexBaseUrl } : {}),
-        timeout: 180000,
-        retryOptions: { attempts: 1 },
-      },
-    },
-  };
-}
-
-export function getGeminiClient() {
-  if (!hasGeminiConfiguration() && !(paidApiTestRequired() && process.env.PAID_API_TEST_GOOGLE_API_KEY)) {
-    const error = new Error("Gemini xidməti konfiqurasiya edilməyib. GEMINI_API_KEY və ya Vertex layihə ID-si əlavə edin.");
-    error.code = "GEMINI_NOT_CONFIGURED";
-    throw error;
-  }
-
-  if (!geminiClient) {
-    const { credPath, hasValidCredFile, options } = resolveGeminiClientOptions(process.env, fs.existsSync);
-    if (credPath && !hasValidCredFile) {
-      delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
-    }
-
-    const savedProject = process.env.GOOGLE_CLOUD_PROJECT;
-    const savedGcpProject = process.env.GCP_PROJECT;
-    const savedLocation = process.env.GOOGLE_CLOUD_LOCATION;
-    if (options.vertexai && options.apiKey) {
-      delete process.env.GOOGLE_CLOUD_PROJECT;
-      delete process.env.GCP_PROJECT;
-      delete process.env.GOOGLE_CLOUD_LOCATION;
-    }
-    try {
-      const testKey = paidApiTestRequired() && process.env.PAID_API_TEST_GOOGLE_API_KEY?.trim();
-      const clientOptions = testKey ? {
-        apiKey: testKey, vertexai: testKey.startsWith("AQ."),
-        httpOptions: { timeout: 180000, retryOptions: { attempts: 1 } },
-      } : options;
-      geminiClient = googleClient(clientOptions, {
-        realTransport: true,
-        testCredential: testKey ? () => paidApiTestCredential("google") : null,
-      });
-    } finally {
-      if (options.vertexai && options.apiKey) {
-        if (savedProject !== undefined) process.env.GOOGLE_CLOUD_PROJECT = savedProject;
-        if (savedGcpProject !== undefined) process.env.GCP_PROJECT = savedGcpProject;
-        if (savedLocation !== undefined) process.env.GOOGLE_CLOUD_LOCATION = savedLocation;
-      }
-    }
-  }
-
-  return geminiClient;
 }
 
 export function resolveVertexBaseUrl(location = "us") {
@@ -209,173 +128,4 @@ export function getBuildVertexClient(location = null) {
   }
 
   return buildVertexClients.get(targetLoc);
-}
-
-const decisionVertexClients = new Map();
-
-export function resolveDecisionApiKey(env = process.env) {
-  const decisionKey = (env?.GEMINI_DECISION_API_KEY || env?.DECISIONS_API_KEY || "").trim();
-  if (decisionKey) return decisionKey;
-  const apiKey = env?.GEMINI_API_KEY?.trim() || "";
-  return apiKey && !apiKey.startsWith("AQ.") ? apiKey : "";
-}
-
-export function getDecisionsApiStatus(env = process.env) {
-  const dedicatedKey = (env?.GEMINI_DECISION_API_KEY || "").trim();
-  const aliasKey = (env?.DECISIONS_API_KEY || "").trim();
-  const resolved = resolveDecisionApiKey(env);
-  return {
-    model: "gemini-decision-1",
-    fallbackModel: "gemini-3.5-flash-lite",
-    configured: Boolean(resolved),
-    keySource: dedicatedKey
-      ? "GEMINI_DECISION_API_KEY"
-      : aliasKey
-        ? "DECISIONS_API_KEY"
-        : (resolved ? "GEMINI_API_KEY" : "none"),
-    endpoint: "https://generativelanguage.googleapis.com/v1beta/decisions",
-  };
-}
-
-export function hasDecisionApiConfiguration(env = process.env) {
-  return Boolean(resolveDecisionApiKey(env));
-}
-
-export function resolveDecisionVertexConfig(env = process.env, existsSync = fs.existsSync, locationOverride = null) {
-  const location = (
-    locationOverride ||
-    env?.BUILD_VERTEX_LOCATION ||
-    env?.GOOGLE_CLOUD_LOCATION ||
-    env?.GOOGLE_CLOUD_BUILD_LOCATION ||
-    buildConfig.location ||
-    "us"
-  ).trim().toLowerCase();
-
-  const project = (env?.GOOGLE_CLOUD_PROJECT || env?.GCP_PROJECT || "").trim();
-  const credentialPath = env?.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-  const apiKey = env?.GEMINI_API_KEY?.trim() || "";
-  const isVertexKey = apiKey.startsWith("AQ.");
-
-  if (/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/.test(project) &&
-      (!credentialPath || existsSync(credentialPath)) &&
-      !(env?.NODE_ENV === "production" && credentialPath)) {
-    const baseUrl = resolveVertexBaseUrl(location);
-    return {
-      vertexai: true,
-      project,
-      location,
-      httpOptions: {
-        baseUrl,
-        apiVersion: "v1beta1",
-        timeout: 10000,
-        retryOptions: { attempts: 1 },
-      },
-    };
-  }
-
-  if (isVertexKey || env?.GEMINI_USE_VERTEX === "true" || hasGeminiConfiguration(env)) {
-    const { options } = resolveGeminiClientOptions(env, existsSync);
-    const vertexBaseUrl = options.vertexai && !isVertexKey ? resolveVertexBaseUrl(location) : null;
-    return {
-      ...options,
-      vertexai: true,
-      ...(options.vertexai && !isVertexKey ? { location } : {}),
-      httpOptions: {
-        ...(options.httpOptions || {}),
-        ...(vertexBaseUrl ? { baseUrl: vertexBaseUrl } : {}),
-        timeout: 10000,
-      },
-    };
-  }
-
-  throw Object.assign(new Error("Decision Vertex fallback service is not configured."), {
-    code: "AI_NOT_CONFIGURED",
-    status: 503,
-  });
-}
-
-export function getDecisionVertexClient(location = null, env = process.env) {
-  const options = resolveDecisionVertexConfig(env, fs.existsSync, location);
-  const cacheKey = `${options.location || "default"}|${options.project || ""}|${options.apiKey ? "key" : "adc"}`;
-  if (!decisionVertexClients.has(cacheKey)) {
-    decisionVertexClients.set(cacheKey, googleClient(options, { realTransport: true }));
-  }
-  return decisionVertexClients.get(cacheKey);
-}
-
-const SAFETY_BLOCK_PATTERN = /(?:safety|content_blocked|prohibited_content|blocklist|blocked)/i;
-
-export async function callDecisionsApi({
-  model = "gemini-decision-1",
-  input,
-  questions,
-  signal,
-  fetcher = fetch,
-  env = process.env,
-} = {}) {
-  const apiKey = resolveDecisionApiKey(env);
-  if (!apiKey) {
-    throw Object.assign(new Error("Decisions API developer key is not configured."), {
-      code: "AI_NOT_CONFIGURED",
-      status: 503,
-    });
-  }
-
-  return decisionsClient.decide({ model, input, questions }, { apiKey, signal, fetcher });
-}
-
-const decisionsClient = wrapProvider({
-  decide: requestDecision,
-}, "decision", { realTransport: options => !process.env.NODE_TEST_CONTEXT || options?.fetcher === fetch });
-
-async function requestDecision(params, { apiKey, signal, fetcher }) {
-  const response = await fetcher("https://generativelanguage.googleapis.com/v1beta/decisions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify(params),
-    signal,
-  });
-
-  const rawText = await response.text();
-  let payload = null;
-  if (rawText) {
-    try {
-      payload = JSON.parse(rawText);
-    } catch {
-      payload = null;
-    }
-  }
-
-  if (!response.ok) {
-    const errObj = payload?.error && typeof payload.error === "object" ? payload.error : {};
-    const statusText = `${errObj.status || ""} ${errObj.code || ""} ${errObj.message || ""} ${rawText}`.trim();
-    const isSafetyBlock = response.status === 400 && SAFETY_BLOCK_PATTERN.test(statusText);
-    if (isSafetyBlock) {
-      throw Object.assign(new Error("Decision request blocked by safety policy."), {
-        code: "AI_CONTENT_BLOCKED",
-        status: 400,
-        isSafetyBlock: true,
-        providerCode: errObj.status || "CONTENT_BLOCKED",
-      });
-    }
-    throw Object.assign(
-      new Error(`Decisions API request failed with status ${response.status}.`),
-      {
-        code: response.status === 429 ? "RATE_LIMITED" : "DECISION_API_ERROR",
-        status: response.status,
-      }
-    );
-  }
-
-  if (!payload || typeof payload !== "object") {
-    throw Object.assign(new Error("Decisions API returned invalid JSON payload."), {
-      code: "DECISION_API_INVALID_RESPONSE",
-      status: 502,
-    });
-  }
-
-  return payload;
 }

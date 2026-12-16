@@ -134,7 +134,6 @@ export function createResponsesStreamAccumulator({ maxStreamChars = 1024000 } = 
   let sawIncompleteMessageItem = false;
   let sawContentPartDone = false;
   let sawOutputTextDone = false;
-  let lastEventAt = null;
 
   const partKeyOf = (event) => {
     const itemId = typeof event?.item_id === "string" && event.item_id
@@ -167,7 +166,6 @@ export function createResponsesStreamAccumulator({ maxStreamChars = 1024000 } = 
   const observe = (event) => {
     if (!event || typeof event !== "object") return;
     eventCount += 1;
-    lastEventAt = Date.now();
     const type = typeof event.type === "string" ? event.type : null;
     if (type) lastEventType = type;
 

@@ -1,7 +1,8 @@
+import { isHistoricalModel } from '../telemetry/pricing.js';
 import { estimateProviderCostMicros } from "../telemetry/provider-cost.js";
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import net from 'node:net';
-import { buildConfig, BUILD_OUTPUT_RESERVATIONS, isValidBuildOutputReservation } from '../ai/build-config.js';
+import { buildConfig, isValidBuildOutputReservation } from '../ai/build-config.js';
 import { BUILD_DECISIONS_PRICING, resolveResponsesOutputLimit, requiresModelAuthentication, BUILD_ROUTER_MODEL, OPENAI_STANDARD_PRICING } from '../ai/responses-config.js';
 import {
   guestAskPerMinuteLimit,
@@ -14,7 +15,6 @@ import { resolveAskThinkingLevel } from '../ai/ask-routing.js';
 import {
   ASK_BARRIER,
   BUILD_LEASE_PREFIX,
-  BUILD_RESEARCH_BARRIER,
   LEASE_MS,
   acquireLaneOwnerLease,
   acquireLocalOwnerExecutionLease,
@@ -133,24 +133,13 @@ function admitSharedAskAtomic(redis, { requestKey, candidate, actor, ip, token, 
 }
 
 export const DEFAULT_MODEL_PRICING = Object.freeze({
-  get 'gemini-4-carbon'() {
-    return Date.now() < Date.UTC(2026, 11, 1)
-      ? { input: 2.00, output: 10.00, search: 0.014 }
-      : { input: 4.00, output: 20.00, search: 0.014 };
-  },
-  'gemini-4-hydrogen': { input: 1.50, output: 7.50, search: 0.035 },
   'gemini-4-neon': { input: 2.00, output: 12.00, cachedInput: 0.20, search: 0.035 },
-  'gemini-3.5-flash-lite': { input: 0.30, output: 2.50, search: 0.035 },
-  'gemini-decision-1': { input: 0.10, output: 0.00, search: 0 },
-  'gpt-5.6-luna': { input: 0.25, output: 1.00, search: 0.030 },
-  'gpt-5.6-terra': { input: 1.25, output: 5.00, search: 0.035 },
-  'gpt-6-sol': { input: 2.00, output: 10.00, search: 0.050 },
   ...OPENAI_STANDARD_PRICING,
-  'gpt-4o': { input: 2.50, output: 10.00, search: 0.035 },
   'default': { input: 2.50, output: 10.00, search: 0.035 },
 });
 
 export function resolveEffectiveModelPricing(model, env = process.env) {
+  if (isHistoricalModel(model)) return null;
   let prices = {};
   try {
     if (env?.AI_MODEL_PRICING) {
@@ -211,7 +200,7 @@ function canonicalRequestRoute(path) {
   return normalizeRequestPath(path).toLowerCase().replace(/\/$/, '');
 }
 
-export function createReplayResourceCheck({ chatRepository, strategyRepository, getResearchJob }) {
+export function createReplayResourceCheck({ chatRepository, strategyRepository = undefined, getResearchJob = undefined }) {
   return async (req, result) => {
     const route = canonicalRequestRoute(req.path);
     if (route === '/api/ask' || route === '/api/ask/research') {
@@ -233,9 +222,47 @@ export function createReplayResourceCheck({ chatRepository, strategyRepository, 
   };
 }
 
+export function normalizeClientIpToSubnet(rawIp) {
+  let ip = String(rawIp || '').trim();
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx !== -1) ip = ip.slice(0, zoneIdx);
+  ip = ip.replace(/^::ffff:/i, '');
+  const version = net.isIP(ip);
+  if (version === 4) return ip;
+  if (version !== 6) return 'unknown';
+  let source = ip.toLowerCase();
+  if (source.includes('.')) {
+    const lastColon = source.lastIndexOf(':');
+    const v4Part = source.slice(lastColon + 1);
+    const octets = v4Part.split('.').map(n => Number.parseInt(n, 10));
+    if (octets.length === 4 && octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      const hi = ((octets[0] << 8) | octets[1]).toString(16).padStart(4, '0');
+      const lo = ((octets[2] << 8) | octets[3]).toString(16).padStart(4, '0');
+      source = `${source.slice(0, lastColon + 1)}${hi}:${lo}`;
+    }
+  }
+  const halves = source.split('::');
+  let groups;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+    const right = halves[1] ? halves[1].split(':').filter(Boolean) : [];
+    const missing = Math.max(0, 8 - (left.length + right.length));
+    groups = [...left, ...Array(missing).fill('0000'), ...right];
+  } else {
+    groups = source.split(':');
+  }
+  if (groups.length !== 8) return 'unknown';
+  return groups.slice(0, 4).map(group => group.padStart(4, '0')).join(':');
+}
+
 export class AiPolicy {
-  constructor({ redis, env = process.env, fetcher = fetch, allowParallelAskChats = false, allowParallelBuildAndResearch = false, canReplay = null }) {
-    Object.assign(this, { redis, env, fetcher, allowParallelAskChats, allowParallelBuildAndResearch, canReplay });
+  constructor({ redis = undefined, env = process.env, fetcher = fetch, allowParallelAskChats = false, allowParallelBuildAndResearch = false, canReplay = null }) {
+    this.redis = redis;
+    this.env = env;
+    this.fetcher = fetcher;
+    this.allowParallelAskChats = allowParallelAskChats;
+    this.allowParallelBuildAndResearch = allowParallelBuildAndResearch;
+    this.canReplay = canReplay;
     this.localAskRequests = new Map();
     this.releasingOwnerLocks = new Map();
   }
@@ -371,15 +398,14 @@ export class AiPolicy {
     if (!result?.success || !actionMatches || !hostMatches) throw fail('BOT_VERIFICATION_FAILED', 403);
   }
   ipKey(req) {
-    let ip = String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
-    if (net.isIP(ip) === 6) ip = ip.split(':').slice(0, 4).join(':');
+    const ip = normalizeClientIpToSubnet(req.ip || req.socket?.remoteAddress || '');
     return createHmac('sha256', this.env.SESSION_SECRET || this.env.AUTH_SECRET || 'local-only').update(ip).digest('hex');
   }
   middleware() {
     return async (req, res, next) => {
       const reqPath = normalizeRequestPath(req.path);
       const isPrivateMemoryGeneration = req.method === 'POST' && privateMemoryGenerationRoute.test(reqPath);
-      if (!isPrivateMemoryGeneration && !/^\/api\/(?:ask|strategy|planner|user|artifacts)(?:\/|$)/i.test(reqPath)) return next();
+      if (!isPrivateMemoryGeneration && !/^\/api\/(?:ask|strategy|planner|user)(?:\/|$)/i.test(reqPath)) return next();
       if (req.user?.status && req.user.status !== 'active') return res.status(403).json({ code: 'ACCOUNT_UNAVAILABLE', error: 'Hesab aktiv deyil.' });
       if (req.user && !hasVerifiedWorkspaceIdentity(req.user)) return res.status(403).json({ code: 'EMAIL_VERIFICATION_REQUIRED', error: 'E-poçtunu təsdiqlə.' });
       const previousAuthorization = req.securityContext?.assertAuthorized;
@@ -391,7 +417,7 @@ export class AiPolicy {
           await Promise.all([this.assertEnabled(options), req.securityContext.assertLease?.(options), previousAuthorization?.(options)]);
         };
       }
-      if (guest && (isPrivateMemoryGeneration || /^\/api\/(?:user|artifacts)(?:\/|$)/i.test(reqPath) || /^\/api\/ask\/research(?:\/|$)/i.test(reqPath))) return res.status(401).json({ code: 'AUTH_REQUIRED' });
+      if (guest && (isPrivateMemoryGeneration || /^\/api\/user(?:\/|$)/i.test(reqPath) || /^\/api\/ask\/research(?:\/|$)/i.test(reqPath))) return res.status(401).json({ code: 'AUTH_REQUIRED' });
       if (guest) {
         let notice;
         if (/^\/api\/planner(?:\/|$)/i.test(reqPath)) notice = GUEST_RESTRICTION_NOTICES.planner;
@@ -427,7 +453,7 @@ export class AiPolicy {
       }
       if (!isAiRequest(req)) return next();
       const isAsk = /^\/api\/ask\/?$/i.test(reqPath);
-      const isResearch = /^\/api\/ask\/research\/?$/i.test(reqPath);
+      const isResearch = /^\/api\/ask\/research\/?$/i.test(reqPath) || (isAsk && req.body?.mode === 'research');
       const route = canonicalRequestRoute(reqPath);
       const isBuildGeneration = route === '/api/strategy/generate' || route === '/api/strategy/generate-stream';
       const requestKeyFor = async id => {

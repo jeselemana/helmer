@@ -24,7 +24,10 @@ import { createSplitView } from "../src/services/ai/split-view.js";
 import { createSplitViewRouter, guardSplitAsk } from "../src/http/split-view-router.js";
 
 const TEST_REDIS_PORT = Number(process.env.HELMER_ASTRA_TEST_REDIS_PORT || 0);
-const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+/** @returns {PromiseWithResolvers<void>} */
+function deferred() {
+  return Promise.withResolvers();
+}
 
 async function getRedis(t, prefix) {
   if (TEST_REDIS_PORT > 0) {
@@ -46,14 +49,14 @@ async function getRedis(t, prefix) {
   return null;
 }
 
-async function createBuildTestHarness(t, { redis, orchestrate = null, customGenerate = null, wrapRepoCreate = null, sessions = null, astraAdmission } = {}) {
+async function createBuildTestHarness(t, { redis = undefined, orchestrate = null, customGenerate = null, wrapRepoCreate = null, sessions = null, astraAdmission = undefined } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-build-auto-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
   const ownerA = randomUUID();
   const ownerB = randomUUID();
   const users = new Map([
-    [ownerA, { id: ownerA, status: "active", emailVerifiedAt: "now", authVersion: 1, privacyEpoch: 0, settings: { autoSaveStrategies: true, modelImprovement: false, personalIntelligence: false } }],
+    [ownerA, { id: ownerA, email: "owner@example.org", status: "active", emailVerifiedAt: "now", authVersion: 1, privacyEpoch: 0, settings: { autoSaveStrategies: true, modelImprovement: false, personalIntelligence: false } }],
     [ownerB, { id: ownerB, status: "active", emailVerifiedAt: "now", authVersion: 1, privacyEpoch: 0, settings: { autoSaveStrategies: true, modelImprovement: false, personalIntelligence: false } }],
   ]);
 
@@ -65,7 +68,6 @@ async function createBuildTestHarness(t, { redis, orchestrate = null, customGene
   const chatRepository = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
   const buildJobStore = new DurableStore(path.join(dir, "build-jobs-v1"), { cloud: false, prefix: "build-jobs-v1", scoped: true });
   const messages = [];
-  users.get(ownerA).email = "owner@example.org";
   const mail = new BuildCompletionEmails({
     store: buildJobStore, strategies: repository, users: { findById: async id => users.get(id) },
     email: { deliver: async message => { messages.push(message); } }, appUrl: "https://helmer.example",
@@ -112,7 +114,7 @@ async function createBuildTestHarness(t, { redis, orchestrate = null, customGene
   app.post("/api/ask", guardSplitAsk(splitView));
   app.use(policy.middleware());
   app.post("/api/ask", createAskHandler({
-    configured: () => true, nativeResponses: true, chatRepository, strategyRepository: repository, plannerRepository: null, researchService: {},
+    configured: () => true, chatRepository, strategyRepository: repository, plannerRepository: null, researchService: {},
     learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService: { trackAskQuery: async () => {} }, sanitizeGroundingMetadata: (x) => x,
     generateAsk: async ({ model }) => ({ text: "Parallel Ask OK", model, provider: "openai" }),

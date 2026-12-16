@@ -16,10 +16,13 @@ test("script.js: two-tier hero renders dynamic greeting header and subtext CTA v
 
   assert.ok(scriptContent.includes("function getUserFirstName()"), "getUserFirstName function is declared in script.js");
   assert.ok(scriptContent.includes("function getHeroGreeting()"), "getHeroGreeting function is declared in script.js");
-  assert.ok(scriptContent.includes("BUILD_CTA_LIST_AZ"), "BUILD_CTA_LIST_AZ is declared");
-  assert.ok(scriptContent.includes("BUILD_CTA_LIST_EN"), "BUILD_CTA_LIST_EN is declared");
-  assert.ok(scriptContent.includes("ASK_CTA_LIST_AZ"), "ASK_CTA_LIST_AZ is declared");
-  assert.ok(scriptContent.includes("ASK_CTA_LIST_EN"), "ASK_CTA_LIST_EN is declared");
+  for (const key of ["buildIdeas", "askIdeas"]) {
+    assert.ok(scriptContent.includes(`TRANSLATIONS[getLanguage()].ui.${key}`));
+    for (const lang of ["az", "en", "tr", "es", "ru"]) {
+      const choices = TRANSLATIONS[lang].ui[key];
+      assert.ok(choices.length > 1 && choices.every(text => text.trim()), lang + "." + key);
+    }
+  }
 
   // Frontend XSS compliance - passed to element() which sets textContent uniformly
   assert.ok(scriptContent.includes('const title = element("h1", "ask-title", inSplit ? t("split.askEmptyTitle") : getHeroGreeting());'), "Hero greeting rendered uniformly via element() safe textContent");

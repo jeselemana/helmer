@@ -11,6 +11,11 @@ import { resolveResponsesOutputLimit } from "../ai/responses-config.js";
 let policy;
 export function configureProviderPolicy(value) { policy = value; }
 export async function assertPlatformEnabled(options) { await policy?.assertEnabled?.(options); }
+/**
+ * @param {object} client
+ * @param {string} kind
+ * @param {{buildVertex?: boolean, realTransport?: boolean | ((options: object) => boolean), testCredential?: () => unknown, costLog?: (record: object) => void}} [options]
+ */
 export function wrapProvider(client, kind, { buildVertex = false, realTransport = false, testCredential, costLog } = {}) {
   if (client.__helmerProtected) return client;
   function protect(target, method, type) {
@@ -74,7 +79,8 @@ export function wrapProvider(client, kind, { buildVertex = false, realTransport 
           await reserveResult.value.refund?.().catch(() => {});
           await reserveResult.value().catch(() => {});
         }
-        throw enabledResult.status === 'rejected' ? enabledResult.reason : authResult.reason;
+        if (enabledResult.status === 'rejected') throw enabledResult.reason;
+        if (authResult.status === 'rejected') throw authResult.reason;
       }
       if (reserveResult.status === 'rejected') throw reserveResult.reason;
       const release = reserveResult.value;

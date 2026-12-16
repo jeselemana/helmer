@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": [],
+    "maxNodeModuleJsDepth": 0
+  },
+  "include": ["server.js", "public/**/*.js", "src/**/*.js", "scripts/**/*.js", "test/**/*.js", "public/**/*.mjs", "src/**/*.mjs", "scripts/**/*.mjs", "test/**/*.mjs", "types/**/*.d.ts"]
+}

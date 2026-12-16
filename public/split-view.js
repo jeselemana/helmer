@@ -7,9 +7,9 @@ export const isSplitBuildActive = stage => busy.has(stage);
 const unavailable = new Set([401, 403, 404]);
 
 export function splitStatusQuestion(text) {
-  const question = String(text).trim().toLowerCase().replace(/[?!.]+$/u, "");
-  if (/^(?:nə vaxta hazır olar|nə vaxt hazır olacaq|when will (?:it|the build) be (?:ready|done)|what is the eta)$/u.test(question)) return "eta";
-  if (/^(?:hazırda hansı statusdadır|hazırda nə üzərində işlənilir|hazırda build hansı mərhələdədir|what is (?:the current status|build working on)|what stage is build at)$/u.test(question)) return "status";
+  const question = String(text).trim().toLowerCase().replace(/^¿/u, "").replace(/[?!.]+$/u, "");
+  if (/^(?:ne zaman hazır olacak|build ne zaman hazır olacak|cuándo estará listo(?: build)?|когда (?:будет готово|будет готов build)|nə vaxta hazır olar|nə vaxt hazır olacaq|when will (?:it|the build) be (?:ready|done)|what is the eta)$/u.test(question)) return "eta";
+  if (/^(?:build hangi aşamada|durumu ne|en qué etapa está build|cuál es el estado actual|на каком этапе build|какой сейчас статус|hazırda hansı statusdadır|hazırda nə üzərində işlənilir|hazırda build hansı mərhələdədir|what is (?:the current status|build working on)|what stage is build at)$/u.test(question)) return "status";
   return null;
 }
 
@@ -27,7 +27,7 @@ export function readSplitCheckpoint(storage, ownerId) {
   return null;
 }
 
-export function createSplitWorkspace({ request = (...args) => fetch(...args), readEvents, identity, changed }) {
+export function createSplitWorkspace({ request = (input, init = undefined) => fetch(input, init), readEvents, identity, changed }) {
   let workspaceId = crypto.randomUUID();
   let sequence = 0;
   let link = null, linkReady = null, statusController = null, followController = null, reconnectTimer = null;

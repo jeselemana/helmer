@@ -1,3 +1,6 @@
+import { responseEvents } from './helpers/responses-fixture.js';
+import { createAskResponsesService } from '../src/services/ai/ask-responses.js';
+import { t as translate } from "../public/i18n.js";
 import { LEGAL_REVISION } from "../public/legal-revision.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +17,7 @@ import { DurableStore } from '../src/services/security/durable-store.js';
 import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { requestFingerprint } from '../src/services/security/request-fingerprint.js';
 import { EventEmitter } from 'node:events';
-import { ungroundedFallbackConfig } from '../src/services/ai/grounding-fallback.js';
+import { responsesHarness } from './helpers/build-routing-fixture.js';
 import { providerUsage } from '../src/services/security/provider-usage.js';
 import { FileTelemetryRepository } from '../src/repositories/file-telemetry-repository.js';
 import { TelemetryService } from '../src/services/telemetry/telemetry-service.js';
@@ -71,8 +74,8 @@ async function researchFixture(t) {
     patchResearchMessage: async (id, ownerId, jobId, value) => { const chat = records.get(id); assert.equal(chat.ownerId, ownerId); const index = chat.messages.findIndex(message => message.jobId === jobId); chat.messages[index] = structuredClone(value); },
   };
   const redis = new RedisFixture();
-  const make = geminiClient => {
-    const service = new DistributedResearchService({ jobStore: store, redis, chatRepository: chats, geminiClient });
+  const make = openAIClient => {
+    const service = new DistributedResearchService({ jobStore: store, redis, chatRepository: chats, openAIClient });
     t.after(() => service.shutdown());
     return service;
   };
@@ -169,17 +172,21 @@ test('Build JSON and SSE share a claim and preserve the response format on repla
   const user = { emailVerifiedAt: 'now' };
   const result = { strategy: { title: 'Fixture' }, savedId: null };
   const body = { brief: 'Regional fixture' };
-  const send = async (replica, route, key, payload = body, next = () => assert.fail('Unexpected execution')) => {
-    const response = new ResponseFixture();
+  const send = async (replica, route, key, payload = body, next = /** @type {(req: object) => void} */ ((_req) => { assert.fail('Unexpected execution'); })) => {
     const headers = new Map();
-    response.setHeader = (name, value) => headers.set(name, value);
-    response.end = value => response.json(value);
+    const response = Object.assign(new ResponseFixture(), {
+      setHeader: (name, value) => headers.set(name, value),
+      end: value => response.json(value),
+    });
     const req = { method: 'POST', path: `/api/strategy/${route}`, ownerId, user, body: payload, securityContext: {}, get: () => key, ip: '127.0.0.1' };
     await policies[replica].middleware()(req, response, () => next(req));
     return { response, headers };
   };
   const key = randomUUID();
-  let lease, context;
+  /** @type {{release(): Promise<unknown>}} */
+  let lease;
+  /** @type {{recordIdempotentResult(status: number, result: object): void, transferToBackground(): {release(): Promise<unknown>}}} */
+  let context;
   await send(0, 'generate-stream', key, body, req => {
     context = req.securityContext;
     lease = context.transferToBackground();
@@ -207,6 +214,7 @@ test('Build JSON and SSE share a claim and preserve the response format on repla
   const startedHash = createHash('sha256').update(`${ownerId}:/api/strategy/generate:${startedKey}`).digest('hex');
   await redis.set(`security:request:${startedHash}`, JSON.stringify({ state: 'started', fingerprint: requestFingerprint(body) }));
   let reconciledOnStream = false;
+  /** @type {{release(): Promise<unknown>}} */
   let startedLease;
   await send(1, 'generate-stream', startedKey, body, req => {
     reconciledOnStream = true;
@@ -221,14 +229,15 @@ test('Build JSON and SSE share a claim and preserve the response format on repla
 
 test('research across replicas rejects a second job and ordinary requests while the first job is active', async t => {
   const f = await researchFixture(t), ownerId = randomUUID();
-  let unblock; const gate = new Promise(resolve => { unblock = resolve; });
+  /** @type {(value?: unknown) => void} */
+  let unblock;
+  const gate = new Promise(resolve => { unblock = resolve; });
   t.after(() => unblock());
-  const gemini = { models: { generateContent: async params => {
+  const client = { responses: { create: async params => {
     await gate;
-    if (params.config.tools) return { text: 'Verified fixture evidence.', candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/evidence', title: 'Fixture' } }] } }] };
-    return { text: params.config.maxOutputTokens === 1024 ? '[{"query":"first","label":"First"},{"query":"second","label":"Second"}]' : '{"hasGap":false}' };
+    return responseEvents(params, [{ text: 'Verified fixture evidence.', links: [{ url: 'https://example.com/evidence', title: 'Fixture' }] }]);
   } } };
-  const first = f.make(gemini), second = f.make(gemini);
+  const first = f.make(client), second = f.make(client);
   await first.createResearchJob({ ownerId, prompt: 'fixture research' });
   await assert.rejects(second.createResearchJob({ ownerId, prompt: 'duplicate' }), { code: 'EXECUTION_BUSY' });
   const req = { method: 'POST', path: '/api/ask', body: {}, ownerId, user: { emailVerifiedAt: 'now' }, securityContext: {}, get: () => 'ordinary-idempotency-key', socket: {}, ip: '127.0.0.1' }, res = new ResponseFixture();
@@ -242,9 +251,9 @@ test('durable recovery reuses checkpointed phases, preserves deadline and never 
   const f = await researchFixture(t), id = randomUUID(), ownerId = randomUUID(), chatId = randomUUID();
   f.records.set(chatId, { id: chatId, ownerId, messages: [{ id: randomUUID(), jobId: id, type: 'research', role: 'assistant', status: 'running' }] });
   const metadata = { groundingChunks: [{ web: { uri: 'https://example.com/report', title: 'Report' } }] };
-  const saved = { version: 1, id, ownerId, chatId, status: 'running', prompt: 'fixture', language: 'en', privacySnapshot: { enabled: false, epoch: 0 }, deadlineAt: Date.now() + 60000, createdAt: new Date().toISOString(), steps: [], sources: [], artifacts: [], checkpoint: { subqueries: [{ query: 'one', label: 'One' }, { query: 'two', label: 'Two' }], searches: { 0: { text: 'first evidence', metadata }, 1: { text: 'second evidence', metadata } }, gapResult: { hasGap: false }, synthesis: { rawText: 'Recovered report', metadata, verifiedResearchSources: true, response: null } } };
+  const saved = { version: 1, id, ownerId, chatId, provider: 'openai', model: 'gpt-6.2-sol', status: 'running', prompt: 'fixture', language: 'en', privacySnapshot: { enabled: false, epoch: 0 }, deadlineAt: Date.now() + 60000, createdAt: new Date().toISOString(), steps: [], sources: [], artifacts: [], checkpoint: { subqueries: [{ query: 'one', label: 'One' }, { query: 'two', label: 'Two' }], searches: { 0: { text: 'first evidence', metadata }, 1: { text: 'second evidence', metadata } }, gapResult: { hasGap: false }, synthesis: { rawText: 'Recovered report', metadata, verifiedResearchSources: true, response: null } } };
   await f.store.mutate(`research:${id}`, () => ({ value: saved }));
-  const service = f.make({ models: { generateContent: async () => assert.fail('completed phases must not invoke a model') } });
+  const service = f.make({ responses: { create: async () => assert.fail('completed phases must not invoke a model') } });
   await service.resumeOrphanedJobs(); await service.waitForAllJobs();
   const recovered = await f.store.read(`research:${id}`);
   assert.equal(recovered.status, 'completed', service.activeJobs.get(id)?.abortController.signal.reason?.stack);
@@ -255,19 +264,23 @@ test('durable recovery reuses checkpointed phases, preserves deadline and never 
   assert.equal(service.runningJobPromises.size, 0);
 });
 
-test('ungrounded fallback drops search claims and tool/cache state while preserving safety, abort and file instructions', () => {
-  const signal = new AbortController().signal, safetySettings = [{ category: 'fixture' }];
-  const config = ungroundedFallbackConfig({ tools: [{ googleSearch: {} }], toolConfig: {}, cachedContent: 'old-search-prompt', systemInstruction: 'Google Search is actively configured', safetySettings, abortSignal: signal, maxOutputTokens: 123 }, 'base instructions', 'attached file instructions');
-  assert.equal(config.tools, undefined); assert.equal(config.cachedContent, undefined); assert.equal(config.toolConfig, undefined);
-  assert.doesNotMatch(config.systemInstruction, /actively configured/);
-  assert.match(config.systemInstruction, /Live Google Search is unavailable/);
-  assert.match(config.systemInstruction, /attached file instructions/);
-  assert.equal(config.safetySettings, safetySettings); assert.equal(config.abortSignal, signal); assert.equal(config.maxOutputTokens, 123);
+test('Disabled web keeps the supplied input and cancellation while excluding tools and remote caches', async () => {
+  const f = responsesHarness();
+  await f.execute({ input: 'Attached file instructions', webSearch: false });
+  const [{ params, options }] = f.calls;
+  assert.equal(params.tools, undefined);
+  assert.equal(params.tool_choice, undefined);
+  assert.equal(params.cachedContent, undefined);
+  assert.equal(params.store, false);
+  assert.match(params.input[0].content[0].text, /Live search is disabled/);
+  assert.equal(JSON.parse(params.input.at(-1).content).originalTask, 'Attached file instructions');
+  assert.ok(options.signal instanceof AbortSignal);
+  assert.equal(params.max_output_tokens, 32768);
 });
 
 test('cost reservation includes explicit tool call bound; reported usage and observed excess are recorded once', async () => {
   const redis = new RedisFixture(), policy = new AiPolicy({ redis, env: {} }), context = { ownerId: randomUUID(), controller: new AbortController() };
-  const params = { model: 'gpt-6.1-sol', input: 'fixture', tools: [{ type: 'web_search' }], max_tool_calls: 4, max_output_tokens: 10 };
+  const params = { model: 'gpt-6.2-sol', input: 'fixture', tools: [{ type: 'web_search' }], max_tool_calls: 4, max_output_tokens: 10 };
   const release = await policy.reserveProvider(context, params);
   const reserved = Number(redis.budgetReservations[0][0]);
   assert.equal(reserved, Math.ceil(Buffer.byteLength(JSON.stringify(params)) * 2.5 + 10 * 10 + 4 * 0.01 * 1000000));
@@ -389,20 +402,20 @@ test('expired durable research is interrupted without model calls or resetting i
   const f = await researchFixture(t), id = randomUUID(), chatId = randomUUID(), ownerId = randomUUID();
   f.records.set(chatId, { id: chatId, ownerId, messages: [{ id: randomUUID(), jobId: id, type: 'research', status: 'running' }] });
   const deadlineAt = Date.now() - 1;
-  await f.store.mutate(`research:${id}`, () => ({ value: { id, ownerId, chatId, version: 1, status: 'running', createdAt: new Date().toISOString(), deadlineAt, privacySnapshot: { enabled: false, epoch: 0 }, steps: [], sources: [] } }));
-  const service = f.make({ models: { generateContent: async () => assert.fail('expired work cannot invoke models') } });
+  await f.store.mutate(`research:${id}`, () => ({ value: { id, ownerId, chatId, version: 1, provider: 'openai', model: 'gpt-6.2-sol', status: 'running', createdAt: new Date().toISOString(), deadlineAt, privacySnapshot: { enabled: false, epoch: 0 }, steps: [], sources: [] } }));
+  const service = f.make({ responses: { create: async () => assert.fail('expired work cannot invoke models') } });
   await service.resumeOrphanedJobs();
   assert.equal((await f.store.read(`research:${id}`)).status, 'interrupted');
   assert.equal((await f.store.read(`research:${id}`)).deadlineAt, deadlineAt);
   assert.equal(f.records.get(chatId).messages[0].status, 'interrupted');
 });
 
-test('research synthesis without a search tool never instructs the fallback model to use live Google Search', () => {
+test('research synthesis without a search tool never instructs the model to perform live web searches', () => {
   const english = buildResearchPrompt({ prompt: 'fixture', language: 'en', gatheredEvidence: 'provided evidence', enableSearch: false });
-  assert.match(english.systemInstruction, /Live search is unavailable/);
+  assert.match(english.systemInstruction, /Live web search is disabled/);
   assert.doesNotMatch(english.systemInstruction, /You have real-time access/);
   const az = buildResearchPrompt({ prompt: 'fixture', language: 'az', enableSearch: false });
-  assert.match(az.systemInstruction, /canlı axtarış əlçatan deyil/);
+  assert.match(az.systemInstruction, /Canlı veb axtarışı bağlıdır/);
   assert.doesNotMatch(az.systemInstruction, /çıxışın var/);
 });
 
@@ -445,26 +458,23 @@ test('cached file IDs require a live owner-scoped conversation reference; explic
 test('graceful research shutdown persists pending checkpoints and releases leases for a new worker', async t => {
   const f = await researchFixture(t), ownerId = randomUUID();
   let entered; const searching = new Promise(resolve => { entered = resolve; });
-  let decompositionCalls = 0;
-  const first = f.make({ models: { generateContent: async params => {
-    if (!params.config.tools) { decompositionCalls++; return { text: '[{"query":"first","label":"First"},{"query":"second","label":"Second"}]' }; }
+  let dispatches = 0;
+  const first = f.make({ responses: { create: async (_, { signal }) => {
+    dispatches++;
     entered();
-    return new Promise((_resolve, reject) => params.config.abortSignal.addEventListener('abort', () => reject(params.config.abortSignal.reason), { once: true }));
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   } } });
   const result = await first.createResearchJob({ ownerId, prompt: 'fixture research' });
   await searching;
   await first.shutdown();
   const saved = await f.store.read(`research:${result.jobId}`);
-  assert.equal(saved.status, 'pending'); assert.ok(saved.checkpoint.subqueries);
+  assert.equal(saved.status, 'pending'); assert.equal(saved.checkpoint.synthesisDispatch, true);
   assert.equal(await f.redis.get(`security:owner-execution:${ownerId}`), null);
   assert.equal(await f.redis.get(`helmer:research:lease:${result.jobId}`), null);
-  const second = f.make({ models: { generateContent: async params => {
-    if (!params.config.tools) return { text: '{"hasGap":false}' };
-    return { text: 'Recovered grounded fixture.', candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/evidence', title: 'Evidence' } }] } }] };
-  } } });
+  const second = f.make({ responses: { create: async () => { dispatches++; throw new Error('unsafe retry'); } } });
   await second.resumeOrphanedJobs(); await second.waitForAllJobs();
-  assert.equal((await f.store.read(`research:${result.jobId}`)).status, 'completed');
-  assert.equal(decompositionCalls, 1);
+  assert.equal((await f.store.read(`research:${result.jobId}`)).status, 'failed');
+  assert.equal(dispatches, 1);
 });
 
 test('research writes a durable intent before chat creation and a rejected initialization never starts later', async t => {
@@ -475,7 +485,7 @@ test('research writes a durable intent before chat creation and a rejected initi
     assert.equal(intents.length, 1); assert.equal(intents[0].value.ownerId, ownerId);
     throw new Error('fixture chat storage failure');
   };
-  const service = f.make({ models: { generateContent: async () => { calls++; return { text: 'fixture' }; } } });
+  const service = f.make({ responses: { create: async () => { calls++; return { text: 'fixture' }; } } });
   await assert.rejects(service.createResearchJob({ ownerId, prompt: 'fixture research' }), /storage failure/);
   const saved = (await f.store.entries()).find(entry => entry.key.startsWith('research:')).value;
   assert.equal(saved.status, 'failed');
@@ -483,36 +493,35 @@ test('research writes a durable intent before chat creation and a rejected initi
   assert.equal(await f.redis.get(`security:owner-execution:${ownerId}`), null);
 });
 
-test('Research callers never turn terminal failures into a plan, empty search, or gap fallback', async () => {
-  const { decomposeResearchTopic, executeTargetedSearch, analyzeResearchGaps } = await import('../src/services/ai/research-service.js');
-  for (const code of ['EXECUTION_REVOKED', 'EXECUTION_DISABLED', 'EXECUTION_LOCK_LOST', 'EXECUTION_TIMEOUT']) {
+for (const code of ['EXECUTION_REVOKED', 'EXECUTION_DISABLED', 'EXECUTION_LOCK_LOST', 'EXECUTION_TIMEOUT']) {
+  test(`Research never retries or publishes after ${code}`, async t => {
+    const f = await researchFixture(t);
     let calls = 0;
-    const geminiClient = { models: { generateContent: async () => { calls++; throw Object.assign(new Error('terminal'), { code }); } } };
-    for (const caller of [decomposeResearchTopic, executeTargetedSearch, analyzeResearchGaps]) {
-      await assert.rejects(caller({ prompt: 'fixture', query: 'fixture', geminiClient }), { code });
-    }
-    assert.equal(calls, 3);
-  }
-});
+    const service = f.make({ responses: { create: async () => {
+      calls++;
+      throw Object.assign(new Error('terminal'), { code });
+    } } });
+    const { jobId } = await service.createResearchJob({ ownerId: randomUUID(), prompt: 'fixture' });
+    await service.waitForAllJobs();
+    const saved = await f.store.read(`research:${jobId}`);
+    assert.notEqual(saved.status, 'completed');
+    assert.equal(saved.content, '');
+    assert.equal(calls, 1);
+  });
+}
 
 test('Ask streaming and non-streaming callers do not fall back after revoke; required grounding never leaks ungrounded chunks', async () => {
-  const { createAskService } = await import('../src/services/ai/ask-service.js');
-  const load = (name, _end, client) => options => createAskService({ getClient: () => client })({
-    ...options, ...(name.includes('Stream') ? { onChunk: options.onChunk || (() => {}) } : {}),
-  });
   for (const streaming of [true, false]) {
     let calls = 0;
-    const client = { models: { [streaming ? 'generateContentStream' : 'generateContent']: async () => { calls++; throw Object.assign(new Error('revoked'), { code: 'EXECUTION_REVOKED' }); } } };
-    const caller = load(streaming ? 'generateGeminiAskStreamResponse' : 'generateGeminiAskResponse', streaming ? 'async function generateGeminiAskResponse' : 'const capabilityWorkflow', client);
-    await assert.rejects(caller({ enableSearch: true }), { code: 'EXECUTION_REVOKED' });
+    const caller = createAskResponsesService({ getClient: () => ({ responses: { create: async () => {
+      calls++;
+      throw Object.assign(new Error('revoked'), { code: 'EXECUTION_REVOKED' });
+    } } }) });
+    await assert.rejects(caller({ enableSearch: true, onChunk: streaming ? assert.fail : undefined }), { code: 'EXECUTION_REVOKED' });
     assert.equal(calls, 1);
   }
-  let calls = 0, chunks = [];
-  const caller = load('generateGeminiAskStreamResponse', 'async function generateGeminiAskResponse', { models: { generateContentStream: async () => {
-    calls++; return (async function* () { yield { text: 'unverified text' }; })();
-  } } });
-  await assert.rejects(caller({ enableSearch: true, requireGrounding: true, onChunk: chunk => chunks.push(chunk) }), { code: 'GROUNDING_UNAVAILABLE' });
-  assert.equal(calls, 1); assert.deepEqual(chunks, []);
+  const caller = createAskResponsesService({ getClient: () => ({ responses: { create: params => responseEvents(params, [{ text: 'unverified' }]) } }) });
+  await assert.rejects(caller({ enableSearch: true, requireGrounding: true, onChunk: assert.fail }), { code: 'GROUNDING_UNAVAILABLE' });
 });
 
 test('new Research worker fences every old worker checkpoint, status, chat projection and cleanup after abrupt lease loss', async t => {
@@ -526,11 +535,13 @@ test('new Research worker fences every old worker checkpoint, status, chat proje
   const saved = { id, ownerId, chatId, status: 'running', version: 1, language: 'en', prompt: 'fixture', createdAt: new Date().toISOString(), deadlineAt: Date.now() + 60000, privacySnapshot: { enabled: false, epoch: 0 }, steps: [], sources: [], artifacts: [], checkpoint: {} };
   await f.store.mutate(`research:${id}`, () => ({ value: saved }));
   const first = f.make(), second = f.make(); first.chatRepository = chats; second.chatRepository = chats;
+  /** @type {typeof saved & {executionLease?: {lease: Awaited<ReturnType<typeof acquireOwnerExecutionLease>>}, executionFence?: string, content?: string, abortController: AbortController, subscribers: Set<unknown>}} */
   const old = { ...saved, abortController: new AbortController(), subscribers: new Set() };
   old.executionLease = { lease: await acquireOwnerExecutionLease(f.redis, ownerId, old.abortController) };
   await first.claimJob(old); first.activeJobs.set(id, old);
   // Simulate a replica disappearing: both Redis leases expire without shutdown.
   f.redis.values.delete(`security:owner-execution:${ownerId}`);
+  /** @type {typeof saved & {executionLease?: {lease: Awaited<ReturnType<typeof acquireOwnerExecutionLease>>}, executionFence?: string, content?: string, abortController: AbortController, subscribers: Set<unknown>}} */
   const next = { ...saved, abortController: new AbortController(), subscribers: new Set() };
   next.executionLease = { lease: await acquireOwnerExecutionLease(f.redis, ownerId, next.abortController) };
   await second.claimJob(next); second.activeJobs.set(id, next);
@@ -556,7 +567,10 @@ test('kill switch during an active provider call aborts the linked route and pre
   const controller = new AbortController(), context = { ownerId: randomUUID(), controller, signal: controller.signal, assertAuthorized: async () => {} };
   await executionContext.run(context, async () => {
     const route = createExecutionController();
-    let resolve, entered; const started = new Promise(done => { entered = done; });
+    /** @type {(value?: unknown) => void} */
+    let resolve;
+    let entered;
+    const started = new Promise(done => { entered = done; });
     const client = wrapProvider({ responses: { create: async () => { entered(); return new Promise(done => { resolve = done; }); } } }, 'openai');
     const pending = client.responses.create({ model: 'fixture' }, { signal: route.signal });
     await started; redis.values.set('security:ai-paused', '1');
@@ -570,14 +584,14 @@ test('kill switch during an active provider call aborts the linked route and pre
 
 test('usage reconciliation refunds unused tokens once, retains unknown search charges and never adds thinking budget twice', async () => {
   const redis = new RedisFixture(), policy = new AiPolicy({ redis, env: {} });
-  const params = { model: 'gemini-4-hydrogen', config: { maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 24576 }, tools: [{ googleSearch: {} }] } };
+  const params = { model: 'gemini-4-neon', config: { maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 24576 }, tools: [{ googleSearch: {} }] } };
   const release = await policy.reserveProvider({ ownerId: randomUUID() }, params);
   const reservation = Number(redis.budgetReservations[0][0]);
-  assert.equal(reservation, Math.ceil(Buffer.byteLength(JSON.stringify(params)) * 1.50 + 8192 * 7.50 + 35000));
+  assert.equal(reservation, Math.ceil(Buffer.byteLength(JSON.stringify(params)) * 2 + 8192 * 12 + 35000));
   await release.recordUsage({ inputTokens: 100, outputTokens: 200, searchCalls: 0, searchUsageKnown: false });
   await release.recordUsage({ inputTokens: 100, outputTokens: 200, searchCalls: 0, searchUsageKnown: false });
   assert.equal(redis.usageWrites.length, 1);
-  assert.equal(Number(redis.usageWrites[0][0]), Math.ceil(100 * 1.50 + 200 * 7.50 + 35000) - reservation);
+  assert.equal(Number(redis.usageWrites[0][0]), Math.ceil(100 * 2 + 200 * 12 + 35000) - reservation);
   await release();
 });
 
@@ -598,6 +612,7 @@ test('PDF output validation rejects an indirect nested action and accepts a plai
 });
 
 test('historical strategy telemetry records unknown usage without fabricating tokens, prices or latency', async () => {
+  /** @type {{tokens: number | null, costUsd: number | null, latencyMs: number | null, qualityScore: number | null}} */
   let saved;
   const repository = { readStore: async () => ({ events: [] }), recordEvent: async event => { saved = event; } };
   const telemetry = new TelemetryService(repository);
@@ -607,25 +622,24 @@ test('historical strategy telemetry records unknown usage without fabricating to
 
 test('Research recovery after abrupt replica loss completes on a new worker and rejects the old pending provider response', async t => {
   const f = await researchFixture(t), ownerId = randomUUID();
-  let unblock, entered; const started = new Promise(resolve => { entered = resolve; });
-  const first = f.make({ models: { generateContent: async () => { entered(); return new Promise(resolve => { unblock = resolve; }); } } });
+  /** @type {(value?: unknown) => void} */
+  let unblock;
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const first = f.make({ responses: { create: async () => { entered(); return new Promise(resolve => { unblock = resolve; }); } } });
   const created = await first.createResearchJob({ ownerId, prompt: 'fixture replica recovery' });
   await started;
   const old = [...first.activeJobs.values()][0];
   f.redis.values.delete(`security:owner-execution:${ownerId}`);
   f.redis.values.delete(`helmer:research:lease:${old.id}`);
-  const second = f.make({ models: { generateContent: async params => {
-    if (params.config.maxOutputTokens === 1024) return { text: '[{"query":"first","label":"One"},{"query":"second","label":"Two"}]' };
-    if (params.config.maxOutputTokens === 512) return { text: '{"hasGap":false}' };
-    return { text: 'Recovered fixture report', candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/evidence', title: 'Fixture' } }] } }] };
-  } } });
+  const second = f.make({ responses: { create: async () => assert.fail('uncertain dispatch must not replay') } });
   await second.resumeOrphanedJobs(); await second.waitForAllJobs();
   const recovered = await f.store.read(`research:${old.id}`);
-  assert.equal(recovered.status, 'completed'); assert.ok(recovered.executionFence > old.executionFence);
+  assert.equal(recovered.status, 'failed'); assert.ok(recovered.executionFence > old.executionFence);
   unblock({ text: '[{"query":"stale","label":"Stale"},{"query":"old","label":"Old"}]' });
   await first.waitForAllJobs();
   assert.deepEqual(await f.store.read(`research:${old.id}`), recovered);
-  assert.equal(f.records.get(old.chatId).messages.find(message => message.jobId === old.id).status, 'completed');
+  assert.equal(f.records.get(old.chatId).messages.find(message => message.jobId === old.id).status, 'failed');
 });
 
 test('settings caller honors the server privacy invariant and leaves state unchanged after a failed save', async () => {
@@ -634,7 +648,7 @@ test('settings caller honors the server privacy invariant and leaves state uncha
   const code = source.slice(source.indexOf('function isPersonalIntelligenceActive()'), source.indexOf('function attachSwipeDownToClose'));
   const state = { currentUser: { settings: { personalIntelligence: false, modelImprovement: false } } };
   let calls = 0, fail = false;
-  const context = { state, structuredClone, getLanguage: () => 'en', showToast() {}, setCookie() {},
+  const context = { state, structuredClone, t: (key, params) => translate(key, params, "en"), getLanguage: () => 'en', showToast() {}, setCookie() {},
     localStorage: { getItem: () => null, setItem() {} },
     authRequest: async (_url, options) => {
       calls++; if (fail) throw new Error('fixture unavailable');
@@ -654,11 +668,16 @@ test('settings caller honors the server privacy invariant and leaves state uncha
 
 test('active Research kill switch stops downstream search and persists cancellation without fallback', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  const f = await researchFixture(t); let paused = false, unblock, entered, calls = 0;
+  const f = await researchFixture(t);
+  let paused = false;
+  /** @type {(value?: unknown) => void} */
+  let unblock;
+  let entered;
+  let calls = 0;
   configureProviderPolicy({ assertEnabled: async () => { if (paused) throw Object.assign(new Error('paused'), { code: 'EXECUTION_DISABLED' }); } });
   t.after(() => configureProviderPolicy(undefined));
   const started = new Promise(resolve => { entered = resolve; });
-  const service = f.make({ models: { generateContent: async () => { calls++; entered(); return new Promise(resolve => { unblock = resolve; }); } } });
+  const service = f.make({ responses: { create: async () => { calls++; entered(); return new Promise(resolve => { unblock = resolve; }); } } });
   await service.createResearchJob({ ownerId: randomUUID(), prompt: 'fixture kill switch' }); await started;
   paused = true; t.mock.timers.tick(1000);
   await new Promise(resolve => setImmediate(resolve));
@@ -670,7 +689,7 @@ test('active Research kill switch stops downstream search and persists cancellat
 test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on streaming and non-streaming paths and blocks ungrounded answers', async t => {
   const express = (await import('express')).default;
   const { evaluateSearchRoute } = await import('../src/services/ai/search-router.js');
-  const { resolveAskModelRoute, resolveAskThinkingLevel } = await import('../src/services/ai/ask-routing.js');
+  const { resolveAskThinkingLevel } = await import('../src/services/ai/ask-routing.js');
   const { buildAskPrompt, detectGuestFunctionalRestriction } = await import('../src/services/ai/prompts.js');
   const { assertExecutionActive, assertExecutionAuthorized, createExecutionController } = await import('../src/services/security/execution-control.js');
   const { httpStatusOf, publicErrorMessage } = await import('../src/http/error-response.js');
@@ -690,23 +709,15 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
     askRateLimit: () => (_req, _res, next) => next(),
     Date, Array, Object, String, Number, Boolean, Promise, Set, Map, Error, RegExp, JSON, Math, Buffer,
     setInterval, clearInterval, setTimeout, clearTimeout,
-    ASK_MODEL: 'gemini-3.8-flash',
-    ASK_GEMINI_MODEL: 'gemini-3.8-flash',
     ASK_INSTRUCTIONS: 'fixture instructions',
     aiConfig: {},
     GEMINI_SAFETY_SETTINGS: [],
-    hasGeminiConfiguration: () => true,
-    getGeminiClient: () => activeClient,
     sanitizeGroundingMetadata: meta => meta?.groundingChunks?.length ? meta : null,
-    ungroundedFallbackConfig,
     assertExecutionActive,
     assertExecutionAuthorized,
     createExecutionController,
     LLMProviderError: class extends Error { constructor(msg, fields) { super(msg); Object.assign(this, fields); } },
-    formatGeminiErrorMessage: () => 'provider error',
-    buildGeminiAskContents: async ({ messages }) => ({ contents: messages.map(m => ({ role: m.role, parts: [{ text: m.content }] })) }),
     evaluateSearchRoute,
-    resolveAskModelRoute,
     resolveAskThinkingLevel,
     buildAskPrompt,
     detectGuestFunctionalRestriction,
@@ -735,10 +746,9 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
     console: { warn() {}, error() {}, log() {} },
   };
   const { createAskHandler } = await import('../src/http/ask-handler.js');
-  const { createAskService } = await import('../src/services/ai/ask-service.js');
   app.post('/api/ask', createAskHandler({
     ...sandbox, configured: () => true,
-    generateAsk: createAskService({ getClient: () => activeClient, sanitizeGroundingMetadata: sandbox.sanitizeGroundingMetadata }),
+    generateAsk: createAskResponsesService({ getClient: () => activeClient }),
   }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -748,18 +758,14 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
 
   // 1) Non-streaming: search returns ungrounded text without groundingMetadata -> must fail closed (503 GROUNDING_UNAVAILABLE) and never save chat
   let nonStreamCalls = 0;
-  activeClient = {
-    models: {
-      generateContent: async () => {
-        nonStreamCalls++;
-        return { text: 'Mənbəsiz cavab.', candidates: [{}] };
-      },
-    },
-  };
+  activeClient = { responses: { create: async params => {
+    nonStreamCalls++;
+    return responseEvents(params, [{ text: 'Mənbəsiz cavab.' }]);
+  } } };
   const ungroundedJsonRes = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-    body: JSON.stringify({ stream: false, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
+    body: JSON.stringify({ stream: false, requireWebSearch: true, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
   });
   assert.equal(ungroundedJsonRes.status, 503);
   const ungroundedJsonBody = await ungroundedJsonRes.json();
@@ -769,20 +775,14 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
 
   // 2) Streaming: search stream yields text without groundingMetadata -> must never emit ungrounded chunk or save chat
   let streamCalls = 0;
-  activeClient = {
-    models: {
-      generateContentStream: async () => {
-        streamCalls++;
-        return (async function* () {
-          yield { text: 'Mənbəsiz axın mətni.', candidates: [{}] };
-        })();
-      },
-    },
-  };
+  activeClient = { responses: { create: async params => {
+    streamCalls++;
+    return responseEvents(params, [{ text: 'Mənbəsiz cavab.' }]);
+  } } };
   const ungroundedStreamRes = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-    body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
+    body: JSON.stringify({ stream: true, requireWebSearch: true, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
   });
   assert.equal(ungroundedStreamRes.status, 200);
   const sseRaw = await ungroundedStreamRes.text();
@@ -793,27 +793,14 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
   assert.equal(savedChats.length, 0);
 
   // 3) Grounded non-streaming & streaming succeed when groundingMetadata is present
-  const validGrounding = { groundingChunks: [{ web: { uri: 'https://cbar.az/rate', title: 'CBAR' } }] };
-  activeClient = {
-    models: {
-      generateContent: async () => ({
-        text: 'Təsdiqlənmiş cavab.',
-        candidates: [{ groundingMetadata: validGrounding }],
-        usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10, thoughtsTokenCount: 5, totalTokenCount: 35 },
-      }),
-      generateContentStream: async () => (async function* () {
-        yield {
-          text: 'Təsdiqlənmiş axın cavabı.',
-          candidates: [{ groundingMetadata: validGrounding }],
-          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10, thoughtsTokenCount: 5, totalTokenCount: 35 },
-        };
-      })(),
-    },
-  };
+  const links = [{ url: 'https://cbar.az/rate', title: 'CBAR' }];
+  activeClient = { responses: { create: async params => {
+    return responseEvents(params, [{ text: 'Təsdiqlənmiş cavab.', links }]);
+  } } };
   const okJsonRes = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-    body: JSON.stringify({ stream: false, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
+    body: JSON.stringify({ stream: false, requireWebSearch: true, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
   });
   assert.equal(okJsonRes.status, 200);
   const okJson = await okJsonRes.json();
@@ -821,31 +808,30 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
   assert.equal(okJson.groundingMetadata.groundingChunks.length, 1);
   assert.equal(savedChats.length, 1);
 
-  // A metadata-only grounding event releases the buffered text while the
-  // provider is still running. Later deltas must not be duplicated at finish.
-  let releaseProvider;
-  const providerGate = new Promise(resolve => { releaseProvider = resolve; });
-  activeClient.models.generateContentStream = async () => (async function* () {
-    yield { text: 'İlk hissə.', candidates: [{}] };
-    yield { text: '', candidates: [{ groundingMetadata: validGrounding }] };
-    await providerGate;
-    yield { text: ' Son hissə.', candidates: [{}] };
-  })();
+  // The active path withholds text until citations are verified.
+  const gate = Promise.withResolvers();
+  const releaseProvider = gate.resolve;
+  activeClient.responses.create = async params => responseEvents(params, (async function* () {
+    yield { text: 'İlk hissə.', links };
+    await gate.promise;
+    yield { text: ' Son hissə.' };
+  })());
   try {
     const response = await fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
       signal: AbortSignal.timeout(5000),
-      body: JSON.stringify({ stream: true, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
+      body: JSON.stringify({ stream: true, requireWebSearch: true, messages: [{ role: 'user', content: mandatorySearchPrompt }] }),
     });
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let received = '';
-    while (!received.includes('İlk hissə.')) {
+    while (!received.includes('searching')) {
       const part = await reader.read();
       assert.equal(part.done, false, 'Grounded prefix must arrive before provider completion');
       received += decoder.decode(part.value, { stream: true });
     }
-    assert.equal(savedChats.length, 1, 'Streaming must begin before the final save');
+    assert.equal(savedChats.length, 1);
+    assert.ok(!received.includes('İlk hissə.'));
     releaseProvider();
     while (true) {
       const part = await reader.read();
@@ -862,67 +848,32 @@ test('Priority 1: primary /api/ask HTTP route enforces requireGrounding on strea
 
 });
 
-test('Priority 2: Research separates empty search from failed search, bounds retries without marking failed stage completed, preserves deadline and aligns restart SSE status', async t => {
+test('Research rejects missing evidence and failed searches without replay and preserves restart SSE status', async t => {
   const f = await researchFixture(t);
-  const ownerId = randomUUID();
-  const subsearchCalls = { q1: 0, q2: 0 };
-  const service = f.make({
-    models: {
-      generateContent: async params => {
-        if (params.config?.maxOutputTokens === 1024) {
-          return { text: JSON.stringify([{ query: 'q1-empty', label: 'Empty Subsearch' }, { query: 'q2-fail', label: 'Failing Subsearch' }]) };
-        }
-        if (params.config?.tools) {
-          if (params.contents.includes('q1-empty')) {
-            subsearchCalls.q1++;
-            return { text: '', candidates: [{ groundingMetadata: { groundingChunks: [] } }] };
-          }
-          if (params.contents.includes('q2-fail')) {
-            subsearchCalls.q2++;
-            throw Object.assign(new Error('search provider down'), { code: 'PROVIDER_ERROR' });
-          }
-        }
-        if (params.config?.maxOutputTokens === 512) {
-          return { text: JSON.stringify({ hasGap: false }) };
-        }
-        return {
-          text: 'Synthesized report from remaining evidence.',
-          candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/report', title: 'Report' } }] } }],
-        };
-      },
-    },
-  });
-
-  const created = await service.createResearchJob({ ownerId, prompt: 'fixture search separation' });
-  await service.waitForAllJobs();
-  const saved = await f.store.read(`research:${created.jobId}`);
-  // q1 succeeded with empty result on first attempt -> cached as ok: true and never retried
-  assert.equal(subsearchCalls.q1, 1);
-  assert.equal(saved.checkpoint.searches[0]?.ok, true);
-  assert.equal(saved.steps.find(s => s.key === 'subsearch_0')?.status, 'completed');
-  // q2 failed -> bounded to MAX_SEARCH_ATTEMPTS (2), NOT stored as completed in checkpoint.searches[1], and step status is 'failed'
-  assert.equal(subsearchCalls.q2, 2);
-  assert.equal(saved.checkpoint.searches[1], undefined);
-  assert.equal(saved.checkpoint.searchAttempts[1], 2);
-  assert.equal(saved.steps.find(s => s.key === 'subsearch_1')?.status, 'failed');
-
-  // Verify restart SSE event aligns with durable 'pending' status (not 'failed')
+  for (const failed of [true, false]) {
+    let calls = 0;
+    const service = f.make({ responses: { create: async params => {
+      calls++;
+      if (failed) throw Object.assign(new Error('provider failure'), { status: 503 });
+      return responseEvents(params, [{ text: 'unverified' }]);
+    } } });
+    const created = await service.createResearchJob({ ownerId: randomUUID(), prompt: 'fixture search separation' });
+    await service.waitForAllJobs();
+    const saved = await f.store.read(`research:${created.jobId}`);
+    assert.equal(calls, 1);
+    assert.equal(saved.status, 'failed');
+    assert.equal(saved.checkpoint.synthesisDispatch, true);
+    assert.equal(saved.checkpoint.synthesis, undefined);
+    assert.equal(saved.content, '');
+    assert.ok(saved.deadlineAt);
+  }
   const restartOwner = randomUUID();
   let searchEntered;
   const waitingInSearch = new Promise(resolve => { searchEntered = resolve; });
-  const restartingWorker = f.make({
-    models: {
-      generateContent: async params => {
-        if (params.config?.maxOutputTokens === 1024) {
-          return { text: JSON.stringify([{ query: 'slow-q1', label: 'Slow 1' }, { query: 'slow-q2', label: 'Slow 2' }]) };
-        }
-        searchEntered();
-        return new Promise((_resolve, reject) => {
-          params.config.abortSignal.addEventListener('abort', () => reject(params.config.abortSignal.reason || new Error('aborted')), { once: true });
-        });
-      },
-    },
-  });
+  const restartingWorker = f.make({ responses: { create: async (_, { signal }) => {
+    searchEntered();
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  } } });
   const restartJob = await restartingWorker.createResearchJob({ ownerId: restartOwner, prompt: 'fixture restart sse' });
   const receivedEvents = [];
   restartingWorker.subscribe(restartJob.jobId, restartOwner, ev => receivedEvents.push(ev));
@@ -1084,7 +1035,7 @@ test('Priority 5: Telemetry accounts for Gemini thinking tokens and Redis budget
 
   await telemetry.trackBuildStrategy({
     ownerId: randomUUID(),
-    model: 'gemini-4-hydrogen',
+    model: 'gemini-4-neon',
     usage: { promptTokenCount: 1000, candidatesTokenCount: 500, thoughtsTokenCount: 1500, totalTokenCount: 3000 },
     onlyNecessaryData: true,
     modelImprovement: false,
@@ -1136,7 +1087,7 @@ test('Priority 5: Telemetry accounts for Gemini thinking tokens and Redis budget
   const redis = new BudgetFloorRedis();
   const policy = new AiPolicy({ redis, env: {} });
   const ownerId = randomUUID();
-  const release = await policy.reserveProvider({ ownerId }, { model: 'gemini-4-hydrogen', config: { maxOutputTokens: 8192 } });
+  const release = await policy.reserveProvider({ ownerId }, { model: 'gemini-4-neon', config: { maxOutputTokens: 8192 } });
   const day = new Date().toISOString().slice(0, 10);
   const userBudgetKey = `security:budget:${day}:${ownerId}`;
   const globalBudgetKey = `security:budget:${day}:global`;
@@ -1147,43 +1098,21 @@ test('Priority 5: Telemetry accounts for Gemini thinking tokens and Redis budget
   await release.recordUsage({ inputTokens: 100, outputTokens: 200, searchCalls: 0, searchUsageKnown: true });
   const userBudgetAfter = Number(redis.values.get(userBudgetKey));
   const globalBudgetAfter = Number(redis.values.get(globalBudgetKey));
-  const expectedObservedMicros = Math.ceil(100 * 1.50 + 200 * 7.50);
+  const expectedObservedMicros = Math.ceil(100 * 2 + 200 * 12);
   assert.equal(userBudgetAfter, expectedObservedMicros);
   assert.equal(globalBudgetAfter, expectedObservedMicros);
   assert.ok(userBudgetAfter > 0, 'Budget counter must never become negative when key was evicted');
   await release();
 });
 
-test('Priority 6: Vertex AI vs Gemini Developer API auth options never mix non-Vertex apiKey with vertexai project/location', async () => {
-  const { resolveGeminiClientOptions } = await import('../src/services/ai/client.js');
-
-  // Case 1: Vertex AI enabled with GCP project + non-Vertex GEMINI_API_KEY in env -> apiKey must NOT be passed
-  const vertexAdcOpts = resolveGeminiClientOptions({
-    GEMINI_USE_VERTEX: 'true',
-    GOOGLE_CLOUD_PROJECT: 'helmer-prod',
-    GOOGLE_CLOUD_LOCATION: 'us-central1',
-    GEMINI_API_KEY: 'AIzaSyDummyDeveloperKey',
-  });
-  assert.equal(vertexAdcOpts.options.vertexai, true);
-  assert.equal(vertexAdcOpts.options.project, 'helmer-prod');
-  assert.equal(vertexAdcOpts.options.location, 'us-central1');
-  assert.equal('apiKey' in vertexAdcOpts.options, false, 'Must not pass Developer API key when Vertex project/ADC is active');
-
-  // Case 2: Vertex AI Express key (AQ.*) without GCP project -> apiKey is passed with vertexai: true
-  const vertexExpressOpts = resolveGeminiClientOptions({
-    GEMINI_API_KEY: 'AQ.Ab8RN6LDummyVertexExpressKey',
-  });
-  assert.equal(vertexExpressOpts.options.vertexai, true);
-  assert.equal(vertexExpressOpts.options.apiKey, 'AQ.Ab8RN6LDummyVertexExpressKey');
-  assert.equal('project' in vertexExpressOpts.options, false);
-
-  // Case 3: Standard Gemini Developer API key (non-Vertex) -> apiKey is passed without vertexai
-  const devApiOpts = resolveGeminiClientOptions({
-    GEMINI_USE_VERTEX: 'false',
-    GEMINI_API_KEY: 'AIzaSyDummyDeveloperKey',
-  });
-  assert.equal(devApiOpts.options.vertexai, undefined);
-  assert.equal(devApiOpts.options.apiKey, 'AIzaSyDummyDeveloperKey');
+test('Priority 6: Vertex uses project ADC and rejects API keys alone', async () => {
+  const { resolveBuildVertexClientOptions } = await import('../src/services/ai/client.js');
+  const keys = { GOOGLE_API_KEY: 'synthetic', GEMINI_API_KEY: 'synthetic' };
+  assert.throws(() => resolveBuildVertexClientOptions(keys), { code: 'AI_NOT_CONFIGURED' });
+  const opts = resolveBuildVertexClientOptions({ ...keys, GOOGLE_CLOUD_PROJECT: 'test-project' });
+  assert.equal(opts.apiKey, undefined);
+  assert.equal(opts.vertexai, true);
+  assert.equal(opts.project, 'test-project');
 });
 
 test('Priority 7: Grounded interactions are excluded from LearningLoopService training candidates and OpenAI JSONL exports', async () => {
@@ -1202,7 +1131,7 @@ test('Priority 7: Grounded interactions are excluded from LearningLoopService tr
       mode: 'ask',
       taskType: 'general_reasoning',
       modelProvider: 'google',
-      modelName: 'gemini-3.8-flash',
+      modelName: 'gpt-6.1-terra',
       userPrompt: 'Latest 2026 central bank rate decision',
       modelResponse: 'Grounded response with live search facts and analysis '.repeat(8),
       groundingActive: true,
@@ -1221,7 +1150,7 @@ test('Priority 7: Grounded interactions are excluded from LearningLoopService tr
       mode: 'ask',
       taskType: 'general_reasoning',
       modelProvider: 'google',
-      modelName: 'gemini-3.8-flash',
+      modelName: 'gpt-6.1-terra',
       userPrompt: 'Explain Porter Five Forces framework in detail',
       modelResponse: 'Ungrounded conceptual strategic analysis and breakdown '.repeat(8),
       groundingActive: false,

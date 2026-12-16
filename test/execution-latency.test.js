@@ -10,15 +10,14 @@ import { PrivacyPolicy, privacySnapshot, executionContext } from '../src/service
 import { configureProviderPolicy, wrapProvider } from '../src/services/security/provider-policy.js';
 import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { createAskHandler } from '../src/http/ask-handler.js';
-import { createHelmerDecisionRouter } from '../src/services/ai/decision-router.js';
+import { createAskResponsesService } from '../src/services/ai/ask-responses.js';
 import { FileUserRepository } from '../src/repositories/file-user-repository.js';
 import { FilePlannerRepository } from '../src/repositories/file-planner-repository.js';
 import { FileChatRepository } from '../src/repositories/file-chat-repository.js';
 
+/** @returns {PromiseWithResolvers<void>} */
 function deferred() {
-  let resolve;
-  const promise = new Promise(done => { resolve = done; });
-  return { promise, resolve };
+  return Promise.withResolvers();
 }
 
 async function listen(t, app) {
@@ -86,7 +85,7 @@ test('provider streaming awaits parallel platform and account checks before each
     streaming = true; yield { text: 'First' }; yield { text: 'Must remain private' };
   })() } }, 'gemini');
   await executionContext.run(context, async () => {
-    const iterator = await client.models.generateContentStream({ model: 'gemini-3.8-flash', config: {} });
+    const iterator = await client.models.generateContentStream({ model: 'gemini-4-neon', config: {} });
     const pending = iterator.next();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(entered, ['platform', 'account']);
@@ -116,7 +115,7 @@ test('overlapping tenant cloud reads share one fetch without retaining stale dat
       cloud: true,
       readCloud: async key => { reads++; await gate.promise; return { record: structuredClone(records.get(key) || []), etag: 'fixture' }; },
     });
-    repo._migrationPromise = Promise.resolve();
+    repo._migrationPromise = Promise.resolve({ migratedCount: 0, tenantsCount: 0 });
     records.set(repo.tenantKey(ownerA), [{ id: idA, ownerId: ownerA, messages: [], title: 'A' }]);
     records.set(repo.tenantKey(ownerB), [{ id: idB, ownerId: ownerB, messages: [], title: 'B' }]);
     const pending = [repo.getById(idA, ownerA), repo.getById(idA, ownerA), repo.getById(idB, ownerB)];
@@ -177,7 +176,7 @@ test('a fresh tenant read never joins an older snapshot waiting on a local mirro
     const repo = new Repository(path.join(directory, Repository.name), null, {
       cloud: true, readCloud: async () => { reads++; return { record: structuredClone(records), etag: String(reads) }; },
     });
-    repo._migrationPromise = Promise.resolve();
+    repo._migrationPromise = Promise.resolve({ migratedCount: 0, tenantsCount: 0 });
     repo.writeLocalTenant = async () => { mirrorEntered.resolve(); await mirrorGate.promise; };
     const earlierRead = repo.getById(id, ownerId);
     await mirrorEntered.promise;
@@ -205,7 +204,7 @@ test('grounded prelude validates every private event concurrently before yieldin
     streaming = true; for (const event of events) yield event;
   })() } }, 'gemini');
   await executionContext.run(context, async () => {
-    const iterator = await client.models.generateContentStream({ model: 'gemini-3.8-flash', config: { tools: [{ googleSearch: {} }] } }, { bufferGroundingPrelude: true });
+    const iterator = await client.models.generateContentStream({ model: 'gemini-4-neon', config: { tools: [{ googleSearch: {} }] } }, { bufferGroundingPrelude: true });
     const first = iterator.next();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(validations, events.length, 'Source metadata must be pulled without serial cloud waits; every event still needs authorization');
@@ -237,7 +236,7 @@ test('grounded prelude passes streamChunk staleness budget to policy checks with
     streaming = true; for (const event of events) yield event;
   })() } }, 'gemini');
   await executionContext.run(context, async () => {
-    const iterator = await client.models.generateContentStream({ model: 'gemini-4-hydrogen', config: { tools: [{ googleSearch: {} }] } }, { bufferGroundingPrelude: true });
+    const iterator = await client.models.generateContentStream({ model: 'gemini-4-neon', config: { tools: [{ googleSearch: {} }] } }, { bufferGroundingPrelude: true });
     for await (const _event of iterator) {}
   });
   assert.deepEqual(enabledStales, [2500, 2500, 2500]);
@@ -260,7 +259,7 @@ test('a failed grounded prelude check publishes no buffered events and releases 
     streaming = true; yield { text: 'Private' }; yield { text: 'Must not escape' }; yield { text: '' };
   })() } }, 'gemini');
   await executionContext.run(context, async () => {
-    const iterator = await client.models.generateContentStream({ model: 'gemini-3.8-flash', config: { tools: [{ googleSearch: {} }] } }, { bufferGroundingPrelude: true });
+    const iterator = await client.models.generateContentStream({ model: 'gemini-4-neon', config: { tools: [{ googleSearch: {} }] } }, { bufferGroundingPrelude: true });
     await assert.rejects(iterator.next(), { code: 'EXECUTION_REVOKED' });
   });
   assert.equal(controller.signal.aborted, true); assert.equal(releases, 1);
@@ -325,7 +324,7 @@ test('wrapProvider parallel pre-flight cleanly refunds and releases reservation 
 
   await executionContext.run(context, async () => {
     await assert.rejects(
-      () => client.models.generateContent({ model: 'gemini-4-hydrogen', contents: 'hi', config: {} }),
+      () => client.models.generateContent({ model: 'gemini-4-neon', contents: 'hi', config: {} }),
       { code: 'EXECUTION_REVOKED' },
     );
   });
@@ -334,49 +333,19 @@ test('wrapProvider parallel pre-flight cleanly refunds and releases reservation 
   assert.equal(released, 1);
 });
 
-test('HelmerDecisionRouter uses 0 ms fast-path only for ungrounded pure greetings', async () => {
-  let vertexCalls = 0;
-  const router = createHelmerDecisionRouter({
-    env: { GEMINI_API_KEY: 'AQ.vertex-express', GEMINI_USE_VERTEX: 'true' },
-    hasDecisionApiConfigFn: () => false,
-    getVertexClientFn: () => ({
-      models: {
-        generateContent: async () => {
-          vertexCalls++;
-          return {
-            text: JSON.stringify({ s: true, r: false }),
-          };
-        },
-      },
-    }),
-  });
-
-  const greeting = await router.routeAsk({ prompt: 'Salam!' });
-  assert.equal(greeting.routerSource, 'fast_path');
-  assert.equal(greeting.enableSearch, false);
-  assert.equal(greeting.latencyMs, 0);
-  assert.equal(vertexCalls, 0);
-
-  const afterGrounded = await router.routeAsk({
-    prompt: 'Yaxşı',
-    hasGroundedHistory: true,
-  });
-  assert.equal(vertexCalls, 1);
-  assert.equal(afterGrounded.routerSource, 'vertex_flash_lite');
-
-  const explicitSearch = await router.routeAsk({ prompt: 'Araşdır' });
-  assert.equal(explicitSearch.routerSource, 'fast_path');
-  assert.equal(explicitSearch.enableSearch, true);
-  assert.equal(explicitSearch.latencyMs, 0);
-  assert.equal(vertexCalls, 1);
-
-  const groundedVerify = await router.routeAsk({
-    prompt: 'Dəqiq?',
-    hasGroundedHistory: true,
-  });
-  assert.equal(groundedVerify.routerSource, 'local_rules');
-  assert.equal(groundedVerify.enableSearch, true);
-  assert.equal(vertexCalls, 1);
+test('Ask greetings and follow-ups use one direct Responses request without a separate classifier', async () => {
+  for (const content of ['Salam', 'Hello!', 'Dəqiq?', 'Please verify']) {
+    let calls = 0;
+    const ask = createAskResponsesService({ getClient: () => ({ responses: { create: async params => {
+      calls++;
+      assert.equal(params.model, 'gpt-6.1-terra');
+      assert.equal(params.tool_choice, 'auto');
+      const text = JSON.stringify({ answer: 'Hello', searchSuggestion: false, searchIntent: 'none' });
+      return [{ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }] } }];
+    } } }) });
+    await ask({ messages: [{ role: 'user', content }], enableSearch: true });
+    assert.equal(calls, 1);
+  }
 });
 
 test('FileUserRepository.findById isolates a single registered user, invalidates on update, and forwards raw/clone flags to cloud', async t => {
@@ -562,11 +531,11 @@ test('AiPolicy atomic shared-Ask admission collapses pause, idempotency, rate li
     };
     const headers = {};
     const res = Object.assign(new EventEmitter(), {
-      statusCode: 200,
+      statusCode: 200, body: null, writableEnded: false,
       headers,
       setHeader(k, v) { headers[k.toLowerCase()] = v; },
       status(c) { this.statusCode = c; return this; },
-      json(b) { this.body = b; this.writableEnded = true; this.emit('finish'); return this; },
+      json(b) { this.body = b; this.writableEnded = true; res.emit('finish'); return this; },
     });
     return { req, res };
   };
@@ -669,12 +638,12 @@ test('Ask handler aborts cleanly on alreadyCancelled without invoking generateAs
         };
       },
     },
-    decisionRouter: {
+    ...{ decisionRouter: {
       async routeAsk() {
         events.push('routeAsk:start');
         throw new Error('DecisionRouter.routeAsk must not be called in Ask mode');
       },
-    },
+    } },
     learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService: { trackAskQuery: async () => {} },
     sanitizeGroundingMetadata: (x) => x,
@@ -750,9 +719,6 @@ test('Ask handler overlaps saveChat cloud commit with persistIdempotentResult vi
     strategyRepository: null,
     plannerRepository: null,
     researchService: {},
-    decisionRouter: {
-      async routeAsk() { return { enableSearch: false, requireGrounding: false, routerSource: 'decisions_api', latencyMs: 1 }; },
-    },
     learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService: { trackAskQuery: async () => {} },
     sanitizeGroundingMetadata: (x) => x,

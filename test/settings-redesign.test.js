@@ -19,9 +19,9 @@ test("Settings: shared account navigation exposes the selected page and retains 
   assert.ok(script.includes("settings-legal-list"), "legal list is rendered");
   assert.ok(script.includes("settings-legal-row"), "legal rows are rendered");
 
-  // Standardized SVG chevrons (no text plus signs)
-  assert.ok(script.includes("experience-chevron"), "SVG chevrons are used for accordions");
-  assert.ok(!script.includes("experience-accordion-icon\">+"), "Text plus sign accordion icon has been eliminated");
+  assert.ok(script.includes('settingsIcon("chevron", "personalization-icon")'));
+  assert.ok(script.includes('tab.setAttribute("aria-selected", String(selected))'));
+  assert.ok(script.includes('panel.setAttribute("aria-hidden", String(!selected))'));
 });
 
 test("Settings: shared layout uses a desktop grid and compact mobile navigation", async () => {
@@ -38,9 +38,8 @@ test("Settings: shared layout uses a desktop grid and compact mobile navigation"
   assert.match(css, /\.workspace-settings:has\(\+ \.mobile-settings-nav:not\(\[hidden\]\)\)\s*\{[^}]*flex: 1;[^}]*min-height: 0;[^}]*overflow-y: auto;[^}]*scroll-padding-bottom: 24px/, "Settings content scrolls within the space above the bottom tab bar");
   assert.match(html, /<meta name="viewport"[^>]*viewport-fit=cover/, "iOS exposes safe-area insets to the workspace");
 
-  // Panel without archaic top gradient bar
-  assert.ok(css.includes(".settings-panel {"), ".settings-panel is defined");
-  assert.ok(css.includes(".settings-panel::before {\n  display: none;\n}"), "Top accent gradient bar is disabled");
+  assert.ok(css.includes(".settings-content.settings-personalization {"));
+  assert.doesNotMatch(css, /\.settings-panel::before/);
 
   // Guest & feature card components
   assert.ok(css.includes(".guest-sync-banner {"), ".guest-sync-banner styling is defined");
@@ -48,20 +47,17 @@ test("Settings: shared layout uses a desktop grid and compact mobile navigation"
   assert.ok(css.includes(".settings-security-row {"), ".settings-security-row styling is defined");
   assert.ok(css.includes(".settings-legal-list {"), ".settings-legal-list styling is defined");
 
-  // Accordion smooth rotation
-  assert.ok(css.includes(".experience-chevron {"), ".experience-chevron styling is defined");
-  assert.ok(css.includes(".experience-accordion[open] .experience-chevron {"), "Accordion open rotation is defined");
-
-  // Theme selector dropdown styling
-  assert.ok(css.includes(".settings-theme-row"), ".settings-theme-row styling is defined");
-  assert.ok(css.includes(".settings-theme-trigger"), ".settings-theme-trigger styling is defined");
-  assert.ok(css.includes(".settings-theme-menu"), ".settings-theme-menu styling is defined");
+  assert.match(css, /\.personalization-tabpanel:not\(\.is-active\)[^{]*\{[^}]*visibility: hidden/);
+  assert.ok(css.includes(".personalization-theme-grid {"));
+  assert.ok(css.includes(".personalization-theme.is-active {"));
+  assert.ok(css.includes(".personalization-preview.is-light {"));
+  assert.ok(css.includes(".personalization-preview.is-dark {"));
 });
 
 test("Settings: Dark mode parity is fully implemented with high-contrast obsidian surfaces", async () => {
   const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
 
-  assert.ok(css.includes('[data-theme="dark"] .settings-panel'), "Dark mode settings panel styling is defined");
+  assert.ok(css.includes(':where([data-theme="dark"], html.dark) .settings-sidebar'));
   const navigation = await fs.readFile(path.join(process.cwd(), "public/navigation.css"), "utf8");
   assert.match(navigation, /\.settings-sidebar\s*\{[^}]*--nav-active:/, "Settings shares the workspace navigation palette");
   assert.match(css, /\.settings-sidebar \.nav-item\.is-active\s*\{[^}]*var\(--settings-nav-active\)/, "Active destination uses soft neutral background token");
@@ -116,7 +112,7 @@ test("Settings: Personalization keeps its three tab panels and account preferenc
   assert.match(page, /state\.currentUser\?\.settings\?\.modelImprovement === true/);
   assert.match(page, /content\.inert = !isMasterEnabled/);
   assert.match(css, /\.personalization-tabpanel:not\(\.is-active\)\s*\{[^}]*visibility: hidden/);
-  assert.match(css, /\.hero-mode-switcher:not\(\.personalization-segmented\),\s*\.ask-quick-actions-tray/);
+  assert.match(css, /\.hero-mode-switcher:not\(\.personalization-segmented\)\s*\{/);
   assert.match(css, /\.personalization-preview\.is-light/);
   assert.match(css, /\.personalization-preview\.is-dark/);
   assert.equal(TRANSLATIONS.en.settings.experience.editorial.title, "Your Helmer.");
@@ -168,7 +164,7 @@ test("Buttons: primary buttons use deep navy blue in light mode and white in dar
   // Light mode primary button styles
   assert.match(css, /\.primary-button\s*\{[^}]*background:\s*#0b1f3a;/, "Light mode .primary-button has navy blue background #0b1f3a");
   assert.match(css, /\.primary-button:not\(:disabled\):hover\s*\{[^}]*background:\s*#132d52;/, ".primary-button hover has lighter navy blue #132d52");
-  assert.match(css, /\.workspace-centered \.composer-submit\s*\{[^}]*background:\s*#0b1f3a;/, ".composer-submit has navy blue background");
+  assert.match(css, /\.ask-submit\s*\{[^}]*background:\s*#0b1f3a;/, ".ask-submit has navy blue background");
   assert.match(css, /\.refine-submit\s*\{[^}]*background:\s*#0b1f3a;/, ".refine-submit has navy blue background");
   assert.match(css, /\.archive-new-btn\s*\{[^}]*background:\s*#0b1f3a;/, ".archive-new-btn has navy blue background");
   assert.match(css, /\.auth-submit\s*\{[^}]*background:\s*#0b1f3a;/, ".auth-submit has navy blue background");

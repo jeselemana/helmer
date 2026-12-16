@@ -1,4 +1,5 @@
 import test from "node:test";
+import { t } from "../public/i18n.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -129,17 +130,18 @@ test("planner frontend: Execute button, category Select All, Roadmap generation,
   assert.ok(scriptContent.includes('plannerFilter === "priority"'), "script.js filters only priority tasks");
 
   // 6. style.css Priority styling and dark theme parity
-  assert.ok(styleContent.includes(".planner-pill-new-badge"), "style.css defines .planner-pill-new-badge");
+  assert.match(styleContent, /\.planner-filter-pill\.is-active/);
+  assert.ok(scriptContent.includes('btn.setAttribute("aria-pressed", String(state.plannerFilter === key))'));
   assert.ok(styleContent.includes(".planner-priority-ai-banner"), "style.css defines .planner-priority-ai-banner");
   assert.ok(styleContent.includes(".planner-card-priority-badge"), "style.css defines .planner-card-priority-badge");
   assert.ok(styleContent.includes(".planner-task-card.is-priority"), "style.css defines .planner-task-card.is-priority");
   assert.ok(styleContent.includes(".planner-priority-action-btn"), "style.css defines .planner-priority-action-btn");
   assert.ok(styleContent.includes(".planner-reprioritize-btn"), "style.css defines .planner-reprioritize-btn");
 
-  // 7. i18n Priority keys
-  assert.ok(i18nContent.includes('filterPriority: "Prioritet"'), "AZ i18n has filterPriority");
-  assert.ok(i18nContent.includes('filterPriority: "Priority"'), "EN i18n has filterPriority");
-  assert.ok(i18nContent.includes('priorityNewBadge: "New"'), "i18n defines priorityNewBadge");
+  assert.ok(scriptContent.includes('t(`planner.labels.${key}`)'));
+  assert.deepEqual(["az", "en", "tr", "es", "ru"].map(lang => t("planner.labels.priority", {}, lang)),
+    ["Prioritet", "Priority", "Öncelik", "Prioridad", "Приоритет"]);
+  assert.ok(!scriptContent.includes("planner-pill-new-badge"));
 });
 
 test("planner repository: supports priority tracking, batch update, and isolation", async () => {
@@ -229,9 +231,19 @@ test("planner notifications: notification bell, site visit greeting, and user pr
   assert.ok(styleContent.includes(".planner-notif-btn"), "style.css styles .planner-notif-btn");
   assert.ok(styleContent.includes(".planner-notif-popover"), "style.css styles .planner-notif-popover");
 
-  // 2. Exact greeting message format
-  assert.ok(scriptContent.includes("Planlaşdırılanlarda hələ də icra gözləyən prioritet tapşırıq(ların) mövcuddur. Nəzərdən keçirməyi unutma."), "script.js contains exact required greeting in AZ");
-  assert.ok(scriptContent.includes("You still have pending priority task(s) in Planner waiting for execution. Don't forget to review them."), "script.js contains exact greeting in EN");
+  // Verify the toast uses the localized greeting and interpolates the name.
+  assert.ok(scriptContent.includes('const messageText = t("ui.reminder", { name: rawName });'));
+  assert.ok(scriptContent.includes('element("p", "planner-visit-toast-message", messageText)'));
+  const greetings = {
+    az: "Salam, Aylin! Planlaşdırılanlarda hələ də icra gözləyən prioritet tapşırıq(ların) mövcuddur. Nəzərdən keçirməyi unutma.",
+    en: "Hello, Aylin! You still have pending priority task(s) in Planner waiting for execution. Don't forget to review them.",
+    tr: "Merhaba, Aylin! Planner'da bekleyen öncelikli görevleriniz var. İncelemeyi unutmayın.",
+    es: "¡Hola, Aylin! Tienes tareas prioritarias pendientes en Planner. Recuerda revisarlas.",
+    ru: "Здравствуйте, Aylin! В Planner остались приоритетные задачи. Не забудьте их проверить.",
+  };
+  for (const [language, greeting] of Object.entries(greetings)) {
+    assert.equal(t("ui.reminder", { name: "Aylin" }, language), greeting);
+  }
 
   // 3. Remind me later and Deactivate options
   assert.ok(scriptContent.includes("snoozePlannerNotification"), "script.js implements snoozePlannerNotification");
@@ -476,6 +488,7 @@ test("planner deletion integrity: tasks persist deletion across restarts without
 
   // Test: Invalid UUID rejected with 400
   let resStatus = 200;
+  /** @type {{id?: string, code?: string, ok?: boolean} | null} */
   let resData = null;
   const mockRes = {
     status(code) { resStatus = code; return this; },

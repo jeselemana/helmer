@@ -1,3 +1,4 @@
+import { t as translate, TRANSLATIONS } from "../public/i18n.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -9,6 +10,8 @@ const section = (start, end) => source.slice(source.indexOf(start), source.index
 function harness(t) {
   const dom = new JSDOM('<main></main>', { url: 'https://helmer.local', runScripts: 'outside-only' });
   t.after(() => dom.window.close());
+  dom.window.TRANSLATIONS = TRANSLATIONS;
+  dom.window.t = (key, params, language = "en") => translate(key, params, language);
   dom.window.eval(`
     function element(tag, className = '', text) {
       const node = document.createElement(tag); node.className = className;
@@ -25,7 +28,7 @@ function harness(t) {
     ${section('function extractGroundingWebChunks(', 'function shouldShowAskSearchVerifyButton(')}
     ${section('function openGroundingSourcesModal(', 'function updateActiveAskThinkingStatus(')}
     ${section('function buildAskResponseMoreMenu(', 'function createAskMessageActions(')}
-    ${section('function getFileIconSvg(', 'const STATUS_LABELS_AZ')}
+    ${section('function getFileIconSvg(', 'function statusLabel(')}
     ${section('function splitQuotedUserMessage(', 'let askSelectionQuoteBtn')}
     window.askTest = { renderAskRichText, patchAskRichTextElement, parseAskRichTextBlocks, buildAskResponseMoreMenu, renderAskUserMessage };
   `);
@@ -46,16 +49,15 @@ test('Ask user messages render context as safe chips below the message text', t 
     briefTitle: 'Original brief',
     taskTitle: '<img src=x onerror=alert(1)>',
     file: Object.freeze({ name: 'launch.pdf', mimeType: 'application/pdf' }),
-    pluginIds: Object.freeze(['analysis', 'review']),
   });
   w.askTest.renderAskUserMessage(bubble, message, true);
   assert.equal(bubble.firstElementChild.textContent, 'Review these.\n  Keep the original spacing.');
   const chips = bubble.firstElementChild.nextElementSibling;
   assert.ok(chips.matches('.ask-message-chips'));
   assert.deepEqual(Array.from(chips.querySelectorAll('.ask-message-chip-title'), node => node.textContent), [
-    'Launch strategy', 'Original brief', message.taskTitle, 'launch.pdf', '@analysis', '@review', 'Earlier response',
+    'Launch strategy', 'Original brief', message.taskTitle, 'launch.pdf', 'Earlier response',
   ]);
-  assert.equal(chips.querySelectorAll('[aria-hidden="true"] svg').length, 7);
+  assert.equal(chips.querySelectorAll('[aria-hidden="true"] svg').length, 5);
   assert.equal(chips.querySelector('img, a, script'), null);
 });
 
@@ -192,6 +194,9 @@ test('Ask acknowledges Instant and Fast locally and retires the indicator on tim
     const isModelImprovementActive = () => false;
     const isAskGoogleSearchEnabledForCurrentChat = () => true;
     const rememberSavedAskChat = () => {};
+    const rememberActiveAskChat = id => window.pendingId = id;
+    const adoptDraftAskSearchOverride = () => {};
+    window.followUp = () => submitAskMessage('??', null, { surface: 'ask' });
     const finalizeStreamingAskMessageDom = () => false;
     const render = () => {
       const message = state.askMessages.at(-1);
@@ -278,6 +283,29 @@ test('Ask acknowledges Instant and Fast locally and retires the indicator on tim
   await stopped;
   assert.equal(indicator(), null);
 
+  // A response header reserves a run ID for Stop and recovery, not a saved chat.
+  const draft = w.runAsk('low', 'Biznes plan hazırla və PDF sənədi kimi təqdim et.');
+  const pendingId = '11111111-1111-4111-8111-111111111111';
+  /** @type {() => void} */
+  let closeStream = () => assert.fail("Stream was never opened");
+  w.respond(new Response(new ReadableStream({ start(controller) {
+    closeStream = () => controller.close();
+    controller.enqueue(new TextEncoder().encode('data: {"status":"searching"}\n\n'));
+  } }), { headers: { 'content-type': 'text/event-stream', 'X-Helmer-Ask-Chat-Id': pendingId } }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(w.pendingId, pendingId);
+  w.cancelAsk();
+  closeStream();
+  await draft;
+  const followUp = w.followUp();
+  assert.equal(w.sentBody.chatId, undefined);
+  assert.equal(w.sentBody.chatRevision, undefined);
+  assert.equal(w.sentBody.messages.length, 2);
+  assert.equal(w.sentBody.messages.at(-1).content, '??');
+  complete();
+  await followUp;
+  assert.equal(w.document.querySelector('main').textContent, 'First chunk');
+
   const failed = w.runAsk('low', 'Explain this');
   w.respond(new Response('{"error":"Try again"}', { status: 503 }));
   await failed;
@@ -289,60 +317,134 @@ test('Ask acknowledges Instant and Fast locally and retires the indicator on tim
   assert.equal(timeouts.size, 0);
 });
 
-test('compact Ask omits inline source chips and cancels generation when closed', async t => {
+test('standalone Ask keeps sources in details, stops active work and ignores late events from a previous account', async t => {
   const w = harness(t);
-  w.AbortController = AbortController;
   w.TextDecoder = TextDecoder;
-  const data = { done: true, reply: 'Safe **answer**', groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/source', title: 'Official source' } }] } };
-  w.fetch = async () => {
-    let sent = false;
-    return { ok: true, body: { getReader: () => ({
-      read: async () => sent ? { done: true } : (sent = true, { value: new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`), done: false }),
-      cancel: async () => {}, releaseLock() {},
-    }) } };
-  };
   w.eval(`
-    ${section('function escapeHtml(', 'function isComplexAskQuery(')}
-    const state = { askThinkingEnabled: false, identityEpoch: 0, currentUser: { id: 'first' } };
-    window.switchAccount = () => {
-      state.identityEpoch++;
-      state.currentUser = { id: 'second' };
-    };
+    const state = { identityEpoch: 0, currentUser: { id: 'first' }, askChatId: 'chat', askMessages: [] };
+    const stoppedAskRunKeys = new Set(), freshAskResponses = new Set();
+    let activeAskPollController, activeAskReconnectController, currentAskAbortController,
+      activeAskReader, activeAskTypewriter, activeAskRunMeta;
+    function getConversationState() { return { messages: state.askMessages }; }
+    function clearAskWaitStages() {}
+    function render() {}
+    function scrollToLatestAskTurn() {}
+    async function loadSavedChats() {}
+    function rememberSavedAskChat(chat) { window.saved = chat.id; }
+    function shouldShowAskSearchVerifyButton() { return false; }
+    function updateActiveAskMessageContent(message) {
+      document.querySelector('.ask-message-content').textContent = message.content;
+    }
+    function createAskMessageActions(message) { return buildAskResponseMoreMenu(message, 0, true); }
+    ${section('function stopAskRunPolling(', 'function detachActiveAskUiObserver(')}
+    ${section('function abortAskMessage(', 'async function api(')}
     ${section('function isIdentityStale(', 'function connectToResearchJobStream(')}
-    function isModelImprovementActive() { return false; }
-    function isAskGoogleSearchEnabledForCurrentChat() { return true; }
-    function sanitizeAskMessageForApi(message) { return message; }
-    function rememberSavedAskChat() { window.saved = true; }
     ${section('async function consumeAskEventStream(', 'async function submitAskMessage(')}
-    ${section('function showLoadingAskModal(', 'async function startAssessment(')}
-    showLoadingAskModal('Question');
+    ${section('async function connectToActiveAskRunStream(', 'async function pollActiveAskRun(')}
+    ${section('function finalizeStreamingAskMessageDom(', 'function restoreMobileAskScroll(')}
+    window.run = () => connectToActiveAskRunStream('chat', { runId: 'run' }, 0, 'first');
+    window.stop = () => abortAskMessage('ask');
+    window.switchAccount = () => { state.identityEpoch++; state.currentUser = { id: 'second' }; };
+    window.finish = message => finalizeStreamingAskMessageDom(message, 0);
+    window.chatState = state;
   `);
-  for (let i = 0; i < 20 && !w.saved; i++) await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(w.saved, true);
-  assert.equal(w.document.querySelectorAll('.loading-ask-modal .ask-grounding-chip').length, 0);
-  let signal;
+  const message = { role: 'assistant', content: 'Safe answer', groundingMetadata: {
+    groundingChunks: [{ web: { uri: 'https://example.com/source', title: 'Source' } }],
+  } };
+  const frame = id => ({ value: new TextEncoder().encode(`data: ${JSON.stringify({
+    done: true, chat: { id, messages: [message] },
+  })}\n\n`), done: false });
+  const response = read => ({
+    ok: true, headers: { get: () => 'text/event-stream' },
+    body: { getReader: () => ({ read, cancel: async () => {}, releaseLock() {} }) },
+  });
+  w.fetch = async () => response(async () => frame('chat'));
+  await w.run();
+  assert.equal(w.saved, 'chat');
+  const row = w.document.createElement('article');
+  row.className = 'ask-message is-streaming';
+  const content = w.document.createElement('div');
+  content.className = 'ask-message-content';
+  row.append(content);
+  w.document.body.append(row);
+  assert.equal(w.finish(w.chatState.askMessages[0]), true);
+  assert.match(content.textContent, /Safe answer/);
+  assert.equal(row.querySelector('.ask-grounding-chip, .ask-grounding-container'), null);
+  row.querySelector('.ask-sources-btn').click();
+  assert.equal(w.document.querySelector('.ask-source-card').href, 'https://example.com/source');
+
+  const request = Promise.withResolvers();
   w.fetch = (_url, options) => new Promise((_resolve, reject) => {
-    signal = options.signal;
+    const { signal } = options;
+    request.resolve(signal);
     signal.addEventListener('abort', () => reject(Object.assign(new Error('Stopped'), { name: 'AbortError' })), { once: true });
   });
-  w.eval("showLoadingAskModal('Pending question')");
-  assert.ok(signal); assert.equal(signal.aborted, false);
-  w.document.querySelector('.loading-ask-modal .analysis-history-close').click();
+  const pending = w.run();
+  const signal = await request.promise;
+  assert.equal(signal.aborted, false);
+  w.stop();
   assert.equal(signal.aborted, true);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(w.document.querySelector('.loading-ask-modal-overlay'), null);
+  await pending;
 
-  w.saved = false;
-  let deliver;
-  w.fetch = async () => ({ ok: true, body: { getReader: () => ({
-    read: () => new Promise(resolve => { deliver = resolve; }),
-    cancel: async () => {}, releaseLock() {},
-  }) } });
-  w.eval("showLoadingAskModal('Previous account question')");
+  w.saved = null;
+  w.document.body.replaceChildren();
+  w.chatState.askMessages = [];
+  const deferred = Promise.withResolvers();
+  w.fetch = async () => response(() => deferred.promise);
+  const stale = w.run();
   await new Promise(resolve => setImmediate(resolve));
   w.switchAccount();
-  deliver({ value: new TextEncoder().encode(`data: ${JSON.stringify({ ...data, chat: { id: 'previous-chat' } })}\n\n`), done: false });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(w.saved, false);
+  deferred.resolve(frame('previous-chat'));
+  await stale;
+  assert.equal(w.saved, null);
+  assert.equal(w.chatState.askMessages.length, 0);
   assert.doesNotMatch(w.document.body.textContent, /Safe answer/);
+});
+
+const identityCheck = section('function isIdentityStale(', 'function connectToResearchJobStream(');
+for (const changed of [false, true]) {
+  test(`Research Stop aborts both streams and reloads only the same account (changed=${changed})`, async () => {
+    const state = { identityEpoch: 3, currentUser: { id: "a" } };
+    const ask = new AbortController(), research = new AbortController();
+    const activeResearchStreams = new Map([["job", research]]);
+    const message = { jobId: "job", status: "running" }, conversation = { loading: true };
+    const requests = [];
+    let reloads = 0;
+    const stop = vm.runInNewContext(identityCheck + section("async function cancelResearchJob(", "function abortAskMessage(") + "cancelResearchJob", {
+      state, currentAskAbortController: ask, activeResearchStreams, t: key => key, render() {},
+      findConversationForResearchMessage: () => conversation, loadSavedChats() { reloads++; },
+      fetch: async (url, options) => { requests.push([url, options.method]); if (changed) state.currentUser.id = "b"; },
+    });
+    await stop(message, "research");
+    assert.ok(ask.signal.aborted && research.signal.aborted);
+    assert.equal(activeResearchStreams.size, 0);
+    assert.equal(message.status, "cancelled");
+    assert.equal(conversation.loading, false);
+    assert.deepEqual(requests, [["/api/ask/research/jobs/job/cancel", "POST"]]);
+    assert.equal(reloads, changed ? 0 : 1);
+  });
+}
+
+test("Ask 401 dispatches auth-required only for a current session and preserves the guest notice", async () => {
+  const submit = section("async function submitAskMessage(", "const contentType = response.headers.get");
+  const block = submit.slice(submit.lastIndexOf("if (!response.ok)"));
+  for (const scenario of ["current", "guest", "stale", "abort", "unrelated"]) {
+    const expectedUserId = scenario === "guest" ? null : "account";
+    const assistantMsg = { content: "" }, events = [], controller = new AbortController();
+    const state = { identityEpoch: 1, currentUser: expectedUserId && { id: expectedUserId }, askMessages: [assistantMsg] };
+    const response = { ok: false, status: 401, async json() {
+      if (scenario === "stale") state.identityEpoch++;
+      if (scenario === "abort") controller.abort();
+      return { code: scenario === "unrelated" ? "OTHER" : "AUTH_REQUIRED", reply: "guest restriction" };
+    } };
+    const result = vm.runInNewContext(identityCheck + `(async () => { ${block} })()`, {
+      epoch: 1, state, expectedUserId, assistantMsg, controller, response, CustomEvent,
+      window: { dispatchEvent: event => events.push(event.type) },
+      openGuestRestrictionModal: text => events.push(text), render() {},
+    });
+    if (scenario === "unrelated") await assert.rejects(result);
+    else await result;
+    assert.deepEqual(events, scenario === "current" ? ["helmer:auth-required"] : scenario === "guest" ? ["guest restriction"] : []);
+    if (scenario === "guest") assert.equal(state.askMessages.length, 0);
+  }
 });

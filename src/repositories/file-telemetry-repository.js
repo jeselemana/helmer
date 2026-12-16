@@ -62,7 +62,7 @@ export class FileTelemetryRepository extends AtomicJsonStore {
         : (readOptions = {}) => readTenantObject(`telemetry-v2/${key}.json`, { force: true, ...readOptions }),
       ...(this.writeShard ? { writeCloud: (store, etag) => this.writeShard(key, store, etag) } : {}),
     };
-    return new AtomicJsonStore(path.join(this.shardsDirectory, `${key}.json`), this.redis, options, {
+    return new AtomicJsonStore(path.join(this.shardsDirectory, `${key}.json`), null, options, {
       redisKey: `helmer:store:telemetry:v2:${key}`, r2FileName: `telemetry-v2/${key}.json`, empty: EMPTY_TELEMETRY_STORE, normalize: normalizeStore,
     });
   }
@@ -117,7 +117,7 @@ export class FileTelemetryRepository extends AtomicJsonStore {
     });
   }
 
-  async recordEvent(event, { prepare, ownerId = null } = {}) {
+  async recordEvent(event, { prepare = undefined, ownerId = null } = {}) {
     return this.shardByKey(this.tenantKey(ownerId)).update(async (store) => {
       if (store.deleted) return null;
       const permitted = prepare ? await prepare(event) : event;
@@ -237,7 +237,6 @@ export class FileTelemetryRepository extends AtomicJsonStore {
 
   async getOverview({ dateRange = "today" } = {}) {
     const store = await this.readStore();
-    const now = Date.now();
 
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);

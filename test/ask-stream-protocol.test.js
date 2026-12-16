@@ -52,6 +52,7 @@ test('Ask parser caps incomplete frames and times out stalled reads', async () =
 });
 
 class Response extends EventEmitter {
+  writableNeedDrain = false;
   constructor() { super(); this.headers = {}; this.frames = []; this.writableEnded = false; this.destroyed = false; this.writableLength = 0; }
   setHeader(key, value) { this.headers[key] = value; }
   flushHeaders() {}
@@ -61,7 +62,7 @@ class Response extends EventEmitter {
   json(value) { this.frames.push(value); this.end(); }
 }
 function transportFixture(t, limits) {
-  const req = new EventEmitter(), res = new Response(); req.complete = true;
+  const req = Object.assign(new EventEmitter(), { complete: true }), res = new Response();
   const transport = createAskTransport(req, res, limits);
   t.after(() => transport.dispose());
   return { req, res, transport };

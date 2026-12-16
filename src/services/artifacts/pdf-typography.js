@@ -49,6 +49,7 @@ export function createPdfTypography(doc) {
   }
 
   function shape(value, style) {
+    /** @type {{text: string, font: string, direction: string, features?: typeof rtlFeatures, width?: number}[]} */
     const runs = [];
     const rightToLeft = style.direction === "rtl";
     for (const { segment } of graphemes.segment(value)) {
@@ -106,7 +107,7 @@ export function createPdfTypography(doc) {
     });
   }
 
-  function paint(line, x, top, width, style, { align, link } = {}) {
+  function paint(line, x, top, width, style, { align = undefined, link = undefined } = {}) {
     const alignment = align || (line.rightToLeft ? "right" : "left");
     let pen = x + (alignment === "right" ? width - line.width : alignment === "center" ? (width - line.width) / 2 : 0);
     // A common baseline keeps Latin and fallback scripts aligned within the same line.

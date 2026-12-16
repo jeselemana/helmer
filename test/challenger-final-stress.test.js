@@ -1,7 +1,5 @@
-import { createBuildOrchestrator as createLegacyBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
-const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
-import { installBuildRoutingFixture } from "./helpers/build-routing-fixture.js";
-installBuildRoutingFixture();
+import { buildFixture } from './helpers/build-routing-fixture.js';
+const { orchestrate: fixtureBuild, provider: fixtureProvider } = buildFixture();
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -12,12 +10,11 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { createStrategyRouter, strategyErrorHandler } from "../src/http/strategy-router.js";
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
-import { getGeminiClient } from "../src/services/ai/client.js";
 import { extractGroundingSources } from "../src/services/ai/strategy-service.js";
 
 // Ensure Gemini client exists for mocking
 process.env.GEMINI_API_KEY = "test-challenger-gemini-key";
-const geminiClient = getGeminiClient();
+const buildProvider = fixtureProvider;
 
 function createSampleStrategy(title = "Initial Test Strategy") {
   return {
@@ -104,11 +101,11 @@ test("SUITE 1.1: Concurrent rapid POST /refine requests with same idempotencyKey
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
 
   let modelCallCount = 0;
-  const originalGenerateContent = geminiClient.models.generateContent;
-  geminiClient.models.generateContent = async (_params, _options) => {
+  const originalGenerateContent = buildProvider.generate;
+  buildProvider.generate = async (_params, _options) => {
     modelCallCount++;
     // Simulate non-trivial LLM latency to guarantee concurrent overlap
     await new Promise((resolve) => setTimeout(resolve, 80));
@@ -185,7 +182,7 @@ test("SUITE 1.1: Concurrent rapid POST /refine requests with same idempotencyKey
     assert.equal(diffRes.status, 200);
     assert.equal(modelCallCount, 2, "Different idempotencyKey must invoke model a second time");
   } finally {
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -194,11 +191,11 @@ test("SUITE 1.2: Multi-tenant isolation on POST /refine: Identical idempotencyKe
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-tenant-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
 
   let modelCallCount = 0;
-  const originalGenerateContent = geminiClient.models.generateContent;
-  geminiClient.models.generateContent = async () => {
+  const originalGenerateContent = buildProvider.generate;
+  buildProvider.generate = async () => {
     modelCallCount++;
     return {
       candidates: [{ finishReason: "STOP" }], text: JSON.stringify(createSampleStrategy(`Refined Tenant Call ${modelCallCount}`)),
@@ -238,7 +235,7 @@ test("SUITE 1.2: Multi-tenant isolation on POST /refine: Identical idempotencyKe
     // Both tenants executed their own refinement (2 separate model calls)
     assert.equal(modelCallCount, 2, "Tenant A and Tenant B must execute independently despite identical key");
   } finally {
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -251,7 +248,7 @@ test("SUITE 2.1: Concurrent rapid POST /:id/refine requests execute model call o
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-id-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
 
   const OWNER_ID = "usr_id_refine_owner";
   const baseStrategy = await repo.create(
@@ -273,8 +270,8 @@ test("SUITE 2.1: Concurrent rapid POST /:id/refine requests execute model call o
   );
 
   let modelCallCount = 0;
-  const originalGenerateContent = geminiClient.models.generateContent;
-  geminiClient.models.generateContent = async () => {
+  const originalGenerateContent = buildProvider.generate;
+  buildProvider.generate = async () => {
     modelCallCount++;
     // Add latency to guarantee concurrent in-flight overlap
     await new Promise((resolve) => setTimeout(resolve, 80));
@@ -349,7 +346,7 @@ test("SUITE 2.1: Concurrent rapid POST /:id/refine requests execute model call o
       "Replay must NOT append a duplicate 3rd version into repository",
     );
   } finally {
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -358,7 +355,7 @@ test("SUITE 2.2: POST /:id/refine strictly rejects cross-tenant modification (ID
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-idor-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
 
   const OWNER_A = "tenant_legitimate_owner";
   const ATTACKER = "tenant_malicious_attacker";
@@ -402,13 +399,14 @@ test("SUITE 3.1: Client socket disconnect during POST /refine triggers AbortCont
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-abort-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
 
   let abortObservedOnSignal = false;
+  /** @type {AbortSignal | null} */
   let signalPassedToModel = null;
-  const originalGenerateContent = geminiClient.models.generateContent;
+  const originalGenerateContent = buildProvider.generate;
 
-  geminiClient.models.generateContent = async (_params, options) => {
+  buildProvider.generate = async (_params, options) => {
     const signal = options?.signal || _params?.config?.abortSignal;
     signalPassedToModel = signal;
 
@@ -495,7 +493,7 @@ test("SUITE 3.1: Client socket disconnect during POST /refine triggers AbortCont
 
     // 3. activeRefinements cleanup: key must not be stuck
     // Subsequent request with the same key must be permitted to run
-    geminiClient.models.generateContent = async () => ({
+    buildProvider.generate = async () => ({
       candidates: [{ finishReason: "STOP" }], text: JSON.stringify(createSampleStrategy("Retry Succeeded")),
       usageMetadata: { totalTokenCount: 100 },
     });
@@ -521,7 +519,7 @@ test("SUITE 3.1: Client socket disconnect during POST /refine triggers AbortCont
     assert.equal(retryRes.statusCode, 200, "Retry with same idempotencyKey must succeed after previous abort");
     assert.equal(retryRes.body?.strategy?.title, "Retry Succeeded");
   } finally {
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -530,7 +528,7 @@ test("SUITE 3.2: Client socket disconnect during POST /:id/refine aborts model c
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-stress-abort-id-refine-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
 
   const OWNER_ID = "usr_abort_id_owner";
   const baseStrategy = await repo.create(
@@ -551,10 +549,11 @@ test("SUITE 3.2: Client socket disconnect during POST /:id/refine aborts model c
     OWNER_ID,
   );
 
+  /** @type {AbortSignal | null} */
   let signalPassedToModel = null;
-  const originalGenerateContent = geminiClient.models.generateContent;
+  const originalGenerateContent = buildProvider.generate;
 
-  geminiClient.models.generateContent = async (_params, options) => {
+  buildProvider.generate = async (_params, options) => {
     const signal = options?.signal || _params?.config?.abortSignal;
     signalPassedToModel = signal;
 
@@ -620,7 +619,7 @@ test("SUITE 3.2: Client socket disconnect during POST /:id/refine aborts model c
     assert.equal(req.listenerCount("close"), 0, "req close listener cleaned up");
     assert.equal(res.listenerCount("close"), 0, "res close listener cleaned up");
   } finally {
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -645,7 +644,7 @@ test("SUITE 4.1: Real HTTP server under concurrent fetch() load deduplicates /re
     next();
   });
 
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
   app.use("/api/strategy", router);
   app.use(strategyErrorHandler);
 
@@ -654,8 +653,8 @@ test("SUITE 4.1: Real HTTP server under concurrent fetch() load deduplicates /re
   const baseUrl = `http://127.0.0.1:${port}/api/strategy`;
 
   let modelCalls = 0;
-  const originalGenerateContent = geminiClient.models.generateContent;
-  geminiClient.models.generateContent = async () => {
+  const originalGenerateContent = buildProvider.generate;
+  buildProvider.generate = async () => {
     modelCalls++;
     await new Promise((r) => setTimeout(r, 100));
     return {
@@ -694,7 +693,7 @@ test("SUITE 4.1: Real HTTP server under concurrent fetch() load deduplicates /re
       else { assert.equal(r.status, 429); assert.equal(data.code, "EXECUTION_BUSY"); }
     }
   } finally {
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
     await fs.rm(tmpDir, { recursive: true, force: true });

@@ -11,7 +11,7 @@ function requireReadyRedis(redis, requireRedisAuthority) {
   }
 }
 
-export async function readExecutionStatus({ ownerId, idempotencyKey, operation, redis, locksDir, storage, requireRedisAuthority }) {
+export async function readExecutionStatus({ ownerId, idempotencyKey, operation, redis = undefined, locksDir = undefined, storage = undefined, requireRedisAuthority = undefined }) {
   requireReadyRedis(redis, requireRedisAuthority);
   const identifier = `${ownerId}:${operation}:${idempotencyKey}`;
   const safeId = createHash("sha256").update(identifier).digest("hex");
@@ -45,18 +45,21 @@ export async function readExecutionStatus({ ownerId, idempotencyKey, operation, 
 }
 
 // A lease must renew while work is running, and cancellation must propagate if it is lost.
-export async function acquireIdempotencyLock({ ownerId, idempotencyKey, operation, redis, locksDir, timeoutMs = 120000, storage, requireRedisAuthority }) {
+export async function acquireIdempotencyLock({ ownerId, idempotencyKey, operation, redis = undefined, locksDir = undefined, timeoutMs = 120000, storage = undefined, requireRedisAuthority = undefined }) {
   requireReadyRedis(redis, requireRedisAuthority);
   const token = randomUUID();
   const identifier = `${ownerId}:${operation}:${idempotencyKey}`;
   const controller = new AbortController();
-  let releaseBackend, renewBackend, readResult, saveResult;
+  /** @type {(() => Promise<boolean | number>) | undefined} */
+  let renewBackend;
+  let releaseBackend, readResult, saveResult;
   const resultTtl = 15 * 60 * 1000;
   const safeId = createHash("sha256").update(identifier).digest("hex");
   const loseLease = () => {
-    const error = new Error("Execution lock was lost.");
-    error.code = "EXECUTION_LOCK_LOST";
-    error.status = 503;
+    const error = Object.assign(new Error("Execution lock was lost."), {
+      code: "EXECUTION_LOCK_LOST",
+      status: 503,
+    });
     controller.abort(error);
   };
 

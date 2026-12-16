@@ -91,7 +91,7 @@ export function parseBuildDecision(response) {
   const search = answers.web_search;
   const route = routingSchema.safeParse({ execution_profile: execution?.choice, web_search: search?.choice });
   if (!route.success) return null;
-  for (const [answer, values] of [[execution, profileNames], [search, searchNames]]) {
+  for (const [answer, values] of /** @type {const} */ ([[execution, profileNames], [search, searchNames]])) {
     const options = answer.probabilities.map(option => option.value);
     if (new Set(options).size !== options.length || options.some(value => !values.includes(value))) return null;
   }
@@ -161,8 +161,14 @@ export function buildRouterOptions(env = process.env) {
   };
 }
 
+/**
+ * @param {Partial<ReturnType<typeof buildRouterOptions>> & {
+ *   decide?: (request: object, options: {signal: AbortSignal, timeout: number, maxRetries: number}) => Promise<{usage?: unknown, answers?: unknown[]}>,
+ *   internal?: typeof internalBuildRoute, now?: () => number
+ * }} [options]
+ */
 export function createBuildDecisionRouter({
-  decide, internal = internalBuildRoute, now = () => performance.now(), ...options
+  decide = undefined, internal = internalBuildRoute, now = () => performance.now(), ...options
 } = {}) {
   const { hardMs, softMs, failureThreshold, cooldownMs, confidencePolicy } = { ...buildRouterOptions(), ...options };
   let failures = 0;
@@ -170,7 +176,7 @@ export function createBuildDecisionRouter({
   let probing = false;
   let breakerEpoch = 0;
 
-  return async function routeBuild(context, { signal, report = () => {} } = {}) {
+  return async function routeBuild(context, { signal = undefined, report = (_record) => {} } = {}) {
     assertExecutionActive(undefined, signal);
     const policy = { ...context, confidencePolicy };
     const startedAt = now();

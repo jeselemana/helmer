@@ -32,7 +32,7 @@ function escapeHtml(value) {
 // 🗂️ TAB NAVIGATION
 // -------------------------------------------------------------
 function setupTabs() {
-  const tabs = document.querySelectorAll(".nav-tab");
+  const tabs = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".nav-tab"));
   const contents = {
     telemetry: document.getElementById("tabContentTelemetry"),
     legal: document.getElementById("tabContentLegal"),
@@ -93,22 +93,22 @@ function formatUsd(value) {
 
 function telemetryQuery(extra = {}) {
   const params = new URLSearchParams();
-  const dateRange = document.getElementById("telemetryDateFilter")?.value || "today";
+  const dateRange = /** @type {HTMLSelectElement | null} */ (document.getElementById("telemetryDateFilter"))?.value || "today";
   params.set("dateRange", dateRange);
 
-  const mode = document.getElementById("telemetryModeFilter")?.value;
+  const mode = /** @type {HTMLSelectElement | null} */ (document.getElementById("telemetryModeFilter"))?.value;
   if (mode && mode !== "all") params.set("mode", mode);
 
-  const market = document.getElementById("telemetryMarketFilter")?.value;
+  const market = /** @type {HTMLSelectElement | null} */ (document.getElementById("telemetryMarketFilter"))?.value;
   if (market && market !== "all") params.set("marketMode", market);
 
-  const model = document.getElementById("telemetryModelFilter")?.value;
+  const model = /** @type {HTMLSelectElement | null} */ (document.getElementById("telemetryModelFilter"))?.value;
   if (model && model !== "all") params.set("model", model);
 
-  const status = document.getElementById("telemetryStatusFilter")?.value;
+  const status = /** @type {HTMLSelectElement | null} */ (document.getElementById("telemetryStatusFilter"))?.value;
   if (status && status !== "all") params.set("status", status);
 
-  const search = document.getElementById("telemetrySearchInput")?.value?.trim();
+  const search = /** @type {HTMLInputElement | null} */ (document.getElementById("telemetrySearchInput"))?.value?.trim();
   if (search) params.set("search", search);
 
   params.set("page", String(extra.page || telemetryState.page));
@@ -461,7 +461,7 @@ function formatMoney(value, unknown = false) {
 
 function learningQuery(extra = {}) {
   const params = new URLSearchParams();
-  const range = document.getElementById("learningRange")?.value || "7d";
+  const range = /** @type {HTMLSelectElement | null} */ (document.getElementById("learningRange"))?.value || "7d";
   const now = new Date();
   if (range !== "all") {
     const from = new Date(now);
@@ -470,7 +470,7 @@ function learningQuery(extra = {}) {
     params.set("from", from.toISOString());
   }
   [["mode", "learningMode"], ["provider", "learningProvider"], ["model", "learningModel"], ["taskType", "learningTask"], ["candidateStatus", "learningCandidateStatus"], ["minQuality", "learningMinQuality"], ["maxQuality", "learningMaxQuality"]].forEach(([key, id]) => {
-    const value = document.getElementById(id)?.value;
+    const value = /** @type {HTMLInputElement | HTMLSelectElement | null} */ (document.getElementById(id))?.value;
     if (value && value !== "all") params.set(key, value);
   });
   Object.entries(extra).forEach(([key, value]) => params.set(key, value));
@@ -499,7 +499,7 @@ function renderGrowth(points) {
 }
 
 function populateLearningSelect(id, values) {
-  const select = document.getElementById(id);
+  const select = /** @type {HTMLSelectElement | null} */ (document.getElementById(id));
   const current = select.value;
   const base = select.options[0].outerHTML;
   select.innerHTML = base + [...new Set(values.filter(Boolean))].sort().map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join("");
@@ -568,7 +568,7 @@ async function loadAiLearning() {
       fetchJSON(`/admin/api/ai-learning/overview?${query}`), fetchJSON(`/admin/api/ai-learning/growth?${query}`),
       fetchJSON(`/admin/api/ai-learning/models?${query}`), fetchJSON(`/admin/api/ai-learning/tasks?${query}`),
       fetchJSON(`/admin/api/ai-learning/interactions?${learningQuery({ page: learningState.interactionPage, pageSize: 20 })}`),
-      fetchJSON(`/admin/api/ai-learning/candidates?${learningQuery({ page: learningState.candidatePage, pageSize: 20, status: document.getElementById("learningCandidateStatus")?.value || "all" })}`),
+      fetchJSON(`/admin/api/ai-learning/candidates?${learningQuery({ page: learningState.candidatePage, pageSize: 20, status: /** @type {HTMLSelectElement | null} */ (document.getElementById("learningCandidateStatus"))?.value || "all" })}`),
     ]);
     renderLearningKpis(overview); renderGrowth(growth.points); renderLearningModels(modelsData.models); renderLearningTasks(tasksData.tasks); renderLearningInteractions(interactions); renderLearningCandidates(candidates);
     learningState.loaded = true;
@@ -624,9 +624,9 @@ function renderLegalReports() {
   const container = document.getElementById("legal-reports-container");
   if (!container) return;
 
-  const searchVal = (document.getElementById("legalSearchInput")?.value || "").toLowerCase().trim();
-  const statusFilter = document.getElementById("legalStatusFilter")?.value || "all";
-  const typeFilter = document.getElementById("legalTypeFilter")?.value || "all";
+  const searchVal = (/** @type {HTMLInputElement | null} */ (document.getElementById("legalSearchInput"))?.value || "").toLowerCase().trim();
+  const statusFilter = /** @type {HTMLSelectElement | null} */ (document.getElementById("legalStatusFilter"))?.value || "all";
+  const typeFilter = /** @type {HTMLSelectElement | null} */ (document.getElementById("legalTypeFilter"))?.value || "all";
 
   const filtered = allLegalReports.filter((rep) => {
     const currentStatus = rep.status || "received";
@@ -740,9 +740,9 @@ function renderLegalReports() {
     `;
 
     // Status change listener
-    const statusSelect = card.querySelector(".status-select");
+    const statusSelect = /** @type {HTMLSelectElement | null} */ (card.querySelector(".status-select"));
     statusSelect?.addEventListener("change", async (e) => {
-      const newStatus = e.target.value;
+      const newStatus = /** @type {HTMLSelectElement} */ (e.target).value;
       try {
         await fetchJSON("/admin/api/legal-reports/status", {
           method: "POST",
@@ -827,7 +827,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Telemetry table row click -> modal
   document.getElementById("telemetryEventsBody")?.addEventListener("click", (e) => {
-    const row = e.target.closest("[data-telemetry-id]");
+    const row = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest("[data-telemetry-id]"));
     if (row && row.dataset.telemetryId) {
       openTelemetryModal(row.dataset.telemetryId);
     }
@@ -835,7 +835,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Telemetry Modal close
   document.getElementById("telemetryModal")?.addEventListener("click", (e) => {
-    if (e.target.closest("[data-close-telemetry-modal]")) {
+    if (/** @type {Element} */ (e.target).closest("[data-close-telemetry-modal]")) {
       closeTelemetryModal();
     }
   });
@@ -854,7 +854,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Telemetry Live polling interval (every 8s)
   telemetryState.liveInterval = setInterval(() => {
-    const isLive = document.getElementById("telemetryLiveToggle")?.checked;
+    const isLive = /** @type {HTMLInputElement | null} */ (document.getElementById("telemetryLiveToggle"))?.checked;
     const isTelemetryActive = document.getElementById("tabContentTelemetry")?.classList.contains("is-active");
     if (isLive && isTelemetryActive) {
       loadTelemetry({ onlyFeed: true });
@@ -885,9 +885,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("learningMinQuality")?.addEventListener("input", onQualityInput);
   document.getElementById("learningMaxQuality")?.addEventListener("input", onQualityInput);
   document.getElementById("tabContentLearning")?.addEventListener("click", (event) => {
-    const interaction = event.target.closest("[data-interaction-id]");
-    const candidate = event.target.closest("[data-candidate-id]");
-    const pageButton = event.target.closest("[data-page-kind]");
+    const interaction = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (event.target).closest("[data-interaction-id]"));
+    const candidate = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (event.target).closest("[data-candidate-id]"));
+    const pageButton = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (event.target).closest("[data-page-kind]"));
     if (interaction) openInteractionDetail(interaction.dataset.interactionId);
     if (candidate) openCandidateDetail(candidate.dataset.candidateId);
     if (pageButton && !pageButton.disabled) {
@@ -897,10 +897,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   document.getElementById("learningModal")?.addEventListener("click", async (event) => {
-    if (event.target.closest("[data-close-learning-modal]")) closeLearningModal();
-    const candidateLink = event.target.closest("[data-modal-candidate]");
+    if (/** @type {Element} */ (event.target).closest("[data-close-learning-modal]")) closeLearningModal();
+    const candidateLink = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (event.target).closest("[data-modal-candidate]"));
     if (candidateLink) openCandidateDetail(candidateLink.dataset.modalCandidate);
-    const review = event.target.closest("[data-review-id]");
+    const review = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (event.target).closest("[data-review-id]"));
     if (review) {
       review.disabled = true;
       try {

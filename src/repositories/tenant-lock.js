@@ -142,10 +142,7 @@ export class TenantLockManager {
   async runInLock(tenantKey, fn) {
     const previousQueue = this.inProcessQueues.get(tenantKey) || Promise.resolve();
 
-    let releaseInProcess;
-    const currentQueue = new Promise((resolve) => {
-      releaseInProcess = resolve;
-    });
+    const { promise: currentQueue, resolve: releaseInProcess } = Promise.withResolvers();
     this.inProcessQueues.set(tenantKey, currentQueue);
 
     try {

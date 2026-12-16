@@ -1,6 +1,7 @@
 import argon2 from "argon2";
 import { createHash } from "node:crypto";
 
+/** @satisfies {import("argon2").HashOptions} */
 const ARGON_OPTIONS = {
   type: argon2.argon2id,
   memoryCost: 19_456,

@@ -17,7 +17,8 @@ function renderWorker(kind, spec, { signal, timeoutMs }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer); signal?.removeEventListener("abort", abort); worker.terminate();
-      if (error) reject(error); else resolve(Buffer.from(buffer));
+      if (error) reject(error); else if (buffer instanceof Uint8Array) resolve(Buffer.from(buffer));
+      else reject(new Error("Invalid PDF worker response"));
     };
     const abort = () => finish(new Error("Artifact execution canceled"));
     const timer = setTimeout(() => finish(new Error("Artifact renderer timed out")), timeoutMs);
@@ -29,7 +30,7 @@ function renderWorker(kind, spec, { signal, timeoutMs }) {
 }
 
 let queue = Promise.resolve(), waiting = 0;
-export async function renderArtifact(kind, spec, { signal, timeoutMs = MAX_RENDER_TIMEOUT_MS } = {}) {
+export async function renderArtifact(kind, spec, { signal = undefined, timeoutMs = MAX_RENDER_TIMEOUT_MS } = {}) {
   signal?.throwIfAborted();
   if (Buffer.byteLength(JSON.stringify(spec)) > MAX_RENDER_SPEC_BYTES) throw new Error("Artifact specification size limit exceeded");
   const timeout = Math.min(timeoutMs, MAX_RENDER_TIMEOUT_MS);

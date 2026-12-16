@@ -1,8 +1,7 @@
 # Ask runtime
 
 Ask uses the existing session/guest identity, privacy policy, AI admission policy,
-tenant execution guard and policy-wrapped Google GenAI client. No additional
-provider, dependency, arbitrary URL fetcher or infrastructure is required.
+tenant execution guard and policy-wrapped OpenAI Responses client.
 
 ## Request and response boundaries
 
@@ -11,21 +10,19 @@ provider, dependency, arbitrary URL fetcher or infrastructure is required.
    lease, rate/quota allowance and fingerprinted idempotency record in Redis.
 2. The strict Ask schema rejects unknown fields and invalid resource IDs. Reads
    use the authenticated owner. Existing chat history and revision come from
-   storage, rather than client-authored history. Context reads run concurrently;
-   the capability router's already-authorized chat read can be reused.
-3. `ask-handler.js` assembles context; `ask-service.js` prepares the single Gemini
-   generation pipeline used by both JSON and SSE. Saved context and attachments
+   storage, rather than client-authored history. Context reads run concurrently.
+3. `ask-handler.js` assembles context. `ask-responses.js` prepares generation
+   for JSON and SSE using the history builder in `ask-service.js`. Saved context and attachments
    are reference data in the user role, with an explicit prompt trust boundary.
    This reduces injection exposure; it is not a guarantee of model immunity.
 4. Every provider attempt retains budget reservation, slot heartbeats and fresh
    account/resource authorization. Privacy changes and resource deletion cancel
    execution. Local context invalidation never substitutes for authoritative
    cache revalidation across replicas.
-5. Required web grounding holds text until safe sources arrive and fails closed
-   without sources. Optional search permits one fallback before publication;
-   authentication, quota, budget, revocation and cancellation errors cannot
-   trigger that fallback. Source metadata is bounded, deduplicated and stripped
-   of HTML and unknown provider fields. Chips use safe DOM text and HTTP(S) URLs
+5. Required web search holds text until a completed tool call and safe citations
+   arrive. Missing evidence fails closed. A transient error may trigger a single
+   retry before the response starts. Source details use bounded metadata, safe
+   DOM text and HTTP(S) links
    without embedded credentials. The server never fetches those URLs.
 6. One request lifetime covers context, generation, persistence and delivery.
    Incomplete requests and response disconnects cancel generation. Normal
@@ -55,7 +52,7 @@ Values outside the supported range fall back to the default.
 | `ASK_STREAM_IDLE_TIMEOUT_MS` | 30000 | 1000–180000 |
 | `ASK_SEARCH_TIMEOUT_MS` | 18000 | 1000–180000 |
 
-The text window retains up to 30 recent messages and 120000 characters. Older
+The text window retains up to 16 recent messages and 36000 characters. Older
 attachments stay available without reintroducing their old text turns; repeated
 file IDs are included once. File text is capped at 1 MiB characters and binary
 context at 28 MiB base64 characters. Generated output is capped at 1 MiB bytes.
@@ -64,13 +61,12 @@ The overall request deadline remains authoritative over per-attempt limits.
 ## Verification and operational limits
 
 Run `npm run check` and `npm test`. HTTP tests need permission to bind localhost.
-On 2026-10-25, the syntax/artifact checks passed and all 644 tests passed, with
-zero failures, cancellations or skipped tests. The suite includes Ask streaming,
+The suite includes Ask streaming,
 grounding, upload context, strict validation, owner isolation, authentication,
 CSRF, source-chip XSS, cancellation, provider reservations, privacy redaction,
 replay-store failure and Build/Research regressions.
 
-The tests use deterministic provider and Redis fixtures and temporary tenant
+The tests use provider fixtures, isolated Redis and temporary tenant
 stores; they do not establish live Google, Redis or R2 availability, production
 TTFT, or production load capacity. First-text tests prove delivery before
 provider completion, rather than a percentage speed improvement.
@@ -81,3 +77,7 @@ fails safely instead of inventing file content. Provider/source trust remains a
 model limitation. Staging validation with real services, account revocation,
 disconnects and measured TTFT remains necessary before production rollout.
 Deployment requires separate authorization.
+
+## Localization release gate
+
+All developers and coding agents must follow the [five-language policy](localization.md). New and modified user-facing content ships together in `az`, `en`, `tr`, `es` and `ru`. Translation parity, safe interpolation, plural rules, browser checks and offline email rendering are required for completion and release.

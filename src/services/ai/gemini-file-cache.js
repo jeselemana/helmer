@@ -14,14 +14,7 @@ import { runWithLeaderLock } from "../security/leader-lock.js";
 const VALID_FILE_ID_RE = /^gfc_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ASK_FILES_PREFIX = "ask-files-v1";
 
-/**
- * Server-side File & Context Cache for Gemini 3.8 Flash.
- *
- * Solves two key problems for multi-turn Ask conversations:
- * 1. Network Bandwidth & Latency: Client does not repeatedly transmit 10-20MB base64 data on every follow-up turn.
- * 2. Token & Cost Optimization: For large documents (>=32,768 tokens), attempts Gemini Context Caching (75% token discount).
- *    For smaller or permission-restricted environments, seamlessly falls back to cached server-side multi-turn payloads.
- */
+/** Owner-scoped Ask files for follow-up turns and cross-replica hydration. */
 export class GeminiFileCache {
   constructor(options = {}) {
     this.ttlMs = options.ttlMs || 15 * 60 * 1000; // 15 minute in-memory LRU TTL
@@ -36,7 +29,6 @@ export class GeminiFileCache {
     this.writeCloud = options.writeCloud || writeTenantObject;
     this.deleteCloud = options.deleteCloud || deleteTenantObject;
     this.listCloud = options.listCloud || (() => listTenantObjects(`${ASK_FILES_PREFIX}/`));
-    this.onDelete = options.onDelete || null;
     this.cache = new Map();
     this.hashToId = new Map();
     this.inFlightPersists = new Map();
@@ -44,7 +36,6 @@ export class GeminiFileCache {
     this.redis = options.redis || null;
     this.persistedCleanupMinIntervalMs = options.persistedCleanupMinIntervalMs ?? 5 * 60 * 1000;
     this.lastPersistedCleanupAt = 0;
-    this.minTokenThresholdForGeminiCache = 32768; // Gemini API requirement for cachedContent
 
     // Periodic cleanup every 10 minutes
     this.cleanupInterval = setInterval(() => {
@@ -117,8 +108,6 @@ export class GeminiFileCache {
       data,
       textContent,
       size,
-      cachedContentName: null,
-      cachedContentExpiresAt: 0,
       createdAt: Date.now(),
       expiresAt: Date.now() + this.ttlMs,
     };
@@ -301,8 +290,6 @@ export class GeminiFileCache {
           data: record.textContent ? "" : String(record.data || ""),
           textContent: typeof record.textContent === "string" ? record.textContent : "",
           size: Number(record.size) || 0,
-          cachedContentName: null,
-          cachedContentExpiresAt: 0,
           createdAt: Number(record.createdAt) || Date.now(),
           expiresAt: Date.now() + this.ttlMs,
           persisted: true,
@@ -343,95 +330,6 @@ export class GeminiFileCache {
       if (hydrated) return hydrated;
     }
     return file;
-  }
-
-  /**
-   * Estimate token count for text or binary file to decide on Gemini Context Caching.
-   */
-  estimateTokens(file) {
-    if (!file) return 0;
-    if (file.textContent) {
-      // Rough estimate: ~4 characters per token
-      return Math.ceil(file.textContent.length / 4);
-    }
-    if (file.data) {
-      // For images, typical token cost is 258 to 1500 tokens.
-      // For large PDFs, base64 payload of 1MB is ~30,000-40,000 tokens.
-      const bytes = (file.data.length * 3) / 4;
-      return Math.ceil(bytes / 30);
-    }
-    return 0;
-  }
-
-  /**
-   * Attempt to create or reuse a Gemini Context Cache resource for large documents.
-   * Safe with automatic graceful fallback if CacheService is not enabled on the API key or token count is < 32k.
-   */
-  async getOrCreateGeminiCachedContent({ geminiClient, model = "gemini-3.8-flash", file, systemInstruction = "" }) {
-    if (!geminiClient || !file) return null;
-
-    const fileEntry = this.resolveFile(file);
-    if (!fileEntry) return null;
-
-    // Check if we already have an active Gemini cache for this file
-    if (fileEntry.cachedContentName && fileEntry.cachedContentExpiresAt > Date.now() + 60000) {
-      return fileEntry.cachedContentName;
-    }
-
-    // Only attempt Gemini Context Caching if estimated tokens >= 32,768 (Gemini minimum threshold)
-    const estimated = this.estimateTokens(fileEntry);
-    if (estimated < this.minTokenThresholdForGeminiCache) {
-      return null;
-    }
-
-    if (!geminiClient.caches || typeof geminiClient.caches.create !== "function") {
-      return null;
-    }
-
-    try {
-      const contents = [];
-      if (fileEntry.textContent) {
-        const safeDocName = String(fileEntry.name || "document").replace(/["\r\n<>]/g, " ").trim().slice(0, 200);
-        const safeDocText = String(fileEntry.textContent)
-          .replace(/```/g, "\\`\\`\\`")
-          .replace(/</g, "\\u003c")
-          .replace(/>/g, "\\u003e");
-        contents.push({
-          role: "user",
-          parts: [{ text: `<uploaded_file_data name="${safeDocName}">\n\`\`\`\n${safeDocText}\n\`\`\`\n</uploaded_file_data>` }],
-        });
-      } else if (fileEntry.data) {
-        contents.push({
-          role: "user",
-          parts: [{ inlineData: { mimeType: fileEntry.mimeType, data: fileEntry.data } }],
-        });
-      }
-
-      if (contents.length === 0) return null;
-
-      const cacheResponse = await geminiClient.caches.create({
-        model,
-        config: {
-          displayName: "helmer_doc_" + fileEntry.fileId.slice(0, 12),
-          ttl: "900s",
-          contents,
-          systemInstruction: systemInstruction ? { parts: [{ text: systemInstruction }] } : undefined,
-        },
-      });
-
-      if (cacheResponse && cacheResponse.name) {
-        fileEntry.cachedContentName = cacheResponse.name;
-        fileEntry.cachedContentExpiresAt = Date.now() + 850 * 1000;
-        return cacheResponse.name;
-      }
-    } catch (err) {
-      // If CacheService is blocked (403), token count < 32k, or any network issue,
-      // fail open and return null to use standard inline transmission.
-      fileEntry.cachedContentName = null;
-      return null;
-    }
-
-    return null;
   }
 
   async _deletePersistedLocation(loc) {
@@ -600,7 +498,6 @@ export class GeminiFileCache {
     if (entry) {
       if (entry.hash) this.hashToId.delete(entry.hash);
       this.cache.delete(fileId);
-      if (entry.cachedContentName && this.onDelete) Promise.resolve(this.onDelete(entry.cachedContentName)).catch(() => {});
     }
   }
 

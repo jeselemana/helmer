@@ -204,7 +204,7 @@ test("ADVERSARIAL: UserMemoryItemSchema rejects extra properties with unrecogniz
     // Verify parseBody throws VALIDATION_ERROR
     assert.throws(
       () => parseBody(UserMemoryItemSchema, payload),
-      (err) => err.code === "VALIDATION_ERROR" && err.details.length > 0,
+      (/** @type {NodeJS.ErrnoException & {details: unknown[]}} */ err) => err.code === "VALIDATION_ERROR" && err.details.length > 0,
     );
   }
 });
@@ -292,7 +292,7 @@ test("ADVERSARIAL: UserSettingsSchema rejects extra properties at root and neste
 
     assert.throws(
       () => parseBody(UserSettingsSchema, payload),
-      (err) => err.code === "VALIDATION_ERROR",
+      (/** @type {NodeJS.ErrnoException} */ err) => err.code === "VALIDATION_ERROR",
     );
   }
 
@@ -315,7 +315,7 @@ test("ADVERSARIAL: UserSettingsSchema rejects extra properties at root and neste
 
   assert.throws(
     () => parseBody(UserSettingsSchema, nestedAttackSettings),
-    (err) => err.code === "VALIDATION_ERROR",
+    (/** @type {NodeJS.ErrnoException} */ err) => err.code === "VALIDATION_ERROR",
   );
 
   // Attack 3: Memory limit overflow (> 50 items)
@@ -356,7 +356,7 @@ test("ADVERSARIAL: GoogleAuthSchema rejects extra properties with unrecognized_k
 
     assert.throws(
       () => parseBody(GoogleAuthSchema, payload),
-      (err) => err.code === "VALIDATION_ERROR",
+      (/** @type {NodeJS.ErrnoException} */ err) => err.code === "VALIDATION_ERROR",
     );
   }
 
@@ -453,7 +453,7 @@ test("ADVERSARIAL: All mutation schemas enforce strict() and reject unexpected f
     assert.ok(unrecognizedIssue, `${name} issue code must be unrecognized_keys`);
     assert.throws(
       () => parseBody(schema, attackPayload),
-      (err) => err.code === "VALIDATION_ERROR",
+      (/** @type {NodeJS.ErrnoException} */ err) => err.code === "VALIDATION_ERROR",
       `${name} parseBody must throw VALIDATION_ERROR`,
     );
   }

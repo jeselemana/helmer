@@ -2,9 +2,9 @@
 
 ## 1. Overview & Test Architecture
 
-Helmer is an enterprise marketing strategy platform built on Node.js (v20–v22) using native ES Modules (`"type": "module"`). The test architecture adheres strictly to zero third-party test runners: all test suites execute through Node's native test runner (`node --test`), providing deterministic, ultra-fast test execution without Babel, Jest, or TypeScript compilation overhead.
+Helmer uses Node 24, native ES modules and the Node test runner. Use `npm ci` for a clean install. Run a dedicated loopback Redis instance and set `HELMER_ASTRA_TEST_REDIS_PORT` to its port. Never point tests at production or a shared data store.
 
-### Core Testing Principles
+### Core Testing### Core Testing Principles
 1. **Behavioral Integrity**: Tests verify real domain behaviors, interface contracts, and security boundaries rather than facade assertions or mock internals.
 2. **Deterministic Isolation**: Every test creates independent, ephemeral storage in temporary directories (`os.tmpdir()`) and guarantees complete lifecycle cleanup (`t.after` or `fs.rm`).
 3. **Defense in Depth**: Tests validate the entire defense stack: Zod `.strict()` schema parsing, repository mass-assignment guards, tenant isolation filters (`ownerId === req.ownerId`), cryptographic HMAC cookies, and concurrency locks.
@@ -18,41 +18,41 @@ Helmer is an enterprise marketing strategy platform built on Node.js (v20–v22)
 ```bash
 npm test
 ```
-*Executes `node --test "test/*.test.js"`, discovering all 55+ test suites across unit, integration, and E2E tiers.*
+The test command loads `scripts/block-external-test-network.js` and discovers `test/*.test.js`. Keep this guard enabled for focused runs.
 
-### Syntax & Static Check Gate
+### Syntax### Syntax & Static Check Gate
 ```bash
 npm run check
 # or
 npm run build
 ```
-*Validates JavaScript syntax via `node --check` across 55 core backend and frontend files, and verifies artifact builders via `scripts/check-artifacts.js`.*
+The build runs the same recursive syntax and artifact checks as `npm run check`. Express serves the public files directly. There is no separate JavaScript bundling step.
 
-### Running Specific Tiers
+### Running### Running Specific Tiers
 ```bash
 # Tier 1: Core Feature Coverage
-node --test test/e2e-tier1-feature-coverage.test.js
+node --import ./scripts/block-external-test-network.js --test test/e2e-tier1-feature-coverage.test.js
 
 # Tier 2: Boundary & Corner Cases
-node --test test/e2e-tier2-boundary-corner-cases.test.js
+node --import ./scripts/block-external-test-network.js --test test/e2e-tier2-boundary-corner-cases.test.js
 
 # Tier 3: Cross-Feature Combinations & Concurrency
-node --test test/e2e-tier3-cross-feature-combinations.test.js
+node --import ./scripts/block-external-test-network.js --test test/e2e-tier3-cross-feature-combinations.test.js
 
 # Tier 4: Real-World E2E Scenarios
-node --test test/e2e-tier4-real-world-scenarios.test.js
+node --import ./scripts/block-external-test-network.js --test test/e2e-tier4-real-world-scenarios.test.js
 ```
 
 ### Running Targeted Subsystem Tests
 ```bash
 # Auth & Sessions
-node --test test/auth.test.js test/account-deletion.test.js
+node --import ./scripts/block-external-test-network.js --test test/auth.test.js test/account-deletion.test.js
 
 # Strategy & Build Engine
-node --test test/build-routing.test.js test/strategy-repository.test.js test/strategy-domain.test.js
+node --import ./scripts/block-external-test-network.js --test test/build-routing.test.js test/strategy-repository.test.js test/strategy-domain.test.js
 
 # Ask, Chat & Background Research
-node --test test/ask-routing.test.js test/ask-deep-research.test.js test/capabilities.test.js
+node --import ./scripts/block-external-test-network.js --test test/ask-routing.test.js test/ask-deep-research.test.js test/capabilities.test.js
 ```
 
 ---
@@ -73,19 +73,12 @@ node --test test/ask-routing.test.js test/ask-deep-research.test.js test/capabil
 ### Local Filesystem vs Network Sockets
 - **Repository & Domain Unit Tests**: Run entirely within temporary folders created via `fs.mkdtemp`. These execute identically inside and outside sandboxes.
 - **In-Memory Express Route Tests**: Test Express routers directly using `router.handle(req, res)` with mocked request/response objects. They do not bind TCP ports and require no loopback network privileges.
-- **Full HTTP Integration Tests**: Test files that launch real HTTP servers via `app.listen(0, "127.0.0.1")` and execute client `fetch()` (such as `test/capabilities.test.js`) require OS socket loopback permission. When running in restricted sandboxes, ensure `BypassSandbox: true` is enabled to allow `127.0.0.1` ephemeral port binding.
+- **Full HTTP Integration Tests**: Test files that launch real HTTP servers via `app.listen(0, "127.0.0.1")` and execute client `fetch()` (such as `test/capabilities.test.js`) require OS socket loopback permission. Use an environment that permits loopback connections while keeping external test traffic blocked.
 
----
+## Test expectations
 
-## 5. Authoritative Expected Output Derivation
+Use [AGENTS.md](AGENTS.md) and the active route, UI and data contracts to identify expected behavior. Cover authentication, ownership, cancellation, privacy, validation and source filtering. Reproduce failures with the same Node version and isolated fixtures.
 
-All expected values in the test suites are derived directly from authoritative system specifications:
-1. **`.cursorrules` & `.antigravity/rules.md`**:
-   - Zero tolerance for unrecognized properties in mutations (`ZodError` on extra keys).
-   - Core fields (`id`, `ownerId`, `createdAt`, `passwordHash`, `role`, `emailVerifiedAt`) immutable at repository layer.
-   - All route IDs strictly match UUID v4 regex `/^[0-9a-f-]{36}$/i`.
-   - Strict tenant isolation: `record.ownerId === req.ownerId`.
-2. **`PROJECT.md` & `ORIGINAL_REQUEST.md`**:
-   - 14-day deletion lifecycle with cascading cleanup and complete session invalidation.
-   - 15-second heartbeat ping (`: keepalive\n\n`) on long-lived SSE connections.
-   - Safe URL protocol restriction (`https?://` only) for AI grounding citations.
+## Localization release gate
+
+All developers and coding agents must follow the [five-language policy](docs/localization.md). New and modified user-facing content ships together in `az`, `en`, `tr`, `es` and `ru`. Translation parity, safe interpolation, plural rules, browser checks and offline email rendering are required for completion and release.

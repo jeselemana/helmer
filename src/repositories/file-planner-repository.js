@@ -324,9 +324,8 @@ export class FilePlannerRepository {
 
   /**
    * Read tenant records and R2 ETag across R2, Redis, and local filesystem.
-   * @param {string} ownerId
    * @param {string} tenantKey
-   * @returns {Promise<{ records: any[], etag: string | null, notFound?: boolean, tombstone?: boolean, deletedAt?: string }>}
+   * @returns {ReturnType<typeof readPlannerObject>}
    */
   async readCloudSnapshot(tenantKey, { clone = true, coalesce = true } = {}) {
     if (!coalesce) {
@@ -453,10 +452,9 @@ export class FilePlannerRepository {
     return this.runInTenantLock(ownerId, async (tenantKey) => {
       const isCloud = this.cloud ?? isR2Configured();
       const maxAttempts = isCloud ? 10 : 1;
-      const mutationStartedAt = Date.now();
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const { records, etag, tombstone, deletedAt } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false });
+        const { records, etag, tombstone } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false });
 
         if (tombstone) {
           return null;
@@ -500,9 +498,10 @@ export class FilePlannerRepository {
         return returnValue;
       }
 
-      const err = new Error("Planner storage concurrency conflict. Maximum retries exceeded.");
-      err.code = "STORAGE_BUSY";
-      err.statusCode = 503;
+      const err = Object.assign(new Error("Planner storage concurrency conflict. Maximum retries exceeded."), {
+        code: "STORAGE_BUSY",
+        statusCode: 503,
+      });
       throw err;
     });
   }
@@ -582,9 +581,9 @@ export class FilePlannerRepository {
   }
 
   /**
-   * List all tasks for a given owner, sorted by createdAt descending.
+   * Find one active task in the owner's shard.
+   * @param {string} id
    * @param {string} ownerId
-   * @returns {Promise<any[]>}
    */
   async getById(id, ownerId, options = {}) {
     if (!id || !ownerId) return null;
@@ -598,7 +597,7 @@ export class FilePlannerRepository {
     const records = await this.readTenant(ownerId, options);
     return records
       .filter((task) => !task.deleted && task.ownerId === ownerId)
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
   /**
@@ -777,7 +776,7 @@ export class FilePlannerRepository {
       }
       const sorted = records
         .filter((task) => !task.deleted && task.ownerId === ownerId)
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       return { updated: records, result: sorted };
     });
   }
@@ -906,7 +905,7 @@ export class FilePlannerRepository {
         const activeUserRecords = userRecords.filter((r) => !r.deleted);
         const tombstoneUserRecords = userRecords.filter((r) => r.deleted);
         const sortedActive = [...activeUserRecords, ...deduplicatedClaimed].sort(
-          (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
         const combined = [...sortedActive, ...tombstoneUserRecords];
 
@@ -941,9 +940,10 @@ export class FilePlannerRepository {
       }
 
       if (!committed) {
-        const conflictErr = new Error(`Migration conflict: destination shard ${userKey} could not be updated after ${maxRetries} attempts`);
-        conflictErr.code = "STORAGE_CONFLICT";
-        conflictErr.statusCode = 409;
+        const conflictErr = Object.assign(new Error(`Migration conflict: destination shard ${userKey} could not be updated after ${maxRetries} attempts`), {
+          code: "STORAGE_CONFLICT",
+          statusCode: 409,
+        });
         throw conflictErr;
       }
 
@@ -1063,20 +1063,17 @@ export class FilePlannerRepository {
         }
 
         if (!written) {
-          const conflictErr = new Error(`Tenant deletion conflict: failed to write tombstone after ${maxRetries} attempts`);
-          conflictErr.code = "STORAGE_CONFLICT";
-          conflictErr.statusCode = 409;
+          const conflictErr = Object.assign(new Error(`Tenant deletion conflict: failed to write tombstone after ${maxRetries} attempts`), {
+            code: "STORAGE_CONFLICT",
+            statusCode: 409,
+          });
           throw conflictErr;
         }
       }
 
-      // 2. Write tombstone to local shard with unique temp file + rename
+      // 2. Write tombstone to local shard atomically with 0o600 permissions
       this.syncedShardTags.delete(tenantKey);
-      const targetPath = this.tenantFilePath(tenantKey);
-      const tempPath = `${targetPath}.${randomUUID()}.tmp`;
-      await fs.mkdir(path.dirname(targetPath), { recursive: true });
-      await fs.writeFile(tempPath, `${JSON.stringify(tombstoneRecord, null, 2)}\n`, "utf8");
-      await fs.rename(tempPath, targetPath);
+      await writeJsonAtomically(this.tenantFilePath(tenantKey), tombstoneRecord);
 
       // 3. Remove Redis key ONLY AFTER authoritative commit
       if (this.redis?.isReady) {

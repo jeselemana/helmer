@@ -5,9 +5,19 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 async function extract() {
   const { extension, bytes } = workerData;
   const buffer = Buffer.from(bytes);
-  const zip = await JSZip.loadAsync(buffer);
+  const zip = await JSZip.loadAsync(buffer, { checkCRC32: true });
   const MAX_TOTAL_INFLATED = 10 * 1024 * 1024;
-  const entries = Object.values(zip.files).filter(entry => !entry.dir);
+  const allEntries = Object.values(zip.files);
+  for (const entry of allEntries) {
+    const normalizedName = String(entry.name || "").replace(/\\/g, "/");
+    if (entry.name.includes("\\") || normalizedName.startsWith("/") || normalizedName.split("/").includes("..")) {
+      throw new Error("Unsafe Office upload");
+    }
+    if (extension === "xlsx" && /\.xml/i.test(normalizedName) && !/\.(?:xml|xml\.rels)$/i.test(normalizedName)) {
+      throw new Error("Unsafe Office upload");
+    }
+  }
+  const entries = allEntries.filter(entry => !entry.dir);
   if (entries.length > 500) throw new Error("Office upload decompression limit exceeded");
   const contents = new Map();
   let inflatedBytes = 0;
@@ -27,7 +37,7 @@ async function extract() {
       });
       stream.once('error', reject); stream.once('end', resolve);
     });
-    if (!/\.(?:xml|rels)$/i.test(entry.name)) continue;
+    if (!/\.(?:xml|rels|vml)$/i.test(entry.name) && !/\.xml/i.test(entry.name)) continue;
     const text = Buffer.concat(chunks).toString('utf8');
     if (/<!DOCTYPE|<!ENTITY/i.test(text) || XMLValidator.validate(text) !== true) throw new Error("Unsafe Office upload");
     contents.set(entry.name, text);
@@ -54,7 +64,11 @@ async function extract() {
     const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(buffer);
     for (const sheet of workbook.worksheets) {
       append(`\nSheet: ${sheet.name}\n`);
-      sheet.eachRow(row => { append(row.values.slice(1).map(value => value && typeof value === "object" ? value.formula ? `=${value.formula} (result: ${value.result ?? "unknown"})` : value.text || value.richText?.map(run => run.text).join("") || "" : value ?? "").join("\t") + "\n"); });
+      sheet.eachRow(row => {
+        const values = row.values;
+        if (!Array.isArray(values)) throw new Error("Invalid worksheet row");
+        append(values.slice(1).map(value => value && typeof value === "object" ? "formula" in value && value.formula ? `=${value.formula} (result: ${value.result ?? "unknown"})` : "text" in value ? value.text : "richText" in value ? value.richText.map(run => run.text).join("") : "" : value ?? "").join("\t") + "\n");
+      });
     }
   }
   if (textContent.length > 200000) throw new Error("Office upload text limit exceeded");

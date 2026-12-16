@@ -8,7 +8,7 @@ async function init() {
     app.innerHTML = `<div class="mfa-card"><h2>Admin MFA Təsdiqi</h2><p>İki faktorlu autentifikasiya kodunu (TOTP) və ya bərpa kodunu daxil edin:</p><form id="mfa-form"><input type="text" id="mfa-code" placeholder="000000" maxlength="32" required autocomplete="one-time-code"><button type="submit" class="primary-button">Təsdiq et</button></form><div id="mfa-msg"></div></div>`;
     document.getElementById("mfa-form").onsubmit = async (e) => {
       e.preventDefault();
-      const code = document.getElementById("mfa-code").value.trim();
+      const code = /** @type {HTMLInputElement | null} */ (document.getElementById("mfa-code")).value.trim();
       const verifyRes = await fetch("/api/auth/admin-mfa/challenge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
       if (verifyRes.ok) window.location.href = "/";
       else document.getElementById("mfa-msg").textContent = "Kod yalnışdır və ya vaxtı bitib.";
@@ -17,7 +17,7 @@ async function init() {
     app.innerHTML = `<div class="mfa-card"><h2>MFA Qeydiyyatı</h2><p>Admin hesabı üçün TOTP qeydiyyatı tələb olunur.</p><form id="setup-form"><input type="password" id="mfa-pw" placeholder="Cari şifrə" required><input type="text" id="mfa-enroll" placeholder="Qeydiyyat tokeni" required><button type="submit" class="primary-button">Quraşdır</button></form><div id="mfa-msg"></div></div>`;
     document.getElementById("setup-form").onsubmit = async (e) => {
       e.preventDefault();
-      const currentPassword = document.getElementById("mfa-pw").value, enrollmentToken = document.getElementById("mfa-enroll").value.trim();
+      const currentPassword = /** @type {HTMLInputElement | null} */ (document.getElementById("mfa-pw")).value, enrollmentToken = /** @type {HTMLInputElement | null} */ (document.getElementById("mfa-enroll")).value.trim();
       const setupRes = await fetch("/api/auth/admin-mfa/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ currentPassword, enrollmentToken }) });
       const setupData = await setupRes.json();
       if (!setupRes.ok) { document.getElementById("mfa-msg").textContent = setupData.error || "Qeydiyyat xətası"; return; }
@@ -26,7 +26,7 @@ async function init() {
       if (secretCodeEl) secretCodeEl.textContent = String(setupData.secret || "");
       document.getElementById("confirm-form").onsubmit = async (ev) => {
         ev.preventDefault();
-        const confRes = await fetch("/api/auth/admin-mfa/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ setupToken: setupData.setupToken, code: document.getElementById("confirm-code").value.trim() }) });
+        const confRes = await fetch("/api/auth/admin-mfa/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ setupToken: setupData.setupToken, code: /** @type {HTMLInputElement | null} */ (document.getElementById("confirm-code")).value.trim() }) });
         const confData = await confRes.json();
         if (!confRes.ok) {
           alert(confData.error || "Təsdiq xətası");

@@ -1,7 +1,6 @@
-import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
-const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
-import { installBuildRoutingFixture } from './helpers/build-routing-fixture.js';
-installBuildRoutingFixture();
+import { buildFixture } from './helpers/build-routing-fixture.js';
+import { responseEvents } from './helpers/responses-fixture.js';
+import { createAskResponsesService } from '../src/services/ai/ask-responses.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -10,8 +9,6 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 
-import { createPluginRegistry } from '../src/services/plugins/registry.js';
-import { CapabilityWorkflow } from '../src/services/plugins/workflow.js';
 import { ArtifactRepository } from '../src/repositories/artifact-repository.js';
 import { FileChatRepository } from '../src/repositories/file-chat-repository.js';
 import { FileStrategyRepository } from '../src/repositories/file-strategy-repository.js';
@@ -20,19 +17,17 @@ import { FileTelemetryRepository } from '../src/repositories/file-telemetry-repo
 import { FileAiLearningRepository } from '../src/repositories/file-ai-learning-repository.js';
 import { TelemetryService } from '../src/services/telemetry/telemetry-service.js';
 import { LearningLoopService } from '../src/services/learning/learning-loop-service.js';
-import { createCapabilityRouter, createArtifactRouter } from '../src/http/capability-router.js';
 import { createTelemetryClientRouter } from '../src/http/telemetry-router.js';
 import { createStrategyRouter, strategyErrorHandler } from '../src/http/strategy-router.js';
 import { createPlannerRouter } from '../src/http/planner-router.js';
 import { createAskHandler } from '../src/http/ask-handler.js';
-import { createAskService, buildAskContents } from '../src/services/ai/ask-service.js';
+import { buildAskContents } from '../src/services/ai/ask-service.js';
 import { createAskConfig } from '../src/services/ai/ask-config.js';
 import { sanitizeAskGroundingMetadata } from '../src/services/ai/ask-grounding.js';
 import { getRelevantUserContext } from '../src/services/ai/personal-context.js';
 import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { configureProviderPolicy, wrapProvider } from '../src/services/security/provider-policy.js';
 import { PrivacyPolicy } from '../src/services/security/privacy-policy.js';
-import { getGeminiClient, getBuildVertexClient } from '../src/services/ai/client.js';
 import { specs } from './artifact-fixtures.js';
 
 function createSampleStrategy(title = 'B2B Growth Plan', tag = 'default') {
@@ -63,176 +58,6 @@ function createSampleStrategy(title = 'B2B Growth Plan', tag = 'default') {
   };
 }
 
-test('HTTP Regression 1: Saved grounded Build strategy with @word never sends evidence or orchestration to provider', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-sec1-word-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-
-  const ownerId = `usr_${randomUUID()}`;
-  const artifacts = new ArtifactRepository(path.join(dir, 'artifacts'));
-  const chats = new FileChatRepository(path.join(dir, 'chats.json'), null, { cloud: false });
-  chats.artifactRepository = artifacts;
-  const strategies = new FileStrategyRepository(path.join(dir, 'strategies'), null, { cloud: false });
-  await strategies.ensure();
-
-  // Verify fail-closed creation when grounded record lacks an authoritative source date
-  const undatedGrounded = await strategies.create({
-    clientSaveId: `save_undated_${randomUUID()}`,
-    brief: 'Undated grounded brief',
-    answers: [],
-    strategy: {
-      ...createSampleStrategy('Undated Grounded'),
-      orchestration: { searchGrounded: true },
-    },
-  }, ownerId);
-  assert.equal(undatedGrounded, null, 'Undated grounded strategy without provenance must fail closed');
-
-  const savedGrounded = await strategies.create({
-    clientSaveId: `save_${randomUUID()}`,
-    brief: 'CONFIDENTIAL GROUNDED BRIEF SECRET',
-    answers: [],
-    firstGroundedAt: new Date().toISOString(),
-    strategy: {
-      ...createSampleStrategy('GROUNDED BUILD SECRET TITLE'),
-      orchestration: {
-        searchGrounded: true,
-        evidence: [{ claim: 'Live benchmark is 42.7% in Q4', sourceIndex: 0 }],
-        internalPromptToken: 'SECRET_ORCHESTRATION_METADATA',
-      },
-      sources: [{ title: 'Market Report', url: 'https://example.com/report' }],
-    },
-  }, ownerId);
-  assert.ok(savedGrounded?.id);
-
-  const allowedStrategy = await strategies.create({
-    clientSaveId: `save_${randomUUID()}`,
-    brief: 'Ungrounded standard strategy brief',
-    answers: [],
-    strategy: {
-      ...createSampleStrategy('Allowed Standard Title', 'ungrounded-distinct'),
-      orchestration: {
-        mode: 'standard',
-        internalNotes: 'INTERNAL_ORCHESTRATION_LEAK_MARKER',
-      },
-    },
-  }, ownerId);
-
-  const providerCalls = [];
-  const workflow = new CapabilityWorkflow({
-    registry: createPluginRegistry(),
-    artifacts,
-    research: async () => { throw new Error('Should not run web research for blocked grounded strategy'); },
-    generate: async args => {
-      providerCalls.push(args);
-      const parsed = JSON.parse(args.input);
-      if (parsed.previous) {
-        return {
-          data: {
-            title: null,
-            header: null,
-            footer: null,
-            citations: null,
-            operations: [{ action: 'replace', index: 0, unit: specs.word.units[0] }],
-          },
-          model: 'fixture',
-        };
-      }
-      return { data: structuredClone(specs.word), model: 'fixture' };
-    },
-  });
-
-  const app = express();
-  app.use(express.json());
-  app.use((req, _res, next) => {
-    req.ownerId = ownerId;
-    req.user = { id: ownerId, emailVerifiedAt: new Date().toISOString(), settings: { language: 'az', modelImprovement: true } };
-    req.auth = { user: req.user };
-    next();
-  });
-  app.use('/api/ask', createCapabilityRouter({
-    registry: createPluginRegistry(),
-    workflow,
-    artifacts,
-    chats,
-    strategies,
-    planner: { list: async () => [] },
-  }));
-  app.use('/api/artifacts', createArtifactRouter({ artifacts, chats }));
-  app.post('/api/ask', (_req, res) => res.json({ ordinaryChat: true }));
-
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const base = `http://127.0.0.1:${server.address().port}`;
-
-  // 1a. Saved grounded strategy via strategyId is blocked before provider call
-  const blockedSaved = await fetch(`${base}/api/ask`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      pluginIds: ['word'],
-      strategyId: savedGrounded.id,
-      messages: [{ role: 'user', content: '@word Bunu Word faylı kimi hazırla' }],
-    }),
-  });
-  assert.equal(blockedSaved.status, 422);
-  const blockedBody = await blockedSaved.json();
-  assert.equal(blockedBody.code, 'GROUNDED_STRATEGY_RESTRICTED');
-  assert.equal(providerCalls.length, 0, 'Provider must not be invoked for saved grounded strategy');
-
-  // 1b. Chat containing grounded assistant turn (e.g. Ask Web / legacy sources) never leaks grounded content into @word provider
-  const groundedChat = await chats.saveChat({
-    ownerId,
-    messages: [
-      { role: 'user', content: 'Discuss strategy' },
-      { role: 'assistant', content: 'GROUNDED_CHAT_ASSISTANT_SECRET', sources: [{ title: 'Source', url: 'https://example.com' }] },
-    ],
-  });
-  const blockedOrSanitizedChatRes = await fetch(`${base}/api/ask`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      pluginIds: ['word'],
-      chatId: groundedChat.id,
-      chatRevision: groundedChat.revision,
-      messages: [{ role: 'user', content: '@word Hazırla' }],
-    }),
-  });
-  assert.ok([200, 422].includes(blockedOrSanitizedChatRes.status));
-  assert.ok(providerCalls.every(call => !JSON.stringify(call).includes('GROUNDED_CHAT_ASSISTANT_SECRET')));
-  providerCalls.length = 0;
-
-  // 1c. Allowed strategy works AND strips internal orchestration metadata from model input & edit path
-  const allowedRes = await fetch(`${base}/api/ask`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      pluginIds: ['word'],
-      strategyId: allowedStrategy.id,
-      messages: [{ role: 'user', content: '@word Hazırla' }],
-    }),
-  });
-  assert.equal(allowedRes.status, 200);
-  const allowedData = await allowedRes.json();
-  assert.equal(providerCalls.length, 1);
-  assert.ok(!providerCalls[0].input.includes('INTERNAL_ORCHESTRATION_LEAK_MARKER'));
-  assert.ok(!providerCalls[0].input.includes('"orchestration"'));
-  assert.ok(!providerCalls[0].input.includes('42.7%'));
-
-  // 1d. Follow-up artifact edit/reference strips internal metadata if stored on chat messages
-  const editRes = await fetch(`${base}/api/ask`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      pluginIds: ['word'],
-      chatId: allowedData.chat.id,
-      chatRevision: allowedData.chat.revision,
-      messages: [{ role: 'user', content: '@word Birinci bölməni qısalt' }],
-    }),
-  });
-  assert.equal(editRes.status, 200);
-  assert.equal(providerCalls.length, 2);
-  assert.ok(!providerCalls[1].input.includes('INTERNAL_ORCHESTRATION_LEAK_MARKER'));
-});
 
 test('HTTP Regression 2: Grounded PDF export & unsaved grounded feedback never store title/brief even with modelImprovement consent', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helmer-sec1-telemetry-'));
@@ -246,55 +71,13 @@ test('HTTP Regression 2: Grounded PDF export & unsaved grounded feedback never s
   const learningRepo = new FileAiLearningRepository(path.join(dir, 'learning.json'), null, { mirrorToR2: false });
   const learningService = new LearningLoopService(learningRepo);
 
-  const client = getGeminiClient();
-  const buildClient = getBuildVertexClient();
-  const originalGen = client.models.generateContent;
-  t.after(() => { client.models.generateContent = originalGen; });
-
   const unsavedClientSaveId = `unsaved_${randomUUID()}`;
   const unsavedBrief = 'UNSAVED_GROUNDED_BRIEF_CONFIDENTIAL_ABC';
   const unsavedTitle = 'UNSAVED_GROUNDED_TITLE_CONFIDENTIAL_XYZ';
 
-  const scoutResponse = () => {
-    const fact = 'Market grew 18% in 2026';
-    const scoutJson = JSON.stringify({
-      needs_search: true,
-      target_model: 'gemini-4-carbon',
-      thinking_level: 'high',
-      facts: [fact],
-      focus_area: 'Baku market',
-    });
-    const factEndChar = scoutJson.indexOf(fact) + fact.length + 1;
-    const segText = scoutJson.slice(0, factEndChar);
-    return {
-      text: scoutJson,
-      groundingMetadata: {
-        webSearchQueries: ['Baku market 2026'],
-        groundingChunks: [{ web: { uri: 'https://example.com/baku-2026', title: 'Baku Data' } }],
-        groundingSupports: [{
-          segment: { startIndex: 0, endIndex: Buffer.byteLength(segText), text: segText },
-          groundingChunkIndices: [0],
-        }],
-      },
-      candidates: [{ finishReason: 'STOP' }],
-    };
-  };
-
-  client.models.generateContent = async () => ({
-    text: JSON.stringify(createSampleStrategy(unsavedTitle)),
-    candidates: [{ finishReason: 'STOP' }],
-  });
-
-  t.mock.method(buildClient.models, 'generateContent', async params => {
-    if (params.config?.responseSchema?.properties?.needs_search) return scoutResponse();
-    return {
-      text: JSON.stringify(createSampleStrategy(unsavedTitle)),
-      candidates: [{ finishReason: 'STOP' }],
-    };
-  });
-  t.mock.method(buildClient.models, 'generateContentStream', async function* (params) {
-    if (params.config?.responseSchema?.properties?.needs_search) yield scoutResponse();
-    else yield { text: JSON.stringify(createSampleStrategy(unsavedTitle)), candidates: [{ finishReason: 'STOP' }] };
+  const { orchestrate } = buildFixture(async () => {
+    return { text: JSON.stringify(createSampleStrategy(unsavedTitle)),
+      links: [{ url: 'https://reuters.com/report', title: 'Market Report' }] };
   });
 
   const aiPolicy = new AiPolicy({});
@@ -316,7 +99,7 @@ test('HTTP Regression 2: Grounded PDF export & unsaved grounded feedback never s
   app.use(new PrivacyPolicy({ findById: async id => (id === ownerId ? userRecord : null) }).middleware());
   app.use(aiPolicy.middleware());
   app.use('/api/telemetry', createTelemetryClientRouter(telemetryService, { strategyRepository: strategyRepo }));
-  app.use('/api/strategy', createStrategyRouter(strategyRepo, learningService, { telemetryService, buildOrchestrator: legacyBuildOrchestrator }));
+  app.use('/api/strategy', createStrategyRouter(strategyRepo, learningService, { telemetryService, buildOrchestrator: orchestrate }));
   app.use(strategyErrorHandler);
 
   const server = app.listen(0, '127.0.0.1');
@@ -421,61 +204,15 @@ test('Server provenance defeats client stripping of orchestration on /save, /ref
   const learningRepo = new FileAiLearningRepository(path.join(dir, 'learning.json'), null, { mirrorToR2: false });
   const learningService = new LearningLoopService(learningRepo);
 
-  const client = getGeminiClient();
-  const buildClient = getBuildVertexClient();
-  const originalGen = client.models.generateContent;
-  t.after(() => { client.models.generateContent = originalGen; });
-
   const secretBrief = 'PROVENANCE_SECRET_BRIEF_999';
   const generatedTitle = 'PROVENANCE_SECRET_TITLE_999';
 
-  const scoutResponse = () => {
-    const fact = 'Competitor price is 99 AZN';
-    const scoutJson = JSON.stringify({
-      needs_search: true,
-      target_model: 'gemini-4-carbon',
-      thinking_level: 'high',
-      facts: [fact],
-      focus_area: 'Pricing',
-    });
-    const factEndChar = scoutJson.indexOf(fact) + fact.length + 1;
-    const segText = scoutJson.slice(0, factEndChar);
-    return {
-      text: scoutJson,
-      groundingMetadata: {
-        webSearchQueries: ['competitor price 99 azn'],
-        groundingChunks: [{ web: { uri: 'https://example.com/price', title: 'Pricing' } }],
-        groundingSupports: [{
-          segment: { startIndex: 0, endIndex: Buffer.byteLength(segText), text: segText },
-          groundingChunkIndices: [0],
-        }],
-      },
-      candidates: [{ finishReason: 'STOP' }],
-    };
-  };
-
   let totalModelCalls = 0;
-  t.mock.method(buildClient.models, 'generateContent', async params => {
+  const { orchestrate } = buildFixture(async () => {
     totalModelCalls++;
-    if (params.config?.responseSchema?.properties?.needs_search) return scoutResponse();
-    return {
-      text: JSON.stringify(createSampleStrategy(generatedTitle)),
-      candidates: [{ finishReason: 'STOP' }],
-    };
+    return { text: JSON.stringify(createSampleStrategy(generatedTitle)),
+      links: [{ url: 'https://reuters.com/report', title: 'Market Report' }] };
   });
-  t.mock.method(buildClient.models, 'generateContentStream', async function* (params) {
-    totalModelCalls++;
-    if (params.config?.responseSchema?.properties?.needs_search) yield scoutResponse();
-    else yield { text: JSON.stringify(createSampleStrategy(generatedTitle)), candidates: [{ finishReason: 'STOP' }] };
-  });
-
-  client.models.generateContent = async params => {
-    totalModelCalls++;
-    return {
-      candidates: [{ finishReason: 'STOP' }],
-      text: JSON.stringify(createSampleStrategy(params?.contents?.toString?.().includes('refine') ? 'REFINED_GROUNDED_TITLE' : generatedTitle)),
-    };
-  };
 
   const aiPolicy = new AiPolicy({});
   configureProviderPolicy({
@@ -484,7 +221,7 @@ test('Server provenance defeats client stripping of orchestration on /save, /ref
   });
   t.after(() => configureProviderPolicy(undefined));
 
-  const router = createStrategyRouter(strategyRepo, learningService, { telemetryService, buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(strategyRepo, learningService, { telemetryService, buildOrchestrator: orchestrate });
   const app = express();
   app.use(express.json());
   const userRecord = { id: ownerId, status: 'active', emailVerifiedAt: new Date().toISOString(), authVersion: 1, settings: { modelImprovement: true, personalIntelligence: true } };
@@ -654,14 +391,10 @@ test('Build -> Planner -> Ask & Planner feedback telemetry preserve grounded pro
   };
 
   const askCalls = [];
-  const geminiClient = wrapProvider({
-    models: {
-      generateContent: async params => {
-        askCalls.push(params);
-        return { text: 'Ok.', candidates: [{ finishReason: 'STOP' }] };
-      },
-    },
-  }, 'gemini');
+  const askClient = wrapProvider({ responses: { create: async params => {
+    askCalls.push(params);
+    return responseEvents(params, [{ text: 'Ok.' }]);
+  } } }, 'openai');
 
   const app = express();
   app.use(express.json());
@@ -688,7 +421,7 @@ test('Build -> Planner -> Ask & Planner feedback telemetry preserve grounded pro
     learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService,
     sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
-    generateAsk: createAskService({ getClient: () => geminiClient }),
+    generateAsk: createAskResponsesService({ getClient: () => askClient }),
   }));
 
   const server = app.listen(0, '127.0.0.1');
@@ -795,15 +528,11 @@ test('Ask legacy sources-only assistant/model messages retain synthesized text i
   // 2. Ask HTTP success + failure redaction with legacy sources-only chat
   const askCalls = [];
   let failProvider = false;
-  const geminiClient = wrapProvider({
-    models: {
-      generateContent: async params => {
-        askCalls.push(params);
-        if (failProvider) throw Object.assign(new Error('Provider error'), { status: 503 });
-        return { text: 'Follow-up answer.', candidates: [{ finishReason: 'STOP' }] };
-      },
-    },
-  }, 'gemini');
+  const askClient = wrapProvider({ responses: { create: async params => {
+    askCalls.push(params);
+    if (failProvider) throw Object.assign(new Error('Provider error'), { status: 503 });
+    return responseEvents(params, [{ text: 'Follow-up answer.' }]);
+  } } }, 'openai');
 
   const app = express();
   app.use(express.json());
@@ -825,7 +554,7 @@ test('Ask legacy sources-only assistant/model messages retain synthesized text i
     learningLoop: learningService,
     telemetryService,
     sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
-    generateAsk: createAskService({ getClient: () => geminiClient }),
+    generateAsk: createAskResponsesService({ getClient: () => askClient }),
   }));
 
   const server = app.listen(0, '127.0.0.1');
@@ -847,8 +576,8 @@ test('Ask legacy sources-only assistant/model messages retain synthesized text i
     }),
   });
   assert.equal(okRes.status, 200);
-  assert.ok(JSON.stringify(askCalls[0].contents).includes('LEGACY_SOURCES_ONLY_ASSISTANT_SECRET'));
-  assert.ok(!JSON.stringify(askCalls[0].contents).includes('https://example.com/legacy'));
+  assert.ok(JSON.stringify(askCalls[0].input).includes('LEGACY_SOURCES_ONLY_ASSISTANT_SECRET'));
+  assert.ok(!JSON.stringify(askCalls[0].input).includes('https://example.com/legacy'));
 
   failProvider = true;
   const freshChat = await chatRepo.getById(chat.id, ownerId);
@@ -892,7 +621,8 @@ test('Ask legacy sources-only assistant/model messages retain synthesized text i
   }, ownerId);
 
   const ctx = await getRelevantUserContext({
-    user: { id: ownerId, settings: { personalIntelligence: true } },
+    ownerId, userMessage: "Personal context sources and strategy version",
+    userProfile: { id: ownerId, settings: { personalIntelligence: true } },
     chatRepository: chatRepo,
     strategyRepository: strategyRepo,
   });
@@ -906,7 +636,7 @@ test('Ask legacy sources-only assistant/model messages retain synthesized text i
     mode: 'build',
     taskType: 'strategy_generation',
     modelProvider: 'google',
-    modelName: 'gemini-4-hydrogen',
+    modelName: 'gpt-6.1-terra',
     userPrompt: 'Safe prompt',
     modelResponse: 'Safe strategy',
     modelImprovement: true,

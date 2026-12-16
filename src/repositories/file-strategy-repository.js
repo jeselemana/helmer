@@ -333,9 +333,8 @@ export class FileStrategyRepository {
 
   /**
    * Read tenant records and R2 ETag across R2, Redis, and local filesystem.
-   * @param {string} ownerId
    * @param {string} tenantKey
-   * @returns {Promise<{ records: any[], etag: string | null, tombstone?: boolean, deletedAt?: string }>}
+   * @returns {ReturnType<typeof readStrategyObject>}
    */
   async readCloudSnapshot(tenantKey, { clone = true, coalesce = true } = {}) {
     // Coalesce only the remote read, never the following local mirror writes.
@@ -453,10 +452,9 @@ export class FileStrategyRepository {
     return this.runInTenantLock(ownerId, async (tenantKey) => {
       const isCloud = this.cloud ?? isR2Configured();
       const maxAttempts = isCloud ? 10 : 1;
-      const mutationStartedAt = Date.now();
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const { records, etag, tombstone, deletedAt } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false });
+        const { records, etag, tombstone } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false });
 
         if (tombstone) {
           return null;
@@ -504,9 +502,10 @@ export class FileStrategyRepository {
         return returnValue;
       }
 
-      const err = new Error("Strategy storage concurrency conflict. Maximum retries exceeded.");
-      err.code = "STORAGE_BUSY";
-      err.statusCode = 503;
+      const err = Object.assign(new Error("Strategy storage concurrency conflict. Maximum retries exceeded."), {
+        code: "STORAGE_BUSY",
+        statusCode: 503,
+      });
       throw err;
     });
   }
@@ -1081,9 +1080,10 @@ export class FileStrategyRepository {
       const completed = options.clientSaveId && (record.versions || []).find(version => version.clientSaveId === options.clientSaveId);
       if (completed) {
         if (completed.payloadFingerprint && completed.payloadFingerprint !== options.payloadFingerprint) {
-          const error = new Error("Idempotency key was reused with different refinement parameters.");
-          error.code = "IDEMPOTENCY_CONFLICT";
-          error.status = 409;
+          const error = Object.assign(new Error("Idempotency key was reused with different refinement parameters."), {
+            code: "IDEMPOTENCY_CONFLICT",
+            status: 409,
+          });
           throw error;
         }
         return { records, result: record };
@@ -1355,19 +1355,17 @@ export class FileStrategyRepository {
         }
 
         if (!written) {
-          const conflictErr = new Error(`Tenant deletion conflict: failed to write tombstone after ${maxRetries} attempts`);
-          conflictErr.code = "STORAGE_CONFLICT";
-          conflictErr.statusCode = 409;
+          const conflictErr = Object.assign(new Error(`Tenant deletion conflict: failed to write tombstone after ${maxRetries} attempts`), {
+            code: "STORAGE_CONFLICT",
+            statusCode: 409,
+          });
           throw conflictErr;
         }
       }
 
-      // 2. Write tombstone to local file using unique temp file + atomic rename
-      const targetPath = this.tenantFilePath(tenantKey);
-      const tempPath = `${targetPath}.${randomUUID()}.tmp`;
-      await fs.mkdir(path.dirname(targetPath), { recursive: true });
-      await fs.writeFile(tempPath, `${JSON.stringify(tombstoneRecord, null, 2)}\n`, "utf8");
-      await fs.rename(tempPath, targetPath);
+      // 2. Write tombstone to local file atomically with 0o600 permissions
+      this.syncedShardTags.delete(tenantKey);
+      await writeJsonAtomically(this.tenantFilePath(tenantKey), tombstoneRecord);
 
       // 3. Remove from Redis ONLY AFTER authoritative commit
       if (this.redis?.isReady) {
@@ -1468,9 +1466,10 @@ export class FileStrategyRepository {
       }
 
       if (!committed) {
-        const conflictErr = new Error(`Migration conflict: destination shard ${userKey} could not be updated after ${maxRetries} attempts`);
-        conflictErr.code = "STORAGE_CONFLICT";
-        conflictErr.statusCode = 409;
+        const conflictErr = Object.assign(new Error(`Migration conflict: destination shard ${userKey} could not be updated after ${maxRetries} attempts`), {
+          code: "STORAGE_CONFLICT",
+          statusCode: 409,
+        });
         throw conflictErr;
       }
 

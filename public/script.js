@@ -1,124 +1,89 @@
+/** @typedef {Error & {code?: string, status?: number, model?: string, limitReason?: string, retryAfterSeconds?: number, nextAvailableAt?: number, retryAfterMs?: number, terminalBuild?: boolean}} RequestError */
 import "./legal-navigation.js";
 import { createDocumentExport, createExcelExport, createSpreadsheetExport, exportStrategyToPDF } from "./exporters.js";
 import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, cancelGoogleOneTap, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
-import "/artifacts.js";
 import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
 import {
   t,
-  getLanguage,
+  getLanguage, LANGUAGES, nextLanguage, isLanguage, localeFor,
   setLanguage,
   formatDate as i18nFormatDate,
   TRANSLATIONS,
 } from "./i18n.js?v=8.15";
 
-const workspaceRoot = document.querySelector("#workspace");
+
+const workspaceRoot = /** @type {HTMLElement | null} */ (document.querySelector("#workspace"));
 let workspace = workspaceRoot;
-const sidebar = document.querySelector("#sidebar");
-const mobileOverlay = document.querySelector("#mobileOverlay");
-const mobileMenuButton = document.querySelector("#mobileMenuButton");
-const mobileNewButton = document.querySelector("#mobileNewButton");
+const sidebar = /** @type {HTMLElement | null} */ (document.querySelector("#sidebar"));
+const mobileOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileOverlay"));
+const mobileMenuButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileMenuButton"));
+const mobileNewButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileNewButton"));
 const navigationRail = document.querySelector(".navigation-rail");
 const desktopSettings = window.matchMedia("(width > 860px)");
-const railMenuButton = document.querySelector("#railMenuButton");
-const railHomeButton = document.querySelector("#railHomeButton");
-const railSearchButton = document.querySelector("#railSearchButton");
-const railStrategiesButton = document.querySelector("#railStrategiesButton");
-const railPlannerButton = document.querySelector("#railPlannerButton");
-const railModeToggleButton = document.querySelector("#railModeToggleButton");
-const sidebarClose = document.querySelector("#sidebarClose");
-const newStrategyButton = document.querySelector("#newStrategyButton");
+const railMenuButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railMenuButton"));
+const railHomeButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railHomeButton"));
+const railSearchButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railSearchButton"));
+const railStrategiesButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railStrategiesButton"));
+const railPlannerButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railPlannerButton"));
+const railModeToggleButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railModeToggleButton"));
+const sidebarClose = /** @type {HTMLButtonElement | null} */ (document.querySelector("#sidebarClose"));
+const newStrategyButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#newStrategyButton"));
 const sidebarLabel = document.querySelector(".sidebar-label");
-const toastRegion = document.querySelector("#toastRegion");
-const recentList = document.querySelector("#recentList");
-const strategyCount = document.querySelector("#strategyCount");
-const plannerCount = document.querySelector("#plannerCount");
-const searchNav = document.querySelector("#searchNav");
-const homeNav = document.querySelector("#homeNav");
-const strategiesNav = document.querySelector("#strategiesNav");
-const plannerNav = document.querySelector("#plannerNav");
-const deepResearchNav = document.querySelector("#deepResearchNav");
-const railDeepResearchButton = document.querySelector("#railDeepResearchButton");
-const installAppNav = document.querySelector("#installAppNav");
-const whatsNewNav = document.querySelector("#whatsNewNav");
-const railInstallAppButton = document.querySelector("#railInstallAppButton");
+const toastRegion = /** @type {HTMLDivElement | null} */ (document.querySelector("#toastRegion"));
+const recentList = /** @type {HTMLDivElement | null} */ (document.querySelector("#recentList"));
+const strategyCount = /** @type {HTMLSpanElement | null} */ (document.querySelector("#strategyCount"));
+const plannerCount = /** @type {HTMLSpanElement | null} */ (document.querySelector("#plannerCount"));
+const searchNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#searchNav"));
+const homeNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#homeNav"));
+const strategiesNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#strategiesNav"));
+const plannerNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#plannerNav"));
+const deepResearchNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#deepResearchNav"));
+const railDeepResearchButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railDeepResearchButton"));
+const installAppNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#installAppNav"));
+const whatsNewNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#whatsNewNav"));
+const railInstallAppButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railInstallAppButton"));
+/** @type {HTMLButtonElement | null} */
 const railLangToggleButton = document.querySelector("#railLangToggleButton");
+/** @type {HTMLSpanElement | null} */
 const railLangBadge = document.querySelector("#railLangBadge");
-const railAccountButton = document.querySelector("#railAccountButton");
+const railAccountButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railAccountButton"));
 
-export const NAV_ITEMS = [
-  {
-    id: "home",
-    sidebarId: "homeNav",
-    railId: "railHomeButton",
-    labelKey: "nav.home",
-    defaultLabelAz: "Başlanğıc",
-    defaultLabelEn: "Home",
-    icon: "Home",
-    svg: `<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>`
-  },
-  {
-    id: "search",
-    sidebarId: "searchNav",
-    railId: "railSearchButton",
-    labelKey: "nav.searchChats",
-    defaultLabelAz: "Axtarış",
-    defaultLabelEn: "Search",
-    icon: "Search",
-    svg: `<circle cx="11" cy="11" r="7.5"/><path d="m16.5 16.5 4.5 4.5"/>`
-  },
-  {
-    id: "archive",
-    sidebarId: "strategiesNav",
-    railId: "railStrategiesButton",
-    labelKey: "nav.archive",
-    defaultLabelAz: "Arxiv",
-    defaultLabelEn: "Archive",
-    icon: "Archive",
-    svg: `<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>`
-  },
-  {
-    id: "planner",
-    sidebarId: "plannerNav",
-    railId: "railPlannerButton",
-    labelKey: "nav.planner",
-    defaultLabelAz: "Planlaşdırılanlar",
-    defaultLabelEn: "Planner",
-    icon: "CalendarDays",
-    svg: `<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M8 2v4"/><path d="M16 2v4"/><path d="M3 10h18"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/>`
-  },
-  {
-    id: "deep-research",
-    sidebarId: "deepResearchNav",
-    railId: "railDeepResearchButton",
-    labelKey: "nav.deepResearch",
-    defaultLabelAz: "Dərin Araşdırma",
-    defaultLabelEn: "Deep Research",
-    icon: "Telescope",
-    svg: `<path d="m10.065 12.493-6.18 1.318a.934.934 0 0 1-1.108-.702l-.537-2.15a1.07 1.07 0 0 1 .691-1.265l13.504-4.44"/><path d="m13.56 11.747 4.332-.924"/><path d="m16 21-3.105-6.21"/><path d="M16.485 5.94a2 2 0 0 1 1.455-2.425l1.09-.272a1 1 0 0 1 1.212.727l1.515 6.06a1 1 0 0 1-.727 1.213l-1.09.272a2 2 0 0 1-2.425-1.455z"/><path d="m6.158 8.633 1.114 4.456"/><path d="m8 21 3.105-6.21"/><circle cx="12" cy="13" r="2"/>`
-  },
-];
-const accountButton = document.querySelector("#accountButton");
-const workspaceAvatar = document.querySelector("#workspaceAvatar");
-const railWorkspaceAvatar = document.querySelector("#railWorkspaceAvatar");
-const workspaceName = document.querySelector("#workspaceName");
-const workspaceMeta = document.querySelector("#workspaceMeta");
-const mobileWorkspaceNav = document.querySelector("#mobileWorkspaceNav");
-const mobileChatModelButton = document.querySelector("#mobileChatModelButton");
-const sidebarBuildModeButton = document.querySelector("#sidebarBuildModeButton");
-const sidebarAskModeButton = document.querySelector("#sidebarAskModeButton");
-const keyboardShortcutsButton = document.querySelector("#keyboardShortcutsBtn");
-const keyboardShortcutsOverlay = document.querySelector("#keyboardShortcutsOverlay");
-const installAppModalOverlay = document.querySelector("#installAppModalOverlay");
-const changelogModalOverlay = document.querySelector("#changelogModalOverlay");
-const releaseIntroOverlay = document.querySelector("#releaseIntroOverlay");
-const mobileBottomSheetOverlay = document.querySelector("#mobileBottomSheetOverlay");
-const mobileModelSheetOverlay = document.querySelector("#mobileModelSheetOverlay");
-const mobileProfileSheetOverlay = document.querySelector("#mobileProfileSheetOverlay");
-const mobileNotifSheetOverlay = document.querySelector("#mobileNotifSheetOverlay");
-const guideModalOverlay = document.querySelector("#guideModalOverlay");
-const profilePopoverMenu = document.querySelector("#profilePopoverMenu");
+const accountButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#accountButton"));
+const workspaceAvatar = /** @type {HTMLDivElement | null} */ (document.querySelector("#workspaceAvatar"));
+const railWorkspaceAvatar = /** @type {HTMLSpanElement | null} */ (document.querySelector("#railWorkspaceAvatar"));
+const workspaceName = /** @type {HTMLElement | null} */ (document.querySelector("#workspaceName"));
+const workspaceMeta = /** @type {HTMLSpanElement | null} */ (document.querySelector("#workspaceMeta"));
+const mobileWorkspaceNav = /** @type {HTMLElement | null} */ (document.querySelector("#mobileWorkspaceNav"));
+const workspacePlatform = getDevicePlatform();
+const appleWorkspace = workspacePlatform === "ios" || (workspacePlatform === "desktop" && isMacPlatform());
+const glassMotions = new WeakMap();
+if (appleWorkspace && CSS.supports("(backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))")) {
+  const accessibleSurface = matchMedia("(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)");
+  const syncSurface = () => {
+    const active = !accessibleSurface.matches;
+    document.documentElement.classList.toggle("apple-workspace", active);
+    document.documentElement.classList.toggle("ios-workspace", active && workspacePlatform === "ios");
+  };
+  syncSurface();
+  accessibleSurface.addEventListener?.("change", syncSurface);
+  if (mobileWorkspaceNav) bindGlassSwitch(mobileWorkspaceNav);
+}
+const mobileChatModelButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileChatModelButton"));
+const sidebarBuildModeButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#sidebarBuildModeButton"));
+const sidebarAskModeButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#sidebarAskModeButton"));
+const keyboardShortcutsButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#keyboardShortcutsBtn"));
+const keyboardShortcutsOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#keyboardShortcutsOverlay"));
+const installAppModalOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#installAppModalOverlay"));
+const changelogModalOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#changelogModalOverlay"));
+const releaseIntroOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#releaseIntroOverlay"));
+const mobileBottomSheetOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileBottomSheetOverlay"));
+const mobileModelSheetOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileModelSheetOverlay"));
+const mobileProfileSheetOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileProfileSheetOverlay"));
+const mobileNotifSheetOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileNotifSheetOverlay"));
+const guideModalOverlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#guideModalOverlay"));
+const profilePopoverMenu = /** @type {HTMLDivElement | null} */ (document.querySelector("#profilePopoverMenu"));
 
 function openSettings(tab = "account") {
   if (desktopSettings.matches || tab !== "account" || settingsTabFromLocation()) pushSettingsLocation(tab);
@@ -136,10 +101,9 @@ function openSettings(tab = "account") {
 }
 
 function getKeyboardShortcuts() {
-  const isEn = getLanguage() === "en";
   return [
     { label: t("shortcuts.items.newStrategyOrChat"), mac: "⌘ ⌥ N", windows: "Ctrl Alt N", action: () => (state.mode === "ask" ? startNewChat() : resetStrategy()) },
-    { label: t("nav.search") || (isEn ? "Search" : "Axtarış"), mac: "⌘ K", windows: "Ctrl K", action: () => openSearchModal() },
+    { label: t("nav.search"), mac: "⌘ K", windows: "Ctrl K", action: () => openSearchModal() },
     { label: t("shortcuts.items.home"), mac: "⌘ 1", windows: "Ctrl 1", action: () => homeNav?.click() },
     { label: t("shortcuts.items.archive"), mac: "⌘ 2", windows: "Ctrl 2", action: () => strategiesNav?.click() },
     { label: t("shortcuts.items.planner"), mac: "⌘ 3", windows: "Ctrl 3", action: () => plannerNav?.click() },
@@ -228,7 +192,6 @@ function openSearchModal({ allChats = false } = {}) {
   closeSearchModal();
   closeSidebar();
 
-  const isEn = getLanguage() === "en";
   const isAsk = state.mode === "ask";
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
@@ -238,8 +201,8 @@ function openSearchModal({ allChats = false } = {}) {
   searchModalOverlay.setAttribute(
     "aria-label",
     isAsk
-      ? (isEn ? "Search chats" : "Söhbətlərdə axtar")
-      : (isEn ? "Search strategies" : "Strategiyalarda axtar")
+      ? (t("ui.searchChats"))
+      : (t("ui.searchStrategies"))
   );
 
   const openedOverlay = searchModalOverlay;
@@ -269,15 +232,15 @@ function openSearchModal({ allChats = false } = {}) {
   const input = element("input", "sidebar-search-input");
   input.type = "text";
   input.placeholder = isAsk
-    ? (isEn ? "Search chat history..." : "Söhbət tarixçəsində axtar...")
-    : (isEn ? "Search strategies..." : "Strategiyalarda axtar...");
+    ? (t("ui.searchChatHistory"))
+    : (t("ui.searchStrategiesVariant"));
   input.autocomplete = "off";
 
   const kbd = element("kbd", "sidebar-search-kbd", "Esc");
 
   const closeBtn = element("button", "sidebar-search-close");
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
   const closeSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   closeSvg.setAttribute("viewBox", "0 0 24 24");
   closeSvg.setAttribute("width", "16");
@@ -304,12 +267,12 @@ function openSearchModal({ allChats = false } = {}) {
 
     const chatMatches = [];
     (state.savedChats || []).forEach((chat) => {
-      const title = chat.title || (isEn ? "Untitled Chat" : "Adsız söhbət");
+      const title = chat.title || (t("ui.untitledChat"));
       const lastMsg = chat.lastMessage || "";
       const matches = !q || title.toLowerCase().includes(q) || lastMsg.toLowerCase().includes(q);
       if (matches) {
         chatMatches.push({
-          type: isEn ? "Chat" : "Söhbət",
+          type: t("ui.chat"),
           title,
           meta: chat.updatedAt ? i18nFormatDate(chat.updatedAt) : "",
           action: () => {
@@ -322,12 +285,12 @@ function openSearchModal({ allChats = false } = {}) {
 
     const strategyMatches = [];
     (state.savedStrategies || []).forEach((strat) => {
-      const title = strat.title || (isEn ? "Untitled Strategy" : "Adsız strategiya");
+      const title = strat.title || (t("ui.untitledStrategy"));
       const brief = strat.brief || "";
       const matches = !q || title.toLowerCase().includes(q) || brief.toLowerCase().includes(q);
       if (matches) {
         strategyMatches.push({
-          type: isEn ? "Strategy" : "Strategiya",
+          type: t("ui.strategy"),
           title,
           meta: strat.createdAt ? i18nFormatDate(strat.createdAt) : "",
           action: () => {
@@ -354,8 +317,8 @@ function openSearchModal({ allChats = false } = {}) {
 
     if (!results.length) {
       const emptyMsg = isAsk
-        ? (isEn ? "No matching chats found." : "Uyğun söhbət tapılmadı.")
-        : (isEn ? "No matching strategies found." : "Uyğun strategiya tapılmadı.");
+        ? (t("ui.noMatchingChatsFound"))
+        : (t("ui.noMatchingStrategiesFound"));
       body.appendChild(element("div", "sidebar-search-empty", emptyMsg));
       return;
     }
@@ -782,73 +745,16 @@ function closeInstallAppModal() {
   }
 }
 
-function createChangelogSvgIcon(name) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-
-  if (name === "sparkles") {
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "18");
-    svg.setAttribute("height", "18");
-    const path1 = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path1.setAttribute("d", "m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z");
-    const path2 = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path2.setAttribute("d", "M5 3v4M3 5h4M19 17v4M17 19h4");
-    svg.append(path1, path2);
-  } else if (name === "check") {
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "13");
-    svg.setAttribute("height", "13");
-    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-    poly.setAttribute("points", "20 6 9 17 4 12");
-    svg.append(poly);
-  } else if (name === "close") {
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "16");
-    svg.setAttribute("height", "16");
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", "m18 6-12 12M6 6l12 12");
-    svg.append(path);
-  } else if (name === "mail") {
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "15");
-    svg.setAttribute("height", "15");
-    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    rect.setAttribute("x", "2");
-    rect.setAttribute("y", "4");
-    rect.setAttribute("width", "20");
-    rect.setAttribute("height", "16");
-    rect.setAttribute("rx", "2");
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7");
-    svg.append(rect, path);
-  } else if (name === "chevron") {
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "15");
-    svg.setAttribute("height", "15");
-    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-    poly.setAttribute("points", "6 9 12 15 18 9");
-    svg.append(poly);
-  }
-  return svg;
-}
-
-function buildChangelogFooter(currentLang, dict) {
+function buildChangelogFooter(dict) {
   const footer = element("footer", "changelog-modal-footer changelog-editorial-footer");
 
   const brandMark = element("span", "changelog-editorial-brand", "Helmer");
 
   const feedbackLink = element("a", "changelog-feedback-btn changelog-editorial-feedback");
-  feedbackLink.href = `mailto:support@helmeros.com?subject=${encodeURIComponent(dict.feedbackSubject || "Helmer Feedback")}`;
+  feedbackLink.href = `mailto:support@helmeros.com?subject=${encodeURIComponent(dict.feedbackSubject)}`;
   feedbackLink.setAttribute("target", "_blank");
   feedbackLink.setAttribute("rel", "noopener noreferrer");
-  const feedbackLabel = dict.feedbackBtn || (currentLang === "en" ? "Send feedback" : "Rəy bildir");
-  const feedbackText = element("span", "changelog-feedback-text", `${feedbackLabel} ↗`);
+  const feedbackText = element("span", "changelog-feedback-text", `${dict.feedbackBtn} ↗`);
   feedbackLink.appendChild(feedbackText);
 
   footer.append(brandMark, feedbackLink);
@@ -858,26 +764,10 @@ function buildChangelogFooter(currentLang, dict) {
 function buildChangelogHighlightItem(highlight) {
   const li = element("li", "changelog-editorial-item");
 
-  if (highlight && typeof highlight === "object") {
-    if (highlight.title) {
-      li.appendChild(element("h4", "changelog-editorial-item-title", highlight.title));
-    }
-    if (highlight.desc) {
-      li.appendChild(element("p", "changelog-editorial-item-desc", highlight.desc));
-    }
-  } else {
-    const raw = String(highlight || "");
-    const colonIdx = raw.indexOf(":");
-    if (colonIdx > 0 && colonIdx < 80) {
-      li.append(
-        element("h4", "changelog-editorial-item-title", raw.slice(0, colonIdx).trim()),
-        element("p", "changelog-editorial-item-desc", raw.slice(colonIdx + 1).trim())
-      );
-    } else {
-      li.appendChild(element("p", "changelog-editorial-item-desc", raw));
-    }
-  }
-
+  li.append(
+    element("h4", "changelog-editorial-item-title", highlight.title),
+    element("p", "changelog-editorial-item-desc", highlight.desc)
+  );
   return li;
 }
 
@@ -885,18 +775,14 @@ function formatEditorialVersionNumber(version) {
   return String(version || "").replace(/^v/i, "").trim() || String(version || "");
 }
 
-function renderChangelogDetail(entry, currentLang, { isMobile = false } = {}) {
+function renderChangelogDetail(entry, dict, { isMobile = false } = {}) {
   const panel = element("article", "changelog-editorial-panel");
 
-  const versionPrefix = currentLang === "en" ? "Version" : "Versiya";
-  const versionNum = formatEditorialVersionNumber(entry.version);
-  const metaText = entry.date
-    ? `${versionPrefix} ${versionNum} · ${entry.date}`
-    : `${versionPrefix} ${versionNum}`;
+  const version = t("ui.version", { number: formatEditorialVersionNumber(entry.version) });
+  const metaText = `${version} · ${entry.date}`;
   const metaEl = element("p", "changelog-editorial-meta", metaText);
 
-  const headlineText = entry.subtitle || entry.name || "";
-  const headlineEl = element("h3", "changelog-editorial-title", headlineText);
+  const headlineEl = element("h3", "changelog-editorial-title", entry.subtitle);
 
   const introGroup = element("div", "changelog-editorial-intro");
   introGroup.append(metaEl, headlineEl);
@@ -921,7 +807,7 @@ function renderChangelogDetail(entry, currentLang, { isMobile = false } = {}) {
     banner.src = "/helmer-5-banner.jpg";
     banner.width = 1024;
     banner.height = 576;
-    banner.alt = entry.name || "Helmer 5";
+    banner.alt = entry.name;
     banner.decoding = "async";
     mediaWrap.appendChild(banner);
 
@@ -932,7 +818,7 @@ function renderChangelogDetail(entry, currentLang, { isMobile = false } = {}) {
       const moreBtn = element(
         "button",
         "changelog-editorial-more",
-        currentLang === "en" ? "Continue ↓" : "Davamı ↓"
+        `${dict.readMore} ↓`
       );
       moreBtn.type = "button";
       moreBtn.setAttribute("aria-expanded", "false");
@@ -962,9 +848,8 @@ function renderChangelogDetail(entry, currentLang, { isMobile = false } = {}) {
 }
 
 function buildChangelogBodyWrap(extraClass, { isMobile = false, inlineFooter = null } = {}) {
-  const currentLang = getLanguage() === "en" ? "en" : "az";
-  const dict = TRANSLATIONS[currentLang]?.changelog || TRANSLATIONS.az.changelog;
-  const versionsData = dict.versions || TRANSLATIONS.az.changelog.versions;
+  const dict = TRANSLATIONS[getLanguage()].changelog;
+  const versionsData = dict.versions;
 
   const layout = element(
     "div",
@@ -975,11 +860,11 @@ function buildChangelogBodyWrap(extraClass, { isMobile = false, inlineFooter = n
   const navBar = element("div", "changelog-version-bar");
   const navScroll = element("nav", "changelog-version-nav");
   navScroll.setAttribute("role", "tablist");
-  navScroll.setAttribute("aria-label", dict.title || "Versions");
+  navScroll.setAttribute("aria-label", dict.title);
 
   const nextBtn = element("button", "changelog-version-next");
   nextBtn.type = "button";
-  nextBtn.setAttribute("aria-label", currentLang === "en" ? "More versions" : "Digər versiyalar");
+  nextBtn.setAttribute("aria-label", dict.moreVersions);
   const chevronSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   chevronSvg.setAttribute("viewBox", "0 0 24 24");
   chevronSvg.setAttribute("width", "15");
@@ -1018,7 +903,7 @@ function buildChangelogBodyWrap(extraClass, { isMobile = false, inlineFooter = n
       btn.classList.toggle("is-active", isSelected);
       btn.setAttribute("aria-selected", isSelected ? "true" : "false");
     });
-    const panel = renderChangelogDetail(entry, currentLang, { isMobile });
+    const panel = renderChangelogDetail(entry, dict, { isMobile });
     if (animate) {
       panel.classList.add("is-entering");
     }
@@ -1065,8 +950,7 @@ export function openChangelogModal() {
     (typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(max-width: 767px)").matches);
-  const currentLang = getLanguage() === "en" ? "en" : "az";
-  const dict = TRANSLATIONS[currentLang]?.changelog || TRANSLATIONS.az.changelog;
+  const dict = TRANSLATIONS[getLanguage()].changelog;
 
   closeSidebar();
   changelogModalOverlay.replaceChildren();
@@ -1101,7 +985,7 @@ export function openChangelogModal() {
     header.append(title, closeBtn);
 
     // Subtle Footer placed naturally at the end of scrollable content on mobile
-    const footer = buildChangelogFooter(currentLang, dict);
+    const footer = buildChangelogFooter(dict);
     footer.classList.add("changelog-sheet-footer", "changelog-editorial-mobile-footer");
 
     // Native Editorial Sheet Body (full natural vertical scroll, no Continue button)
@@ -1140,7 +1024,7 @@ export function openChangelogModal() {
     const body = buildChangelogBodyWrap("");
 
     // Subtle Hairline Footer
-    const footer = buildChangelogFooter(currentLang, dict);
+    const footer = buildChangelogFooter(dict);
 
     card.append(header, body, footer);
     changelogModalOverlay.appendChild(card);
@@ -1216,7 +1100,7 @@ async function togglePersonalIntelligence(enable) {
     } catch (err) {
       if (typeof isIdentityStale === "function" && isIdentityStale(epoch, expectedUserId)) return;
       state.currentUser.settings = previous;
-      showToast(getLanguage() === "en" ? "Settings could not be saved." : "Parametrlər saxlanılmadı.");
+      showToast(t("ui.settingsCouldNotBeSaved"));
     }
   } else {
     try {
@@ -1242,9 +1126,8 @@ function isModelImprovementActive() {
 }
 
 async function toggleModelImprovement(enable) {
-  const isEn = getLanguage() === "en";
   if (enable && !isPersonalIntelligenceActive()) {
-    showToast(isEn ? "Enable personalization first." : "Əvvəl fərdiləşdirməni aktivləşdirin.");
+    showToast(t("ui.enablePersonalizationFirst"));
     return;
   }
   const epoch = state.identityEpoch;
@@ -1264,11 +1147,11 @@ async function toggleModelImprovement(enable) {
       localStorage.setItem("helmer_personal_intelligence", "false");
     }
     showToast(enable
-      ? (isEn ? "Model improvement enabled." : "Model inkişafına töhfə aktivləşdirildi.")
-      : (isEn ? "Model improvement disabled." : "Model inkişafına töhfə söndürüldü."));
+      ? (t("ui.modelImprovementEnabled"))
+      : (t("ui.modelImprovementDisabled")));
   } catch {
     if (typeof isIdentityStale === "function" && isIdentityStale(epoch, expectedUserId)) return;
-    showToast(isEn ? "Settings could not be saved." : "Parametrlər saxlanılmadı.");
+    showToast(t("ui.settingsCouldNotBeSaved"));
   }
 }
 
@@ -1317,7 +1200,7 @@ function attachSwipeDownToClose(sheetEl, onClose) {
 }
 
 function closeMobileBottomSheet() {
-  const overlay = document.querySelector("#mobileBottomSheetOverlay");
+  const overlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileBottomSheetOverlay"));
   if (!overlay || overlay.hidden || overlay.classList.contains("is-closing")) return;
   overlay.classList.remove("is-open");
   overlay.classList.add("is-closing");
@@ -1335,8 +1218,10 @@ function closeMobileBottomSheet() {
 
   const sheet = overlay.querySelector(".mobile-action-sheet");
   if (sheet) {
+    if (sheet instanceof HTMLElement && sheet.classList.contains("composer-context-sheet") &&
+        document.documentElement.classList.contains("apple-workspace")) sheet.style.transform = "";
     sheet.addEventListener("transitionend", (e) => {
-      if (e.target === sheet && e.propertyName === "transform") {
+      if (e.target === sheet && /** @type {TransitionEvent} */ (e).propertyName === "transform") {
         finishClose();
       }
     }, { once: true });
@@ -1351,7 +1236,7 @@ function createDeepResearchGoogleSearchToggle(isEn, onChange) {
   row.className = `dr-customization-toggle-row${isEnabled ? " is-enabled" : ""}`;
   row.setAttribute("role", "switch");
   row.setAttribute("aria-checked", isEnabled ? "true" : "false");
-  row.setAttribute("aria-label", t("deepResearch.googleSearchLabel") || "Google Search");
+  row.setAttribute("aria-label", t("deepResearch.googleSearchLabel"));
 
   const main = element("div", "dr-customization-toggle-main");
   const icon = element("span", "dr-customization-toggle-icon");
@@ -1359,8 +1244,8 @@ function createDeepResearchGoogleSearchToggle(isEn, onChange) {
 
   const copy = element("div", "dr-customization-toggle-copy");
   copy.append(
-    element("strong", "", t("deepResearch.googleSearchLabel") || "Google Search"),
-    element("small", "", t("deepResearch.googleSearchDesc") || (isEn ? "Search live web sources" : "Canlı veb mənbələrdə axtarış")),
+    element("strong", "", t("deepResearch.googleSearchLabel")),
+    element("small", "", t("deepResearch.googleSearchDesc")),
   );
   main.append(icon, copy);
 
@@ -1380,7 +1265,7 @@ function createDeepResearchGoogleSearchToggle(isEn, onChange) {
 }
 
 function openMobileContextSheet(handlers = {}) {
-  const overlay = document.querySelector("#mobileBottomSheetOverlay");
+  const overlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileBottomSheetOverlay"));
   if (!overlay) return;
 
   const isBuildMode = (handlers.mode || state.mode) === "build";
@@ -1394,9 +1279,12 @@ function openMobileContextSheet(handlers = {}) {
   document.body.style.overflow = "hidden";
 
   const sheet = element("div", "mobile-action-sheet");
+  const useComposerGlass = !handlers.isDeepResearch || workspacePlatform === "ios";
+  if (useComposerGlass) sheet.classList.add("composer-context-sheet");
+  const glass = useComposerGlass && setComposerSheetOrigin(sheet, overlay, handlers.trigger);
   sheet.setAttribute("role", "dialog");
   sheet.setAttribute("aria-modal", "true");
-  sheet.setAttribute("aria-label", isBuildMode ? (isEn ? "Add" : "Əlavə et") : t("ask.contextSheet.title"));
+  sheet.setAttribute("aria-label", isBuildMode ? (t("ui.add")) : t("ask.contextSheet.title"));
 
   // Drag handle
   const dragArea = element("div", "mobile-sheet-drag-area");
@@ -1404,10 +1292,10 @@ function openMobileContextSheet(handlers = {}) {
 
   // Header
   const header = element("header", "mobile-sheet-header");
-  const title = element("h3", "mobile-sheet-title", isBuildMode ? (isEn ? "Add" : "Əlavə et") : t("ask.contextSheet.title"));
+  const title = element("h3", "mobile-sheet-title", isBuildMode ? (t("ui.add")) : t("ask.contextSheet.title"));
   const closeBtn = button("✕", "mobile-sheet-close-btn", closeMobileBottomSheet);
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", t("common.close") || "Bağla");
+  closeBtn.setAttribute("aria-label", t("common.close"));
   header.append(title, closeBtn);
 
   // Body container
@@ -1420,14 +1308,14 @@ function openMobileContextSheet(handlers = {}) {
 
     if (currentPane === "main") {
       if (handlers.isDeepResearch) {
-        title.textContent = t("deepResearch.customizationsTitle") || "Customizations";
+        title.textContent = t("deepResearch.customizationsTitle");
         const list = element("div", "mobile-sheet-list");
         list.appendChild(createDeepResearchGoogleSearchToggle(isEn, () => renderBody()));
         body.appendChild(list);
         return;
       }
 
-      title.textContent = isBuildMode ? (isEn ? "Add" : "Əlavə et") : t("ask.contextSheet.title");
+      title.textContent = isBuildMode ? (t("ui.add")) : t("ask.contextSheet.title");
 
       // Quick Action Tiles (Only in Ask mode)
       if (!isBuildMode && !handlers.isDeepResearch) {
@@ -1489,6 +1377,14 @@ function openMobileContextSheet(handlers = {}) {
       if (splitOption) list.append(splitOption);
 
       if (!isBuildMode) {
+        const archive = button("", "mobile-sheet-row", () => {
+          closeMobileBottomSheet();
+          strategiesNav.click();
+        });
+        archive.type = "button";
+        archive.append(createComposerMenuIcon("archive"), element("span", "mobile-sheet-row-title", t("ui.composerArchive")));
+        list.append(archive);
+
         // Row: Strategies
         const stratRow = button("", "mobile-sheet-row", () => {
           if (!state.currentUser) {
@@ -1583,7 +1479,7 @@ function openMobileContextSheet(handlers = {}) {
       const promptCopy = element("div", "mobile-sheet-row-copy");
       promptCopy.append(
         element("strong", "", t("ask.contextSheet.promptTemplates")),
-        element("small", "", isBuildMode ? (isEn ? "Choose a ready-made strategy brief template" : "Başlamaq üçün hazır prompt seç") : t("ask.contextSheet.promptTemplatesDesc"))
+        element("small", "", isBuildMode ? (t("ui.chooseAReadymadeStrategyBriefTemplate")) : t("ask.contextSheet.promptTemplatesDesc"))
       );
       promptLeading.append(promptIcon, promptCopy);
       promptRow.append(promptLeading, element("span", "mobile-sheet-row-trailing", "›"));
@@ -1675,11 +1571,11 @@ function openMobileContextSheet(handlers = {}) {
           item.disabled = isUnavailable;
           item.setAttribute("aria-selected", isSelected ? "true" : "false");
           const metaText = isSelected
-            ? (isEn ? "Selected" : "Seçilib")
+            ? (t("ui.selected"))
             : (isUnavailable
-              ? (t("ask.contextSheet.briefNoTextToast") || (isEn ? "Brief unavailable" : "Orijinal brif tapılmadı"))
+              ? (t("ask.contextSheet.briefNoTextToast"))
               : (isGrounded
-                ? (t("ask.contextSheet.groundedBriefHint") || (isEn ? "Web researched — original brief only" : "Veb araşdırmalı — yalnız brif seçilə bilər"))
+                ? (t("ask.contextSheet.groundedBriefHint"))
                 : formatDate(strat.updatedAt)));
           item.append(
             element("strong", "mobile-sheet-sub-item-title", strat.title),
@@ -1717,7 +1613,7 @@ function openMobileContextSheet(handlers = {}) {
           item.setAttribute("aria-selected", isSelected ? "true" : "false");
           item.append(
             element("strong", "mobile-sheet-sub-item-title", task.text),
-            element("small", "mobile-sheet-sub-item-meta", isSelected ? (getLanguage() === "en" ? "Selected" : "Seçilib") : (task.groupLabel || (getLanguage() === "en" ? "General" : "Ümumi")))
+            element("small", "mobile-sheet-sub-item-meta", isSelected ? (t("ui.selected")) : (task.groupLabel || (t("ui.general"))))
           );
           list.appendChild(item);
         });
@@ -1759,13 +1655,18 @@ function openMobileContextSheet(handlers = {}) {
   overlay.appendChild(sheet);
   attachSwipeDownToClose(sheet, closeMobileBottomSheet);
 
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  if (glass) void sheet.offsetWidth;
   requestAnimationFrame(() => {
-    overlay.classList.add("is-open");
+    if (!isIdentityStale(epoch, expectedUserId) && sheet.parentNode === overlay && !overlay.classList.contains("is-closing")) {
+      overlay.classList.add("is-open");
+    }
   });
 }
 
 function closeMobileModelSheet() {
-  const overlay = document.querySelector("#mobileModelSheetOverlay");
+  const overlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileModelSheetOverlay"));
   if (!overlay || overlay.hidden || overlay.classList.contains("is-closing")) return;
   overlay.classList.remove("is-open");
   overlay.classList.add("is-closing");
@@ -1773,7 +1674,7 @@ function closeMobileModelSheet() {
 
   let cleanedUp = false;
   const finishClose = () => {
-    if (cleanedUp) return;
+    if (cleanedUp || (sheet && sheet.parentNode !== overlay)) return;
     cleanedUp = true;
     overlay.hidden = true;
     overlay.setAttribute("aria-hidden", "true");
@@ -1784,10 +1685,11 @@ function closeMobileModelSheet() {
   mobileChatModelButton?.classList.remove("is-open");
   mobileChatModelButton?.setAttribute("aria-expanded", "false");
 
-  const sheet = overlay.querySelector(".mobile-model-sheet");
+  const sheet = /** @type {HTMLElement | null} */ (overlay.querySelector(".mobile-model-sheet"));
   if (sheet) {
+    if (overlay.classList.contains("composer-model-glass")) sheet.style.transform = "";
     sheet.addEventListener("transitionend", (e) => {
-      if (e.target === sheet && e.propertyName === "transform") {
+      if (e.target === sheet && /** @type {TransitionEvent} */ (e).propertyName === "transform") {
         finishClose();
       }
     }, { once: true });
@@ -1838,11 +1740,11 @@ function syncMobileEffortLabel(mode) {
 }
 
 function createMobileEffortTrigger(mode, isEn) {
-  const trigger = button(getMobileEffortLabel(mode), "mobile-effort-trigger", () => openMobileModelSheet(mode));
+  const trigger = button(getMobileEffortLabel(mode), "mobile-effort-trigger", () => openMobileModelSheet(mode, trigger));
   trigger.dataset.effortMode = mode;
   trigger.setAttribute("aria-haspopup", "dialog");
   trigger.setAttribute("aria-controls", "mobileModelSheetOverlay");
-  trigger.setAttribute("aria-description", isEn ? "Choose model and effort" : "Modeli və düşünmə səviyyəsini seç");
+  trigger.setAttribute("aria-description", t("ui.chooseModelAndEffort"));
   return trigger;
 }
 
@@ -1903,8 +1805,8 @@ function createAskPerformanceSlider(isEn) {
   track.append(thumbMotion);
   const hints = element("div", "ask-performance-hints");
   hints.append(
-    element("span", "", isEn ? "Depth" : "Dərinlik"),
-    element("span", "", isEn ? "Speed" : "Sürət"),
+    element("span", "", t("ui.depth")),
+    element("span", "", t("ui.speed")),
   );
   panelContent.append(control, hints);
   panel.append(panelContent);
@@ -2048,14 +1950,14 @@ function createAskGoogleSearchControls(isEn) {
   const info = element("div", "ask-thinking-info");
   const title = element("strong", "ask-thinking-title");
   title.append(element("span", "", "Web Search"));
-  const desc = element("small", "ask-thinking-desc", isEn ? "Search the web when needed" : "Lazım olduqda vebdə axtar");
+  const desc = element("small", "ask-thinking-desc", t("ui.searchTheWebWhenNeeded"));
   info.append(title, desc);
 
   const toggleLabel = element("label", "ask-ios-toggle");
   const toggleInput = document.createElement("input");
   toggleInput.type = "checkbox";
   toggleInput.checked = isEnabled;
-  toggleInput.setAttribute("aria-label", isEn ? "Enable Web Search in this chat" : "Bu çatda Web Search-ü aktiv et");
+  toggleInput.setAttribute("aria-label", t("ui.enableWebSearchInThisChat"));
   const toggleTrack = element("span", "ask-ios-toggle-track");
   toggleLabel.append(toggleInput, toggleTrack);
 
@@ -2066,7 +1968,7 @@ function createAskGoogleSearchControls(isEn) {
       otherCard.querySelector("input").checked = next;
       otherCard.classList.toggle("is-active", next);
     }
-    for (const offer of document.querySelectorAll(".ask-search-verify-wrap")) offer.hidden = !next;
+    for (const offer of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".ask-search-verify-wrap"))) offer.hidden = !next;
   });
 
   mainRow.append(info, toggleLabel);
@@ -2076,7 +1978,7 @@ function createAskGoogleSearchControls(isEn) {
 
 function createAskAdvancedSettings(isEn) {
   const settings = element("details", "ask-advanced-settings");
-  const trigger = element("summary", "ask-advanced-settings-trigger", isEn ? "Advanced Settings" : "Əlavə parametrlər");
+  const trigger = element("summary", "ask-advanced-settings-trigger", t("ui.advancedSettings"));
   settings.append(trigger, createAskGoogleSearchControls(isEn));
   return settings;
 }
@@ -2106,13 +2008,64 @@ function createThirdPartyModelsSectionHeader() {
   return fragment;
 }
 
+// Native details can disappear synchronously on close or a model rerender.
+// Animate an inert visual copy on exit so selection and focus never wait.
+function animateComposerPanel(menu, panel, closing = false) {
+  if (!document.documentElement.classList.contains("apple-workspace") ||
+      !menu?.open || !menu.closest(".ask-composer") || !menu.isConnected ||
+      !menu.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const trigger = menu.querySelector("summary");
+  if (!trigger || !panel?.offsetWidth) return;
+  const anchor = trigger.getBoundingClientRect();
+  const box = panel.getBoundingClientRect();
+  const x = anchor.left + anchor.width / 2 - box.left - box.width / 2;
+  const y = anchor.top + anchor.height / 2 - box.top - box.height / 2;
+  const folded = {
+    transform: `translate(${x}px, ${y}px) scale(${anchor.width / box.width}, ${anchor.height / box.height})`,
+    opacity: 0,
+  };
+  const expanded = { transform: "none", opacity: 1 };
+  if (!closing) {
+    panel.animate([folded, expanded], { duration: 270, easing: "cubic-bezier(.2,.82,.24,1)" });
+    return;
+  }
+  const copy = panel.cloneNode(true);
+  copy.inert = true;
+  copy.setAttribute("aria-hidden", "true");
+  copy.classList.add("model-glass-exit");
+  copy.style.backgroundColor = getComputedStyle(panel).backgroundColor;
+  Object.assign(copy.style, {
+    position: "fixed", left: box.left + "px", top: box.top + "px", bottom: "auto", right: "auto",
+    width: box.width + "px", height: box.height + "px", pointerEvents: "none",
+  });
+  document.body.append(copy);
+  const exit = copy.animate([expanded, folded], { duration: 175, easing: "cubic-bezier(.4,0,.6,1)" });
+  exit.onfinish = exit.oncancel = () => copy.remove();
+}
+
+function animateModelPanel(menu, closing = false) {
+  animateComposerPanel(menu, menu?.querySelector(".ask-model-selector-popover"), closing);
+}
+
+function setComposerSheetOrigin(sheet, overlay, trigger) {
+  const root = document.documentElement.classList;
+  const allowedTrigger = trigger?.closest(".ask-composer") || trigger?.id === "mobileChatModelButton";
+  if (!root.contains("apple-workspace") || !allowedTrigger) return false;
+  const rect = trigger.getBoundingClientRect();
+  const bounds = overlay.getBoundingClientRect();
+  sheet.style.setProperty("--picker-x", (rect.left + rect.width / 2 - bounds.left - bounds.width / 2) + "px");
+  sheet.style.setProperty("--picker-y", (rect.top + rect.height / 2 - bounds.bottom) + "px");
+  sheet.style.setProperty("--picker-scale", String(rect.width / bounds.width));
+  return true;
+}
+
 function createAskModelSelector(isEn) {
   const menu = document.createElement("details");
   menu.className = "ask-model-selector-menu";
 
   const trigger = document.createElement("summary");
   trigger.className = "ask-model-selector-trigger";
-  trigger.setAttribute("aria-label", isEn ? "Model and thinking selection" : "Model və düşünmə seçimi");
+  trigger.setAttribute("aria-label", t("ui.modelAndThinkingSelection"));
   trigger.setAttribute("role", "button");
 
   const splitOpen = state.splitControl?.state.open;
@@ -2126,7 +2079,7 @@ function createAskModelSelector(isEn) {
     if (window.innerWidth <= 767 && !splitOpen) {
       event.preventDefault();
       event.stopPropagation();
-      openMobileModelSheet();
+      openMobileModelSheet("ask", trigger);
     }
   });
 
@@ -2143,6 +2096,7 @@ function createAskModelSelector(isEn) {
       localStorage.setItem("helmer_ask_thinking_enabled", "false");
       localStorage.setItem("helmer_ask_thinking_level", "low");
     } catch { }
+    animateModelPanel(menu, true);
     menu.removeAttribute("open");
     render();
   });
@@ -2156,7 +2110,7 @@ function createAskModelSelector(isEn) {
   );
   autoInfo.append(
     autoTitleRow,
-    element("small", "", isEn ? "Automatic smart mode" : "Avtomatik rejim")
+    element("small", "", t("ui.automaticSmartMode"))
   );
   autoLeading.append(autoInfo);
   const check = element("span", "ask-model-check");
@@ -2174,12 +2128,15 @@ function createAskModelSelector(isEn) {
   if (splitOpen) popover.append(element("p", "split-model-description", t("split.autoModel")), advancedSettings);
   else popover.append(autoOption, createThirdPartyModelsSectionHeader(), createAskSolOption(), performanceSlider, advancedSettings);
   menu.append(trigger, popover);
+  trigger.addEventListener("click", () => animateModelPanel(menu, true));
   menu.addEventListener("toggle", () => {
     if (!menu.open) advancedSettings.open = false;
+    else animateModelPanel(menu);
   });
 
   const onDocClick = (e) => {
     if (menu.hasAttribute("open") && !menu.contains(e.target)) {
+      animateModelPanel(menu, true);
       menu.removeAttribute("open");
     }
   };
@@ -2191,7 +2148,7 @@ function createAskModelSelector(isEn) {
 function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const menu = element("details", "ask-model-selector-menu build-model-selector-menu");
   const trigger = element("summary", "ask-model-selector-trigger build-model-selector-trigger");
-  trigger.setAttribute("aria-label", isEn ? "Build model selection" : "Build model seçimi");
+  trigger.setAttribute("aria-label", t("ui.buildModelSelection"));
   trigger.setAttribute("role", "button");
   const astraSelected = state.buildModel === BUILD_ASTRA_MODE;
   const neonSelected = state.buildModel === "neon";
@@ -2259,29 +2216,31 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const selectModel = (model) => {
     if (model === "neon" && !NEON_MANUAL_SELECTION_ENABLED) return;
     if ((model === BUILD_ASTRA_MODE || model === "neon") && blockGuestPremiumModel()) {
+      animateModelPanel(menu, true);
       menu.open = false;
       return;
     }
     state.buildModel = model;
     try { localStorage.setItem("helmer_build_model", model); } catch {}
     triggerEstimateRefresh();
+    animateModelPanel(menu, true);
     menu.open = false;
     if (onSelect) onSelect(model);
     else render();
   };
 
-  const auto = makeOption(t("buildModels.auto"), isEn ? "Automatically adapts to your task" : "Tapşırığınıza avtomatik uyğunlaşır", autoSelected);
+  const auto = makeOption(t("buildModels.auto"), t("ui.automaticallyAdaptsToYourTask"), autoSelected);
   auto.dataset.model = "auto";
   auto.addEventListener("click", () => selectModel("auto"));
   const astraLocked = !state.currentUser;
-  const astra = makeOption(t("buildModels.astra"), isEn ? "For complex strategies" : "Mürəkkəb strategiyalar üçün", astraSelected, createPremiumModelChip(isEn), astraLocked, "openai");
+  const astra = makeOption(t("buildModels.astra"), t("ui.forComplexStrategies"), astraSelected, createPremiumModelChip(isEn), astraLocked, "openai");
   astra.dataset.model = "gpt-6.3-astra";
   astra.addEventListener("click", () => selectModel(BUILD_ASTRA_MODE));
 
   const neon = makeOption(
     t("buildModels.neon"),
     NEON_MANUAL_SELECTION_ENABLED
-      ? (isEn ? "Deep Vertex AI reasoning with auto search" : "Avtomatik axtarışlı dərin Vertex AI analizi")
+      ? (t("ui.deepVertexAIReasoningWithAutoSearch"))
       : t("intake.neonUnavailable"),
     neonSelected,
     createPremiumModelChip(isEn),
@@ -2296,7 +2255,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const effortHeader = element("button", "ask-performance-header");
   effortHeader.type = "button";
   effortHeader.setAttribute("aria-expanded", "false");
-  const effortLevels = ["medium", "high", "xhigh"].map(level => [level, t(`buildEfforts.${level}`, {}, isEn ? "en" : "az")]);
+  const effortLevels = ["medium", "high", "xhigh"].map(level => [level, t(`buildEfforts.${level}`, {}, getLanguage())]);
   const currentEffort = effortLevels.some(([v]) => v === state.buildFasterThinkingLevel)
     ? state.buildFasterThinkingLevel
     : "medium";
@@ -2320,7 +2279,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
 
   const effortGroup = element("div", "build-effort-segmented");
   effortGroup.setAttribute("role", "radiogroup");
-  effortGroup.setAttribute("aria-label", isEn ? "Thinking level" : "Düşünmə səviyyəsi");
+  effortGroup.setAttribute("aria-label", t("ui.thinkingLevel"));
   const segmentButtons = [];
   const setEffortValue = (value) => {
     state.buildFasterThinkingLevel = value;
@@ -2373,8 +2332,8 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   const searchTitle = element("strong", "ask-thinking-title");
   searchTitle.append(element("span", "", "Web Search"));
   const searchDesc = element("small", "ask-thinking-desc", neonSelected
-    ? (isEn ? "Always automatic on Gemini 4 Neon" : "Gemini 4 Neon-da həmişə avtomatikdir")
-    : (isEn ? "Search the web when needed" : "Lazım olduqda vebdə axtar"));
+    ? (t("ui.alwaysAutomaticOnGemini4Neon"))
+    : (t("ui.searchTheWebWhenNeeded")));
   searchInfo.append(searchTitle, searchDesc);
 
   const searchToggleLabel = element("label", "ask-ios-toggle");
@@ -2382,7 +2341,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   searchInput.type = "checkbox";
   searchInput.checked = buildSearchEnabled;
   if (neonSelected) searchInput.disabled = true;
-  searchInput.setAttribute("aria-label", isEn ? "Enable Web Search" : "Veb axtarışı aktiv et");
+  searchInput.setAttribute("aria-label", t("ui.enableWebSearch"));
   searchInput.addEventListener("change", () => {
     if (state.buildModel === "neon") {
       searchInput.checked = true;
@@ -2401,27 +2360,29 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
   searchCard.append(searchMainRow);
 
   const advancedSettings = element("details", "ask-advanced-settings");
-  const advancedTrigger = element("summary", "ask-advanced-settings-trigger", isEn ? "Advanced Settings" : "Əlavə parametrlər");
+  const advancedTrigger = element("summary", "ask-advanced-settings-trigger", t("ui.advancedSettings"));
   advancedSettings.append(advancedTrigger, searchCard);
 
   popover.append(auto, createThirdPartyModelsSectionHeader(), astra, neon);
   if (astraSelected) popover.append(effortControl);
   popover.append(advancedSettings);
   menu.append(trigger, popover);
+  trigger.addEventListener("click", () => animateModelPanel(menu, true));
   menu.addEventListener("toggle", () => {
     if (!menu.open) advancedSettings.open = false;
+    else animateModelPanel(menu);
   });
   trigger.addEventListener("click", (event) => {
     if (window.innerWidth <= 767) {
       event.preventDefault();
-      openMobileModelSheet("build");
+      openMobileModelSheet("build", trigger);
     }
   });
   // Scope dismissal listeners to this component's lifetime.
   menu.addEventListener("toggle", () => {
     if (!menu.open) return;
     const controller = new AbortController();
-    const close = () => { menu.open = false; controller.abort(); };
+    const close = () => { animateModelPanel(menu, true); menu.open = false; controller.abort(); };
     document.addEventListener("pointerdown", (event) => {
       if (!menu.isConnected || !menu.contains(event.target)) close();
     }, { signal: controller.signal });
@@ -2434,7 +2395,7 @@ function createBuildModelSelector(isEn, { onSelect = null } = {}) {
 }
 
 function premiumModelBadge(isEn) {
-  return state.currentUser ? (isEn ? "New" : "Yeni") : (isEn ? "Sign-in required" : "Giriş tələb olunur");
+  return state.currentUser ? (t("ui.new")) : (t("ui.signinRequired"));
 }
 
 function createPremiumModelChip(isEn) {
@@ -2492,6 +2453,7 @@ function createAskSolOption(mobile = false) {
       } catch {}
     }
     if (mobile) closeMobileModelSheet();
+    else if (option.isConnected) animateModelPanel(option.closest("details"), true);
     render();
   });
   option.type = "button";
@@ -2509,7 +2471,7 @@ function createAskSolOption(mobile = false) {
   );
   info.append(
     titleRow,
-    element("small", "", isEn ? "For complex everyday tasks" : "Gündəlik ağır işlər üçün"),
+    element("small", "", t("ui.forComplexEverydayTasks")),
   );
   leading.append(info);
   const check = element("span", mobile ? "mobile-model-card-check" : "ask-model-check");
@@ -2523,8 +2485,8 @@ function createAskSolOption(mobile = false) {
   return option;
 }
 
-function openMobileModelSheet(mode = "ask") {
-  const overlay = document.querySelector("#mobileModelSheetOverlay");
+function openMobileModelSheet(mode = "ask", trigger = null) {
+  const overlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileModelSheetOverlay"));
   if (!overlay) return;
   const isEn = getLanguage() === "en";
 
@@ -2541,9 +2503,23 @@ function openMobileModelSheet(mode = "ask") {
   }
 
   const sheet = element("div", "mobile-model-sheet");
+  // The header shares this sheet. Only composer triggers supply an origin.
+  const glass = setComposerSheetOrigin(sheet, overlay, trigger);
+  overlay.classList.toggle("composer-model-glass", glass);
   sheet.setAttribute("role", "dialog");
   sheet.setAttribute("aria-modal", "true");
   sheet.setAttribute("aria-label", t("ask.modelSheet.title"));
+
+  const reveal = () => {
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    // Resolve the initial folded state before transitioning on the next frame.
+    if (glass) void sheet.offsetWidth;
+    requestAnimationFrame(() => {
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      if (sheet.parentNode === overlay && !overlay.classList.contains("is-closing")) overlay.classList.add("is-open");
+    });
+  };
 
   // Drag handle
   const dragArea = element("div", "mobile-sheet-drag-area");
@@ -2554,7 +2530,7 @@ function openMobileModelSheet(mode = "ask") {
   const title = element("h3", "mobile-sheet-title", t("ask.modelSheet.title"));
   const closeBtn = button("✕", "mobile-sheet-close-btn", closeMobileModelSheet);
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", t("common.close") || "Bağla");
+  closeBtn.setAttribute("aria-label", t("common.close"));
   header.append(title, closeBtn);
 
   // Body
@@ -2586,7 +2562,7 @@ function openMobileModelSheet(mode = "ask") {
     sheet.append(dragArea, header, body);
     overlay.append(sheet);
     attachSwipeDownToClose(sheet, closeMobileModelSheet);
-    requestAnimationFrame(() => overlay.classList.add("is-open"));
+    reveal();
     return;
   }
 
@@ -2637,9 +2613,7 @@ function openMobileModelSheet(mode = "ask") {
   overlay.appendChild(sheet);
   attachSwipeDownToClose(sheet, closeMobileModelSheet);
 
-  requestAnimationFrame(() => {
-    overlay.classList.add("is-open");
-  });
+  reveal();
 }
 
 let activeProfileMenu = null;
@@ -2871,12 +2845,12 @@ function openUserProfileMenu(trigger) {
     }, { passive: false, signal });
   } else {
     document.addEventListener("click", (event) => {
-      if (!surface.contains(event.target) && !trigger.contains(event.target)) {
-        closeUserProfileMenu({ restoreFocus: !event.target.closest?.("a[href], button, input, select, textarea, [tabindex]") });
+      if (!surface.contains(/** @type {Element} */ (event.target)) && !trigger.contains(/** @type {Element} */ (event.target))) {
+        closeUserProfileMenu({ restoreFocus: !/** @type {Element} */ (event.target).closest?.("a[href], button, input, select, textarea, [tabindex]") });
       }
     }, { signal });
     document.addEventListener("focusin", (event) => {
-      if (!surface.contains(event.target) && event.target !== trigger) closeUserProfileMenu({ restoreFocus: false });
+      if (!surface.contains(/** @type {Element} */ (event.target)) && /** @type {Element} */ (event.target) !== trigger) closeUserProfileMenu({ restoreFocus: false });
     }, { signal });
   }
   showProfileAdminLink(menu, secondary, admin, reposition);
@@ -2891,31 +2865,10 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-function isComplexAskQuery(lastUserMsg = "", hasStrategyContext = false) {
-  const cleanMsg = String(lastUserMsg || "").trim();
-  if (!cleanMsg) return false;
-
-  const deepHighPattern = /(hərtərəfli dərin analiz|hərtərəfli analiz|hərtərəfli təhlil|geniş təhlil|dərin araşdır|dərindən düşün|daha dərindən düşün|bütün detalları ilə|addım-addım.*hesabla|audit hesabatı|maliyyə modeli|unit economics|dcf|npv|irr|həssaslıq analizi|sensitivity analysis|sistem arxitekturası|deep analysis|in-depth analysis|comprehensive analysis|financial model|think deeper|step-by-step.*model)/i;
-  if (deepHighPattern.test(cleanMsg)) return true;
-
-  const modelingMediumPattern = /(rəqib analizi|swot analizi|swot matrisi|büdcə bölgüsü|cac\s*\/\s*ltv|roi\s+hesabla|unit\s+iqtisadiyyat|tam marketinq planı|go-to-market|gtm\s+strategiya|competitor analysis|budget breakdown|marketing plan|architecture review|kohort analizi)/i;
-  if (modelingMediumPattern.test(cleanMsg)) return true;
-
-  if (hasStrategyContext && /(analiz|təhlil|strategiya|plan|büdcə|rəqib|audit|hesabla|müqayisə|proqnoz|forecast|strategy|analysis)/i.test(cleanMsg)) {
-    return true;
-  }
-
-  if (cleanMsg.length >= 450 && /(analiz|təhlil|strategiya|maliyyə|büdcə|rəqib|arxitektura|hesabla|müqayisə|proqnoz|optimallaşdır|model|audit|risk|plan)/i.test(cleanMsg)) {
-    return true;
-  }
-
-  return false;
-}
-
 function getAskMessageModelInfo(model) {
   return {
     isGemini: /^gemini-/i.test(model || ""),
-    isTerra: model === "gpt-6.1-terra",
+    isTerra: model === ASK_DEFAULT_MODEL,
     displayName: model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : "Auto",
   };
 }
@@ -2947,113 +2900,18 @@ function getFileIconSvg(mimeType = "", fileName = "") {
   return `<svg class="ask-file-type-icon is-doc" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>`;
 }
 
-const STATUS_LABELS_AZ = {
-  draft: "Qaralama",
-  analyzing: "Analiz edilir",
-  needs_clarification: "Məlumat gözlənilir",
-  generating: "Hazırlanır",
-  ready: "Hazırdır",
-  refining: "Yenilənir",
-  saved: "Yadda saxlanıb",
-  error: "Xəta",
-};
-
-const STATUS_LABELS_EN = {
-  draft: "Draft",
-  analyzing: "Analyzing",
-  needs_clarification: "Clarification Needed",
-  generating: "Generating",
-  ready: "Ready",
-  refining: "Refining",
-  saved: "Saved",
-  error: "Error",
-};
-
-const STATUS_LABELS = new Proxy({}, {
-  get(target, prop) {
-    const dict = getLanguage() === "en" ? STATUS_LABELS_EN : STATUS_LABELS_AZ;
-    return dict[prop] || prop;
-  },
-});
-
-function getQuickActions() {
-  const isEn = getLanguage() === "en";
-  return isEn ? [
-    ["shorten", "Shorten"],
-    ["localize_azerbaijan", "Localize"],
-    ["think_deeper", "Think deeper"],
-    ["make_practical", "Make practical"],
-    ["budget_optimize", "Optimize budget"],
-  ] : [
-    ["shorten", "Qısalt"],
-    ["localize_azerbaijan", "Lokallaşdır"],
-    ["think_deeper", "Daha dərindən düşün"],
-    ["make_practical", "Praktik et"],
-    ["budget_optimize", "Büdcəni optimallaşdır"],
-  ];
-}
-
-const QUICK_ACTIONS = new Proxy([], {
-  get(target, prop) {
-    const actions = getQuickActions();
-    if (prop === "forEach") return (fn) => actions.forEach(fn);
-    if (prop === "map") return (fn) => actions.map(fn);
-    if (prop === "length") return actions.length;
-    return actions[prop];
-  },
-});
-
-const LOADING_ASK_PLACEHOLDERS_AZ = [
-  "Brendinq prosesi nə qədər vaxt aparır?",
-  "Hədəf auditoriyanı necə dəqiq seqmentləşdirim?",
-  "Marketinq büdcəsini kanallar üzrə necə bölüşdürməliyəm?",
-  "Rəqib analizində ən vacib 3 metrikan nədir?",
-  "B2B üçün ən effektiv satış kanalları hansılardır?",
-  "CAC və LTV nisbətini necə optimallaşdıraq?",
-  "Instagram reklamlarında ROAS-ı necə artıraq?",
-  "Startap üçün ilkin böyümə (growth) taktikaları nələrdir?",
-  "Strategiya hazır olduqdan sonra ilk addım nə olmalıdır?",
-  "Məhsulun unikal satış təklifini (USP) necə formalaşdıraq?",
-  "E-ticarətdə səbət tərketmə faizini necə azalda bilərik?",
-  "Kontent marketinqi ilə orqanik trafiki necə artıraq?",
-];
-
-const LOADING_ASK_PLACEHOLDERS_EN = [
-  "How long does the branding process typically take?",
-  "How can I accurately segment my target audience?",
-  "How should I allocate the marketing budget across channels?",
-  "What are the 3 most critical metrics in competitor analysis?",
-  "What are the most effective acquisition channels for B2B?",
-  "How do we optimize our CAC to LTV ratio?",
-  "How can we maximize ROAS on paid social campaigns?",
-  "What are high-impact initial growth tactics for a startup?",
-  "What should the immediate first step be after finalizing strategy?",
-  "How do we define a differentiated Unique Selling Proposition (USP)?",
-  "How can we reduce cart abandonment rates in e-commerce?",
-  "How can we scale organic search traffic with content marketing?",
-];
-
-const LOADING_ASK_PLACEHOLDERS = new Proxy([], {
-  get(target, prop) {
-    const list = getLanguage() === "en" ? LOADING_ASK_PLACEHOLDERS_EN : LOADING_ASK_PLACEHOLDERS_AZ;
-    if (prop === "slice") return (...args) => list.slice(...args);
-    if (prop === "forEach") return (fn) => list.forEach(fn);
-    if (prop === "map") return (fn) => list.map(fn);
-    if (prop === "length") return list.length;
-    return list[prop];
-  },
-});
-
-let loadingAskPlaceholderTimer = null;
-let refinementPlaceholderTimer = null;
-let askPlaceholderTimer = null;
-
-function stopAskPlaceholderAnimation() {
-  if (askPlaceholderTimer) {
-    clearTimeout(askPlaceholderTimer);
-    askPlaceholderTimer = null;
+function statusLabel(status) {
+  switch (status) {
+    case "draft": return t("ui.strategyDraft");
+    case "ready": return t("ui.ready");
+    case "refining": return t("ui.strategyRefining");
+    case "saved": return t("ui.strategySaved");
+    case "error": return t("ui.error");
+    default: return status;
   }
 }
+
+let refinementPlaceholderTimer = null;
 
 function getCookie(name) {
   try {
@@ -3092,7 +2950,7 @@ const state = {
   buildPreparationEstimate: null,
   buildEstimateBrief: "",
   buildEstimateUnavailable: false,
-  buildCarbonEscalated: false,
+  buildFlagshipEscalated: false,
   questions: [],
   clarificationIndex: 0,
   clarificationDrafts: {},
@@ -3131,9 +2989,6 @@ const state = {
   isPrioritizingPlanner: false,
   askMessages: [],
   askDraft: "",
-  askPluginIds: [],
-  askArtifactId: null,
-  askArtifactName: "",
   askRetry: null,
   askLoading: false,
   askError: "",
@@ -3260,9 +3115,6 @@ function sanitizeAskMessageForApi(message) {
   if (message.status) clean.status = message.status;
   if (message.statusText) clean.statusText = message.statusText;
   if (message.groundingMetadata) clean.groundingMetadata = message.groundingMetadata;
-  if (Array.isArray(message.artifacts)) clean.artifacts = message.artifacts;
-  if (message.execution) clean.execution = message.execution;
-  if (Array.isArray(message.pluginIds)) clean.pluginIds = message.pluginIds;
   if (message.type) clean.type = message.type;
   if (message.jobId) clean.jobId = message.jobId;
   if (message.id) clean.id = message.id;
@@ -3291,60 +3143,16 @@ function getActiveThinkingInitialLabel(message, isEn) {
   const isTechnical = /kod|code|bug|xəta|error|api|db|data|database|funksiya|function/i.test(lower);
 
   if (isConfusion) {
-    return isEn ? "Understanding the Confusion" : "Konteksti və sualı analiz edirəm...";
+    return t("ui.understandingTheConfusion");
   }
   if (isStrategy) {
-    return isEn ? "Analyzing Strategic Dimensions…" : "Strateji konteksti analiz edirəm…";
+    return t("ui.analyzingStrategicDimensions");
   }
   if (isTechnical) {
-    return isEn ? "Evaluating Architecture & Logic…" : "Məntiqi və texniki detalları dəyərləndirirəm…";
+    return t("ui.evaluatingArchitectureLogic");
   }
-  return isEn ? "Understanding the context…" : "Düşünürəm…";
+  return t("ui.understandingTheContext");
 }
-
-const askActiveThinkingStages = [
-  [3500, "Əsas amilləri və faktorları araşdırıram...", "Evaluating key factors & nuances..."],
-  [8000, "Strateji yanaşmanı və variantları dəyərləndirirəm...", "Analyzing trade-offs & approaches..."],
-  [14000, "Dərin və strukturlaşdırılmış həlli qururam...", "Structuring the strategic response..."],
-  [22000, "Yekun cavabı formalaşdırıram...", "Synthesizing final insights..."],
-];
-
-const ASK_SEARCH_STAGES_AZ = [
-  "Axtarış edirəm",
-  "Mənbələri yoxlayıram",
-  "Məlumatlar birləşdirilir",
-  "Yekunlaşdırıram",
-];
-const ASK_SEARCH_STAGES_EN = [
-  "Searching",
-  "Checking sources",
-  "Synthesizing information",
-  "Finalizing",
-];
-const ASK_BRIEF_STAGES_AZ = [
-  "Brif oxunur",
-  "Kontekst təhlil olunur",
-  "Fikirlər birləşdirilir",
-  "Cavab hazırlanır",
-];
-const ASK_BRIEF_STAGES_EN = [
-  "Reading brief",
-  "Analyzing context",
-  "Synthesizing insights",
-  "Preparing response",
-];
-const ASK_STRATEGY_STAGES_AZ = [
-  "Strategiya oxunur",
-  "Kontekst təhlil olunur",
-  "Fikirlər birləşdirilir",
-  "Cavab hazırlanır",
-];
-const ASK_STRATEGY_STAGES_EN = [
-  "Reading strategy",
-  "Analyzing context",
-  "Synthesizing insights",
-  "Preparing response",
-];
 
 function isGenericAskSearchStatusText(text) {
   const normalized = String(text || "").trim().toLowerCase().replace(/[.…]+$/, "");
@@ -3377,11 +3185,11 @@ function startAskSearchStages(message) {
       clearAskSearchStages(message);
       return;
     }
-    if (entry.stageIndex < ASK_SEARCH_STAGES_AZ.length - 1) {
+    if (entry.stageIndex < TRANSLATIONS[getLanguage()].ui.searchStages.length - 1) {
       entry.stageIndex += 1;
       updateActiveAskThinkingStatus(message);
     }
-    if (entry.stageIndex >= ASK_SEARCH_STAGES_AZ.length - 1 && entry.intervalId) {
+    if (entry.stageIndex >= TRANSLATIONS[getLanguage()].ui.searchStages.length - 1 && entry.intervalId) {
       clearInterval(entry.intervalId);
       entry.intervalId = null;
     }
@@ -3424,11 +3232,11 @@ function startAskBriefStages(message) {
       clearAskBriefStages(message);
       return;
     }
-    if (entry.stageIndex < ASK_BRIEF_STAGES_AZ.length - 1) {
+    if (entry.stageIndex < TRANSLATIONS[getLanguage()].ui.briefStages.length - 1) {
       entry.stageIndex += 1;
       updateActiveAskThinkingStatus(message);
     }
-    if (entry.stageIndex >= ASK_BRIEF_STAGES_AZ.length - 1 && entry.intervalId) {
+    if (entry.stageIndex >= TRANSLATIONS[getLanguage()].ui.briefStages.length - 1 && entry.intervalId) {
       clearInterval(entry.intervalId);
       entry.intervalId = null;
     }
@@ -3487,13 +3295,14 @@ function askThinkingIcon(isSearching, isDefault = false, message = null) {
 }
 
 function getAskAcknowledgment(prompt, language) {
+  if (["tr", "es", "ru"].includes(language)) return t("ui.ack", {}, language);
   const words = prompt.slice(0, 2000).replaceAll("İ", "i").toLowerCase().match(/\p{L}+/gu) || [];
   let balance = 0;
   for (const word of words) {
     if (/[əğıöüşç]/u.test(word) || /^(bir|izah|hesabla|tap|salam|et|yaz)$/.test(word)) balance++;
     else if (/^(the|this|what|how|why|can|would|with|please|explain|calculate|show|compare|if|and|hello|hi)$/.test(word)) balance--;
   }
-  return balance < 0 || (balance === 0 && language === "en") ? "I got your request" : "Sorğunu aldım";
+  return t("ui.ack", {}, balance < 0 || (balance === 0 && language === "en") ? "en" : "az");
 }
 
 function createAskThinkingIndicator(message, isEn, className = "") {
@@ -3537,15 +3346,15 @@ function askThinkingLabel(message, isEn) {
     if (!isGenericAskSearchStatusText(message.statusText)) {
       return message.statusText;
     }
-    const stages = isEn ? ASK_SEARCH_STAGES_EN : ASK_SEARCH_STAGES_AZ;
+    const stages = TRANSLATIONS[getLanguage()].ui.searchStages;
     const stageIdx = askSearchTimers.get(message)?.stageIndex ?? 0;
     return stages[Math.min(stageIdx, stages.length - 1)];
   }
   if (isBriefContextWaitActive(message)) {
     const meta = getAskMessageMeta(message);
     const stages = meta.strategyContextWait && !meta.briefContextWait
-      ? (isEn ? ASK_STRATEGY_STAGES_EN : ASK_STRATEGY_STAGES_AZ)
-      : (isEn ? ASK_BRIEF_STAGES_EN : ASK_BRIEF_STAGES_AZ);
+      ? (TRANSLATIONS[getLanguage()].ui.strategyStages)
+      : (TRANSLATIONS[getLanguage()].ui.briefStages);
     const stageIdx = askBriefTimers.get(message)?.stageIndex ?? 0;
     return stages[Math.min(stageIdx, stages.length - 1)];
   }
@@ -3553,7 +3362,7 @@ function askThinkingLabel(message, isEn) {
   if (isAskThinkingActive(message)) {
     return getActiveThinkingInitialLabel(message, isEn);
   }
-  return isEn ? "Preparing your response" : "Cavab hazırlanır";
+  return t("ui.preparingYourResponse");
 }
 
 // Background Jobs — analysis processes that continue when user leaves loading page
@@ -3575,7 +3384,7 @@ function isExpiredGroundedBackgroundJob(job, now = Date.now()) {
     job?.startedAt,
     job?.updatedAt,
   ]
-    .map((ts) => (typeof ts === "string" || typeof ts === "number" ? Date.parse(ts) : NaN))
+    .map((ts) => (typeof ts === "number" ? ts : typeof ts === "string" ? Date.parse(ts) : NaN))
     .filter((ms) => Number.isFinite(ms) && ms > 0);
   if (candidates.length === 0) return true; // Fail closed when grounded provenance lacks a valid timestamp
   const anchorMs = Math.min(...candidates);
@@ -3596,10 +3405,6 @@ function loadBackgroundJobs() {
 
 function removeBackgroundJob(id) {
   backgroundJobs = backgroundJobs.filter((j) => j.id !== id);
-}
-
-function clearCompletedBackgroundJobs() {
-  backgroundJobs = backgroundJobs.filter((j) => j.status === "generating");
 }
 
 function element(tag, className, text) {
@@ -3631,10 +3436,9 @@ function trackEvent(name, metadata = {}) {
 }
 
 function formatDate(value) {
-  const isEn = getLanguage() === "en";
-  if (!value) return isEn ? "Just now" : "İndi";
+  if (!value) return t("ui.justNow");
   const date = new Date(value);
-  if (isNaN(date.getTime())) return isEn ? "Just now" : "İndi";
+  if (isNaN(date.getTime())) return t("ui.justNow");
 
   const now = new Date();
   const isToday = date.toDateString() === now.toDateString();
@@ -3643,27 +3447,13 @@ function formatDate(value) {
   yesterday.setDate(yesterday.getDate() - 1);
   const isYesterday = date.toDateString() === yesterday.toDateString();
 
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  const time = `${hours}:${minutes}`;
-
-  if (isToday) {
-    return isEn ? `Today, ${time}` : `Bu gün, ${time}`;
-  }
-  if (isYesterday) {
-    return isEn ? `Yesterday, ${time}` : `Dünən, ${time}`;
-  }
-
-  const monthsAz = ["Yan", "Fev", "Mar", "Apr", "May", "İyn", "İyl", "Avq", "Sen", "Okt", "Noy", "Dek"];
-  const monthsEn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const months = isEn ? monthsEn : monthsAz;
-  const day = date.getDate();
-  const month = months[date.getMonth()] || "";
-
-  if (date.getFullYear() === now.getFullYear()) {
-    return isEn ? `${month} ${day}, ${time}` : `${day} ${month}, ${time}`;
-  }
-  return isEn ? `${month} ${day}, ${date.getFullYear()}` : `${day} ${month} ${date.getFullYear()}`;
+  const time = new Intl.DateTimeFormat(localeFor(getLanguage()), { hour: "2-digit", minute: "2-digit" }).format(date);
+  if (isToday || isYesterday) return t(isToday ? "ui.today" : "ui.yesterday") + ", " + time;
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return new Intl.DateTimeFormat(localeFor(getLanguage()), {
+    day: "numeric", month: "short", year: sameYear ? undefined : "numeric",
+    ...(sameYear ? { hour: "2-digit", minute: "2-digit" } : {}),
+  }).format(date);
 }
 
 function slugify(value) {
@@ -3834,8 +3624,7 @@ function syncResearchConversationLoading(message) {
 async function cancelResearchJob(message, surface = getActiveConversationSurface()) {
   if (!message) return;
   const epoch = state.identityEpoch;
-  const expectedUserId = getIdentityUserId();
-  const isEn = getLanguage() === "en";
+  const expectedUserId = state.currentUser?.id || null;
   const conv = findConversationForResearchMessage(message) || getConversationState(surface);
   const jobId = message.jobId || null;
 
@@ -3857,8 +3646,7 @@ async function cancelResearchJob(message, surface = getActiveConversationSurface
   }
 
   message.status = "cancelled";
-  message.error = isEn ? "Research was canceled." : "Araşdırma dayandırıldı.";
-  message.generatingArtifacts = false;
+  message.error = t("ui.researchWasCanceled");
   message._cancelling = false;
   if (conv) {
     conv.loading = false;
@@ -3894,6 +3682,9 @@ function abortAskMessage() {
   if (!targetSurface || targetSurface === "ask") {
     stopAskRunPolling();
     activeAskRunMeta = null;
+  }
+  if (cancelTarget?.chatId && !state.askChatId) {
+    try { sessionStorage.removeItem("helmer_active_ask_chat"); } catch { }
   }
   if (cancelTarget && (cancelTarget.runId || cancelTarget.chatId || cancelTarget.idempotencyKey)) {
     if (cancelTarget.runId) stoppedAskRunKeys.add(String(cancelTarget.runId).toLowerCase());
@@ -3980,8 +3771,7 @@ async function api(path, options = {}) {
   let response;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
-  const isEn = getLanguage() === "en";
-  const currentLang = isEn ? "en" : "az";
+  const currentLang = getLanguage();
   try {
     response = await fetch(path, {
       ...options,
@@ -3996,13 +3786,14 @@ async function api(path, options = {}) {
     });
   } catch (error) {
     if (error.name === "AbortError" || options.signal?.aborted) {
-      const abortErr = new Error(isEn ? "Execution stopped." : "İcra dayandırıldı.");
-      abortErr.name = "AbortError";
+      const abortErr = Object.assign(new Error(t("ui.executionStopped")), {
+        name: "AbortError",
+      });
       throw abortErr;
     }
     throw new Error(navigator.onLine
-      ? (isEn ? "Unable to generate strategy. Please try again in a few seconds." : "Strategiyanı hazırlamaq mümkün olmadı. Bir neçə saniyə sonra yenidən yoxla.")
-      : (isEn ? "No internet connection." : "İnternet bağlantısı yoxdur."));
+      ? (t("ui.unableToGenerateStrategyPleaseTryAgainIn"))
+      : (t("ui.noInternetConnection")));
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -4013,12 +3804,14 @@ async function api(path, options = {}) {
       window.dispatchEvent(new CustomEvent("helmer:pending-registration-required", { detail: { redirectTo: data.redirectTo || "/complete-registration" } }));
     }
     const safeMessage = data.error || (path === "/api/ask"
-      ? (isEn ? "Unable to generate response." : "Cavabı hazırlamaq mümkün olmadı.")
-      : (isEn ? "Unable to generate strategy. Please try again in a few seconds." : "Strategiyanı hazırlamaq mümkün olmadı. Bir neçə saniyə sonra yenidən yoxla."));
-    const error = new Error(safeMessage);
-    error.code = data.code;
-    error.status = response.status;
-    error.model = data.model;
+      ? (t("ui.unableToGenerateResponse"))
+      : (t("ui.unableToGenerateStrategyPleaseTryAgainIn")));
+    /** @type {RequestError} */
+    const error = Object.assign(new Error(safeMessage), {
+      code: data.code,
+      status: response.status,
+      model: data.model,
+    });
     if (data.limitReason) error.limitReason = data.limitReason;
     if (Number.isFinite(data.retryAfterSeconds)) error.retryAfterSeconds = data.retryAfterSeconds;
     if (Number.isFinite(data.nextAvailableAt)) error.nextAvailableAt = data.nextAvailableAt;
@@ -4058,7 +3851,7 @@ function formatBackgroundLimitNotice(errData) {
       : (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? Date.now() + retryAfterSeconds * 1000 : NaN);
     if (!Number.isFinite(targetMs)) return "";
     try {
-      const locale = getLanguage() === "en" ? "en-US" : "az-AZ";
+      const locale = localeFor(getLanguage());
       return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(new Date(targetMs));
     } catch {
       return "";
@@ -4090,7 +3883,7 @@ function formatBackgroundLimitNotice(errData) {
 function setError(error, retry, returnStatus = "draft", retryLabel = null) {
   const limitNotice = formatBackgroundLimitNotice(error);
   state.errorTitle = limitNotice ? limitNotice.title : null;
-  state.error = limitNotice ? limitNotice.body : (error?.message || (getLanguage() === "en" ? "An unexpected error occurred." : "Gözlənilməz xəta baş verdi."));
+  state.error = limitNotice ? limitNotice.body : (error?.message || (t("ui.anUnexpectedErrorOccurred")));
   state.retry = retry;
   state.retryLabel = retryLabel;
   setStatus(returnStatus);
@@ -4106,14 +3899,13 @@ function clearError() {
 
 function errorBanner() {
   if (!state.error) return null;
-  const isEn = getLanguage() === "en";
   const banner = element("div", "error-banner");
   const copy = element("div");
-  copy.append(element("strong", "", state.errorTitle || (isEn ? "Request not completed" : "Sorğu tamamlanmadı")), element("p", "", state.error));
+  copy.append(element("strong", "", state.errorTitle || (t("ui.requestNotCompleted"))), element("p", "", state.error));
   banner.append(copy);
   if (state.retry) {
     banner.append(
-      button(state.retryLabel || (isEn ? "Try again" : "Yenidən cəhd et"), "secondary-button compact", () => {
+      button(state.retryLabel || (t("ui.tryAgain")), "secondary-button compact", () => {
         const retry = state.retry;
         clearError();
         retry();
@@ -4132,18 +3924,18 @@ function offerBuildAuto(error, retry, returnStatus) {
     if (isIdentityStale(epoch, expectedUserId)) return;
     state.buildModel = "auto";
     retry();
-  }, returnStatus, getLanguage() === "en" ? "Continue with Auto" : "Auto ilə davam et");
+  }, returnStatus, t("ui.continueWithAuto"));
   return true;
 }
 
 function openSidebar() {
-  document.querySelectorAll("details.ask-context-menu").forEach((el) => { el.open = false; });
+  /** @type {NodeListOf<HTMLDetailsElement>} */ (document.querySelectorAll("details.ask-context-menu")).forEach((el) => { el.open = false; });
   document.querySelector("#appShell").classList.remove("navigation-hidden");
-  document.querySelector("#navigationRestore").hidden = true;
+  /** @type {HTMLElement | null} */ (document.querySelector("#navigationRestore")).hidden = true;
   sidebar.inert = false;
-  document.querySelector(".navigation-rail").inert = true;
+  /** @type {HTMLElement | null} */ (document.querySelector(".navigation-rail")).inert = true;
   sidebar.classList.add("is-open");
-  document.querySelector(".app-main").inert = window.matchMedia("(max-width: 820px)").matches;
+  /** @type {HTMLElement | null} */ (document.querySelector(".app-main")).inert = window.matchMedia("(max-width: 820px)").matches;
   document.body.classList.add("sidebar-open");
   mobileOverlay.hidden = !window.matchMedia("(max-width: 820px)").matches;
   requestAnimationFrame(() => { if (sidebar.classList.contains("is-open")) sidebarClose.focus(); });
@@ -4157,9 +3949,9 @@ function openSidebar() {
 function closeSidebar() {
   const restoreFocus = sidebar.contains(document.activeElement);
   sidebar.inert = true;
-  document.querySelector(".navigation-rail").inert = false;
+  /** @type {HTMLElement | null} */ (document.querySelector(".navigation-rail")).inert = false;
   sidebar.classList.remove("is-open");
-  document.querySelector(".app-main").inert = false;
+  /** @type {HTMLElement | null} */ (document.querySelector(".app-main")).inert = false;
   document.body.classList.remove("sidebar-open");
   mobileOverlay.hidden = true;
   mobileMenuButton?.setAttribute("aria-expanded", "false");
@@ -4178,44 +3970,42 @@ function syncLanguageControls() {
   const skipLink = document.querySelector(".skip-link");
   if (skipLink) skipLink.textContent = t("nav.skipToMain");
 
-  const isEn = getLanguage() === "en";
-  for (const [id, az, en] of [
-    ["navigationHide", "Naviqasiyanı gizlət", "Hide navigation"],
-    ["navigationRestore", "Naviqasiyanı göstər", "Show navigation"],
-    ["railWhatsNewButton", "Yeniliklər", "What's new"],
-    ["railAboutButton", "Haqqımızda", "About"],
+  for (const [id, key] of [
+    ["navigationHide", "ui.hideNav"],
+    ["navigationRestore", "ui.showNav"],
+    ["railWhatsNewButton", "ui.whatsNew"],
+    ["railAboutButton", "ui.about"],
   ]) {
     const control = document.getElementById(id);
-    control?.setAttribute("aria-label", isEn ? en : az);
-    if (control?.hasAttribute("data-tooltip")) control.setAttribute("data-tooltip", isEn ? en : az);
+    control?.setAttribute("aria-label", t(key));
+    if (control?.hasAttribute("data-tooltip")) control.setAttribute("data-tooltip", t(key));
   }
-  const mobileMenuBtn = document.querySelector("#mobileMenuButton");
+  const mobileMenuBtn = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileMenuButton"));
   if (mobileMenuBtn) {
-    mobileMenuBtn.setAttribute("aria-label", t("nav.openMenu") || (isEn ? "Open menu" : "Menyunu aç"));
+    mobileMenuBtn.setAttribute("aria-label", t("nav.openMenu"));
   }
-  const mobileChatMenuBtn = document.querySelector("#mobileChatMenuButton");
+  const mobileChatMenuBtn = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileChatMenuButton"));
   if (mobileChatMenuBtn) {
-    mobileChatMenuBtn.setAttribute("aria-label", t("nav.openMenu") || (isEn ? "Open menu" : "Menyunu aç"));
+    mobileChatMenuBtn.setAttribute("aria-label", t("nav.openMenu"));
   }
-  const newChatLabel = t("nav.newChat") || (isEn ? "New chat" : "Yeni söhbət");
-  const mobileNewBtn = document.querySelector("#mobileNewButton");
+  const newChatLabel = t("nav.newChat");
+  const mobileNewBtn = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileNewButton"));
   if (mobileNewBtn) {
     mobileNewBtn.setAttribute("aria-label", newChatLabel);
     mobileNewBtn.setAttribute("title", newChatLabel);
   }
   const mobileMoreBtn = document.querySelector("#mobileMoreButton");
   if (mobileMoreBtn) {
-    const moreLabel = isEn ? "More options" : "Daha çox";
+    const moreLabel = t("ui.moreOptions");
     mobileMoreBtn.setAttribute("aria-label", moreLabel);
     mobileMoreBtn.setAttribute("title", moreLabel);
   }
-  mobileWorkspaceNav?.setAttribute("aria-label", isEn ? "Workspace" : "İş mühiti");
-  mobileChatModelButton?.setAttribute("aria-label", isEn ? "Model selection" : "Model seçimi");
+  mobileWorkspaceNav?.setAttribute("aria-label", t("ui.workspace"));
+  mobileChatModelButton?.setAttribute("aria-label", t("ui.modelSelection"));
 }
 
 function syncNav() {
   const isBuild = state.mode === "build";
-  const isEn = getLanguage() === "en";
   const nonHomeViews = ["list", "settings", "planner", "limits", "deep-research"];
   const isSplitNewChat = Boolean(splitWorkspace.state.open && state.view === "home");
   homeNav.classList.toggle("is-active", !nonHomeViews.includes(state.view) && !isSplitNewChat);
@@ -4236,8 +4026,8 @@ function syncNav() {
     railHomeButton.setAttribute("aria-label", isBuild ? t("nav.home") : t("nav.askChat"));
     homeNav.setAttribute("aria-label", isBuild ? t("nav.home") : t("nav.askChat"));
   }
-  railSearchButton?.setAttribute("data-tooltip", `${isEn ? "Search" : "Axtarış"}${shortcutSuffix("⌘ K", "Ctrl K")}`);
-  railSearchButton?.setAttribute("aria-label", isEn ? "Search" : "Axtarış");
+  railSearchButton?.setAttribute("data-tooltip", `${t("ui.search")}${shortcutSuffix("⌘ K", "Ctrl K")}`);
+  railSearchButton?.setAttribute("aria-label", t("ui.search"));
   railStrategiesButton.setAttribute("data-tooltip", `${t("nav.archive")}${shortcutSuffix("⌘ 2", "Ctrl 2")}`);
   railStrategiesButton.setAttribute("aria-label", t("nav.archive"));
   if (railPlannerButton) {
@@ -4258,25 +4048,22 @@ function syncNav() {
   }
   if (railLangToggleButton) {
     const currentLang = getLanguage();
-    const isEn = currentLang === "en";
     railLangToggleButton.setAttribute("data-tooltip", t("nav.languageToggle"));
     railLangToggleButton.setAttribute("aria-label", t("nav.languageToggleAria"));
     railLangToggleButton.setAttribute("title", t("nav.languageToggle"));
     if (railLangBadge) {
-      railLangBadge.textContent = isEn ? "EN" : "AZ";
+      railLangBadge.textContent = currentLang.toUpperCase();
     }
   }
   if (railAccountButton) {
-    const isEn = getLanguage() === "en";
-    railAccountButton.setAttribute("data-tooltip", t("nav.accountSettings") || (isEn ? "Account Settings" : "Hesab tənzimləmələri"));
-    railAccountButton.setAttribute("aria-label", t("nav.openAccountSettings") || (isEn ? "Open account settings" : "Hesab tənzimləmələrini aç"));
+    railAccountButton.setAttribute("data-tooltip", t("nav.accountSettings"));
+    railAccountButton.setAttribute("aria-label", t("nav.openAccountSettings"));
   }
   if (accountButton) {
-    const isEn = getLanguage() === "en";
-    accountButton.setAttribute("aria-label", t("nav.openAccountSettings") || (isEn ? "Open account settings" : "Hesab tənzimləmələrini aç"));
+    accountButton.setAttribute("aria-label", t("nav.openAccountSettings"));
   }
   syncSettingsRail();
-  const sidebarEl = document.querySelector("#sidebar");
+  const sidebarEl = /** @type {HTMLElement | null} */ (document.querySelector("#sidebar"));
   if (sidebarEl) {
     sidebarEl.setAttribute("aria-label", t("nav.mainNavAria"));
   }
@@ -4284,7 +4071,7 @@ function syncNav() {
   if (brandLink) {
     brandLink.setAttribute("aria-label", t("brand.homeAriaLabel"));
   }
-  const closeSidebarBtn = document.querySelector("#sidebarClose") || document.querySelector("#closeSidebarButton");
+  const closeSidebarBtn = /** @type {HTMLButtonElement | null} */ (document.querySelector("#sidebarClose")) || document.querySelector("#closeSidebarButton");
   if (closeSidebarBtn) {
     closeSidebarBtn.setAttribute("aria-label", t("nav.closeMenu"));
   }
@@ -4299,7 +4086,7 @@ function syncNav() {
 
   const searchLabel = searchNav?.querySelector("span");
   if (searchLabel) {
-    searchLabel.textContent = isEn ? "Search" : "Axtarış";
+    searchLabel.textContent = t("ui.search");
   }
 
   const homeLabel = homeNav.querySelector(".nav-label") || homeNav.querySelector("span:last-of-type");
@@ -4321,9 +4108,9 @@ function syncNav() {
   if (deepResearchLabel) {
     deepResearchLabel.textContent = t("nav.deepResearch");
   }
-  const deepResearchNewBadge = document.querySelector("#deepResearchNewBadge");
+  const deepResearchNewBadge = /** @type {HTMLSpanElement | null} */ (document.querySelector("#deepResearchNewBadge"));
   if (deepResearchNewBadge) {
-    deepResearchNewBadge.textContent = t("deepResearch.navNewBadge") || (getLanguage() === "en" ? "New" : "Yeni");
+    deepResearchNewBadge.textContent = t("deepResearch.navNewBadge");
   }
 
   // Minimalist lock indicators for guests on restricted navigation items (in sidebar)
@@ -4382,13 +4169,22 @@ function syncNav() {
     whatsNewNav.setAttribute("aria-label", t("nav.whatsNew"));
     whatsNewNav.setAttribute("data-tooltip", t("nav.whatsNew"));
   }
-  const railAboutButton = document.querySelector("#railAboutButton");
+  const faqNav = document.querySelector("#faqNav");
+  const faqNavLabel = faqNav?.querySelector(".faq-nav-label");
+  if (faqNavLabel) {
+    faqNavLabel.textContent = t("nav.faq");
+  }
+  if (faqNav) {
+    faqNav.setAttribute("aria-label", t("nav.faq"));
+    faqNav.setAttribute("data-tooltip", t("nav.faq"));
+  }
+  const railAboutButton = /** @type {HTMLElement | null} */ (document.querySelector("#railAboutButton"));
   if (railAboutButton) {
     railAboutButton.hidden = true;
     railAboutButton.setAttribute("aria-hidden", "true");
     railAboutButton.inert = true;
   }
-  const aboutNav = document.querySelector("#aboutNav");
+  const aboutNav = /** @type {HTMLElement | null} */ (document.querySelector("#aboutNav"));
   const aboutNavLabel = aboutNav?.querySelector(".about-nav-label");
   if (aboutNavLabel) {
     aboutNavLabel.textContent = t("nav.about");
@@ -4416,7 +4212,7 @@ function syncNav() {
   const labelEl = document.querySelector("#sidebarLabelText") || sidebarLabel;
   if (labelEl) {
     labelEl.textContent = state.mode === "ask" ? t("nav.chatHistory") : t("nav.recentWork");
-    document.querySelector("#recentViewAll").textContent = getLanguage() === "en" ? "View all ↗" : "Hamısına bax ↗";
+    document.querySelector("#recentViewAll").textContent = t("ui.viewAll");
   }
 
   const shortcutsBtn = document.querySelector("#keyboardShortcutsBtn");
@@ -4472,7 +4268,7 @@ function syncMode() {
   if (mobileWorkspaceNav) {
     mobileWorkspaceNav.hidden = !isHome || splitWorkspace.state.open;
     mobileWorkspaceNav.dataset.mode = state.mode;
-    for (const item of mobileWorkspaceNav.querySelectorAll("[data-workspace-mode]")) {
+    for (const item of /** @type {NodeListOf<HTMLElement>} */ (mobileWorkspaceNav.querySelectorAll("[data-workspace-mode]"))) {
       if (item.dataset.workspaceMode === state.mode) item.setAttribute("aria-current", "page");
       else item.removeAttribute("aria-current");
     }
@@ -4488,36 +4284,23 @@ function syncMode() {
   sidebarAskModeButton?.setAttribute("aria-selected", String(!isBuild));
 
   if (railModeToggleButton) {
-    const isEn = getLanguage() === "en";
-    const nextMode = isBuild ? "ask" : "build";
     const nextModeLabel = isBuild ? "Ask" : "Build";
-    const dblClickHint = isEn
-      ? `Double-click: Save ${nextModeLabel} as default`
-      : `İkiqat klik: ${nextModeLabel} default et`;
+    const dblClickHint = t("ui.doubleClick", { mode: nextModeLabel });
 
     railModeToggleButton.setAttribute(
       "data-tooltip",
-      `${isBuild ? (isEn ? "Mode: Build (Switch to Ask)" : "Rejim: Build (Ask-a keç)") : (isEn ? "Mode: Ask (Switch to Build)" : "Rejim: Ask (Build-ə keç)")} • ${dblClickHint}${shortcutSuffix("⌘ ⇧ A", "Ctrl ⇧ A")}`,
+      `${isBuild ? (t("ui.modeBuildSwitchToAsk")) : (t("ui.modeAskSwitchToBuild"))} • ${dblClickHint}${shortcutSuffix("⌘ ⇧ A", "Ctrl ⇧ A")}`,
     );
     railModeToggleButton.setAttribute(
       "aria-label",
       isBuild
-        ? (isEn ? `Switch to Ask mode (${dblClickHint})` : `Ask rejiminə keç (${dblClickHint})`)
-        : (isEn ? `Switch to Build mode (${dblClickHint})` : `Build rejiminə keç (${dblClickHint})`),
+        ? (t("ui.switchAsk", { hint: dblClickHint }))
+        : (t("ui.switchBuild", { hint: dblClickHint })),
     );
   }
 
   document.body.dataset.mode = state.mode;
   document.body.dataset.isHome = String(isHome);
-}
-
-function getDefaultWorkspaceMode() {
-  if (state.currentUser?.settings?.defaultMode) {
-    return state.currentUser.settings.defaultMode;
-  }
-  const cookieMode = getCookie("helmer_default_mode");
-  if (cookieMode === "ask" || cookieMode === "build") return cookieMode;
-  return "build";
 }
 
 let lastDefaultSavedTime = 0;
@@ -4572,12 +4355,9 @@ async function setDefaultWorkspaceMode(mode, { keepSettingsOpen = false } = {}) 
   }
   if (isIdentityStale(epoch, expectedUserId)) return;
 
-  const isEn = getLanguage() === "en";
   const modeLabel = mode === "ask" ? "Ask" : "Build";
   showToast(
-    isEn
-      ? `Default workspace mode saved: ${modeLabel}`
-      : `Default workspace rejimi "${modeLabel}" olaraq yadda saxlanıldı`,
+    t("ui.defaultSaved", { mode: modeLabel }),
     "success"
   );
 }
@@ -4812,7 +4592,7 @@ export function startNewDeepResearch({ initialDraft = "", focusInput = true } = 
     }
     if (focusInput) {
       setTimeout(() => {
-        document.querySelector("#askInput")?.focus();
+        /** @type {HTMLElement | null} */ (document.querySelector("#askInput"))?.focus();
       }, 50);
     }
   };
@@ -4859,7 +4639,7 @@ export function navigateToDeepResearch({ replaceRoute = false, initialDraft = ""
   }
   if (focusInput) {
     setTimeout(() => {
-      const activeInput = document.querySelector("#askInput");
+      const activeInput = /** @type {HTMLTextAreaElement | null} */ (document.querySelector("#askInput"));
       if (activeInput) {
         activeInput.focus();
         if (initialDraft) {
@@ -4920,9 +4700,6 @@ function startNewChat() {
   splitFollowInsertAfterCount = null;
   state.askDraft = "";
   state.askPendingFile = null;
-  state.askPluginIds = [];
-  state.askArtifactId = null;
-  state.askArtifactName = "";
   state.askRetry = null;
   state.askStrategyId = "";
   state.askBriefId = "";
@@ -4941,8 +4718,7 @@ function resetStrategy() {
     return;
   }
   if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED && state.status === "generating") {
-    const isEn = getLanguage() === "en";
-    showToast(isEn ? "A strategy is currently generating. Stop it first to start a new one." : "Strategiya hazırda hazırlanır. Yenisini başlatmaq üçün əvvəlcə dayandırın.", "info");
+    showToast(t("ui.aStrategyIsCurrentlyGeneratingStopItFirst"), "info");
     return;
   }
   const completeResetStrategy = () => {
@@ -5038,7 +4814,7 @@ if (typeof window !== "undefined" && typeof matchMedia === "function") {
   const syncStandaloneSplitEntryLabel = () => {
     const mobile = splitBreakpointQuery.matches;
     if (isDualViewUnavailable() && splitWorkspace.state.open) changeSplitLayout(false);
-    document.querySelectorAll(".split-entry-control").forEach(btn => {
+    /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".split-entry-control")).forEach(btn => {
       const label = btn.querySelector(".split-entry-control-label");
       if (label) label.textContent = splitOpenLabel(mobile);
       btn.ariaLabel = btn.title = splitOpenTitle(mobile);
@@ -5097,13 +4873,13 @@ function createSplitMenuOption(onSelect, mobile = false) {
 }
 
 function splitComposerFocus() {
-  const input = document.activeElement;
+  const input = /** @type {HTMLTextAreaElement | null} */ (document.activeElement);
   if (!["askInput", "briefInput"].includes(input?.id)) return null;
   return { id: input.id, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection };
 }
 
 function restoreSplitComposerFocus(selection) {
-  const input = selection && document.getElementById(selection.id);
+  const input = /** @type {HTMLTextAreaElement | null} */ (selection && document.getElementById(selection.id));
   if (!input || input.disabled) return false;
   input.focus({ preventScroll: true });
   input.setSelectionRange(selection.start, selection.end, selection.direction);
@@ -5225,6 +5001,7 @@ function changeSplitLayout(open, tab, originMode) {
     }
     render();
     if (!restoreSplitComposerFocus(selection)) {
+      /** @type {HTMLElement | null} */
       const target = open ? workspaceRoot.querySelector(".split-close") : workspaceRoot.querySelector(".ask-context-trigger, .split-entry-control");
       target?.focus({ preventScroll: true });
     }
@@ -5761,10 +5538,10 @@ function syncWorkspaceEntrance() {
   workspace.classList.add("workspace-entering");
   for (const [selector, name] of workspaceEntranceTargets) {
     const target = workspace.querySelector(selector);
-    const cssAnimation = target?.getAnimations().find((animation) => animation.animationName === name);
+    const cssAnimation = target?.getAnimations().find((animation) => /** @type {CSSAnimation} */ (animation).animationName === name);
     if (!cssAnimation) continue;
     // Keep the CSS keyframes and timing, but let the animation survive replacement of its target.
-    const animation = new Animation(new KeyframeEffect(cssAnimation.effect), document.timeline);
+    const animation = new Animation(new KeyframeEffect(/** @type {KeyframeEffect} */ (cssAnimation.effect)), document.timeline);
     animation.onfinish = () => {
       workspaceEntranceAnimations.delete(selector);
       animation.cancel();
@@ -5779,9 +5556,7 @@ function render({ scrollToSavedAsk = false } = {}) {
   syncWorkspaceRoute(state.view);
   stopBuildCountdown();
   stopBuildIntelligence();
-  stopAskPlaceholderAnimation();
   clearInterval(progressTimer);
-  clearInterval(loadingAskPlaceholderTimer);
   clearTimeout(refinementPlaceholderTimer);
   if (state.view !== "home" && splitWorkspace.state.open) splitWorkspace.close();
   if (!splitWorkspace.state.open && typeof splitViewportCleanup === "function") {
@@ -5791,7 +5566,7 @@ function render({ scrollToSavedAsk = false } = {}) {
   if ((!splitWorkspace.state.open && state.mode !== "build") || state.view !== "home") cancelBuildEstimate();
   syncMode();
   syncNav();
-  document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn, .loading-ask-floating-wrap, #loadingAskFloatingWrap, .loading-ask-modal-overlay").forEach((btn) => btn.remove());
+  document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn").forEach((btn) => btn.remove());
   const focusedComposer = splitWorkspace.state.open && !changingSplitLayout ? splitComposerFocus() : null;
   const scrollPositions = [workspaceRoot.querySelector(".split-ask")?.scrollTop, workspaceRoot.querySelector(".split-build")?.scrollTop];
   paintSplitWorkspace = null;
@@ -5855,47 +5630,12 @@ function getUserFirstName() {
   return "";
 }
 
-const BUILD_CTA_LIST_AZ = [
-  "Bu gün nə qururuq?",
-  "Növbəti strategiyanı planlaşdıraq.",
-  "Məqsədini yaz, strukturlaşdıraq.",
-  "Qısa briflə başlaya bilərsən.",
-  "Əsas hədəf nədir?",
-];
-
-const BUILD_CTA_LIST_EN = [
-  "What are we building today?",
-  "Let's map out your next strategy.",
-  "Share your goal and we'll structure it.",
-  "Start with a quick brief.",
-  "What's the objective?",
-];
-
-const ASK_CTA_LIST_AZ = [
-  "Hansı sual üzərində düşünürsən?",
-  "Nə ilə bağlı kömək lazımdır?",
-  "Bu gün nəyi araşdıraq?",
-  "Fikirlərini bölüş, birlikdə təhlil edək.",
-  "Nəyi müzakirə edək?",
-  "İstədiyin mövzunu soruşa bilərsən.",
-];
-
-const ASK_CTA_LIST_EN = [
-  "What would you like to explore?",
-  "How can I help today?",
-  "What's on your mind?",
-  "Ask anything to get started.",
-  "Let's think through it together.",
-  "Share what you're working on.",
-];
-
 /**
  * Return a concise, time-aware dynamic greeting for the home hero header.
  */
 function getHeroGreeting() {
   const hour = new Date().getHours();
   const name = getUserFirstName();
-  const isEn = getLanguage() === "en";
 
   const timeKey = hour >= 5 && hour < 12
     ? "morning"
@@ -5906,34 +5646,182 @@ function getHeroGreeting() {
   const keys = [timeKey, "hello", "welcome"];
   const pickedKey = keys[Math.floor(Math.random() * keys.length)];
   const dictKey = name ? `ask.heroGreeting.${pickedKey}` : `ask.heroGreeting.${pickedKey}Anon`;
-  const template = t(dictKey);
-  if (template && template !== dictKey) {
-    return name ? template.replace("{name}", name) : template;
-  }
-  if (isEn) {
-    return name ? `Hello, ${name}` : "Hello";
-  }
-  return name ? `Salam, ${name}` : "Salam";
+  return t(dictKey, { name });
 }
 
 function getBuildCta() {
-  const list = getLanguage() === "en" ? BUILD_CTA_LIST_EN : BUILD_CTA_LIST_AZ;
+  const list = TRANSLATIONS[getLanguage()].ui.buildIdeas;
   return list[Math.floor(Math.random() * list.length)];
 }
 
 function getAskCta() {
-  const list = getLanguage() === "en" ? ASK_CTA_LIST_EN : ASK_CTA_LIST_AZ;
+  const list = TRANSLATIONS[getLanguage()].ui.askIdeas;
   return list[Math.floor(Math.random() * list.length)];
+}
+
+// The desktop tabs are replaced on mode change. Carry only the physical
+// position across that synchronous render, never an old workspace reference.
+function bindGlassSwitch(track) {
+  const mobile = track === mobileWorkspaceNav;
+  const buttons = [...track.querySelectorAll("button")];
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let gesture = null;
+  let suppressClick = false;
+  let stopMotion, wake;
+
+  function animate(position, velocity = 0, lift = 0) {
+    stopMotion?.();
+    const rect = track.getBoundingClientRect();
+    if (!rect.width || !document.documentElement.classList.contains("apple-workspace")) return;
+    const left = rect.left + track.clientLeft;
+    const boxes = buttons.map(button => button.getBoundingClientRect());
+    const centers = boxes.map(box => box.left - left + box.width / 2);
+    const distance = centers[1] - centers[0];
+    const lens = element("span", "workspace-lens");
+    lens.setAttribute("aria-hidden", "true");
+    const labels = buttons.map((button, i) => {
+      const label = element("span", "workspace-lens-label", button.textContent);
+      const font = getComputedStyle(button);
+      label.style.font = font.font;
+      label.style.letterSpacing = font.letterSpacing;
+      label.style.width = boxes[i].width + "px";
+      lens.append(label);
+      return label;
+    });
+    // Keep native button hit areas intact even during a second quick tap.
+    const originals = buttons.map(button => {
+      const text = element("span", "workspace-lens-original", button.textContent);
+      button.replaceChildren(text);
+      return text;
+    });
+    const textBoxes = originals.map(text => text.getBoundingClientRect());
+    track.append(lens);
+    track.classList.add("lens-moving");
+    let frame, last = performance.now(), riseSpeed = 0;
+    stopMotion = () => {
+      cancelAnimationFrame(frame);
+      lens.remove();
+      track.classList.remove("lens-moving");
+      buttons.forEach((button, i) => button.replaceChildren(...originals[i].childNodes));
+      wake = null;
+      stopMotion = null;
+    };
+
+    function tick(now) {
+      if (!track.isConnected || !document.documentElement.classList.contains("apple-workspace")) {
+        gesture = null;
+        stopMotion();
+        return;
+      }
+      const dt = Math.min(.032, Math.max(0, (now - last) / 1000));
+      last = now;
+      const target = state.mode === "build" ? 1 : 0;
+      const still = reduced.matches;
+      if (gesture) {
+        position = gesture.position;
+        velocity = gesture.velocity * Math.exp(-Math.max(0, now - gesture.time) / 65);
+      }
+      // Substep the damped spring for stable settling even on slow frames.
+      for (let time = dt; time > 0; time -= .008) {
+        const step = Math.min(time, .008);
+        if (!gesture) {
+          velocity += ((target - position) * 480 - velocity * 34) * step;
+          position += velocity * step;
+        }
+        riseSpeed += (((gesture ? 1 : 0) - lift) * 630 - riseSpeed * 41) * step;
+        lift += riseSpeed * step;
+      }
+      if (!gesture && (still || (Math.abs(target - position) < .001 && Math.abs(velocity) < .02 && lift < .003))) {
+        stopMotion();
+        return;
+      }
+      const energy = still ? 0 : Math.min(1, Math.abs(velocity) / 8);
+      const height = still ? 0 : lift;
+      const direction = Math.sign(velocity) * energy;
+      const center = centers[0] + position * distance - direction * 2;
+      const width = (boxes[0].width + position * (boxes[1].width - boxes[0].width) - (mobile ? 3 : 0))
+        * (1 + .09 * height + .105 * energy);
+      const x = center - width / 2;
+      const light = gesture ? (gesture.x - left - center) / width : 0;
+      lens.style.width = width + "px";
+      const leading = 50 + direction * 14;
+      lens.style.borderRadius = `${100 - leading}px ${leading}px ${leading}px ${100 - leading}px / 100%`;
+      lens.style.transform = `translate3d(${x}px,-50%,0) scaleY(${1 + height * .19 - energy * .07})`;
+      lens.style.setProperty("--shine-x", Math.max(-3, Math.min(3, light * 6 - velocity * .3)) + "px");
+      lens.style.setProperty("--shine-y", gesture?.y < rect.top + rect.height / 2 ? "2px" : "-2px");
+      lens.style.setProperty("--lift", height);
+      // Clip the original glyphs at the lens edges. The visible portions
+      // inside are enlarged about the optical center, independent of travel.
+      const zoom = 1 + height * .12 + energy * .04;
+      textBoxes.forEach((box, i) => {
+        const cut = i ? x + width - (box.left - left) : box.right - left - x;
+        originals[i].style.clipPath = i ? `inset(-5px -5px -5px ${Math.max(0,cut)}px)`
+          : `inset(-5px ${Math.max(0,cut)}px -5px -5px)`;
+        labels[i].style.transform = `translateX(${(centers[i] - center) * zoom}px) scale(${zoom},${1 + energy * .04})`;
+      });
+      frame = 0;
+      if (!gesture || Math.abs(1 - lift) > .001 || energy > .001) wake();
+    }
+    wake = () => { if (!frame) frame = requestAnimationFrame(tick); };
+    tick(last);
+  }
+
+  track.addEventListener("pointerdown", event => {
+    suppressClick = false;
+    if (!event.isPrimary || event.button !== 0 || gesture || !document.documentElement.classList.contains("apple-workspace")) return;
+    const active = state.mode === "build" ? 1 : 0;
+    const button = buttons[active];
+    if (!button.contains(event.target) || !button.setPointerCapture) return;
+    button.setPointerCapture(event.pointerId);
+    gesture = { id: event.pointerId, start: event.clientX, x: event.clientX, y: event.clientY,
+      active, position: active, velocity: 0, time: performance.now(), distance: track.clientWidth / 2 };
+    animate(active);
+  });
+  track.addEventListener("pointermove", event => {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const now = performance.now();
+    wake?.();
+    const delta = (event.clientX - gesture.start) / gesture.distance;
+    const raw = gesture.active + delta;
+    const bounded = Math.max(0, Math.min(1, raw));
+    const position = bounded + .075 * Math.tanh((raw - bounded) * 3);
+    const speed = (position - gesture.position) * 1000 / Math.max(8, now - gesture.time);
+    Object.assign(gesture, { x: event.clientX, y: event.clientY, time: now,
+      velocity: Math.max(-9, Math.min(9, .4 * gesture.velocity + .6 * speed)), position });
+  });
+  function release(event) {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const drag = gesture;
+    gesture = null;
+    wake?.();
+    if (event.type !== "pointerup" || track.hidden || !track.isConnected || !track.offsetWidth ||
+        drag.active !== Number(state.mode === "build")) return;
+    const destination = drag.position >= .5 ? 1 : 0;
+    if (destination === drag.active) return;
+    suppressClick = true;
+    setMode(destination ? "build" : "ask", { persistDefault: !mobile });
+    if (!mobile) {
+      const next = workspaceRoot.querySelector(".hero-mode-switcher:not(.personalization-segmented)");
+      glassMotions.get(next)?.(drag.position, drag.velocity * Math.exp(-(performance.now() - drag.time) / 65), 1);
+    }
+  }
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) track.addEventListener(type, release);
+  track.addEventListener("click", event => {
+    if (!suppressClick || !event.detail) return;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  glassMotions.set(track, animate);
 }
 
 /**
  * Create a minimalist pill-style Ask / Build mode switcher synced with setMode().
  */
 export function createHeroModeSwitcher(activeMode = state.mode) {
-  const isEn = getLanguage() === "en";
   const switcher = element("div", "hero-mode-switcher");
   switcher.setAttribute("role", "tablist");
-  switcher.setAttribute("aria-label", isEn ? "Workspace mode" : "İş rejimi");
+  switcher.setAttribute("aria-label", t("ui.workspaceMode"));
 
   const modes = [
     { id: "ask", label: "Ask" },
@@ -5952,10 +5840,16 @@ export function createHeroModeSwitcher(activeMode = state.mode) {
     tab.addEventListener("click", () => {
       if (state.mode === id) return;
       setMode(id, { persistDefault: true });
+      // The desktop switch is rebuilt by setMode. Animate only the new selection.
+      if (appleWorkspace) {
+        const next = workspaceRoot.querySelector(".hero-mode-switcher:not(.personalization-segmented)");
+        glassMotions.get(next)?.(id === "build" ? 0 : 1, 0, .45);
+      }
     });
     switcher.appendChild(tab);
   });
 
+  if (appleWorkspace) bindGlassSwitch(switcher);
   return switcher;
 }
 
@@ -5968,7 +5862,6 @@ function appendPresetPrompt(input, prompt, onChange) {
 
 const composerMenuIcons = {
   attach: '<path d="M9 12.5v3.25a3 3 0 0 0 6 0V6.5a4.5 4.5 0 0 0-9 0v9.25a6 6 0 0 0 12 0V8"/>',
-  plugins: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9M10 13h4"/>',
   tasks: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-12 5 2 2 4-4"/>',
   prompts: '<path d="M21 11.5a9 9 0 0 1-9 9 9 9 0 0 1-4-.94L3 21l1.44-5A9 9 0 1 1 21 11.5Z"/>',
@@ -6074,6 +5967,7 @@ function bindComposerQuickMenu(menu, trigger, popover, { resetPane, drawOpenPane
     closeComposerMenu = close;
     drawOpenPane();
     position();
+    animateComposerPanel(menu, popover);
     listeners = new AbortController();
     const { signal } = listeners;
     document.addEventListener("pointerdown", (event) => {
@@ -6097,13 +5991,12 @@ function focusComposerMenuItem(popover, selector) {
 }
 
 function addPresetPromptPane(popover, mode, onSelect, onBack) {
-  const isEn = getLanguage() === "en";
   const header = element("div", "ask-context-menu-subheader");
   const back = button("", "ask-context-menu-back", onBack);
   back.type = "button";
-  back.setAttribute("aria-label", isEn ? "Back to context menu" : "Kontekst menyusuna qayıt");
+  back.setAttribute("aria-label", t("ui.backToContextMenu"));
   back.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
-  header.append(back, element("strong", "ask-context-menu-heading", isEn ? "Prompt Templates" : "Hazır sual"));
+  header.append(back, element("strong", "ask-context-menu-heading", t("ui.promptTemplates")));
   popover.appendChild(header);
   popover.appendChild(element("div", "ask-context-menu-divider"));
 
@@ -6131,7 +6024,6 @@ export function closeGuideModal() {
 
 export function openGuideModal(initialMode = "build") {
   if (!guideModalOverlay) return;
-  const isEn = getLanguage() === "en";
   guideModalOverlay.replaceChildren();
 
   const card = element("div", "guide-modal-card");
@@ -6170,7 +6062,7 @@ export function openGuideModal(initialMode = "build") {
     const tabsWrap = element("div", "guide-modal-tabs-wrap");
     const tabs = element("div", "guide-modal-tabs");
     tabs.setAttribute("role", "tablist");
-    tabs.setAttribute("aria-label", isEn ? "Mode selection" : "Rejim seçimi");
+    tabs.setAttribute("aria-label", t("ui.modeSelection"));
 
     const buildTab = button(t("starterGuide.tabBuild"), `guide-modal-tab${currentTab === "build" ? " is-active" : ""}`, () => {
       if (currentTab !== "build") {
@@ -6269,7 +6161,7 @@ export function openGuideModal(initialMode = "build") {
     // ── Footer ──
     const footer = element("footer", "guide-modal-footer");
     const dontShowBtn = button(
-      t("starterGuide.dismissAria") || (isEn ? "Don't show again" : "Bir daha göstərmə"),
+      t("starterGuide.dismissAria"),
       "guide-modal-dismiss-btn secondary-button",
       () => {
         dismissHomeGuideCardsPermanently();
@@ -6318,7 +6210,7 @@ function applyStarterPrompt(prompt, targetMode) {
   }
   if (targetMode === "build") {
     state.brief = prompt;
-    const briefInput = document.getElementById("briefInput");
+    const briefInput = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("briefInput"));
     if (briefInput) {
       briefInput.value = prompt;
       briefInput.focus();
@@ -6326,7 +6218,7 @@ function applyStarterPrompt(prompt, targetMode) {
     }
   } else {
     state.askDraft = prompt;
-    const askInput = document.getElementById("askInput");
+    const askInput = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("askInput"));
     if (askInput) {
       askInput.value = prompt;
       askInput.focus();
@@ -6395,7 +6287,7 @@ export function createHomeGuideCards(isEn, currentMode) {
   const dismissBtn = document.createElement("button");
   dismissBtn.type = "button";
   dismissBtn.className = "home-guide-card-close";
-  const dismissTitle = t("starterGuide.dismissAria") || (isEn ? "Don't show again" : "Bir daha göstərmə");
+  const dismissTitle = t("starterGuide.dismissAria");
   dismissBtn.setAttribute("aria-label", dismissTitle);
   dismissBtn.title = dismissTitle;
   dismissBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
@@ -6437,39 +6329,18 @@ export function createHomeGuideCards(isEn, currentMode) {
 }
 
 export function getGuestLockIconSvg(size = 12, className = "guest-lock-badge") {
-  const isEn = getLanguage() === "en";
-  const label = isEn ? "Registration required" : "Qeydiyyat tələb olunur";
+  const label = t("ui.registrationRequired");
   return `<span class="${className}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>`;
 }
 
-export const GUEST_RESTRICTION_NOTICES = {
-  model: "Bu modeldən istifadə etmək üçün hesabınıza daxil olun və ya qeydiyyatdan keçin.",
-  thinking: "Ask rejimində 'Thinking' funksiyasından istifadə etmək üçün qeydiyyatdan keçməlisiniz. Hesab yaradaraq dərin strateji təhlilləri aktivləşdirin.",
-  file: "Fayl yükləmək və sənədlərinizi analiz etmək üçün qeydiyyatdan keçməlisiniz.",
-  strategy: "Saxlanılmış strategiyalarınıza daxil olmaq və onlar üzərində işləmək üçün qeydiyyatdan keçməlisiniz.",
-  planner: "'Planner Tasks' bölməsindən istifadə etmək və tapşırıqlarınızı idarə etmək üçün qeydiyyatdan keçməlisiniz.",
-};
+export const GUEST_RESTRICTION_NOTICES = TRANSLATIONS.az.ui.guestNotice;
+export const GUEST_RESTRICTION_NOTICES_EN = TRANSLATIONS.en.ui.guestNotice;
 
-export const GUEST_RESTRICTION_NOTICES_EN = {
-  model: "Sign in or create an account to use this model.",
-  thinking: "You must sign up to use the 'Thinking' feature in Ask mode. Create an account to activate deep strategic reasoning.",
-  file: "You must sign up to upload files and analyze your documents.",
-  strategy: "You must sign up to access your saved strategies and work on them.",
-  planner: "You must sign up to use the 'Planner Tasks' section and manage your tasks.",
-};
-
-export function getGuestRestrictionNotice(noticeOrKey, isEn = getLanguage() === "en") {
+export function getGuestRestrictionNotice(noticeOrKey) {
   if (!noticeOrKey) return "";
-  if (!isEn) {
-    if (GUEST_RESTRICTION_NOTICES[noticeOrKey]) return GUEST_RESTRICTION_NOTICES[noticeOrKey];
-    const match = Object.entries(GUEST_RESTRICTION_NOTICES_EN).find(([, text]) => text === noticeOrKey);
-    if (match && GUEST_RESTRICTION_NOTICES[match[0]]) return GUEST_RESTRICTION_NOTICES[match[0]];
-    return noticeOrKey;
-  }
-  if (GUEST_RESTRICTION_NOTICES_EN[noticeOrKey]) return GUEST_RESTRICTION_NOTICES_EN[noticeOrKey];
-  const match = Object.entries(GUEST_RESTRICTION_NOTICES).find(([, text]) => text === noticeOrKey);
-  if (match && GUEST_RESTRICTION_NOTICES_EN[match[0]]) return GUEST_RESTRICTION_NOTICES_EN[match[0]];
-  return noticeOrKey;
+  const key = Object.keys(GUEST_RESTRICTION_NOTICES).find(id =>
+    id === noticeOrKey || Object.values(TRANSLATIONS).some(dict => dict.ui.guestNotice[id] === noticeOrKey));
+  return key ? t(`ui.guestNotice.${key}`) : noticeOrKey;
 }
 
 export function openGuestRestrictionModal(noticeText) {
@@ -6477,8 +6348,7 @@ export function openGuestRestrictionModal(noticeText) {
   const existing = document.querySelector(".guest-restriction-overlay");
   if (existing) existing.remove();
 
-  const isEn = getLanguage() === "en";
-  const resolvedNotice = getGuestRestrictionNotice(noticeText, isEn);
+  const resolvedNotice = getGuestRestrictionNotice(noticeText);
   const overlay = element("div", "guest-restriction-overlay");
   const card = element("div", "guest-restriction-modal");
   card.setAttribute("role", "dialog");
@@ -6490,23 +6360,23 @@ export function openGuestRestrictionModal(noticeText) {
 
   const closeBtn = button("✕", "guest-restriction-close", () => overlay.remove());
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
 
-  const title = element("h2", "guest-restriction-title", isEn ? "Registration Required" : "Qeydiyyat Tələb Olunur");
+  const title = element("h2", "guest-restriction-title", t("ui.registrationRequiredVariant"));
   title.id = "guestRestrictionTitle";
 
   const desc = element("p", "guest-restriction-text", resolvedNotice);
 
   const actions = element("div", "guest-restriction-actions");
   const returnPath = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`);
-  const signupBtn = element("a", "guest-restriction-confirm", isEn ? "Sign Up" : "Qeydiyyatdan keç");
+  const signupBtn = element("a", "guest-restriction-confirm", t("ui.signUp"));
   signupBtn.href = `/signup?returnTo=${returnPath}`;
   signupBtn.addEventListener("click", () => {
     overlay.remove();
   });
 
   if (noticeText === "model") {
-    const signIn = element("a", "guest-restriction-secondary", isEn ? "Sign In" : "Daxil ol");
+    const signIn = element("a", "guest-restriction-secondary", t("ui.signIn"));
     signIn.href = `/login?returnTo=${returnPath}`;
     signIn.addEventListener("click", () => {
       overlay.remove();
@@ -6561,7 +6431,6 @@ function openFirstQueryDisclaimerModal() {
   const existing = document.querySelector(".first-query-modal-overlay");
   if (existing) existing.remove();
 
-  const isEn = getLanguage() === "en";
 
   return new Promise((resolve) => {
     let settled = false;
@@ -6613,7 +6482,7 @@ function openFirstQueryDisclaimerModal() {
     const title = element(
       "h2",
       "first-query-modal-title",
-      isEn ? "Before you continue" : "Başlamazdan əvvəl"
+      t("ui.beforeYouContinue")
     );
     title.id = "firstQueryDisclaimerTitle";
     topRow.append(iconBadge, title);
@@ -6621,50 +6490,36 @@ function openFirstQueryDisclaimerModal() {
     const bodyText = element(
       "p",
       "first-query-modal-desc",
-      isEn
-        ? "Helmer can make mistakes when generating responses. Please double-check important information before relying on critical decisions."
-        : "Helmer cavablar hazırlayarkən bəzən səhvlər edə bilər. Vacib qərarlardan əvvəl əsas məlumatları yoxlamağınız tövsiyə olunur."
+      t("ui.helmerCanMakeMistakesWhenGeneratingResponsesPlease")
     );
 
     const legalNote = element("p", "first-query-modal-legal");
-    const termsLink = element("a", "first-query-modal-link", isEn ? "Terms of Service" : "İstifadə şərtləri");
+    const termsLink = element("a", "first-query-modal-link", t("ui.termsOfService"));
     termsLink.href = "/terms";
     termsLink.target = "_blank";
     termsLink.rel = "noopener noreferrer";
 
-    const privacyLink = element("a", "first-query-modal-link", isEn ? "Privacy Policy" : "Məxfilik siyasəti");
+    const privacyLink = element("a", "first-query-modal-link", t("ui.privacyPolicy"));
     privacyLink.href = "/privacy";
     privacyLink.target = "_blank";
     privacyLink.rel = "noopener noreferrer";
 
-    if (isEn) {
-      legalNote.append(
-        document.createTextNode("By continuing, you acknowledge our "),
-        termsLink,
-        document.createTextNode(" and "),
-        privacyLink,
-        document.createTextNode(".")
-      );
-    } else {
-      legalNote.append(
-        document.createTextNode("Davam etməklə "),
-        termsLink,
-        document.createTextNode(" və "),
-        privacyLink,
-        document.createTextNode(" ilə tanış olduğunuzu təsdiqləyirsiniz.")
-      );
-    }
+    legalNote.append(
+      document.createTextNode(t("ui.firstQueryLegal.before")), termsLink,
+      document.createTextNode(t("ui.firstQueryLegal.between")), privacyLink,
+      document.createTextNode(t("ui.firstQueryLegal.after"))
+    );
 
     const actions = element("div", "first-query-modal-actions");
     const cancelBtn = button(
-      isEn ? "Cancel" : "Ləğv et",
+      t("ui.cancel"),
       "first-query-modal-cancel",
       () => finish(false)
     );
     cancelBtn.type = "button";
 
     const continueBtn = button(
-      isEn ? "Continue" : "Davam et",
+      t("ui.continue"),
       "first-query-modal-confirm",
       () => finish(true)
     );
@@ -6694,32 +6549,32 @@ function openFirstQueryDisclaimerModal() {
 export function createAskContextSuggestions(isEn, selectedStrategy, selectedTask, onSelect, selectedBrief = null) {
   const container = element("div", "ask-context-suggestions");
   container.setAttribute("role", "toolbar");
-  container.setAttribute("aria-label", t("ask.contextActions.ariaToolbar") || (isEn ? "Context quick actions" : "Kontekst üzrə sürətli əməliyyatlar"));
+  container.setAttribute("aria-label", t("ask.contextActions.ariaToolbar"));
 
   const items = selectedStrategy
     ? [
         {
           id: "analyze",
-          label: t("ask.contextActions.analyze") || (isEn ? "Analyze" : "Analiz et"),
-          prompt: t("ask.contextActions.analyzePrompt") || (isEn ? "Analyze this strategy in detail: identify core strengths, weaknesses, critical risks, and highest-impact growth opportunities." : "Bu strategiyanı ətraflı analiz et: əsas güclü və zəif tərəflərini, kritik riskləri və ən vacib inkişaf imkanlarını prioritetləşdir."),
+          label: t("ask.contextActions.analyze"),
+          prompt: t("ask.contextActions.analyzePrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>',
         },
         {
           id: "pros-cons",
-          label: t("ask.contextActions.prosAndCons") || (isEn ? "Explore pros & cons" : "Müsbət və mənfi tərəflərini araşdır"),
-          prompt: t("ask.contextActions.prosAndConsPrompt") || (isEn ? "Critically evaluate the pros and cons of this strategy, highlighting potential pitfalls, trade-offs, and alternative approaches." : "Bu strategiyanın bütün müsbət və mənfi cəhətlərini obyektiv araşdır, potensial təhlükələri və alternativ yanaşmaları qiymətləndir."),
+          label: t("ask.contextActions.prosAndCons"),
+          prompt: t("ask.contextActions.prosAndConsPrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></svg>',
         },
         {
           id: "roadmap",
-          label: t("ask.contextActions.roadmap") || (isEn ? "Build execution roadmap" : "İcra xəritəsi hazırla"),
-          prompt: t("ask.contextActions.roadmapPrompt") || (isEn ? "Create a step-by-step execution roadmap for this strategy: include phased milestones, timeline, and key performance indicators." : "Bu strategiyanın uğurla icrası üçün mərhələli fəaliyyət xəritəsi hazırla: addım-addım prioritetlər, zaman qrafiki və əsas KPI-lar daxil olsun."),
+          label: t("ask.contextActions.roadmap"),
+          prompt: t("ask.contextActions.roadmapPrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>',
         },
         {
           id: "bottlenecks",
-          label: t("ask.contextActions.bottlenecks") || (isEn ? "Find bottlenecks & risks" : "Darboğaz və riskləri tap"),
-          prompt: t("ask.contextActions.bottlenecksPrompt") || (isEn ? "Stress-test this strategy to uncover potential execution bottlenecks, resource constraints, and strategic risks." : "Bu strategiyanın həyata keçirilməsində yarana biləcək əsas darboğazları, resurs çatışmazlıqlarını və uğursuzluq risklərini stress-test et."),
+          label: t("ask.contextActions.bottlenecks"),
+          prompt: t("ask.contextActions.bottlenecksPrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
         },
       ]
@@ -6727,52 +6582,52 @@ export function createAskContextSuggestions(isEn, selectedStrategy, selectedTask
       ? [
           {
             id: "analyze",
-            label: t("ask.contextActions.analyze") || (isEn ? "Analyze" : "Analiz et"),
-            prompt: t("ask.contextActions.briefAnalyzePrompt") || (isEn ? "Analyze this brief in detail: identify core strengths, weaknesses, critical risks, and highest-impact opportunities." : "Bu brifi ətraflı analiz et: əsas güclü və zəif tərəflərini, kritik riskləri və ən vacib inkişaf imkanlarını prioritetləşdir."),
+            label: t("ask.contextActions.analyze"),
+            prompt: t("ask.contextActions.briefAnalyzePrompt"),
             icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>',
           },
           {
             id: "pros-cons",
-            label: t("ask.contextActions.prosAndCons") || (isEn ? "Explore pros & cons" : "Müsbət və mənfi tərəflərini araşdır"),
-            prompt: t("ask.contextActions.briefProsAndConsPrompt") || (isEn ? "Critically evaluate the pros and cons based on this brief, highlighting potential pitfalls, trade-offs, and alternative approaches." : "Bu brifin əsasında bütün müsbət və mənfi cəhətləri obyektiv araşdır, potensial təhlükələri və alternativ yanaşmaları qiymətləndir."),
+            label: t("ask.contextActions.prosAndCons"),
+            prompt: t("ask.contextActions.briefProsAndConsPrompt"),
             icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></svg>',
           },
           {
             id: "roadmap",
-            label: t("ask.contextActions.roadmap") || (isEn ? "Build execution roadmap" : "İcra xəritəsi hazırla"),
-            prompt: t("ask.contextActions.briefRoadmapPrompt") || (isEn ? "Create a step-by-step execution roadmap based on this brief: include phased milestones, timeline, and key performance indicators." : "Bu brif əsasında uğurlu icra üçün mərhələli fəaliyyət xəritəsi hazırla: addım-addım prioritetlər, zaman qrafiki və əsas KPI-lar daxil olsun."),
+            label: t("ask.contextActions.roadmap"),
+            prompt: t("ask.contextActions.briefRoadmapPrompt"),
             icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>',
           },
           {
             id: "bottlenecks",
-            label: t("ask.contextActions.bottlenecks") || (isEn ? "Find bottlenecks & risks" : "Darboğaz və riskləri tap"),
-            prompt: t("ask.contextActions.briefBottlenecksPrompt") || (isEn ? "Stress-test this brief to uncover potential execution bottlenecks, resource constraints, and key risks." : "Bu brif üzrə həyata keçirmə zamanı yarana biləcək əsas darboğazları, resurs çatışmazlıqlarını və uğursuzluq risklərini stress-test et."),
+            label: t("ask.contextActions.bottlenecks"),
+            prompt: t("ask.contextActions.briefBottlenecksPrompt"),
             icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
           },
         ]
       : [
         {
           id: "task-plan",
-          label: t("ask.contextActions.taskPlan") || (isEn ? "Create action plan" : "İcra planı qur"),
-          prompt: t("ask.contextActions.taskPlanPrompt") || (isEn ? "Provide a concrete step-by-step action plan and best practices to execute this task efficiently." : "Bu tapşırığı uğurla və operativ icra etmək üçün addım-addım konkret plan və ən yaxşı təcrübələri təqdim et."),
+          label: t("ask.contextActions.taskPlan"),
+          prompt: t("ask.contextActions.taskPlanPrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>',
         },
         {
           id: "task-blockers",
-          label: t("ask.contextActions.taskBlockers") || (isEn ? "Identify blockers & risks" : "Maneə və riskləri tap"),
-          prompt: t("ask.contextActions.taskBlockersPrompt") || (isEn ? "Identify potential blockers and risks during the execution of this task, along with mitigation strategies." : "Bu tapşırığın icrası zamanı yarana biləcək əsas maneələri, riskləri və onların həll yollarını müəyyən et."),
+          label: t("ask.contextActions.taskBlockers"),
+          prompt: t("ask.contextActions.taskBlockersPrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
         },
         {
           id: "task-effort",
-          label: t("ask.contextActions.taskEffort") || (isEn ? "Effort & timeline" : "Resurs və zaman bölgüsü"),
-          prompt: t("ask.contextActions.taskEffortPrompt") || (isEn ? "Structure the estimated effort, required resources, and clear success criteria for completing this task." : "Bu tapşırıq üçün tələb olunan təxmini vaxt, zəruri resurslar və uğur meyarlarını strukturlaşdır."),
+          label: t("ask.contextActions.taskEffort"),
+          prompt: t("ask.contextActions.taskEffortPrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
         },
         {
           id: "task-steps",
-          label: t("ask.contextActions.taskSteps") || (isEn ? "Immediate steps" : "Hərəkətə keçmə addımları"),
-          prompt: t("ask.contextActions.taskStepsPrompt") || (isEn ? "List the first 3 highest-priority, immediate action items to get started on this task right away." : "Bu tapşırığa dərhal başlamaq üçün ilk 3 ən vacib praktik addımı sırala."),
+          label: t("ask.contextActions.taskSteps"),
+          prompt: t("ask.contextActions.taskStepsPrompt"),
           icon: '<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>',
         },
       ];
@@ -6857,22 +6712,21 @@ function createBuildEstimateCard() {
 }
 
 function refreshBuildEstimateCards() {
-  const isEn = getLanguage() === "en";
   const visible = state.brief.trim().length >= 8;
   const estimate = state.buildEstimateBrief === state.brief.trim() ? state.buildPreparationEstimate : null;
-  document.querySelectorAll("[data-build-estimate]").forEach(card => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-build-estimate]")).forEach(card => {
     card.hidden = !visible;
-    card.querySelector(".build-estimate-label").textContent = isEn ? "Estimated preparation time:" : "Təxmini hazırlanma vaxtı:";
+    card.querySelector(".build-estimate-label").textContent = t("ui.estimatedPreparationTime");
     card.querySelector(".build-estimate-range").textContent = validBuildEstimate(estimate)
-      ? `${estimate.minMinutes}–${estimate.maxMinutes} ${isEn ? "minutes" : "dəqiqə"}`
-      : state.buildEstimateUnavailable ? (isEn ? "Currently unavailable" : "Hazırda əlçatan deyil")
-      : (isEn ? "Estimating…" : "Hesablanır…");
-    card.title = isEn ? "An estimate, not a time limit. Preparation may take longer." : "Təxmini müddətdir, vaxt limiti deyil. Hazırlanma daha uzun çəkə bilər.";
+      ? `${estimate.minMinutes}–${estimate.maxMinutes} ${t("ui.minutes")}`
+      : state.buildEstimateUnavailable ? (t("ui.currentlyUnavailable"))
+      : (t("ui.estimating"));
+    card.title = t("ui.anEstimateNotATimeLimitPreparationMay");
     if (card.closest(".intelligence-view") && validBuildEstimate(estimate)) {
       const started = state.buildStartedAt || (state.buildStartedAt = Date.now());
       const seconds = Math.max(0, Math.ceil((started + (estimate.minMinutes + estimate.maxMinutes) * 30000 - Date.now()) / 1000));
-      card.querySelector(".build-estimate-label").textContent = isEn ? "Estimated time remaining:" : "Təxmini qalan vaxt:";
-      card.querySelector(".build-estimate-range").textContent = seconds ? `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}` : (isEn ? "Taking longer than expected" : "Gözləniləndən uzun çəkir");
+      card.querySelector(".build-estimate-label").textContent = t("ui.estimatedTimeRemaining");
+      card.querySelector(".build-estimate-range").textContent = seconds ? `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}` : (t("ui.takingLongerThanExpected"));
       let info = card.querySelector(".build-countdown-info");
       if (!info) {
         const clock = card.querySelector(".build-estimate-clock");
@@ -6895,17 +6749,17 @@ function refreshBuildEstimateCards() {
           toggle.setAttribute("aria-expanded", String(open));
         });
         info.addEventListener("keydown", event => {
-          if (event.key === "Escape") {
+          if (/** @type {KeyboardEvent} */ (event).key === "Escape") {
             info.classList.remove("is-open");
             toggle.setAttribute("aria-expanded", "false");
             toggle.blur();
           }
         });
-        toggle.setAttribute("aria-label", isEn ? "About this estimate" : "Vaxt təxmini haqqında");
+        toggle.setAttribute("aria-label", t("ui.aboutThisEstimate"));
         info.append(toggle, element("span", "build-countdown-tooltip"));
         card.append(info);
       }
-      info.querySelector(".build-countdown-tooltip").textContent = `${estimate.minMinutes}–${estimate.maxMinutes} ${isEn ? "minutes. This duration is an estimate. Actual preparation may take less or more time." : "dəqiqə. Bu müddət təxminidir. Faktiki hazırlanma vaxtı daha qısa və ya uzun ola bilər."}`;
+      info.querySelector(".build-countdown-tooltip").textContent = `${estimate.minMinutes}–${estimate.maxMinutes} ${t("ui.minutesThisDurationIsAnEstimateActualPreparation")}`;
     }
 
   });
@@ -6989,7 +6843,7 @@ function renderIntake() {
   timerSvg.append(timerPath);
   estimateIcon.replaceChildren(timerSvg);
   const form = element("form", "ask-composer");
-  const label = element("label", "sr-only", isEn ? "Strategy brief" : "Strategiya brifi");
+  const label = element("label", "sr-only", t("ui.strategyBrief"));
   label.htmlFor = "briefInput";
 
   const textarea = element("textarea", "ask-input");
@@ -6997,13 +6851,13 @@ function renderIntake() {
   textarea.name = "brief";
   textarea.rows = 1;
   textarea.maxLength = 8000;
-  textarea.placeholder = isEn ? "Ask Helmer to Build" : "Helmer ilə strategiya qur";
+  textarea.placeholder = t("ui.askHelmerToBuild");
   textarea.value = state.brief;
 
   const submit = button("", "ask-submit");
   submit.type = "submit";
   submit.disabled = state.brief.trim().length < 8;
-  submit.setAttribute("aria-label", isEn ? "Build strategy" : "Strategiyanı qur");
+  submit.setAttribute("aria-label", t("ui.buildStrategy"));
   submit.appendChild(createAskSendIcon());
 
   const composerActions = element("div", "ask-composer-actions");
@@ -7012,8 +6866,8 @@ function renderIntake() {
   const contextMenu = document.createElement("details");
   contextMenu.className = "ask-context-menu";
   const contextTrigger = element("summary", "ask-context-trigger");
-  contextTrigger.setAttribute("aria-label", isEn ? "More options" : "Əlavə seçimlər");
-  contextTrigger.title = isEn ? "More options" : "Əlavə seçimlər";
+  contextTrigger.setAttribute("aria-label", t("ui.moreOptionsVariant"));
+  contextTrigger.title = t("ui.moreOptionsVariant");
   const plusEl = element("span", "ask-context-plus");
   plusEl.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   contextTrigger.appendChild(plusEl);
@@ -7024,6 +6878,7 @@ function renderIntake() {
       event.stopPropagation();
       openMobileContextSheet({
         mode: "build",
+        trigger: contextTrigger,
         onSelectPrompt: (promptText) => {
           appendPresetPrompt(textarea, promptText, resizeInput);
         },
@@ -7055,7 +6910,7 @@ function renderIntake() {
     }
     const splitOption = createComposerSplitAction(() => closeBuildMenu());
     appendComposerQuickActions(contextPopover, splitOption);
-    const option = createComposerMenuRow(isEn ? "Preset Prompts" : "Hazır sual", "prompts", () => {
+    const option = createComposerMenuRow(t("ui.presetPrompts"), "prompts", () => {
       contextPane = "prompts";
       drawBuildMenu();
       focusComposerMenuItem(contextPopover, ".ask-context-menu-back");
@@ -7456,6 +7311,7 @@ function createAskBlockNode(block) {
   } else if (block.type === "ul") {
     node = document.createElement("ul");
     block.items.forEach((itemText) => {
+      /** @type {HTMLLIElement & {_askItemKey?: string}} */
       const li = document.createElement("li");
       appendAskInline(li, itemText);
       li._askItemKey = itemText;
@@ -7467,6 +7323,7 @@ function createAskBlockNode(block) {
       node.setAttribute("start", String(block.startNum));
     }
     block.items.forEach((itemObj) => {
+      /** @type {HTMLLIElement & {_askItemKey?: string}} */
       const li = document.createElement("li");
       if (itemObj.num !== null) {
         li.value = itemObj.num;
@@ -7509,6 +7366,7 @@ function patchAskListNode(listNode, block) {
       patchAskInline(existingLi, itemText);
       existingLi._askItemKey = itemKey;
     } else {
+      /** @type {HTMLLIElement & {_askItemKey?: string}} */
       const newLi = document.createElement("li");
       if (isOrdered && item.num !== null) {
         newLi.value = item.num;
@@ -7593,14 +7451,13 @@ function renderAskRichText(value) {
 }
 
 async function copyAskResponse(content, successMessage = null) {
-  const isEn = getLanguage() === "en";
-  const defaultMsg = isEn ? "Response copied to clipboard." : "Cavab kopyalandı.";
+  const defaultMsg = t("ui.responseCopiedToClipboard");
   try {
     await navigator.clipboard.writeText(content);
     showToast(successMessage || defaultMsg, "neutral");
     return true;
   } catch {
-    showToast(isEn ? "Failed to copy response." : "Cavabı kopyalamaq mümkün olmadı.", "error");
+    showToast(t("ui.failedToCopyResponse"), "error");
     return false;
   }
 }
@@ -7619,33 +7476,6 @@ async function recordLearningSignal(interactionId, signal) {
   }
 }
 
-async function shareAskResponse(content) {
-  const isEn = getLanguage() === "en";
-  if (navigator.share) {
-    try {
-      await navigator.share({ title: isEn ? "Helmer response" : "Helmer cavabı", text: content });
-      trackEvent("ask_response_shared", { method: "native" });
-      return;
-    } catch (error) {
-      if (error?.name === "AbortError") return;
-    }
-  }
-  const copied = await copyAskResponse(content, isEn ? "Response copied to share." : "Paylaşmaq üçün cavab kopyalandı.");
-  if (copied) trackEvent("ask_response_shared", { method: "clipboard" });
-}
-
-function selectAskArtifactForEdit(artifact) {
-  if (state.askLoading) return;
-  state.askArtifactId = artifact.id;
-  state.askArtifactName = artifact.filename;
-  state.askPluginIds = [artifact.pluginId];
-  state.mode = "ask";
-  state.view = "home";
-  syncMode(); syncNav();
-  render();
-  document.querySelector("#askInput")?.focus();
-}
-
 function retryAskRequest(surface = getActiveConversationSurface()) {
   const conv = getConversationState(surface);
   const retry = conv.retry;
@@ -7654,8 +7484,6 @@ function retryAskRequest(surface = getActiveConversationSurface()) {
   const targetConv = getConversationState(targetSurface);
   targetConv.messages = targetConv.messages.slice(0, retry.messageIndex);
   if (!targetConv.isDeepResearch) {
-    state.askPluginIds = (retry.pluginIds || []).filter((id) => id !== "deep-research" && id !== "research" && id !== "web");
-    state.askArtifactId = retry.artifactId || null;
   }
   submitAskMessage(retry.message, retry.file, {
     retryOperation: retry.operation,
@@ -7665,50 +7493,12 @@ function retryAskRequest(surface = getActiveConversationSurface()) {
   });
 }
 
-function formatArtifactSize(size) {
-  if (!size || isNaN(size)) return "24 KB";
-  if (size >= 1048576) return `${(size / 1048576).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(size / 1024))} KB`;
-}
-
-function getArtifactFormatDisplayName(type) {
-  const ext = String(type || "").toLowerCase().replace(/^\./, "");
-  if (ext === "xlsx" || ext === "excel") return "Excel";
-  if (ext === "docx" || ext === "word") return "Word";
-  if (ext === "pptx" || ext === "powerpoint") return "PowerPoint";
-  if (ext === "pdf") return "PDF";
-  return ext.toUpperCase();
-}
-
-function getArtifactFormatIcon(type) {
-  const ext = String(type || "").toLowerCase().replace(/^\./, "");
-  if (ext === "xlsx" || ext === "excel") {
-    return `<svg viewBox="0 0 48 48" width="16" height="16" fill="none" class="ask-artifact-menu-icon is-excel"><path fill="#185c37" d="M46 34v8c0 1.1-.9 2-2 2H14c-1.1 0-2-.9-2-2V23h16l1 1v10h17z"/><path fill="#21a366" d="M14 4h15l17 10v11H30l-1-1-17-10V6c0-1.1.9-2 2-2z"/><path fill="#33c481" d="M29 4h15c1.1 0 2 .9 2 2v8H29V4z"/><path fill="#107c41" d="M12 14h17v10H12zM29 24h17v10H29z"/><rect x="2" y="13" width="22" height="22" rx="3" fill="#0e6f3a"/><path fill="#ffffff" d="M6.75 31l4.53-7.02L7.13 17h3.34l2.69 5.41L16.08 17h3.07l-4.26 6.94L19.25 31h-3.26l-2.97-5.55L10.03 31H6.75z"/></svg>`;
-  }
-  if (ext === "docx" || ext === "word") {
-    return `<svg viewBox="0 0 48 48" width="16" height="16" fill="none" class="ask-artifact-menu-icon is-word"><path fill="#41a5ee" d="M14 4c-1.1 0-2 .9-2 2v8l17 6 17-6V6c0-1.1-.9-2-2-2H14z"/><path fill="#2b7cd3" d="M12 14h34v10l-17 4-17-4V14z"/><path fill="#1650a7" d="M12 24h34v10l-17 4-17-4V24z"/><path fill="#103f91" d="M12 34v8c0 1.1.9 2 2 2h30c1.1 0 2-.9 2-2v-8H12z"/><rect x="2" y="13" width="22" height="22" rx="3" fill="#185abd"/><path fill="#ffffff" d="M18.53 31h-2.52l-2.94-9.66-3.08 9.66H7.47L4.67 17h2.52l1.96 9.8 2.94-9.8h2.1l2.8 9.8 1.96-9.8h2.38L18.53 31z"/></svg>`;
-  }
-  if (ext === "pptx" || ext === "powerpoint") {
-    return `<svg viewBox="0 0 48 48" width="16" height="16" fill="none" class="ask-artifact-menu-icon is-powerpoint"><path fill="#ed6c47" d="M26 4A20 20 0 0 0 6 24l25.34 5.34L26 4z"/><path fill="#ff8f6b" d="M26 4a20 20 0 0 1 20 20l-10 6.8L26 24V4z"/><path fill="#d35230" d="M26 44a20 20 0 0 0 20-20H6a20 20 0 0 0 20 20z"/><rect x="2" y="13" width="22" height="22" rx="3" fill="#c43e1c"/><path fill="#ffffff" d="M8 17h5.02c1.28-.09 2.54.31 3.57 1.13.86.82 1.31 2.02 1.24 3.26.01.79-.2 1.77-.61 2.42-.42.72-1.03 1.3-1.74 1.66-.82.41-1.71.54-2.62.52H11v5H8V17zm3 3v3.98h1.83c.6 0 1.2-.14 1.62-.43.37-.28.55-.61.55-.98 0-1.06-.7-1.59-2.1-1.59H11z"/></svg>`;
-  }
-  // pdf or fallback
-  return `<svg viewBox="0 0 32 32" width="16" height="16" fill="none" class="ask-artifact-menu-icon is-pdf"><rect width="32" height="32" rx="6" fill="#e5252a"/><path fill="#ffffff" d="M25.53 18.44c-1.5-1.6-5.59-.9-6.58-.8-1.4-1.4-2.39-2.99-2.79-3.59.5-1.5.9-3.19.9-4.79 0-1.5-.6-2.99-2.19-2.99-.6 0-1.1.3-1.4.8-.7 1.2-.4 3.59.7 6.08-.6 1.8-1.6 4.48-2.79 6.57-1.6.6-5.08 2.19-5.38 3.99-.1.5.1 1.1.5 1.4.4.4.9.5 1.4.5 2.09 0 4.19-2.89 5.69-5.49 1.2-.4 3.09-1 4.99-1.3 2.19 2 4.19 2.29 5.19 2.29 1.4 0 1.9-.6 2.09-1.1.26-.47.07-1.17-.33-1.57zM24.13 19.44c-.1.4-.6.8-1.5.6-1.1-.3-2.09-.8-2.89-1.5.7-.1 2.39-.3 3.59-.1.4.1.9.4.8 1zm-9.68-11.96c.1-.2.3-.3.5-.3.5 0 .6.6.6 1.1 0 1.2-.2 2.49-.6 3.59-.8-2.19-.7-3.79-.5-4.39zm-.1 11.26c.5-.9 1.1-2.59 1.3-3.19.5.9 1.4 1.9 1.8 2.39.1-.09-1.7.29-3.1.8zm-3.39 2.3c-1.39 2.19-2.69 3.59-3.49 3.59-.1 0-.3 0-.4-.1-.1-.2-.2-.4-.1-.6.1-.8 1.7-1.9 3.99-2.89z"/></svg>`;
-}
-
-function appendArtifactCards(content, message) {
-  if (message.type === "research" || message.jobId) return;
-  for (const artifact of message.artifacts || []) {
-    const card = window.HelmerArtifacts?.artifactCard(artifact, selectAskArtifactForEdit);
-    if (card) content.appendChild(card);
-  }
-}
-
 function buildAskResponseMoreMenu(message, messageIndex, isEn) {
   const moreMenu = document.createElement("details");
   moreMenu.className = "ask-response-more-menu";
   const moreTrigger = element("summary", "ask-response-action ask-response-more-btn");
-  moreTrigger.setAttribute("aria-label", isEn ? "More actions" : "Seçimlər");
-  moreTrigger.title = isEn ? "More actions" : "Daha çox";
+  moreTrigger.setAttribute("aria-label", t("ui.moreActions"));
+  moreTrigger.title = t("ui.moreActionsVariant");
   moreTrigger.innerHTML = `
     <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
       <circle cx="5" cy="12" r="2"></circle>
@@ -7727,7 +7517,7 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
   const modelName = element(
     "span",
     "ask-response-model-name",
-    isResearch ? (message.model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : (isEn ? "Deep Research" : "Dərin Araşdırma")) : msgModelInfo.displayName
+    isResearch ? (message.model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : (t("ui.deepResearch"))) : msgModelInfo.displayName
   );
   modelRow.append(modelLabel, modelName);
   morePopover.appendChild(modelRow);
@@ -7749,7 +7539,7 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
         <line x1="2" y1="12" x2="22" y2="12"></line>
         <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
       </svg>
-      <span>${isEn ? "Grounding Sources" : "Mənbələr"}</span>
+      <span>${t("ui.groundingSources")}</span>
     `;
     morePopover.appendChild(sourcesBtn);
   }
@@ -7767,46 +7557,9 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
       <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
         <path d="M12 2L14.4 8.6L21 11L14.4 13.4L12 20L9.6 13.4L3 11L9.6 8.6L12 2Z"/>
       </svg>
-      <span>${isEn ? "Deep Strategic Reasoning" : "Daha dərindən düşün"}</span>
+      <span>${t("ui.deepStrategicReasoning")}</span>
     `;
     morePopover.appendChild(thinkDeeperBtn);
-  }
-
-  // --- Download / Export Section ("{ad} kimi yüklə" / "Download as {name}") ---
-  const hasArtifacts = Array.isArray(message.artifacts) && message.artifacts.length > 0;
-  const isPreparing = isResearch && message.status === "completed" && message.generatingArtifacts;
-
-  if (hasArtifacts || isPreparing) {
-    const exportDivider = element("div", "ask-response-popover-divider");
-    morePopover.appendChild(exportDivider);
-
-    if (hasArtifacts) {
-      for (const artifact of message.artifacts) {
-        const ext = String(artifact.type || artifact.name?.split(".").pop() || "docx").toLowerCase().replace(/^\./, "");
-        const formatName = getArtifactFormatDisplayName(ext);
-        const labelText = isEn ? `Download as ${formatName}` : `${formatName} kimi yüklə`;
-        const sizeStr = formatArtifactSize(artifact.size);
-
-        const itemLink = document.createElement("a");
-        itemLink.className = "ask-response-popover-item ask-artifact-download-item";
-        const safeId = /^[0-9a-f-]{36}$/i.test(String(artifact.id || "")) ? artifact.id : "";
-        const safeVer = Math.max(1, parseInt(artifact.version, 10) || 1);
-        const rawDownloadUrl = typeof artifact.downloadUrl === "string" ? artifact.downloadUrl.trim() : "";
-        const isSafeDownloadUrl = /^\/api\/artifacts\/[0-9a-f-]{36}\//i.test(rawDownloadUrl) || /^https:\/\//i.test(rawDownloadUrl);
-        itemLink.href = isSafeDownloadUrl ? rawDownloadUrl : (safeId ? `/api/artifacts/${safeId}/versions/${safeVer}/download` : "#");
-        itemLink.setAttribute("download", artifact.name || `Helmer_Artifact.${ext}`);
-        itemLink.title = `${artifact.title || artifact.name || formatName} (${sizeStr})`;
-        itemLink.innerHTML = `${getArtifactFormatIcon(ext)}<span>${escapeHtml(labelText)}</span>`;
-        itemLink.addEventListener("click", () => {
-          moreMenu.open = false;
-        });
-        morePopover.appendChild(itemLink);
-      }
-    } else if (isPreparing) {
-      const preparingItem = element("div", "ask-response-popover-item ask-artifact-download-item is-preparing");
-      preparingItem.innerHTML = `<span class="ask-artifact-spinner"></span> <span>${isEn ? "Preparing documents..." : "Hazırlanır..."}</span>`;
-      morePopover.appendChild(preparingItem);
-    }
   }
 
   const reportBtn = button("", "ask-response-popover-item ask-report-issue-btn", (event) => {
@@ -7826,7 +7579,7 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
       <line x1="12" y1="8" x2="12" y2="12"></line>
       <line x1="12" y1="16" x2="12.01" y2="16"></line>
     </svg>
-    <span>${isEn ? "Report Issue" : "Hüquqi problem bildir"}</span>
+    <span>${t("ui.reportIssue")}</span>
   `;
   morePopover.appendChild(reportBtn);
 
@@ -7852,25 +7605,25 @@ function buildAskResponseMoreMenu(message, messageIndex, isEn) {
 
 function createAskMessageActions(message, messageIndex, isEn) {
   const actions = element("div", "ask-message-actions");
-  actions.setAttribute("aria-label", isEn ? "Response actions" : "Cavab əməliyyatları");
+  actions.setAttribute("aria-label", t("ui.responseActions"));
 
   const copy = button("", "ask-response-action ask-response-copy-btn", async () => {
     const ok = await copyAskResponse(message.content);
     if (ok) {
       recordLearningSignal(message.interactionId, { copied: true });
       copy.classList.add("is-copied");
-      copy.title = isEn ? "Copied" : "Kopyalandı";
+      copy.title = t("ui.copied");
       copy.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
       setTimeout(() => {
         copy.classList.remove("is-copied");
-        copy.title = isEn ? "Copy" : "Kopyala";
+        copy.title = t("ui.copy");
         copy.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
       }, 1800);
     }
   });
   copy.type = "button";
-  copy.setAttribute("aria-label", isEn ? "Copy response" : "Cavabı kopyala");
-  copy.title = isEn ? "Copy" : "Kopyala";
+  copy.setAttribute("aria-label", t("ui.copyResponse"));
+  copy.title = t("ui.copy");
   copy.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 
   actions.append(copy);
@@ -7887,8 +7640,8 @@ function createAskMessageActions(message, messageIndex, isEn) {
     negative?.classList.remove("is-selected");
   });
   positive.type = "button";
-  positive.title = isEn ? "Helpful response" : "Cavabı bəyən";
-  positive.setAttribute("aria-label", isEn ? "Helpful response" : "Cavabı bəyən");
+  positive.title = t("ui.helpfulResponse");
+  positive.setAttribute("aria-label", t("ui.helpfulResponse"));
   positive.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>';
 
   negative = button("", `ask-response-action ask-response-negative-btn${message.feedback === "negative" ? " is-selected" : ""}`, () => {
@@ -7901,8 +7654,8 @@ function createAskMessageActions(message, messageIndex, isEn) {
     positive?.classList.remove("is-selected");
   });
   negative.type = "button";
-  negative.title = isEn ? "Unhelpful response" : "Cavabı bəyənmə";
-  negative.setAttribute("aria-label", isEn ? "Unhelpful response" : "Cavabı bəyənmə");
+  negative.title = t("ui.unhelpfulResponse");
+  negative.setAttribute("aria-label", t("ui.unhelpfulResponse"));
   negative.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>';
   actions.append(positive, negative);
 
@@ -7940,15 +7693,13 @@ function createDeepResearchModelNoticeCard(isEn) {
     "p",
     "dr-model-notice-text",
     t("deepResearch.modelUpgradeNotice")
-      || (isEn
-        ? "Deep Research now uses GPT-6.2 Sol."
-        : "Dərin Araşdırma artıq GPT-6.2 Sol ilə işləyir."),
+      || (t("ui.deepResearchNowUsesGPT62Sol")),
   );
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "dr-model-notice-close";
-  closeBtn.setAttribute("aria-label", t("common.close") || (isEn ? "Close" : "Bağla"));
+  closeBtn.setAttribute("aria-label", t("common.close"));
   closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
   closeBtn.addEventListener("click", (event) => {
     event.preventDefault();
@@ -7963,13 +7714,13 @@ function createDeepResearchModelNoticeCard(isEn) {
 
 function renderDeepResearchHistorySection(isEn) {
   const section = element("section", "deep-research-history");
-  section.setAttribute("aria-label", t("deepResearch.historyTitle") || (isEn ? "History" : "Tarixçə"));
+  section.setAttribute("aria-label", t("deepResearch.historyTitle"));
 
   const researchChats = (state.savedChats || []).filter((chat) => Boolean(chat?.isResearch));
   const header = element("div", "deep-research-history-header");
   const titleWrap = element("div", "deep-research-history-title-wrap");
   titleWrap.append(
-    element("h2", "deep-research-history-title", t("deepResearch.historyTitle") || (isEn ? "History" : "Tarixçə")),
+    element("h2", "deep-research-history-title", t("deepResearch.historyTitle")),
     element("span", "deep-research-history-count", String(researchChats.length))
   );
   header.appendChild(titleWrap);
@@ -7977,8 +7728,8 @@ function renderDeepResearchHistorySection(isEn) {
   if (researchChats.length > 3) {
     const toggleBtn = button(
       state.deepResearchHistoryExpanded
-        ? (t("deepResearch.historyShowLess") || (isEn ? "Top 3" : "İlk 3"))
-        : `${t("deepResearch.historyShowAll") || (isEn ? "Show all" : "Hamısı")} (${researchChats.length})`,
+        ? (t("deepResearch.historyShowLess"))
+        : `${t("deepResearch.historyShowAll")} (${researchChats.length})`,
       "deep-research-history-toggle",
       () => {
         state.deepResearchHistoryExpanded = !state.deepResearchHistoryExpanded;
@@ -7993,7 +7744,7 @@ function renderDeepResearchHistorySection(isEn) {
 
   if (!researchChats.length) {
     section.appendChild(
-      element("div", "deep-research-history-empty", t("deepResearch.historyEmpty") || (isEn ? "No research history yet." : "Hələ araşdırma tarixçəsi yoxdur."))
+      element("div", "deep-research-history-empty", t("deepResearch.historyEmpty"))
     );
     return section;
   }
@@ -8017,7 +7768,7 @@ function renderDeepResearchHistorySection(isEn) {
     iconWrap.innerHTML = getDeepResearchIconSvg(16);
 
     const copy = element("div", "deep-research-history-item-copy");
-    const titleEl = element("span", "deep-research-history-item-title", chat.title || (t("nav.deepResearch") || "Deep Research"));
+    const titleEl = element("span", "deep-research-history-item-title", chat.title || (t("nav.deepResearch")));
     const meta = element("div", "deep-research-history-item-meta");
     meta.appendChild(element("span", "", formatDate(chat.updatedAt || chat.createdAt)));
 
@@ -8025,10 +7776,10 @@ function renderDeepResearchHistorySection(isEn) {
       const isRunning = chat.researchStatus === "running" || chat.researchStatus === "pending";
       const isFailed = chat.researchStatus === "failed" || chat.researchStatus === "cancelled" || chat.researchStatus === "interrupted";
       const statusLabel = isRunning
-        ? (t("deepResearch.statusRunning") || (isEn ? "In progress" : "Davam edir"))
+        ? (t("deepResearch.statusRunning"))
         : isFailed
-          ? (t("deepResearch.statusFailed") || (isEn ? "Failed" : "Xəta"))
-          : (t("deepResearch.statusCompleted") || (isEn ? "Completed" : "Tamamlandı"));
+          ? (t("deepResearch.statusFailed"))
+          : (t("deepResearch.statusCompleted"));
       const statusBadge = element("span", `deep-research-history-status${isRunning ? " is-running" : isFailed ? " is-failed" : ""}`, statusLabel);
       meta.appendChild(statusBadge);
     }
@@ -8040,8 +7791,8 @@ function renderDeepResearchHistorySection(isEn) {
       deleteSavedChat(e, chat.id);
     });
     deleteBtn.type = "button";
-    deleteBtn.setAttribute("aria-label", isEn ? "Delete research" : "Araşdırmanı sil");
-    deleteBtn.title = isEn ? "Delete research" : "Araşdırmanı sil";
+    deleteBtn.setAttribute("aria-label", t("ui.deleteResearch"));
+    deleteBtn.title = t("ui.deleteResearch");
     deleteBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 
     item.append(iconWrap, copy, deleteBtn);
@@ -8056,7 +7807,6 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   const conv = getConversationState(surface);
   const isDeepResearch = conv.isDeepResearch;
   const isEn = getLanguage() === "en";
-  const isAuto = state.askModel === "auto" || !state.askModel;
   workspace.classList.add("workspace-ask");
   if (isDeepResearch) workspace.classList.add("workspace-deep-research");
   const isChatActive = Boolean(conv.messages.length || conv.loading);
@@ -8071,27 +7821,27 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   if (conv.briefId && !selectedBrief && state.savedStrategiesLoaded) conv.briefId = "";
   if (conv.taskId && !selectedTask && state.plannerTasksLoaded) conv.taskId = "";
   const shell = element("section", `ask-shell${isDeepResearch ? " ask-shell-deep-research" : ""}${isChatActive ? " has-messages" : " is-empty"}`);
-  shell.setAttribute("aria-label", isDeepResearch ? (t("nav.deepResearch") || "Deep Research") : "Ask");
+  shell.setAttribute("aria-label", isDeepResearch ? (t("nav.deepResearch")) : "Ask");
   if (isChatActive) {
     const topActions = element("div", "ask-top-actions");
     if (isDeepResearch) {
       const exitBtn = button("", "ask-top-exit-btn", () => startNewDeepResearch());
       exitBtn.type = "button";
-      exitBtn.setAttribute("aria-label", t("deepResearch.exitThread") || (isEn ? "Back" : "Geri"));
-      exitBtn.title = t("deepResearch.newResearch") || (isEn ? "New research" : "Yeni araşdırma");
+      exitBtn.setAttribute("aria-label", t("deepResearch.exitThread"));
+      exitBtn.title = t("deepResearch.newResearch");
       const backIcon = document.createElement("span");
       backIcon.className = "ask-top-more-item-icon";
       backIcon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
-      exitBtn.append(backIcon, element("span", "", t("deepResearch.exitThread") || (isEn ? "Back" : "Geri")));
+      exitBtn.append(backIcon, element("span", "", t("deepResearch.exitThread")));
       topActions.appendChild(exitBtn);
     }
     const moreWrap = element("div", "ask-top-more-wrap");
     const moreBtn = button("", "ask-top-more-btn");
     moreBtn.type = "button";
-    moreBtn.setAttribute("aria-label", isEn ? "Chat options" : "Söhbət seçimlər");
+    moreBtn.setAttribute("aria-label", t("ui.chatOptions"));
     moreBtn.setAttribute("aria-haspopup", "menu");
     moreBtn.setAttribute("aria-expanded", "false");
-    moreBtn.title = isEn ? "Chat options" : "Söhbət seçimlər";
+    moreBtn.title = t("ui.chatOptions");
     moreBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
 
     const moreMenu = element("div", "ask-top-more-menu");
@@ -8103,7 +7853,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     const rawChatTitle = (
       activeChat?.title
       || (firstUserMsg ? splitQuotedUserMessage(firstUserMsg.content).body || firstUserMsg.content : "")
-      || (isDeepResearch ? (t("deepResearch.newResearch") || "New research") : (isEn ? "New chat" : "Yeni söhbət"))
+      || (isDeepResearch ? (t("deepResearch.newResearch")) : (t("ui.newChat")))
     ).replace(/\s+/g, " ").trim();
     const chatTitleEl = element("div", "ask-top-more-title", rawChatTitle);
     const menuDivider = element("div", "ask-top-more-divider");
@@ -8117,7 +7867,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       } else {
         if (isDeepResearch) startNewDeepResearch();
         else startNewChat();
-        showToast(isEn ? "Chat deleted." : "Söhbət silindi.");
+        showToast(t("ui.chatDeleted"));
       }
     });
     deleteItem.type = "button";
@@ -8125,7 +7875,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     const trashIcon = document.createElement("span");
     trashIcon.className = "ask-top-more-item-icon";
     trashIcon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
-    deleteItem.append(trashIcon, element("span", "", isEn ? "Delete chat" : "Söhbəti sil"));
+    deleteItem.append(trashIcon, element("span", "", t("ui.deleteChat")));
     if (isDeepResearch) {
       const newResearchItem = button("", "ask-top-more-item", (e) => {
         e.stopPropagation();
@@ -8137,7 +7887,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       const backMenuIcon = document.createElement("span");
       backMenuIcon.className = "ask-top-more-item-icon";
       backMenuIcon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
-      newResearchItem.append(backMenuIcon, element("span", "", t("deepResearch.newResearch") || (isEn ? "New research" : "Yeni araşdırma")));
+      newResearchItem.append(backMenuIcon, element("span", "", t("deepResearch.newResearch")));
       moreMenu.append(chatTitleEl, menuDivider, newResearchItem, deleteItem);
     } else {
       moreMenu.append(chatTitleEl, menuDivider, deleteItem);
@@ -8218,14 +7968,13 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
             (typeof GUEST_RESTRICTION_NOTICES_EN !== "undefined" && Object.values(GUEST_RESTRICTION_NOTICES_EN).includes(message.content))
           ) {
             const ctaWrap = element("div", "ask-restriction-cta-wrap");
-            const ctaBtn = element("a", "ask-restriction-cta-btn", isEn ? "Sign Up" : "Qeydiyyatdan keç");
+            const ctaBtn = element("a", "ask-restriction-cta-btn", t("ui.signUp"));
             ctaBtn.href = `/signup?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
             ctaWrap.appendChild(ctaBtn);
             content.appendChild(ctaWrap);
           }
         }
 
-        if (!isStreamingMsg) appendArtifactCards(content, message);
         if (!isStreamingMsg && message.content) {
           if (shouldShowAskSearchVerifyButton(message, messageIndex, conv.messages)) {
             content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, conv.surface));
@@ -8252,13 +8001,13 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
 
     const errorBody = element("div", "ask-error-body");
     const title = element("div", "ask-error-title", conv.error);
-    const hint = element("div", "ask-error-hint", navigator.onLine ? (isEn ? "Please try again in a few seconds." : "Bir neçə saniyə sonra yenidən yoxla.") : (isEn ? "Check your internet connection." : "İnternet bağlantını yoxla."));
+    const hint = element("div", "ask-error-hint", navigator.onLine ? (t("ui.pleaseTryAgainInAFewSeconds")) : (t("ui.checkYourInternetConnection")));
     errorBody.append(title, hint);
 
     if (conv.retry) {
       const retryBtn = button("", "ask-error-retry-btn", () => retryAskRequest(conv.surface));
       retryBtn.type = "button";
-      retryBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg><span>${isEn ? "Retry" : "Yenidən cəhd et"}</span>`;
+      retryBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg><span>${t("ui.retry")}</span>`;
       errorBody.appendChild(retryBtn);
     }
 
@@ -8268,8 +8017,8 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       error.remove();
     });
     dismissBtn.type = "button";
-    dismissBtn.title = isEn ? "Dismiss" : "Bağla";
-    dismissBtn.setAttribute("aria-label", isEn ? "Dismiss" : "Bağla");
+    dismissBtn.title = t("ui.dismiss");
+    dismissBtn.setAttribute("aria-label", t("ui.dismiss"));
     dismissBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
 
     error.append(iconWrap, errorBody, dismissBtn);
@@ -8314,7 +8063,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     } catch (err) {
       if (!isCurrent()) return;
       console.error("Failed to read attached file:", err);
-      state.askError = err.message || (isEn ? "Error reading file." : "Fayl oxunarkən xəta baş verdi.");
+      state.askError = err.message || (t("ui.errorReadingFile"));
     } finally {
       if (state.askFileReadController === controller) state.askFileReadController = null;
       if (fileInput) {
@@ -8342,8 +8091,8 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   const contextMenu = document.createElement("details");
   contextMenu.className = `ask-context-menu${selectedStrategy || selectedTask ? " has-selection" : ""}`;
   const contextTrigger = element("summary", "ask-context-trigger");
-  contextTrigger.setAttribute("aria-label", isEn ? "Select context" : "Kontekst seç");
-  contextTrigger.title = selectedStrategy || selectedTask ? `${isEn ? "Context" : "Kontekst"}: ${[selectedStrategy?.title, selectedTask?.text].filter(Boolean).join(" · ")}` : (isEn ? "Select context" : "Kontekst seç");
+  contextTrigger.setAttribute("aria-label", t("ui.selectContext"));
+  contextTrigger.title = selectedStrategy || selectedTask ? `${t("ui.context")}: ${[selectedStrategy?.title, selectedTask?.text].filter(Boolean).join(" · ")}` : (t("ui.selectContext"));
   const plusEl = element("span", "ask-context-plus");
   plusEl.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   contextTrigger.appendChild(plusEl);
@@ -8354,6 +8103,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       event.stopPropagation();
       openMobileContextSheet({
         isDeepResearch,
+        trigger: contextTrigger,
         onFileSelect: isDeepResearch ? undefined : () => fileInput.click(),
         onPhotoSelect: isDeepResearch ? undefined : () => imageFileInput.click(),
         onSelectStrategy: (stratId) => {
@@ -8367,7 +8117,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
           conv.strategyId = "";
           conv.promptHintStrategyId = "";
           if (fromGroundedStrategy) {
-            showToast(t("ask.contextSheet.groundedBriefToast") || (isEn ? "Selected original brief only because this strategy used web research." : "Veb araşdırmalı strategiyanın yalnız orijinal brifi kontekst kimi seçildi."), "info");
+            showToast(t("ask.contextSheet.groundedBriefToast"), "info");
           }
           render();
         },
@@ -8413,7 +8163,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         customIcon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>';
         customHeader.append(
           customIcon,
-          element("strong", "dr-customizations-title", t("deepResearch.customizationsTitle") || "Customizations"),
+          element("strong", "dr-customizations-title", t("deepResearch.customizationsTitle")),
         );
         contextPopover.appendChild(customHeader);
         contextPopover.appendChild(element("div", "ask-context-menu-divider"));
@@ -8422,7 +8172,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       }
 
       const splitOption = createComposerSplitAction(() => { closeAskMenu(); });
-      const fileOption = createComposerMenuOption(isEn ? "Attach" : "Fayl əlavə et", "attach", (event) => {
+      const fileOption = createComposerMenuOption(t("ui.attach"), "attach", (event) => {
         event.preventDefault();
         event.stopPropagation();
         closeAskMenu();
@@ -8434,33 +8184,13 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         fileInput.click();
       }, !state.currentUser);
 
-      let pluginsOption;
-      if (state.currentUser) {
-        pluginsOption = createComposerMenuOption(isEn ? "Plugins" : "Plaginlər", "plugins", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          closeAskMenu();
-          const activeInput = input || document.querySelector("#askInput");
-          if (activeInput && !activeInput.disabled) {
-            const pos = activeInput.selectionStart ?? activeInput.value.length;
-            const before = activeInput.value.slice(0, pos);
-            const after = activeInput.value.slice(pos);
-            const needsSpace = before.length > 0 && !/\s$/.test(before);
-            const insertText = needsSpace ? " @" : "@";
-            activeInput.value = before + insertText + after;
-            const nextPos = before.length + insertText.length;
-            const epoch = state.identityEpoch;
-            const expectedUserId = state.currentUser.id;
-            requestAnimationFrame(() => {
-              if (isIdentityStale(epoch, expectedUserId) || !activeInput.isConnected) return;
-              activeInput.focus();
-              activeInput.setSelectionRange(nextPos, nextPos);
-              activeInput.dispatchEvent(new Event("input", { bubbles: true }));
-            });
-          }
-        });
-      }
-      appendComposerQuickActions(contextPopover, fileOption, pluginsOption, splitOption);
+      const archiveOption = createComposerMenuOption(t("ui.composerArchive"), "archive", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        closeAskMenu();
+        strategiesNav.click();
+      }, !state.currentUser);
+      appendComposerQuickActions(contextPopover, fileOption, archiveOption, splitOption);
 
       const addSubmenuOption = (title, pane, isLocked = false) => {
         const btn = createComposerMenuRow(title, pane, (event) => {
@@ -8495,11 +8225,11 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         contextPopover.append(btn);
       };
 
-      addSubmenuOption(isEn ? "Brief Archive" : "Brif arxivi", "archive", !state.currentUser);
-      addSubmenuOption(isEn ? "Planner Tasks" : "Planlaşdırılanlar", "tasks", !state.currentUser);
+      addSubmenuOption(t("ui.briefArchive"), "archive", !state.currentUser);
+      addSubmenuOption(t("ui.plannerTasks"), "tasks", !state.currentUser);
       const promptTitle = selectedStrategy
-        ? (isEn ? "Preset prompts" : "Hazır sual seç")
-        : (isEn ? "Preset Prompts" : "Hazır sual");
+        ? (t("ui.presetPromptsVariant"))
+        : (t("ui.presetPrompts"));
       addSubmenuOption(promptTitle, "prompts");
 
       if (selectedStrategy || selectedBrief || selectedTask) {
@@ -8518,7 +8248,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         const clearIcon = element("span", "ask-context-menu-option-icon ask-context-clear-icon");
         clearIcon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
         const clearCopy = element("span", "ask-context-menu-option-copy");
-        clearCopy.append(element("strong", "", isEn ? "Delete context" : "Konteksti sil"));
+        clearCopy.append(element("strong", "", t("ui.deleteContext")));
         clearMain.append(clearIcon, clearCopy);
         clearBtn.appendChild(clearMain);
         contextPopover.appendChild(clearBtn);
@@ -8547,17 +8277,17 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       focusComposerMenuItem(contextPopover, `[data-context-pane="${previousPane}"]`);
     });
     back.type = "button";
-    back.setAttribute("aria-label", isEn ? "Back to context menu" : "Kontekst menyusuna qayıt");
+    back.setAttribute("aria-label", t("ui.backToContextMenu"));
     back.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
     const subHeader = element("div", "ask-context-menu-subheader");
-    subHeader.append(back, element("strong", "ask-context-menu-heading", isStrategy ? (isEn ? "Strategies" : "Strategiyalar") : (isEn ? "Tasks" : "Planlaşdırılanlar")));
+    subHeader.append(back, element("strong", "ask-context-menu-heading", isStrategy ? (t("ui.strategies")) : (t("ui.tasks"))));
     contextPopover.appendChild(subHeader);
     contextPopover.appendChild(element("div", "ask-context-menu-divider"));
     const list = element("div", "ask-context-list");
     const activeTasks = (state.plannerTasks || []).filter((task) => !task.completed);
     if (isStrategy) {
       if (!state.savedStrategies.length) {
-        list.appendChild(element("div", "ask-context-empty", isEn ? "Archive is currently empty." : "Arxiv hələ boşdur."));
+        list.appendChild(element("div", "ask-context-empty", t("ui.archiveIsCurrentlyEmpty")));
       } else {
         state.savedStrategies.forEach((entry) => {
           const isGrounded = isStrategyGroundedClient(entry);
@@ -8569,11 +8299,11 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
           item.disabled = isUnavailable;
           item.setAttribute("aria-selected", selected ? "true" : "false");
           const subLabel = selected
-            ? (isEn ? "Selected" : "Seçilib")
+            ? (t("ui.selected"))
             : (isUnavailable
-              ? (t("ask.contextSheet.briefNoTextToast") || (isEn ? "Original brief is not available" : "Orijinal brif tapılmadı"))
+              ? (t("ask.contextSheet.briefNoTextToast"))
               : (isGrounded
-                ? (t("ask.contextSheet.groundedBriefHint") || (isEn ? "Web researched — original brief only" : "Veb araşdırmalı — yalnız brif seçilə bilər"))
+                ? (t("ask.contextSheet.groundedBriefHint"))
                 : formatDate(entry.updatedAt)));
           item.append(element("span", "", entry.title), element("small", "", subLabel));
           item.addEventListener("click", () => {
@@ -8582,7 +8312,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
               conv.briefId = entry.id;
               conv.strategyId = "";
               conv.promptHintStrategyId = "";
-              showToast(t("ask.contextSheet.groundedBriefToast") || (isEn ? "Selected original brief only because this strategy used web research." : "Veb araşdırmalı strategiyanın yalnız orijinal brifi kontekst kimi seçildi."), "info");
+              showToast(t("ask.contextSheet.groundedBriefToast"), "info");
             } else {
               conv.strategyId = entry.id;
               conv.briefId = "";
@@ -8595,14 +8325,14 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         });
       }
     } else if (!activeTasks.length) {
-      list.appendChild(element("div", "ask-context-empty", isEn ? "No active tasks in Planner." : "Aktiv planlaşdırılan task yoxdur."));
+      list.appendChild(element("div", "ask-context-empty", t("ui.noActiveTasksInPlanner")));
     } else {
       activeTasks.forEach((entry) => {
         const selected = entry.id === conv.taskId;
         const item = button("", `ask-context-item${selected ? " is-selected" : ""}`);
         item.type = "button";
         item.setAttribute("aria-selected", selected ? "true" : "false");
-        item.append(element("span", "", entry.text || entry.title || ""), element("small", "", selected ? (isEn ? "Selected" : "Seçilib") : (entry.groupLabel || (isEn ? "General" : "Ümumi"))));
+        item.append(element("span", "", entry.text || entry.title || ""), element("small", "", selected ? (t("ui.selected")) : (entry.groupLabel || (t("ui.general")))));
         item.addEventListener("click", () => {
           conv.taskId = entry.id;
           closeAskMenu();
@@ -8617,7 +8347,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   const contextSlot = element("div", "ask-context-slot");
   const showPromptHint = selectedStrategy && conv.promptHintStrategyId === selectedStrategy.id;
   if (showPromptHint) {
-    const promptCta = button(isEn ? "Choose prompt" : "Hazır prompt seç", "ask-preset-prompt-cta", () => {
+    const promptCta = button(t("ui.choosePrompt"), "ask-preset-prompt-cta", () => {
       promptCta.classList.add("is-hidden");
       conv.promptHintStrategyId = "";
       contextPane = "prompts";
@@ -8625,7 +8355,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       contextMenu.open = true;
       if (window.innerWidth >= 768) focusComposerMenuItem(contextPopover, ".ask-context-menu-back");
     });
-    promptCta.setAttribute("aria-label", isEn ? "Select prompt" : "Hazır sual seç");
+    promptCta.setAttribute("aria-label", t("ui.selectPrompt"));
     promptCta.insertAdjacentHTML("afterbegin", '<svg class="ask-preset-prompt-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 13V3M4 7l4-4 4 4" /></svg>');
     contextMenu.append(contextTrigger, contextPopover);
     contextSlot.append(contextMenu, promptCta);
@@ -8674,7 +8404,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   }
 
   const form = element("form", "ask-composer");
-  const label = element("label", "sr-only", isDeepResearch ? (t("nav.deepResearch") || "Deep Research") : (isEn ? "Ask query" : "Ask sualı"));
+  const label = element("label", "sr-only", isDeepResearch ? (t("nav.deepResearch")) : (t("ui.askQuery")));
   label.htmlFor = "askInput";
   input = element("textarea", "ask-input");
   input.id = "askInput";
@@ -8688,72 +8418,24 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
 
   const inputWrap = element("div", "ask-input-wrap");
   inputWrap.classList.toggle("has-value", Boolean(input.value));
-  const placeholderRotator = element("div", "ask-placeholder-rotator");
-  placeholderRotator.setAttribute("aria-hidden", "true");
-  placeholderRotator.hidden = true;
-  const placeholderLinePrimary = element("span", "ask-placeholder-line is-active");
-  const placeholderLineMention = element("span", "ask-placeholder-line");
-  placeholderRotator.append(placeholderLinePrimary, placeholderLineMention);
-  input.addEventListener("input", () => {
-    inputWrap.classList.toggle("has-value", Boolean(input.value));
-  });
-
   const updateAskPlaceholder = () => {
-    stopAskPlaceholderAnimation();
-    placeholderRotator.hidden = true;
     if (isDeepResearch) {
       input.placeholder = !state.currentUser
-        ? (t("deepResearch.guestRequiredNotice") || (isEn ? "Sign in to run Deep Research…" : "Dərin araşdırma üçün daxil olun…"))
-        : (t("deepResearch.placeholder") || (isEn ? "Describe the topic or question you want researched in depth…" : "Araşdırmaq istədiyiniz mövzunu və ya sualı yazın..."));
+        ? (t("deepResearch.guestRequiredNotice") || (t("ui.signInToRunDeepResearch")))
+        : (t("deepResearch.placeholder"));
       return;
     }
-    const baseText = isEn ? "Ask Helmer anything" : "Helmer-dən soruş";
+    const baseText = t("ui.askHelmerAnything");
     if (conv.pendingFile) {
-      input.placeholder = isEn ? "Ask a question about this file…" : "Fayl haqqında sualını yaz…";
+      input.placeholder = t("ui.askAQuestionAboutThisFile");
       return;
     }
     if (isChatActive) {
-      input.placeholder = isEn ? "Reply to Helmer" : "Helmer-dən soruş";
+      input.placeholder = t("ui.replyToHelmer");
       return;
     }
     input.setAttribute("aria-label", baseText);
-    if (!state.currentUser || splitWorkspace.state.open) {
-      input.placeholder = baseText;
-      return;
-    }
-
-    const mentionText = isEn ? 'use "@" to access plugins' : 'Plaginlərə çıxış üçün "@" yazın';
-    input.placeholder = " ";
-    placeholderLinePrimary.textContent = baseText;
-    placeholderLineMention.textContent = mentionText;
-    placeholderLinePrimary.className = "ask-placeholder-line is-active";
-    placeholderLineMention.className = "ask-placeholder-line";
-    placeholderRotator.hidden = false;
-
-    let showMention = false;
-    const swapLines = () => {
-      if (!input.isConnected || conv.pendingFile) return;
-      const outgoing = showMention ? placeholderLineMention : placeholderLinePrimary;
-      const incoming = showMention ? placeholderLinePrimary : placeholderLineMention;
-      showMention = !showMention;
-
-      outgoing.classList.remove("is-active");
-      outgoing.classList.add("is-exiting");
-      incoming.classList.remove("is-exiting", "is-reset");
-      incoming.classList.add("is-active");
-
-      setTimeout(() => {
-        if (!outgoing.isConnected) return;
-        outgoing.classList.add("is-reset");
-        outgoing.classList.remove("is-exiting");
-        void outgoing.offsetWidth;
-        outgoing.classList.remove("is-reset");
-      }, 460);
-
-      askPlaceholderTimer = setTimeout(swapLines, showMention ? 2900 : 3400);
-    };
-
-    askPlaceholderTimer = setTimeout(swapLines, 3000);
+    input.placeholder = baseText;
   };
   updateAskPlaceholder();
 
@@ -8765,13 +8447,13 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
   if (isGenerating) {
     submit.type = "button";
     submit.disabled = false;
-    submit.setAttribute("aria-label", isEn ? "Stop generating" : "Dayandır");
-    submit.title = isEn ? "Stop generating" : "Dayandır";
+    submit.setAttribute("aria-label", t("ui.stopGenerating"));
+    submit.title = t("ui.stopGenerating");
     submit.appendChild(createAskStopIcon());
   } else {
     submit.type = "submit";
     submit.disabled = true;
-    const sendLabel = isDeepResearch ? (t("deepResearch.sendLabel") || (isEn ? "Start research" : "Araşdırmanı başlat")) : (isEn ? "Send question" : "Sualı göndər");
+    const sendLabel = isDeepResearch ? (t("deepResearch.sendLabel")) : (t("ui.sendQuestion"));
     submit.setAttribute("aria-label", sendLabel);
     submit.title = sendLabel;
     submit.appendChild(createAskSendIcon());
@@ -8798,11 +8480,11 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       }
       conv.quotedText = "";
       render();
-      document.querySelector("#askInput")?.focus();
+      /** @type {HTMLElement | null} */ (document.querySelector("#askInput"))?.focus();
     });
     quoteRemove.type = "button";
-    quoteRemove.setAttribute("aria-label", isEn ? "Remove quote" : "Sitatı sil");
-    quoteRemove.title = isEn ? "Remove quote" : "Sitatı sil";
+    quoteRemove.setAttribute("aria-label", t("ui.removeQuote"));
+    quoteRemove.title = t("ui.removeQuote");
     quoteRemove.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
     quotePreview.append(quoteIcon, quoteTextEl, quoteRemove);
     composerBody.appendChild(quotePreview);
@@ -8826,17 +8508,17 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       render();
     });
     chipRemove.type = "button";
-    chipRemove.setAttribute("aria-label", isEn ? "Remove file" : "Faylı sil");
-    chipRemove.title = isEn ? "Remove file" : "Faylı sil";
+    chipRemove.setAttribute("aria-label", t("ui.removeFile"));
+    chipRemove.title = t("ui.removeFile");
     chipRemove.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
     pendingChip.append(chipIcon, chipMeta, chipRemove);
     composerBody.appendChild(pendingChip);
   }
   if (selectedStrategy || selectedBrief || selectedTask) {
-    const briefPrefix = t("ask.contextSheet.briefPrefix") || (isEn ? "Brief" : "Brif");
+    const briefPrefix = t("ask.contextSheet.briefPrefix");
     const briefTitle = selectedBrief ? `${briefPrefix}: ${formatBriefContextLabel(selectedBrief, 42)}` : "";
     const contextTitle = (selectedStrategy?.title || briefTitle || selectedTask?.text || "").trim();
-    const fallbackLabel = isEn ? "Context" : "Kontekst";
+    const fallbackLabel = t("ui.context");
     const contextChip = element("div", "ask-active-context-chip");
     contextChip.title = contextTitle || fallbackLabel;
     const chipIcon = element("span", "ask-active-context-icon");
@@ -8860,24 +8542,14 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       render();
     });
     chipRemove.type = "button";
-    chipRemove.setAttribute("aria-label", isEn ? "Remove context" : "Konteksti sil");
-    chipRemove.title = isEn ? "Remove context" : "Konteksti sil";
+    chipRemove.setAttribute("aria-label", t("ui.removeContext"));
+    chipRemove.title = t("ui.removeContext");
     chipRemove.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
     contextChip.append(chipIcon, chipLabel, chipRemove);
     composerBody.appendChild(contextChip);
   }
-  inputWrap.append(input, placeholderRotator);
+  inputWrap.append(input);
   composerBody.append(label, inputWrap);
-  if (state.currentUser && !isDeepResearch) {
-    window.HelmerArtifacts?.attachComposer({ input, body: composerBody, getSelection: () => state.askPluginIds || [], setSelection: ids => { state.askPluginIds = ids; } });
-  }
-  if (!isDeepResearch && state.askArtifactId) {
-    const editContext = element("div", "ask-artifact-edit-context", `${isEn ? "Editing latest version" : "Son versiyanı redaktə et"}: ${state.askArtifactName}`);
-    const remove = button("×", "ask-plugin-token-remove", () => { state.askArtifactId = null; state.askArtifactName = ""; render(); });
-    remove.type = "button"; remove.setAttribute("aria-label", isEn ? "Remove artifact context" : "Artifact kontekstini sil");
-    editContext.append(remove); composerBody.prepend(editContext);
-  }
-
   const composerActions = element("div", "ask-composer-actions");
   if (isDeepResearch) {
     composerActions.append(submit);
@@ -8927,7 +8599,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
 
   const helper = element("div", "ask-composer-meta");
   if (isChatActive) {
-    const disclaimer = element("p", "ask-disclaimer", isEn ? "Helmer can make mistakes." : "Helmer səhv edə bilər.");
+    const disclaimer = element("p", "ask-disclaimer", t("ui.helmerCanMakeMistakes"));
     helper.append(disclaimer);
   } else {
     helper.hidden = true;
@@ -9172,7 +8844,7 @@ function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask
   const wrap = element("div", "ask-search-verify-wrap");
   wrap.hidden = !isAskGoogleSearchEnabledForCurrentChat();
   wrap.classList.toggle("is-ask", surface === "ask");
-  wrap.appendChild(element("p", "ask-search-verify-text", isEn ? "Would you like me to check the latest information?" : "İstəsən, aktual məlumatlara baxım."));
+  wrap.appendChild(element("p", "ask-search-verify-text", t("ui.wouldYouLikeMeToCheckTheLatest")));
   const btn = element("button", `ask-search-verify-btn${message.searchVerificationLoading ? " is-loading" : ""}`);
   btn.type = "button";
   if (message.searchVerificationLoading) {
@@ -9180,7 +8852,7 @@ function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask
     btn.setAttribute("aria-busy", "true");
     const spinner = element("span", "ask-search-verify-spinner");
     spinner.setAttribute("aria-hidden", "true");
-    const label = element("span", "ask-search-verify-label", isEn ? "Verifying…" : "Yoxlanılır…");
+    const label = element("span", "ask-search-verify-label", t("ui.verifying"));
     btn.append(spinner, label);
   } else {
     btn.disabled = Boolean(state.askLoading);
@@ -9191,7 +8863,7 @@ function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask
     } else {
       iconWrap.textContent = "↵";
     }
-    const label = element("span", "ask-search-verify-label", isEn ? "Yes" : "Bəli");
+    const label = element("span", "ask-search-verify-label", t("ui.yes"));
     btn.append(iconWrap, label);
     btn.addEventListener("click", () => confirmAskWebSearch(messageIndex, surface));
   }
@@ -9204,25 +8876,24 @@ function renderAskSourceChips(groundingMetadata) {
   const searchSuggestions = extractGroundingSearchSuggestions(groundingMetadata);
   if (!webChunks.length && !searchSuggestions.length) return null;
 
-  const isEn = getLanguage() === "en";
   const container = element("div", "ask-grounding-container");
-  container.setAttribute("aria-label", isEn ? "Web sources" : "Veb mənbələri");
+  container.setAttribute("aria-label", t("ui.webSources"));
 
   const header = element("div", "ask-grounding-header");
   const icon = element("span", "ask-grounding-icon");
   icon.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
-  const label = element("span", "ask-grounding-header-label", isEn ? "Sources" : "Mənbələr");
+  const label = element("span", "ask-grounding-header-label", t("ui.sources"));
   icon.setAttribute("aria-hidden", "true");
   header.append(icon, label);
   if (webChunks.length) header.appendChild(element("span", "ask-grounding-count", String(webChunks.length)));
 
-  const viewAllBtn = button(isEn ? "View all" : "Hamısı", "ask-grounding-all-btn", (e) => {
+  const viewAllBtn = button(t("ui.viewAllVariant"), "ask-grounding-all-btn", (e) => {
     e.preventDefault();
     e.stopPropagation();
     openGroundingSourcesModal(groundingMetadata);
   });
   viewAllBtn.type = "button";
-  viewAllBtn.title = isEn ? "View grounding details & queries" : "Bütün mənbələrə və axtarış sorğularına bax";
+  viewAllBtn.title = t("ui.viewGroundingDetailsQueries");
   header.appendChild(viewAllBtn);
 
   container.appendChild(header);
@@ -9247,7 +8918,7 @@ function renderAskSourceChips(groundingMetadata) {
     // title, preserving the original HTTPS destination without fetching it.
     const isRelay = item.hostname === "vertexaisearch.cloud.google.com";
     const sourceTitle = item.title !== item.hostname ? item.title :
-      (isRelay ? `${isEn ? "Source" : "Mənbə"} ${index + 1}` : item.hostname);
+      (isRelay ? `${t("ui.source")} ${index + 1}` : item.hostname);
     const info = element("span", "ask-grounding-chip-info");
     info.appendChild(element("span", "ask-grounding-chip-title", sourceTitle));
     if (!isRelay && item.title !== item.hostname) {
@@ -9263,13 +8934,13 @@ function renderAskSourceChips(groundingMetadata) {
   });
 
   if (remainingCount > 0) {
-    const moreBtn = button(`+${remainingCount} ${isEn ? "more" : "daha"}`, "ask-grounding-chip ask-grounding-chip-more", (e) => {
+    const moreBtn = button(`+${remainingCount} ${t("ui.more")}`, "ask-grounding-chip ask-grounding-chip-more", (e) => {
       e.preventDefault();
       e.stopPropagation();
       openGroundingSourcesModal(groundingMetadata);
     });
     moreBtn.type = "button";
-    moreBtn.title = isEn ? `View all ${webChunks.length} sources` : `Bütün ${webChunks.length} mənbəyə bax`;
+    moreBtn.title = t("ui.allSources", { count: webChunks.length });
     list.appendChild(moreBtn);
   }
 
@@ -9283,7 +8954,7 @@ function renderAskSourceChips(groundingMetadata) {
     const gBadge = element("summary", "ask-search-suggestions-badge");
     gBadge.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
     gBadge.appendChild(element("span", "ask-search-suggestions-label", "Google Search"));
-    gBadge.appendChild(element("span", "ask-search-suggestions-count", `${searchSuggestions.length} ${isEn ? "queries" : "sorğu"}`));
+    gBadge.appendChild(element("span", "ask-search-suggestions-count", `${searchSuggestions.length} ${t("ui.queries")}`));
     suggestionsBar.appendChild(gBadge);
 
     const suggestionsList = element("div", "ask-search-suggestions-list");
@@ -9344,13 +9015,13 @@ function renderResearchSourcesList(sources, isEn) {
   const titleText = element(
     "span",
     "ask-research-sources-summary-title",
-    isEn ? "Verified Sources & Citations" : "İstifadə Edilən Mənbələr",
+    t("ui.verifiedSourcesCitations"),
   );
 
   const countPill = element(
     "span",
     "ask-research-sources-count-pill",
-    `${validSources.length} ${isEn ? "sources" : "mənbə"}`,
+    `${validSources.length} ${t("ui.sourcesVariant")}`,
   );
 
   summaryLeft.append(icon, titleText, countPill);
@@ -9396,13 +9067,13 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
 
   const card = element("div", `ask-research-card dr-apple-card${isRunning ? " is-running" : isCompleted ? " is-completed" : " is-failed"}`);
   card.setAttribute("role", "region");
-  card.setAttribute("aria-label", isEn ? "Deep Research progress" : "Deep Research gedişatı");
+  card.setAttribute("aria-label", t("ui.deepResearchProgress"));
 
   const steps = Array.isArray(message.steps) && message.steps.length ? message.steps : [
-    { key: "plan", label: isEn ? "Formulating research plan…" : "Mövzu üzrə araşdırma planı hazırlanır…", status: isCompleted ? "completed" : "running" },
-    { key: "search", label: isEn ? "Analyzing live web sources and competitors…" : "Veb mənbələr analiz edilir…", status: isCompleted ? "completed" : "pending" },
-    { key: "verify", label: isEn ? "Cross-verifying facts and statistics…" : "Faktlar çarpaz yoxlanılır…", status: isCompleted ? "completed" : "pending" },
-    { key: "synthesize", label: isEn ? "Synthesizing deep strategic findings…" : "Nəticə sintez olunur…", status: isCompleted ? "completed" : "pending" },
+    { key: "plan", label: t("ui.formulatingResearchPlan"), status: isCompleted ? "completed" : "running" },
+    { key: "search", label: t("ui.analyzingLiveWebSourcesAndCompetitors"), status: isCompleted ? "completed" : "pending" },
+    { key: "verify", label: t("ui.crossverifyingFactsAndStatistics"), status: isCompleted ? "completed" : "pending" },
+    { key: "synthesize", label: t("ui.synthesizingDeepStrategicFindings"), status: isCompleted ? "completed" : "pending" },
   ];
 
   const totalStages = steps.length;
@@ -9429,10 +9100,10 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
   }
 
   const statusText = isCompleted
-    ? (t("deepResearch.progressStatusCompleted") || (isEn ? "Complete" : "Tamamlandı"))
+    ? (t("deepResearch.progressStatusCompleted"))
     : isFailed
-      ? (t("deepResearch.progressStatusFailed") || (isEn ? "Failed" : "Xəta"))
-      : (t("deepResearch.progressStatusRunning") || (isEn ? "In progress" : "İcrada"));
+      ? (t("deepResearch.progressStatusFailed"))
+      : (t("deepResearch.progressStatusRunning"));
   const statusLabel = element("span", `dr-progress-status${isCompleted ? " is-completed" : isFailed ? " is-failed" : ""}`, statusText);
   const topActions = element("div", "dr-progress-top-actions");
   topActions.appendChild(statusLabel);
@@ -9464,12 +9135,12 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
     const stopBtn = element("button", "dr-stop-btn");
     stopBtn.type = "button";
     stopBtn.disabled = Boolean(message._cancelling);
-    stopBtn.setAttribute("aria-label", isEn ? "Stop research" : "Araşdırmanı dayandır");
-    stopBtn.title = isEn ? "Stop research" : "Araşdırmanı dayandır";
+    stopBtn.setAttribute("aria-label", t("ui.stopResearch"));
+    stopBtn.title = t("ui.stopResearch");
     const stopIcon = element("span", "dr-stop-btn-icon");
     stopIcon.setAttribute("aria-hidden", "true");
     stopIcon.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>';
-    const stopLabel = element("span", "dr-stop-btn-label", message._cancelling ? (isEn ? "Stopping…" : "Dayandırılır…") : (isEn ? "Stop" : "Dayandır"));
+    const stopLabel = element("span", "dr-stop-btn-label", message._cancelling ? (t("ui.stopping")) : (t("ui.stop")));
     stopBtn.append(stopIcon, stopLabel);
     stopBtn.addEventListener("click", (event) => {
       event.preventDefault();
@@ -9484,15 +9155,15 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
   // Hero headline + subtitle
   const hero = element("div", "dr-progress-hero");
   const titleText = isCompleted
-    ? (t("deepResearch.progressTitleCompleted") || (isEn ? "Research complete." : "Araşdırma tamamlandı."))
+    ? (t("deepResearch.progressTitleCompleted"))
     : isFailed
-      ? (t("deepResearch.progressTitleFailed") || (isEn ? "Research interrupted." : "Araşdırma dayandırıldı."))
-      : (t("deepResearch.progressTitleRunning") || (isEn ? "Research in progress." : "Araşdırma aparılır."));
+      ? (t("deepResearch.progressTitleFailed"))
+      : (t("deepResearch.progressTitleRunning"));
   const subtitleText = isFailed
-    ? (message.error || (isEn ? "Research failed." : "Araşdırma zamanı xəta baş verdi."))
+    ? (message.error || (t("ui.researchFailed")))
     : isCompleted
-      ? (t("deepResearch.progressSubtitleCompleted") || (isEn ? "All research stages verified and synthesized into your report." : "Bütün araşdırma mərhələləri yoxlanıldı və hesabatınızda sintez olundu."))
-      : (t("deepResearch.progressSubtitleRunning") || (isEn ? "Exploring evidence, comparing perspectives, and building a comprehensive report." : "Dəlillər araşdırılır, perspektivlər müqayisə edilir və ətraflı hesabat hazırlanır."));
+      ? (t("deepResearch.progressSubtitleCompleted"))
+      : (t("deepResearch.progressSubtitleRunning"));
   hero.append(
     element("h3", "dr-progress-title", titleText),
     element("p", "dr-progress-subtitle", subtitleText),
@@ -9516,8 +9187,8 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
 
     const activeRow = element("div", "dr-progress-active-row");
     const activeStageText = isCompleted
-      ? (isEn ? "All stages verified" : "Bütün mərhələlər yoxlanıldı")
-      : (activeStage?.label || activeStage?.key || (isEn ? "Preparing research…" : "Araşdırma hazırlanır…"));
+      ? (t("ui.allStagesVerified"))
+      : (activeStage?.label || activeStage?.key || (t("ui.preparingResearch")));
     const activeLabel = element("span", "dr-progress-active-label", activeStageText);
     activeLabel.setAttribute("aria-live", "polite");
     activeRow.appendChild(activeLabel);
@@ -9539,14 +9210,14 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
     track.setAttribute("aria-valuemin", "0");
     track.setAttribute("aria-valuemax", "100");
     track.setAttribute("aria-valuenow", String(progressPct));
-    track.setAttribute("aria-label", isEn ? "Research completion progress" : "Araşdırma gedişatı");
+    track.setAttribute("aria-label", t("ui.researchCompletionProgress"));
     const fill = element("div", `dr-progress-fill${isCompleted ? " is-completed" : ""}`);
     fill.style.width = `${progressPct}%`;
     track.appendChild(fill);
     meterBlock.appendChild(track);
 
     const captionTemplate = t("deepResearch.progressStagesCaption")
-      || (isEn ? "{done} of {total} research stages completed" : "{done} / {total} araşdırma mərhələsi tamamlandı");
+      || (t("ui.doneOfTotalResearchStagesCompleted"));
     const captionText = captionTemplate
       .replace("{done}", String(isCompleted ? totalStages : completedStages))
       .replace("{total}", String(totalStages));
@@ -9562,8 +9233,8 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
     sourcesIcon.setAttribute("aria-hidden", "true");
     sourcesIcon.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
     const sourcesLabelText = sourceCount > 0
-      ? (t("deepResearch.progressSourcesCollected") || (isEn ? "{count} sources collected" : "{count} mənbə toplandı")).replace("{count}", String(sourceCount))
-      : (t("deepResearch.progressSourcesCollecting") || (isEn ? "Collecting live sources…" : "Canlı mənbələr toplanır…"));
+      ? (t("deepResearch.progressSourcesCollected")).replace("{count}", String(sourceCount))
+      : (t("deepResearch.progressSourcesCollecting"));
     sourcesRow.append(sourcesIcon, element("span", "dr-progress-sources-text", sourcesLabelText));
     card.appendChild(sourcesRow);
   }
@@ -9585,8 +9256,8 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
     "span",
     "dr-progress-details-label",
     isExpanded
-      ? (t("deepResearch.progressHideDetails") || (isEn ? "Hide research details" : "Araşdırma detallarını gizlət"))
-      : (t("deepResearch.progressShowDetails") || (isEn ? "Show research details" : "Araşdırma detallarını göstər")),
+      ? (t("deepResearch.progressHideDetails"))
+      : (t("deepResearch.progressShowDetails")),
   );
   const chevron = element("span", "dr-progress-details-chevron");
   chevron.setAttribute("aria-hidden", "true");
@@ -9599,7 +9270,7 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
 
   const stepsContainer = element("div", "ask-research-steps");
   stepsContainer.setAttribute("role", "list");
-  stepsContainer.setAttribute("aria-label", isEn ? "Research execution steps" : "Araşdırma mərhələləri");
+  stepsContainer.setAttribute("aria-label", t("ui.researchExecutionSteps"));
 
   steps.forEach((st) => {
     const stepItem = element("div", `ask-research-step is-${st.status || "pending"}`);
@@ -9653,8 +9324,8 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
     detailsToggle.classList.toggle("is-expanded", nextExpanded);
     detailsToggle.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
     toggleLabel.textContent = nextExpanded
-      ? (t("deepResearch.progressHideDetails") || (isEn ? "Hide research details" : "Araşdırma detallarını gizlət"))
-      : (t("deepResearch.progressShowDetails") || (isEn ? "Show research details" : "Araşdırma detallarını göstər"));
+      ? (t("deepResearch.progressHideDetails"))
+      : (t("deepResearch.progressShowDetails"));
     detailsPanel.hidden = !nextExpanded;
     detailsPanel.classList.toggle("is-open", nextExpanded);
   });
@@ -9682,7 +9353,7 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
     }
   } else if (isFailed) {
     const errorBody = element("div", "ask-research-error-body");
-    const retryBtn = button(isEn ? "Retry research" : "Yenidən araşdır", "ask-research-retry-btn", () => {
+    const retryBtn = button(t("ui.retryResearch"), "ask-research-retry-btn", () => {
       if (message.query) {
         const targetSurface = surface || getActiveConversationSurface();
         const conv = getConversationState(targetSurface);
@@ -9700,24 +9371,24 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
 
   if (isCompleted && message.content) {
     const actions = element("div", "ask-message-actions");
-    actions.setAttribute("aria-label", isEn ? "Response actions" : "Cavab əməliyyatları");
+    actions.setAttribute("aria-label", t("ui.responseActions"));
 
     const copy = button("", "ask-response-action ask-response-copy-btn", async () => {
       const ok = await copyAskResponse(message.content);
       if (ok) {
         copy.classList.add("is-copied");
-        copy.title = isEn ? "Copied" : "Kopyalandı";
+        copy.title = t("ui.copied");
         copy.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
         setTimeout(() => {
           copy.classList.remove("is-copied");
-          copy.title = isEn ? "Copy" : "Kopyala";
+          copy.title = t("ui.copy");
           copy.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
         }, 1800);
       }
     });
     copy.type = "button";
-    copy.setAttribute("aria-label", isEn ? "Copy response" : "Cavabı kopyala");
-    copy.title = isEn ? "Copy" : "Kopyala";
+    copy.setAttribute("aria-label", t("ui.copyResponse"));
+    copy.title = t("ui.copy");
     copy.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
     actions.appendChild(copy);
 
@@ -9727,8 +9398,8 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
       render();
     });
     positive.type = "button";
-    positive.title = isEn ? "Helpful" : "Bəyən";
-    positive.setAttribute("aria-label", isEn ? "Helpful" : "Bəyən");
+    positive.title = t("ui.helpful");
+    positive.setAttribute("aria-label", t("ui.helpful"));
     positive.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>';
 
     const negative = button("", `ask-response-action ask-response-negative-btn${message.feedback === "negative" ? " is-selected" : ""}`, () => {
@@ -9737,8 +9408,8 @@ function renderAskResearchMessageContent(content, message, messageIndex, isEn, s
       render();
     });
     negative.type = "button";
-    negative.title = isEn ? "Unhelpful" : "Bəyənmə";
-    negative.setAttribute("aria-label", isEn ? "Unhelpful" : "Bəyənmə");
+    negative.title = t("ui.unhelpful");
+    negative.setAttribute("aria-label", t("ui.unhelpful"));
     negative.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>';
 
     actions.append(positive, negative, buildAskResponseMoreMenu(message, messageIndex, isEn));
@@ -9800,10 +9471,7 @@ function connectToResearchJobStream(message) {
             if (data.groundingMetadata) message.groundingMetadata = data.groundingMetadata;
             if (data.reply) message.content = data.reply;
             if (data.error) message.error = data.error;
-            if (data.artifacts?.length) message.artifacts = data.artifacts;
-            if (data.generatingArtifacts !== undefined) message.generatingArtifacts = data.generatingArtifacts;
             if (["completed", "failed", "cancelled", "interrupted"].includes(message.status)) {
-              message.generatingArtifacts = false;
               syncResearchConversationLoading(message);
             }
             render();
@@ -9811,8 +9479,6 @@ function connectToResearchJobStream(message) {
             message.status = data.status || message.status;
             if (data.steps?.length) message.steps = data.steps;
             if (data.sources?.length) message.sources = data.sources;
-            if (data.artifacts?.length) message.artifacts = data.artifacts;
-            if (data.generatingArtifacts !== undefined) message.generatingArtifacts = data.generatingArtifacts;
             render();
           } else if (data.type === "sources") {
             if (data.sources?.length) message.sources = data.sources;
@@ -9823,8 +9489,6 @@ function connectToResearchJobStream(message) {
             if (data.sources?.length) message.sources = data.sources;
             if (data.groundingMetadata) message.groundingMetadata = data.groundingMetadata;
             if (data.steps?.length) message.steps = data.steps;
-            if (data.artifacts?.length) message.artifacts = data.artifacts;
-            message.generatingArtifacts = false;
             activeResearchStreams.delete(message.jobId);
             syncResearchConversationLoading(message);
             render();
@@ -9834,7 +9498,6 @@ function connectToResearchJobStream(message) {
             message.status = data.status || "failed";
             message.error = data.error || "Araşdırma xətası";
             if (data.steps?.length) message.steps = data.steps;
-            message.generatingArtifacts = false;
             activeResearchStreams.delete(message.jobId);
             syncResearchConversationLoading(message);
             render();
@@ -9912,7 +9575,6 @@ async function pollResearchJob(message) {
         if (data.job.groundingMetadata) message.groundingMetadata = data.job.groundingMetadata;
         if (data.job.content) message.content = data.job.content;
         if (data.job.error) message.error = data.job.error;
-        if (data.job.artifacts?.length) message.artifacts = data.job.artifacts;
         render();
 
         if (["completed", "failed", "cancelled", "interrupted"].includes(data.job.status)) {
@@ -9934,7 +9596,7 @@ function openGroundingSourcesModal(groundingMetadata) {
 
   const searchSuggestions = extractGroundingSearchSuggestions(groundingMetadata);
 
-  const existing = document.querySelector(".ask-sources-drawer-overlay");
+  const existing = /** @type {HTMLElement & { _closeSources?: () => void } | null} */ (document.querySelector(".ask-sources-drawer-overlay"));
   existing?._closeSources?.();
 
   const overlay = element("div", "ask-sources-drawer-overlay");
@@ -9943,7 +9605,6 @@ function openGroundingSourcesModal(groundingMetadata) {
   const dragHandle = element("div", "ask-sources-drag-handle");
   dragHandle.setAttribute("aria-hidden", "true");
 
-  const isEn = getLanguage() === "en";
   const header = element("div", "ask-sources-drawer-header");
   const titleGroup = element("div", "ask-sources-drawer-title-group");
   const titleRow = element("div", "ask-sources-drawer-title-row");
@@ -9956,10 +9617,10 @@ function openGroundingSourcesModal(groundingMetadata) {
       <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
     </svg>
   `;
-  const title = element("h3", "", isEn ? "Sources Used" : "İstifadə olunan mənbələr");
+  const title = element("h3", "", t("ui.sourcesUsed"));
   titleRow.append(icon, title);
 
-  const subtitle = element("p", "", isEn ? "Web citations and grounding references retrieved via real-time search" : "Canlı axtarış vasitəsilə əldə edilən veb mənbələri");
+  const subtitle = element("p", "", t("ui.webCitationsAndGroundingReferencesRetrievedViaRealtime"));
   titleGroup.append(titleRow, subtitle);
 
   const closeModal = () => {
@@ -9971,7 +9632,7 @@ function openGroundingSourcesModal(groundingMetadata) {
   overlay._closeSources = closeModal;
   const closeBtn = element("button", "ask-sources-drawer-close");
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
   closeBtn.innerHTML = `
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
       <line x1="18" y1="6" x2="6" y2="18"/>
@@ -9985,7 +9646,7 @@ function openGroundingSourcesModal(groundingMetadata) {
 
   if (searchSuggestions.length > 0) {
     const queriesBox = element("div", "ask-sources-queries-box");
-    const queriesLabel = element("div", "ask-sources-queries-label", isEn ? "Google Search suggestions:" : "Google Search axtarış sorğuları:");
+    const queriesLabel = element("div", "ask-sources-queries-label", t("ui.googleSearchSuggestions"));
     const queriesTags = element("div", "ask-sources-queries-tags");
     searchSuggestions.forEach((suggestion) => {
       const tagLink = document.createElement("a");
@@ -10041,7 +9702,7 @@ function openGroundingSourcesModal(groundingMetadata) {
     });
     body.appendChild(list);
   } else {
-    body.appendChild(element("p", "ask-sources-empty", isEn ? "No web links found for this response." : "Bu cavab üçün əlavə veb keçidi tapılmadı."));
+    body.appendChild(element("p", "ask-sources-empty", t("ui.noWebLinksFoundForThisResponse")));
   }
 
   drawer.append(dragHandle, header, body);
@@ -10076,7 +9737,7 @@ function updateActiveAskThinkingStatus(message) {
     activeBubble.classList.toggle("has-label", showLabel);
     activeBubble.classList.toggle("is-default", !showLabel);
 
-    let labelEl = activeBubble.querySelector(".ask-thinking-label");
+    let labelEl = /** @type {HTMLElement | null} */ (activeBubble.querySelector(".ask-thinking-label"));
     if (showLabel) {
       if (!labelEl) {
         labelEl = element("span", "ask-thinking-label", nextLabel);
@@ -10146,13 +9807,9 @@ function renderAskUserMessage(content, message, isEn) {
   addChip(message.taskTitle, lineIcon('<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/>'));
   if (message.file) {
     addChip(
-      message.file.name || (isEn ? "File" : "Fayl"),
+      message.file.name || (t("ui.file")),
       getFileIconSvg(message.file.mimeType || message.file.type, message.file.name)
     );
-  }
-  if (message.pluginIds?.length) {
-    const pluginIcon = lineIcon('<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/><path d="M12 8v8m-4-4h8"/>');
-    for (const id of message.pluginIds) addChip(`@${id}`, pluginIcon);
   }
   if (quote) addChip(quote, lineIcon('<path d="m9 14-5-5 5-5m11 16v-7a4 4 0 0 0-4-4H4"/>'));
 
@@ -10176,7 +9833,7 @@ function getAskSelectionRangeInAssistant() {
   const range = sel.getRangeAt(0);
   const containerNode = range.commonAncestorContainer?.nodeType === 3
     ? range.commonAncestorContainer.parentElement
-    : range.commonAncestorContainer;
+    : /** @type {Element} */ (range.commonAncestorContainer);
   if (!containerNode || typeof containerNode.closest !== "function") return null;
   const richBlock = containerNode.closest(".ask-thread .ask-message-assistant .ask-rich-text");
   if (!richBlock) return null;
@@ -10192,7 +9849,7 @@ function applyAskSelectionQuote(quoteText) {
     return;
   }
   const conv = getConversationState(getActiveConversationSurface());
-  const activeInput = document.querySelector("#askInput");
+  const activeInput = /** @type {HTMLTextAreaElement | null} */ (document.querySelector("#askInput"));
   if (activeInput && typeof activeInput.value === "string") {
     conv.draft = activeInput.value;
   }
@@ -10201,7 +9858,7 @@ function applyAskSelectionQuote(quoteText) {
   hideAskSelectionQuoteButton();
   render();
   requestAnimationFrame(() => {
-    const nextInput = document.querySelector("#askInput");
+    const nextInput = /** @type {HTMLElement | null} */ (document.querySelector("#askInput"));
     nextInput?.focus();
   });
 }
@@ -10237,10 +9894,9 @@ function updateAskSelectionQuoteButton() {
     });
     document.body.appendChild(askSelectionQuoteBtn);
   }
-  const isEn = getLanguage() === "en";
   const labelEl = askSelectionQuoteBtn.querySelector(".ask-selection-quote-label");
   if (labelEl) {
-    labelEl.textContent = isEn ? "Ask Helmer" : "Helmer-dən soruş";
+    labelEl.textContent = t("ui.askHelmer");
   }
   askSelectionQuoteBtn.dataset.quoteText = match.text;
   askSelectionQuoteBtn.hidden = false;
@@ -10280,7 +9936,7 @@ function initAskSelectionQuoteListener() {
       !askSelectionQuoteBtn.hidden &&
       askSelectionQuoteBtn.dataset.quoteText
     ) {
-      const activeEl = document.activeElement;
+      const activeEl = /** @type {HTMLElement | null} */ (document.activeElement);
       const isEditable = activeEl && (
         activeEl.tagName === "INPUT" ||
         activeEl.tagName === "TEXTAREA" ||
@@ -10484,23 +10140,23 @@ function createStrategyAskMessageActions(message, messageIndex, isEn) {
     setTimeout(() => copy.classList.remove("is-copied"), 1400);
   });
   copy.type = "button";
-  copy.title = isEn ? "Copy" : "Kopyala";
-  copy.setAttribute("aria-label", isEn ? "Copy response" : "Cavabı kopyala");
+  copy.title = t("ui.copy");
+  copy.setAttribute("aria-label", t("ui.copyResponse"));
   copy.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
   actions.appendChild(copy);
 
   if (message.groundingMetadata) {
-    const sourcesBtn = button(isEn ? "🌐 Web Sources" : "🌐 Mənbələr", "strategy-ask-action strategy-ask-sources", () => {
+    const sourcesBtn = button(t("ui.webSourcesVariant"), "strategy-ask-action strategy-ask-sources", () => {
       openGroundingSourcesModal(message.groundingMetadata);
     });
     sourcesBtn.type = "button";
-    sourcesBtn.title = isEn ? "Web sources" : "Veb mənbələri";
+    sourcesBtn.title = t("ui.webSources");
     actions.appendChild(sourcesBtn);
   }
 
   const msgMeta = getAskMessageMeta(message);
   if (msgMeta.thinkingLevel !== "high") {
-    const deeper = button(isEn ? "✦ Think Deeper" : "✦ Dərin düşün", "strategy-ask-action strategy-ask-deeper", () => thinkDeeperWithHigh(messageIndex));
+    const deeper = button(t("ui.thinkDeeper"), "strategy-ask-action strategy-ask-deeper", () => thinkDeeperWithHigh(messageIndex));
     deeper.type = "button";
     deeper.disabled = state.askLoading;
     actions.appendChild(deeper);
@@ -10509,8 +10165,8 @@ function createStrategyAskMessageActions(message, messageIndex, isEn) {
     openLegalReportModal({ messageContent: message.content, model: getAskMessageModelInfo(message.model).displayName });
   });
   report.type = "button";
-  report.title = isEn ? "Report issue" : "Hüquqi problem bildir";
-  report.setAttribute("aria-label", isEn ? "Report issue" : "Hüquqi problem bildir");
+  report.title = t("ui.reportIssueVariant");
+  report.setAttribute("aria-label", t("ui.reportIssueVariant"));
   report.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5h.01"/></svg>';
   actions.appendChild(report);
   return actions;
@@ -10535,9 +10191,6 @@ function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null)
       const chips = renderAskSourceChips(message.groundingMetadata);
       if (chips) content.appendChild(chips);
     }
-    if (!content.querySelector(".ask-artifact-card") && Array.isArray(message.artifacts) && message.artifacts.length > 0) {
-      appendArtifactCards(content, message);
-    }
     if (shouldShowAskSearchVerifyButton(message, messageIndex, state.askMessages)) {
       const verifySurface = row.classList.contains("strategy-ask-message") ? "strategy" : "ask";
       content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, verifySurface));
@@ -10553,8 +10206,8 @@ function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null)
 
   freshAskResponses.delete(message);
 
-  const askInput = document.querySelector("#askInput");
-  const askSubmit = document.querySelector(".ask-composer .ask-submit");
+  const askInput = /** @type {HTMLTextAreaElement | null} */ (document.querySelector("#askInput"));
+  const askSubmit = /** @type {HTMLButtonElement | null} */ (document.querySelector(".ask-composer .ask-submit"));
   if (askInput) {
     askInput.disabled = false;
     if (window.innerWidth > 767 && document.activeElement !== askInput) {
@@ -10566,13 +10219,13 @@ function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null)
     askSubmit.type = "submit";
     const val = askInput ? askInput.value.trim() : "";
     askSubmit.disabled = !(val.length >= 2 || Boolean(state.askPendingFile));
-    askSubmit.setAttribute("aria-label", isEn ? "Send question" : "Sualı göndər");
-    askSubmit.title = isEn ? "Send question" : "Sualı göndər";
+    askSubmit.setAttribute("aria-label", t("ui.sendQuestion"));
+    askSubmit.title = t("ui.sendQuestion");
     askSubmit.replaceChildren(createAskSendIcon());
   }
 
-  const stratInput = document.querySelector("#strategyAskInput");
-  const stratSend = document.querySelector(".strategy-ask-composer .strategy-ask-send");
+  const stratInput = /** @type {HTMLTextAreaElement | null} */ (document.querySelector("#strategyAskInput"));
+  const stratSend = /** @type {HTMLButtonElement | null} */ (document.querySelector(".strategy-ask-composer .strategy-ask-send"));
   if (stratInput) {
     stratInput.disabled = false;
   }
@@ -10581,12 +10234,12 @@ function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null)
     stratSend.type = "submit";
     const val = stratInput ? stratInput.value.trim() : "";
     stratSend.disabled = val.length < 2;
-    stratSend.setAttribute("aria-label", isEn ? "Send question" : "Sualı göndər");
-    stratSend.title = isEn ? "Send question" : "Sualı göndər";
+    stratSend.setAttribute("aria-label", t("ui.sendQuestion"));
+    stratSend.title = t("ui.sendQuestion");
     stratSend.replaceChildren(createStrategyAskSendIcon());
   }
 
-  document.querySelectorAll(".ask-plugin-token-remove, .strategy-ask-deeper, .ask-search-verify-btn:not(.is-loading)").forEach((btn) => {
+  /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll(".ask-plugin-token-remove, .strategy-ask-deeper, .ask-search-verify-btn:not(.is-loading)")).forEach((btn) => {
     btn.disabled = false;
   });
 
@@ -10820,11 +10473,8 @@ async function thinkDeeperWithHigh(messageIndex) {
         if (headerRunId) activeAskRunMeta.runId = headerRunId;
         if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId)) activeAskRunMeta.chatId = headerChatId;
       }
-      if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId) && !state.askChatId) {
-        adoptDraftAskSearchOverride(headerChatId);
-        state.askChatId = headerChatId;
-        rememberActiveAskChat(headerChatId);
-      }
+      // The header identifies an in-flight run. Only a committed chat can accept follow-ups.
+      if (!state.askChatId && activeAskRunMeta?.chatId) rememberActiveAskChat(activeAskRunMeta.chatId);
     }
 
     if (!response.ok) {
@@ -10844,7 +10494,7 @@ async function thinkDeeperWithHigh(messageIndex) {
       if (response.status === 409 && errData.code === "REVISION_CONFLICT" && state.askChatId && errData.revision) {
         window.helmerSecurity?.revisions.set(state.askChatId, errData.revision);
       }
-      throw new Error(errData.error || (getLanguage() === "en" ? "Failed to regenerate with deeper thinking." : "Daha dərin düşünmə ilə yenidən generasiya etmək mümkün olmadı."));
+      throw new Error(errData.error || (t("ui.failedToRegenerateWithDeeperThinking")));
     }
 
     const contentType = response.headers.get("content-type") || "";
@@ -10927,7 +10577,7 @@ async function thinkDeeperWithHigh(messageIndex) {
       const data = await response.json();
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
       assistantMsg.content = data.reply;
-      assistantMsg.model = data.model || "gemini-3.8-flash";
+      assistantMsg.model = data.model || chosenModel;
       assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
       if (data.groundingMetadata) {
         assistantMsg.groundingMetadata = data.groundingMetadata;
@@ -10982,7 +10632,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
   const targetId = assistantMsg?.interactionId || assistantMsg?.id;
   if (!assistantMsg || assistantMsg.role !== "assistant" || !targetId || !state.askChatId) return;
   if (!isAskGoogleSearchEnabledForCurrentChat()) {
-    state.askError = getLanguage() === "en" ? "Web Search is off." : "Veb axtarışı deaktivdir.";
+    state.askError = t("ui.webSearchIsOff");
     render();
     return;
   }
@@ -10992,7 +10642,6 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
 
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
-  const isEn = getLanguage() === "en";
   const chatId = state.askChatId;
   const linkedRequest = Boolean(state.splitControl?.state.open);
   const splitRef = linkedRequest ? await state.splitControl.reference(chatId) : undefined;
@@ -11013,16 +10662,16 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
   state.askLoading = true;
   state.askError = "";
 
-  document.querySelectorAll(".ask-search-verify-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll(".ask-search-verify-btn")).forEach((btn) => {
     btn.disabled = true;
     btn.classList.add("is-loading");
     btn.setAttribute("aria-busy", "true");
     const spinner = element("span", "ask-search-verify-spinner");
     spinner.setAttribute("aria-hidden", "true");
-    const label = element("span", "ask-search-verify-label", isEn ? "Verifying…" : "Yoxlanılır…");
+    const label = element("span", "ask-search-verify-label", t("ui.verifying"));
     btn.replaceChildren(spinner, label);
   });
-  document.querySelectorAll("#askInput, #strategyAskInput, .ask-composer .ask-submit, .strategy-ask-composer .strategy-ask-send, .ask-plugin-token-remove, .strategy-ask-deeper").forEach((el) => {
+  /** @type {NodeListOf<HTMLButtonElement | HTMLTextAreaElement>} */ (document.querySelectorAll("#askInput, #strategyAskInput, .ask-composer .ask-submit, .strategy-ask-composer .strategy-ask-send, .ask-plugin-token-remove, .strategy-ask-deeper")).forEach((el) => {
     el.disabled = true;
   });
 
@@ -11122,11 +10771,8 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
         if (headerRunId) activeAskRunMeta.runId = headerRunId;
         if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId)) activeAskRunMeta.chatId = headerChatId;
       }
-      if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId) && !state.askChatId) {
-        adoptDraftAskSearchOverride(headerChatId);
-        state.askChatId = headerChatId;
-        rememberActiveAskChat(headerChatId);
-      }
+      // The header identifies an in-flight run. Only a committed chat can accept follow-ups.
+      if (!state.askChatId && activeAskRunMeta?.chatId) rememberActiveAskChat(activeAskRunMeta.chatId);
     }
 
     if (!response.ok) {
@@ -11142,7 +10788,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
       if (response.status === 409 && errData.code === "REVISION_CONFLICT" && state.askChatId && errData.revision) {
         window.helmerSecurity?.revisions.set(state.askChatId, errData.revision);
       }
-      throw new Error(errData.error || (isEn ? "Failed to verify with live search." : "Aktual məlumatlarla dəqiqləşdirmək mümkün olmadı."));
+      throw new Error(errData.error || (t("ui.failedToVerifyWithLiveSearch")));
     }
 
     const contentType = response.headers.get("content-type") || "";
@@ -11167,7 +10813,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
 
         if (data.status === "searching" && !hasReceivedChunk) {
           document.querySelectorAll(".ask-search-verify-btn .ask-search-verify-label").forEach((labelEl) => {
-            labelEl.textContent = isEn ? "Searching…" : "Vebdə axtarılır…";
+            labelEl.textContent = t("ui.searching");
           });
         }
 
@@ -11215,7 +10861,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
 
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
       if (!finalEventReceived) {
-        throw new Error(isEn ? "The connection ended before verification completed. Please retry." : "Dəqiqləşdirmə tamamlanmadan bağlantı kəsildi. Yenidən cəhd edin.");
+        throw new Error(t("ui.theConnectionEndedBeforeVerificationCompletedPleaseRetry"));
       }
 
       if (typewriter) {
@@ -11338,17 +10984,17 @@ async function consumeAskEventStream(reader, onEvent, { maxFrameChars = 8 * 1024
     try { data = JSON.parse(dataText); } catch { throw protocolError(); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw protocolError();
     if (data.error) {
+      const terminalError = message => Object.assign(new Error(message), { terminalAskError: true });
       if (data.code === 'REVISION_CONFLICT' && data.revision && typeof state !== 'undefined' && state?.askChatId && typeof window !== 'undefined') {
         window.helmerSecurity?.revisions?.set?.(state.askChatId, data.revision);
       }
-      const isEn = getLanguage() === 'en';
       if (['ASK_TIMEOUT', 'ASK_PROVIDER_TIMEOUT', 'EXECUTION_TIMEOUT'].includes(data.code)) {
-        throw new Error(isEn ? 'The response timed out. Please retry.' : 'Cavab üçün gözləmə müddəti bitdi. Yenidən cəhd edin.');
+        throw terminalError(t("ui.theResponseTimedOutPleaseRetry"));
       }
       if (data.code === 'GROUNDING_UNAVAILABLE') {
-        throw new Error(isEn ? 'Web Search could not verify any sources. Please retry.' : 'Veb axtarışı mənbələri təsdiqləyə bilmədi. Yenidən cəhd edin.');
+        throw terminalError(t("ui.webSearchCouldNotVerifyAnySourcesPlease"));
       }
-      throw new Error(typeof data.error === 'string' ? data.error : protocolError().message);
+      throw terminalError(typeof data.error === 'string' ? data.error : protocolError().message);
     }
     if (data.chunk !== undefined && typeof data.chunk !== 'string') throw protocolError();
     if (data.reply !== undefined && typeof data.reply !== 'string') throw protocolError();
@@ -11409,13 +11055,13 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     document.getElementById("briefInput")?.focus?.();
     return;
   }
-  if (!isDeepResearch && state.splitControl?.state.open && !fileToAttach && !conv.quotedText && !state.askPluginIds?.length) {
+  if (!isDeepResearch && state.splitControl?.state.open && !fileToAttach && !conv.quotedText) {
     const normalized = String(message || "").trim().toLocaleLowerCase().replace(/[?!.]+$/u, "");
     if (/^(?:mərhələləri izlə|follow stages)$/u.test(normalized)) {
       if (splitFollowInsertAfterCount === null) splitFollowInsertAfterCount = conv.messages?.length || 0;
       splitWorkspace.follow();
       conv.draft = "";
-      const askInput = document.getElementById("askInput");
+      const askInput = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("askInput"));
       if (askInput) { askInput.value = ""; askInput.dispatchEvent(new Event("input")); }
       return;
     }
@@ -11470,14 +11116,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     return;
   }
 
-  const pluginIds = isDeepResearch ? ["deep-research"] : [...(state.askPluginIds || [])].filter((id) => id !== "deep-research" && id !== "research" && id !== "web");
-  const artifactId = isDeepResearch ? undefined : (state.askArtifactId || undefined);
   const messageIndex = conv.messages.length;
-  if (!isDeepResearch) {
-    state.askPluginIds = [];
-    state.askArtifactId = null;
-    state.askArtifactName = "";
-  }
   conv.retry = null;
 
   const rawPromptText = message ? (preserveWhitespace ? String(message) : String(message).trim()) : (fileToAttach ? `Bu faylı analiz et: ${fileToAttach.name}` : "");
@@ -11491,18 +11130,20 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   const cleanResearchPrompt = contentText;
 
   // Deterministic zero-LLM status/ETA replies in Split/Dual View using verified backend snapshot
-  const splitStatusKind = !isDeepResearch && state.splitControl?.state.open && !fileToAttach && !pluginIds.length && !artifactId && hasSplitActiveBuild()
+  const splitStatusKind = !isDeepResearch && state.splitControl?.state.open && !fileToAttach && hasSplitActiveBuild()
     ? splitStatusQuestion(contentText)
     : null;
   if (splitStatusKind) {
-    const statusLanguage = /^(?:when|what)\b/i.test(contentText.trim()) ? "en" : "az";
+    const statusLanguage = /^(?:when|what)\b/i.test(contentText.trim()) ? "en"
+      : /[а-яё]/iu.test(contentText) ? "ru"
+      : /^(?:¿|cuándo|en qué|cuál)/iu.test(contentText.trim()) ? "es"
+      : /(?:ne zaman|hangi aşamada|durumu ne)/iu.test(contentText) ? "tr" : "az";
     const formatElapsed = (ms) => {
       if (!Number.isFinite(ms) || ms < 0) return "";
       const sec = Math.max(1, Math.round(ms / 1000));
       const min = Math.floor(sec / 60);
       const rem = sec % 60;
-      const isEn = statusLanguage === "en";
-      return min > 0 ? (isEn ? `${min}m ${rem}s` : `${min} dəq ${rem} san`) : (isEn ? `${rem}s` : `${rem} san`);
+      return min > 0 ? (t("ui.elapsed", { min, sec: rem }, statusLanguage)) : (t("ui.seconds", { sec: rem }, statusLanguage));
     };
     const snap = await state.splitControl.verifiedStatus();
     if (!isCurrentConversation() || !state.splitControl.matchesReference(splitRef)) return;
@@ -11526,7 +11167,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   conv.messages.push({
     role: "user",
     content: contentText,
-    pluginIds: isDeepResearch ? [] : pluginIds,
     file: fileToAttach ? { ...fileToAttach } : undefined,
     strategyTitle: selectedStrategy?.title || "",
     briefTitle: selectedBrief ? formatBriefContextLabel(selectedBrief, 64) : "",
@@ -11534,7 +11174,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   });
 
   if (isDeepResearch) {
-    const isEn = getLanguage() === "en";
     const googleSearchEnabled = state.deepResearchGoogleSearchEnabled !== false;
     const assistantMsg = {
       role: "assistant",
@@ -11544,14 +11183,14 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       query: cleanResearchPrompt,
       steps: googleSearchEnabled
         ? [
-          { key: "plan", label: isEn ? "Formulating research plan…" : "Mövzu üzrə araşdırma planı hazırlanır…", status: "running", timestamp: new Date().toISOString() },
-          { key: "search", label: isEn ? "Analyzing live web sources and competitors…" : "Veb mənbələr analiz edilir…", status: "pending", timestamp: new Date().toISOString() },
-          { key: "verify", label: isEn ? "Cross-verifying facts and statistics…" : "Faktlar çarpaz yoxlanılır…", status: "pending", timestamp: new Date().toISOString() },
-          { key: "synthesize", label: isEn ? "Synthesizing deep strategic findings…" : "Nəticə sintez olunur…", status: "pending", timestamp: new Date().toISOString() },
+          { key: "plan", label: t("ui.formulatingResearchPlan"), status: "running", timestamp: new Date().toISOString() },
+          { key: "search", label: t("ui.analyzingLiveWebSourcesAndCompetitors"), status: "pending", timestamp: new Date().toISOString() },
+          { key: "verify", label: t("ui.crossverifyingFactsAndStatistics"), status: "pending", timestamp: new Date().toISOString() },
+          { key: "synthesize", label: t("ui.synthesizingDeepStrategicFindings"), status: "pending", timestamp: new Date().toISOString() },
         ]
         : [
-          { key: "plan", label: isEn ? "Formulating research plan…" : "Mövzu üzrə araşdırma planı hazırlanır…", status: "running", timestamp: new Date().toISOString() },
-          { key: "synthesize", label: isEn ? "Synthesizing deep strategic findings…" : "Nəticə sintez olunur…", status: "pending", timestamp: new Date().toISOString() },
+          { key: "plan", label: t("ui.formulatingResearchPlan"), status: "running", timestamp: new Date().toISOString() },
+          { key: "synthesize", label: t("ui.synthesizingDeepStrategicFindings"), status: "pending", timestamp: new Date().toISOString() },
         ],
       sources: [],
       content: "",
@@ -11605,26 +11244,18 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
           });
         }
         if (errData.code === "EXECUTION_BUSY") {
-          throw new Error(isEn
-            ? "Another research or AI request is currently running. Please wait for it to finish."
-            : "Hazırda aktiv araşdırma və ya AI sorğunuz icra olunur. Zəhmət olmasa tamamlanmasını gözləyin.");
+          throw new Error(t("ui.anotherResearchOrAIRequestIsCurrentlyRunning"));
         }
         if (errData.code === "RATE_LIMITED") {
-          throw new Error(isEn
-            ? "Rate limit reached. Please try again in a moment."
-            : "Sorğu limiti dolub. Bir qədər sonra yenidən cəhd edin.");
+          throw new Error(t("ui.rateLimitReachedPleaseTryAgainInA"));
         }
         if (errData.code === "REQUEST_ALREADY_SUBMITTED") {
-          throw new Error(isEn
-            ? "This research request was already submitted."
-            : "Bu araşdırma sorğusu artıq göndərilib.");
+          throw new Error(t("ui.thisResearchRequestWasAlreadySubmitted"));
         }
         if (errData.code === "EXECUTION_UNAVAILABLE") {
-          throw new Error(isEn
-            ? "Execution service is temporarily unavailable. Please retry shortly."
-            : "İcra xidməti müvəqqəti əlçatan deyil. Bir neçə saniyə sonra yenidən cəhd edin.");
+          throw new Error(t("ui.executionServiceIsTemporarilyUnavailablePleaseRetryShortly"));
         }
-        const baseMsg = errData.error || (isEn ? "Failed to start research." : "Araşdırmanı başlatmaq mümkün olmadı.");
+        const baseMsg = errData.error || (t("ui.failedToStartResearch"));
         throw new Error(errData.code ? `${baseMsg} (${errData.code})` : baseMsg);
       }
 
@@ -11742,8 +11373,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     taskId: state.askTaskId || undefined,
     chatId: state.askChatId || undefined,
     chatRevision: state.askChatId ? (window.helmerSecurity?.getRevision(state.askChatId) || 1) : undefined,
-    pluginIds,
-    artifactId,
     splitView: splitRef,
     ...(isAskGoogleSearchEnabledForCurrentChat() ? {} : { googleSearchEnabled: false }),
     stream: true,
@@ -11789,19 +11418,17 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
         if (headerRunId) activeAskRunMeta.runId = headerRunId;
         if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId)) activeAskRunMeta.chatId = headerChatId;
       }
-      if (headerChatId && /^[0-9a-f-]{36}$/i.test(headerChatId) && !state.askChatId) {
-        adoptDraftAskSearchOverride(headerChatId);
-        state.askChatId = headerChatId;
-        rememberActiveAskChat(headerChatId);
-      }
+      // The header identifies an in-flight run. Only a committed chat can accept follow-ups.
+      if (!state.askChatId && activeAskRunMeta?.chatId) rememberActiveAskChat(activeAskRunMeta.chatId);
     }
 
     if (!response.ok) {
-      if (response.status === 401 && activeHomepageIntent) {
-        window.dispatchEvent(new CustomEvent("helmer:auth-required"));
-      }
       const errData = await response.json().catch(() => ({}));
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
+      if (response.status === 401 && errData?.code === "AUTH_REQUIRED" && state.currentUser) {
+        window.dispatchEvent(new CustomEvent("helmer:auth-required"));
+        return;
+      }
       if (response.status === 403 && errData.code === "AUTH_REQUIRED" && chosenModel === ASK_SOL_MODEL) {
         openGuestRestrictionModal("model");
         if (!assistantMsg.content) {
@@ -11826,9 +11453,10 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
         window.helmerSecurity?.revisions.set(state.askChatId, errData.revision);
       }
       if (errData.code === "GROUNDED_STRATEGY_RESTRICTED" || response.status === 422) {
-        const restrictedErr = new Error(errData.error || "Veb araşdırması olan strategiyanı Ask-a ötürmək mümkün deyil.");
-        restrictedErr.code = errData.code || "GROUNDED_STRATEGY_RESTRICTED";
-        restrictedErr.noRetry = true;
+        const restrictedErr = Object.assign(new Error(errData.error || "Veb araşdırması olan strategiyanı Ask-a ötürmək mümkün deyil."), {
+          code: errData.code || "GROUNDED_STRATEGY_RESTRICTED",
+          noRetry: true,
+        });
         throw restrictedErr;
       }
       throw new Error(errData.error || "Cavabı hazırlamaq mümkün olmadı.");
@@ -11853,7 +11481,8 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
 
       await consumeAskEventStream(reader, async data => {
         if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
-        if (data.chatId) {
+        if (data.done && data.chatId) {
+          adoptDraftAskSearchOverride(data.chatId);
           state.askChatId = data.chatId;
           if (data.chatRevision) window.helmerSecurity?.revisions.set(data.chatId, data.chatRevision);
           rememberActiveAskChat(data.chatId);
@@ -11895,7 +11524,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
           clearAcknowledgment?.();
           finalEventReceived = true;
           askResponseSaved = true;
-          assistantMsg.artifacts = data.artifacts || [];
           assistantMsg.execution = data.execution;
           clearAskWaitStages(assistantMsg);
           const finalReply = data.reply || accumulatedFullText;
@@ -11921,7 +11549,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
 
       if (!finalEventReceived) {
         const reconnectRunId = activeAskRunMeta?.runId;
-        const reconnectChatId = state.askChatId;
+        const reconnectChatId = state.askChatId || activeAskRunMeta?.chatId;
         const metaKey = reconnectRunId ? String(reconnectRunId).toLowerCase() : (reconnectChatId ? String(reconnectChatId).toLowerCase() : null);
         if (reconnectRunId && reconnectChatId && !(metaKey && stoppedAskRunKeys.has(metaKey)) && typeof connectToActiveAskRunStream === "function") {
           handedOffToReconnect = true;
@@ -11938,11 +11566,11 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
             { runId: reconnectRunId, model: assistantMsg.model, partialContent: accumulatedFullText, sequence: 0 },
             epoch,
             expectedUserId,
-            { assistantMsg, retryContext: { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation } }
+            { assistantMsg, retryContext: { message: contentText, file: fileToAttach, messageIndex, operation: askOperation } }
           );
           return;
         }
-        throw new Error(getLanguage() === "en" ? "The connection ended before the task completed. Please retry." : "Tapşırıq tamamlanmadan bağlantı kəsildi. Yenidən cəhd edin.");
+        throw new Error(t("ui.theConnectionEndedBeforeTheTaskCompletedPlease"));
       }
 
       if (typewriter) {
@@ -11957,7 +11585,6 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       const data = await response.json();
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
       askResponseSaved = true;
-      assistantMsg.artifacts = data.artifacts || [];
       assistantMsg.execution = data.execution;
       assistantMsg.content = data.reply;
       assistantMsg.model = data.model || assistantMsg.model;
@@ -11978,9 +11605,9 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
   } catch (error) {
     const isAborted = error?.name === "AbortError" || currentAskAbortController?.signal?.aborted || controller.signal.aborted || isIdentityStale(epoch, expectedUserId);
     const reconnectRunId = activeAskRunMeta?.runId;
-    const reconnectChatId = state.askChatId;
+    const reconnectChatId = state.askChatId || activeAskRunMeta?.chatId;
     const metaKey = reconnectRunId ? String(reconnectRunId).toLowerCase() : (reconnectChatId ? String(reconnectChatId).toLowerCase() : null);
-    if (!isAborted && !finalEventReceived && reconnectRunId && reconnectChatId && !(metaKey && stoppedAskRunKeys.has(metaKey)) && typeof connectToActiveAskRunStream === "function") {
+    if (!isAborted && !error?.terminalAskError && !finalEventReceived && reconnectRunId && reconnectChatId && !(metaKey && stoppedAskRunKeys.has(metaKey)) && typeof connectToActiveAskRunStream === "function") {
       handedOffToReconnect = true;
       if (accumulatedFullText) assistantMsg.content = accumulatedFullText;
       if (currentAskAbortController === controller) {
@@ -11992,13 +11619,13 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
         { runId: reconnectRunId, model: assistantMsg.model, partialContent: accumulatedFullText, sequence: 0 },
         epoch,
         expectedUserId,
-        { assistantMsg, retryContext: { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation } }
+        { assistantMsg, retryContext: { message: contentText, file: fileToAttach, messageIndex, operation: askOperation } }
       );
       return;
     }
     if (!isAborted) {
       state.askError = error.message;
-      state.askRetry = error?.noRetry ? null : { message: contentText, file: fileToAttach, pluginIds, artifactId, messageIndex, operation: askOperation };
+      state.askRetry = error?.noRetry ? null : { message: contentText, file: fileToAttach, messageIndex, operation: askOperation };
     }
     if (!isIdentityStale(epoch, expectedUserId) && !assistantMsg.content && !accumulatedFullText) {
       const idx = state.askMessages.indexOf(assistantMsg);
@@ -12015,6 +11642,9 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       activeAskReader = null;
     }
     if (activeAskRunMeta?.idempotencyKey && activeAskRunMeta.idempotencyKey === (askOperation?.idempotencyKey || null)) {
+      if (!askResponseSaved && !state.askChatId && !isIdentityStale(epoch, expectedUserId)) {
+        try { sessionStorage.removeItem("helmer_active_ask_chat"); } catch { }
+      }
       activeAskRunMeta = null;
     }
     if (!isIdentityStale(epoch, expectedUserId)) {
@@ -12234,10 +11864,9 @@ function syncBuildMenuActions(railActions) {
   document.querySelectorAll(".build-menu-actions").forEach(section => section.remove());
   const navigation = document.querySelector(".sidebar .primary-nav");
   if (!navigation) return;
-  const isEn = getLanguage() === "en";
   const section = element("section", "build-menu-actions");
-  section.setAttribute("aria-label", isEn ? "Build actions" : "Build əməliyyatları");
-  section.append(element("div", "sidebar-label", isEn ? "CURRENT BUILD" : "CARİ BUILD"));
+  section.setAttribute("aria-label", t("ui.buildActions"));
+  section.append(element("div", "sidebar-label", t("ui.currentBUILD")));
   for (const action of railActions.querySelectorAll("button")) {
     const item = element("button", "nav-item");
     item.type = "button";
@@ -12263,16 +11892,13 @@ function syncBuildMenuActions(railActions) {
   navigation.before(section);
 }
 
-const BUILD_CARBON_ESCALATION_MESSAGE =
-  "Briefin keyfiyyət gözləntilərinizə uyğun olmasını təmin etmək məqsədilə o, flaqman modelə ötürüldü. Gözləmə vaxtı arta bilər.";
-
 function syncBuildEscalationBanner() {
-  const showBanner = state.status === "generating" && state.buildModel !== "faster" && Boolean(state.buildCarbonEscalated);
-  document.querySelectorAll("[data-build-escalation-banner]").forEach((banner) => {
+  const showBanner = state.status === "generating" && state.buildModel !== "faster" && Boolean(state.buildFlagshipEscalated);
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-build-escalation-banner]")).forEach((banner) => {
     banner.hidden = !showBanner;
     const textNode = banner.querySelector(".intelligence-escalation-text");
     if (textNode) {
-      textNode.textContent = showBanner ? BUILD_CARBON_ESCALATION_MESSAGE : "";
+      textNode.textContent = showBanner ? t("ui.buildEscalation") : "";
     }
   });
 }
@@ -12285,15 +11911,14 @@ function createBuildEscalationBanner() {
   const dot = element("span", "intelligence-escalation-dot");
   dot.setAttribute("aria-hidden", "true");
   const text = element("p", "intelligence-escalation-text");
-  const showBanner = state.status === "generating" && state.buildModel !== "faster" && Boolean(state.buildCarbonEscalated);
+  const showBanner = state.status === "generating" && state.buildModel !== "faster" && Boolean(state.buildFlagshipEscalated);
   banner.hidden = !showBanner;
-  text.textContent = showBanner ? BUILD_CARBON_ESCALATION_MESSAGE : "";
+  text.textContent = showBanner ? t("ui.buildEscalation") : "";
   banner.append(dot, text);
   return banner;
 }
 
 function renderLoading() {
-  const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-centered");
   const isAssessment = state.status === "analyzing";
   const view = element("section", `loading-view intelligence-view ${isAssessment ? "is-assessment" : "is-generation"}`);
@@ -12302,11 +11927,11 @@ function renderLoading() {
   const heading = element("div", "intelligence-heading");
   heading.setAttribute("aria-live", "polite");
   const title = element("h1", "loading-title", isAssessment
-    ? (isEn ? "Understanding your ambition" : "İdeyanı anlamaqdan başlayırıq")
-    : (isEn ? "Your strategy is taking shape" : "Strategiyanız formalaşır"));
+    ? (t("ui.understandingYourAmbition"))
+    : (t("ui.yourStrategyIsTakingShape")));
   const intro = element("p", "loading-intro", isAssessment
-    ? (isEn ? "Your brief sets the direction. We’re evaluating the context and the next step." : "Brifiniz istiqaməti müəyyən edir. Konteksti və növbəti addımı qiymətləndiririk.")
-    : (isEn ? "Turning your brief into a structured strategy and an actionable plan." : "Brifinizi strukturlaşdırılmış strategiyaya və icra planına çeviririk."));
+    ? (t("ui.yourBriefSetsTheDirectionWereEvaluatingThe"))
+    : (t("ui.turningYourBriefIntoAStructuredStrategyAnd")));
   heading.append(title, intro);
   const core = element("div", "intelligence-core");
   core.setAttribute("aria-hidden", "true");
@@ -12315,10 +11940,10 @@ function renderLoading() {
   const activity = element("div", "intelligence-status");
   activity.setAttribute("role", "status");
   activity.append(element("span", "intelligence-status-dot"), element("span", "", isAssessment
-    ? (isEn ? "Brief analysis in progress" : "Brif analizi davam edir")
-    : (isEn ? "Strategy generation in progress" : "Strategiya hazırlanır")));
+    ? (t("ui.briefAnalysisInProgress"))
+    : (t("ui.strategyGenerationInProgress"))));
   const progress = element("ol", "intelligence-workflow");
-  const labels = isEn ? ["Brief analysis", "Strategy", "Ready"] : ["Brif analizi", "Strategiya", "Hazır"];
+  const labels = [t("ui.analysis"), t("ui.strategy"), t("ui.finished")];
   labels.forEach((label, index) => {
     const current = isAssessment ? 0 : 1;
     const step = element("li", index < current ? "is-complete" : index === current ? "is-current" : "is-upcoming");
@@ -12329,31 +11954,29 @@ function renderLoading() {
   // One shared action group for desktop and mobile; existing handlers own execution.
   const topActions = element("div", "loading-top-actions build-rail-actions");
   topActions.setAttribute("role", "group");
-  topActions.setAttribute("aria-label", isEn ? "Build actions" : "Build əməliyyatları");
+  topActions.setAttribute("aria-label", t("ui.buildActions"));
   topActions.id = "loadingTopActions";
 
   if (!isAssessment && typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && BUILD_BACKGROUND_EXECUTION_ENABLED) {
     const bgBtn = element("button", "loading-back-button");
     bgBtn.id = "buildBgActionBtn";
     bgBtn.type = "button";
-    bgBtn.setAttribute("aria-label", isEn ? "Continue in background" : "İşi arxa planda davam etdir");
-    bgBtn.title = isEn ? "Continue in background" : "İşi arxa planda davam etdir";
+    bgBtn.setAttribute("aria-label", t("ui.continueInBackground"));
+    bgBtn.title = t("ui.continueInBackground");
     bgBtn.innerHTML = `
       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
         <polyline points="15 3 21 3 21 9"></polyline>
         <line x1="10" y1="14" x2="21" y2="3"></line>
       </svg>
-      <span>${isEn ? "Continue in background" : "İşi arxa planda davam etdir"}</span>
+      <span>${t("ui.continueInBackground")}</span>
     `;
     bgBtn.addEventListener("click", () => {
       if (bgBtn.disabled || getBackgroundBlockFor("build", state.clientSaveId)) {
         syncBuildBackgroundActionState();
         return;
       }
-      const confirmMsg = isEn
-        ? "Your strategy is being generated in the background and will be automatically saved to your Archive. Return to Home?"
-        : "Əsas səhifəyə qayıdırsınız. Bu strategiyanın hazırlanmasını arxa planda davam etdirmək istəyirsiniz? Nəticə hazır olduqda Arxiv bölməsində saxlanılacaq.";
+      const confirmMsg = t("ui.yourStrategyIsBeingGeneratedInTheBackground");
       if (!window.confirm(confirmMsg)) return;
       const epoch = state.identityEpoch;
       const expectedUserId = state.currentUser?.id || null;
@@ -12368,28 +11991,28 @@ function renderLoading() {
 
   const desktopCancelBtn = element("button", "loading-cancel-button");
   desktopCancelBtn.type = "button";
-  desktopCancelBtn.setAttribute("aria-label", isEn ? "Stop brief analysis" : "Brif analizini dayandır");
-  desktopCancelBtn.title = isEn ? "Stop analysis" : "Analizi dayandır";
+  desktopCancelBtn.setAttribute("aria-label", t("ui.stopBriefAnalysis"));
+  desktopCancelBtn.title = t("ui.stopAnalysis");
   desktopCancelBtn.innerHTML = `
     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" fill="currentColor" rx="1"/>
     </svg>
-    <span>${isEn ? "Stop" : "Dayandır"}</span>
+    <span>${t("ui.stop")}</span>
   `;
   desktopCancelBtn.addEventListener("click", () => {
-    const confirmCancelMsg = isEn ? "Are you sure you want to stop the analysis?" : "Brif analizini dayandırmaq istədiyinizdən əminsiniz?";
+    const confirmCancelMsg = t("ui.areYouSureYouWantToStopThe");
     if (window.confirm(confirmCancelMsg)) cancelCurrentAnalysis();
   });
 
   const desktopHistoryBtn = element("button", "loading-history-button");
   desktopHistoryBtn.type = "button";
-  desktopHistoryBtn.setAttribute("aria-label", isEn ? "History" : "Tarixçə");
-  desktopHistoryBtn.title = isEn ? "Chat and brief history" : "Söhbət və brif tarixçəsi";
+  desktopHistoryBtn.setAttribute("aria-label", t("ui.history"));
+  desktopHistoryBtn.title = t("ui.chatAndBriefHistory");
   desktopHistoryBtn.innerHTML = `
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>
     </svg>
-    <span>${isEn ? "History" : "Tarixçə"}</span>
+    <span>${t("ui.history")}</span>
     ${state.answers && state.answers.length > 0 ? `<span class="loading-history-badge">${state.answers.length}</span>` : ""}
   `;
   desktopHistoryBtn.addEventListener("click", () => showAnalysisHistoryModal(isAssessment));
@@ -12425,13 +12048,11 @@ function renderLoading() {
 }
 
 function cancelCurrentAnalysis() {
-  const isEn = getLanguage() === "en";
   const wasGenerating = state.status === "generating";
   const cancelKey = state.clientSaveId;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   clearInterval(progressTimer);
-  clearInterval(loadingAskPlaceholderTimer);
   if (wasGenerating && expectedUserId && cancelKey) {
     void api("/api/strategy/cancel", {
       method: "POST",
@@ -12443,15 +12064,15 @@ function cancelCurrentAnalysis() {
         resumeBackgroundJobs();
         return;
       }
-      showToast(isEn ? "Brief analysis canceled." : "Brif analizi dayandırıldı.", "default");
+      showToast(t("ui.briefAnalysisCanceled"), "default");
     }).catch(() => {
       if (!isIdentityStale(epoch, expectedUserId)) {
-        showToast(isEn ? "Could not confirm cancellation." : "Ləğv əməliyyatını təsdiqləmək mümkün olmadı.", "error");
+        showToast(t("ui.couldNotConfirmCancellation"), "error");
         resumeBackgroundJobs();
       }
     });
   } else {
-    showToast(isEn ? "Brief analysis canceled." : "Brif analizi dayandırıldı.", "default");
+    showToast(t("ui.briefAnalysisCanceled"), "default");
   }
   if (wasGenerating) {
     activeBuildGenerations.get(cancelKey)?.abort();
@@ -12465,7 +12086,7 @@ function cancelCurrentAnalysis() {
     currentAbortController.abort();
     currentAbortController = null;
   }
-  document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn, .loading-ask-modal-overlay").forEach((el) => el.remove());
+  document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn").forEach((el) => el.remove());
   clearError();
   setStatus("draft");
   render();
@@ -12501,7 +12122,7 @@ function getBackgroundBlockFor(kind, opId = null, localNotice = null) {
 function syncBuildBackgroundActionState() {
   const isGenerating = state.status === "generating";
   const blockNotice = isGenerating ? getBackgroundBlockFor("build", state.clientSaveId) : null;
-  const bgBtn = document.getElementById("buildBgActionBtn");
+  const bgBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById("buildBgActionBtn"));
   const defaultTitle = t("backgroundLimits.continueInBackground");
   if (bgBtn) {
     bgBtn.disabled = Boolean(blockNotice);
@@ -12511,7 +12132,7 @@ function syncBuildBackgroundActionState() {
     bgBtn.title = tooltip;
     bgBtn.dataset.tooltip = tooltip;
   }
-  const menuClone = document.querySelector('.build-menu-actions [data-for-action="buildBgActionBtn"]');
+  const menuClone = /** @type {HTMLButtonElement | null} */ (document.querySelector('.build-menu-actions [data-for-action="buildBgActionBtn"]'));
   if (menuClone) {
     menuClone.disabled = Boolean(blockNotice);
     menuClone.setAttribute("aria-disabled", blockNotice ? "true" : "false");
@@ -12525,7 +12146,7 @@ function syncBuildBackgroundActionState() {
 }
 
 function syncResearchBackgroundControls() {
-  for (const btn of document.querySelectorAll(".dr-bg-btn[data-job-id]")) {
+  for (const btn of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll(".dr-bg-btn[data-job-id]"))) {
     const jobId = btn.dataset.jobId;
     const msg = (state.deepResearchMessages || []).find((m) => m?.jobId === jobId)
       || (state.askMessages || []).find((m) => m?.jobId === jobId);
@@ -12695,13 +12316,11 @@ function keepCurrentBuildInBackground() {
 function minimizeToBackground() {
   if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED) return;
   if (state.status !== "generating") return;
-  const isEn = getLanguage() === "en";
   keepCurrentBuildInBackground();
 
   // Reset state to home without aborting
   clearInterval(progressTimer);
-  clearInterval(loadingAskPlaceholderTimer);
-  document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn, .loading-ask-floating-wrap, #loadingAskFloatingWrap, .loading-ask-modal-overlay").forEach((el) => el.remove());
+  document.querySelectorAll(".build-menu-actions, .loading-top-actions, #loadingTopActions, .loading-history-button, #analysisHistoryBtn").forEach((el) => el.remove());
   Object.assign(state, {
     view: "home",
     status: "draft",
@@ -12726,13 +12345,12 @@ function minimizeToBackground() {
     faqExpandedAll: false,
   });
   render();
-  showToast(isEn ? "Strategy generating in background ✦" : "Strategiya arxa planda hazırlanır ✦", "default");
+  showToast(t("ui.strategyGeneratingInBackground"), "default");
 }
 
 async function autoSaveBackgroundJob(job) {
   if (savingBackgroundJobs.has(job) || job.ownerId !== currentOwnerId()) return;
   savingBackgroundJobs.add(job);
-  const isEn = getLanguage() === "en";
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   const saveController = new AbortController();
@@ -12754,7 +12372,7 @@ async function autoSaveBackgroundJob(job) {
     removeBackgroundJob(job.id);
     await loadSavedStrategies();
     if (isIdentityStale(epoch, expectedUserId)) return;
-    showToast(isEn ? "Strategy generated and saved to archive ✓" : "Strategiya hazırlandı və arxivə saxlanıldı ✓");
+    showToast(t("ui.strategyGeneratedAndSavedToArchive"));
   } catch (error) {
     if (error?.name === "AbortError" || isIdentityStale(epoch, expectedUserId)) return;
     console.error("Auto-save background job failed:", error);
@@ -12858,50 +12476,24 @@ async function pollBuildGeneration(idempotencyKey, signal, epoch, expectedUserId
 }
 
 function buildRecoveryError(status) {
-  const isEn = getLanguage() === "en";
   const failure = status?.failure;
-  const messages = {
-    AI_NOT_CONFIGURED: "AI server configuration is incomplete.",
-    AI_AUTH_ERROR: "AI provider authentication failed. Please check server credentials.",
-    AI_MODEL_UNAVAILABLE: "The selected AI model is currently unavailable.",
-    AI_PROVIDER_UNAVAILABLE: "Unable to reach the AI service. Please try again.",
-    AI_QUOTA_EXHAUSTED: "The AI service quota has been reached. Please try again later.",
-    AI_INVALID_OUTPUT: "The strategy response could not be formatted. Please try again.",
-    AI_MAX_TOKENS: "The strategy response reached the output limit. Please try again.",
-    AI_TIMEOUT: "Strategy generation timed out. Please try again.",
-    EXECUTION_TIMEOUT: "Strategy generation timed out. Please try again.",
-    PROXY_GATEWAY_TIMEOUT: "The network gateway timed out before the strategy stream completed. Please try again.",
-    EXECUTION_BUSY: "Another task is currently running. Please try again shortly.",
-    BUILD_ALREADY_RUNNING: "You can run one Build task in the background at a time.",
-    BACKGROUND_TASK_LIMIT_REACHED: "You can run up to 8 Build and Deep Research background tasks per hour. Please try again later.",
-    EXECUTION_DISABLED: "AI execution is temporarily paused. Please try again later.",
-    EXECUTION_UNAVAILABLE: "Unable to start this request safely. Please try again.",
-    EXECUTION_REVOKED: "Your session or account settings changed during generation. Please try again.",
-    EXECUTION_LOCK_LOST: "The execution session was interrupted. Please try again.",
-    DAILY_BUDGET_EXCEEDED: "Daily AI usage budget has been reached. Please try again tomorrow.",
-    IDEMPOTENCY_CONFLICT: "This request key was already used with different parameters. Please start a new attempt.",
-    AI_RATE_LIMITED: "The AI service is busy. Please try again later.",
-    BUILD_CANCELLED: "Strategy generation was canceled.",
-    BUILD_INTERRUPTED: "The server stopped preparing this strategy. Please try again.",
-    BUILD_DISCONNECTED: "Strategy generation stopped when the connection was lost.",
-  };
   if (failure) {
-    return Object.assign(new Error(isEn ? messages[failure.code] || "Strategy generation failed. Please try again." : failure.error), {
+    const code = failure.code === "EXECUTION_TIMEOUT" ? "AI_TIMEOUT" : failure.code;
+    const messages = TRANSLATIONS[getLanguage()].ui.buildRecovery;
+    return Object.assign(new Error(Object.hasOwn(messages, code) ? messages[code] : messages.failed), {
       code: failure.code, status: failure.status,
     });
   }
   if (status?.status === "unavailable") {
-    return Object.assign(new Error(isEn ? "Unable to check this strategy’s status. Try checking again."
-      : "Strategiyanın vəziyyətini yoxlamaq mümkün olmadı. Yenidən yoxlayın."), { code: "BUILD_STATUS_UNAVAILABLE" });
+    return Object.assign(new Error(t("ui.unableToCheckThisStrategysStatusTryChecking")), { code: "BUILD_STATUS_UNAVAILABLE" });
   }
   return interruptedBuildError();
 }
 
 function interruptedBuildError() {
-  const error = new Error(getLanguage() === "en"
-    ? "The connection ended before the strategy was ready. Please try again."
-    : "Strategiya hazır olmadan bağlantı kəsildi. Yenidən cəhd edin.");
-  error.code = "BUILD_STREAM_INCOMPLETE";
+  const error = Object.assign(new Error(t("ui.theConnectionEndedBeforeTheStrategyWasReady")), {
+    code: "BUILD_STREAM_INCOMPLETE",
+  });
   return error;
 }
 
@@ -13042,7 +12634,6 @@ async function recoverBackgroundJobs(signal) {
 
       // Check if user restored this job to foreground while in flight
       if (foreground()) {
-        const isEn = getLanguage() === "en";
         if (data.savedStrategy) {
           state.brief = data.savedStrategy.brief;
           state.answers = data.savedStrategy.clarification?.answers || [];
@@ -13054,12 +12645,12 @@ async function recoverBackgroundJobs(signal) {
         state.strategy = data.strategy;
         state.updatedAt = data.savedStrategy?.updatedAt || new Date().toISOString();
         state.versions = data.savedStrategy?.versions?.length ? data.savedStrategy.versions
-          : [{ versionNumber: 1, data: data.strategy, changeRequest: isEn ? "Initial Strategy" : "İlkin strategiya", createdAt: state.updatedAt }];
+          : [{ versionNumber: 1, data: data.strategy, changeRequest: t("ui.initialStrategy"), createdAt: state.updatedAt }];
         if (data.savedId) state.savedId = data.savedId;
         removeBackgroundJob(job.id);
         setStatus(data.savedId ? "saved" : "ready");
         render();
-        showToast(data.savedId ? (isEn ? "Strategy generated and saved to archive ✓" : "Strategiya hazırlandı və arxivə saxlanıldı ✓") : (isEn ? "Strategy is ready ✓" : "Strategiya hazırdır ✓"));
+        showToast(data.savedId ? (t("ui.strategyGeneratedAndSavedToArchive")) : (t("ui.strategyIsReady")));
         if (data.savedId) await loadSavedStrategies();
         continue;
       }
@@ -13122,7 +12713,6 @@ function openBackgroundJob(jobId) {
     removeBackgroundJob(job.id);
     return;
   }
-  const isEn = getLanguage() === "en";
   if (splitWorkspace.state.open && ["analyzing", "generating", "refining"].includes(state.status)) {
     showToast(t("split.buildBusy"), "info");
     return;
@@ -13171,7 +12761,7 @@ function openBackgroundJob(jobId) {
     closeSidebar();
     resumeBackgroundJobs();
   } else if (job.status === "error") {
-    showToast(job.error || (isEn ? "An error occurred." : "Xəta baş verdi"), "error");
+    showToast(job.error || (t("ui.anErrorOccurred")), "error");
     removeBackgroundJob(jobId);
     dismissBuildFailure(job.idempotencyKey);
     if (state.view === "list") renderStrategyList();
@@ -13181,7 +12771,6 @@ function openBackgroundJob(jobId) {
 function showAnalysisHistoryModal(isAssessment = true) {
   const existing = document.querySelector(".analysis-history-overlay");
   if (existing) existing.remove();
-  const isEn = getLanguage() === "en";
 
   const overlay = element("div", "analysis-history-overlay");
   const drawer = element("div", "analysis-history-drawer");
@@ -13190,8 +12779,8 @@ function showAnalysisHistoryModal(isAssessment = true) {
 
   const header = element("div", "analysis-history-header");
   const titleGroup = element("div", "analysis-history-title-group");
-  const title = element("h3", "", isEn ? "Brief & Clarification History" : "Söhbət və Brif Tarixçəsi");
-  const subtitle = element("p", "", isEn ? "Captured business context and clarification responses" : "Daxil edilmiş məlumatlar və dəqiqləşdirmə dialoqu");
+  const title = element("h3", "", t("ui.briefClarificationHistory"));
+  const subtitle = element("p", "", t("ui.capturedBusinessContextAndClarificationResponses"));
   titleGroup.append(title, subtitle);
 
   const closeModal = () => {
@@ -13202,7 +12791,7 @@ function showAnalysisHistoryModal(isAssessment = true) {
 
   const closeBtn = element("button", "analysis-history-close");
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
   closeBtn.innerHTML = `
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <line x1="18" y1="6" x2="6" y2="18"/>
@@ -13226,8 +12815,8 @@ function showAnalysisHistoryModal(isAssessment = true) {
             <circle cx="12" cy="7" r="4"/>
           </svg>
         </span>
-        <strong class="history-item-sender">${isEn ? "Initial Brief" : "İlkin Brif"}</strong>
-        <span class="history-item-tag">${isEn ? "User" : "İstifadəçi"}</span>
+        <strong class="history-item-sender">${t("ui.initialBrief")}</strong>
+        <span class="history-item-tag">${t("ui.user")}</span>
       </div>
       <div class="history-item-content">
         <p>${escapeHtml(state.brief)}</p>
@@ -13249,7 +12838,7 @@ function showAnalysisHistoryModal(isAssessment = true) {
               <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
             </svg>
           </span>
-          <strong class="history-item-sender">${isEn ? `Clarification Question #${idx + 1}` : `Dəqiqləşdirmə Sualı #${idx + 1}`}</strong>
+          <strong class="history-item-sender">${t("ui.clarify", { index: idx + 1 })}</strong>
           <span class="history-item-tag ai-tag">Helmer</span>
         </div>
         <div class="history-item-content">
@@ -13265,8 +12854,8 @@ function showAnalysisHistoryModal(isAssessment = true) {
               <polyline points="20 6 9 17 4 12"/>
             </svg>
           </span>
-          <strong class="history-item-sender">${isEn ? "Your Answer" : "Cavabınız"}</strong>
-          <span class="history-item-tag">${isEn ? "User" : "İstifadəçi"}</span>
+          <strong class="history-item-sender">${t("ui.yourAnswer")}</strong>
+          <span class="history-item-tag">${t("ui.user")}</span>
         </div>
         <div class="history-item-content">
           <p>${escapeHtml(item.answer)}</p>
@@ -13278,7 +12867,7 @@ function showAnalysisHistoryModal(isAssessment = true) {
     });
   } else if (!state.brief) {
     const emptyState = element("div", "history-empty-state");
-    emptyState.innerHTML = `<p>${isEn ? "No context recorded yet." : "Hələlik qeydə alınmış məlumat yoxdur."}</p>`;
+    emptyState.innerHTML = `<p>${t("ui.noContextRecordedYet")}</p>`;
     body.appendChild(emptyState);
   }
 
@@ -13286,7 +12875,7 @@ function showAnalysisHistoryModal(isAssessment = true) {
   footer.innerHTML = `
     <div class="history-status-indicator">
       <span class="history-pulse-dot"></span>
-      <span>${isAssessment ? (isEn ? "Analyzing brief…" : "Brif analiz olunur…") : (isEn ? "Synthesizing strategy…" : "Strategiya formalaşdırılır…")}</span>
+      <span>${isAssessment ? (t("ui.analyzingBrief")) : (t("ui.synthesizingStrategy"))}</span>
     </div>
   `;
 
@@ -13306,294 +12895,6 @@ function showAnalysisHistoryModal(isAssessment = true) {
 
   document.body.style.overflow = "hidden";
   document.body.appendChild(overlay);
-}
-
-function showLoadingAskModal(initialQuery) {
-  const existing = document.querySelector(".loading-ask-modal-overlay");
-  if (existing) { existing._closeAskModal?.(); existing.remove(); }
-  let modalAskController = null;
-  const isEn = getLanguage() === "en";
-
-  const overlay = element("div", "loading-ask-modal-overlay");
-  const modal = element("div", "loading-ask-modal");
-  const dragHandle = element("div", "analysis-history-drag-handle");
-  dragHandle.setAttribute("aria-hidden", "true");
-
-  const header = element("div", "loading-ask-modal-header");
-  const titleGroup = element("div", "loading-ask-modal-title-group");
-  const titleRow = element("div", "loading-ask-modal-title-row");
-  const title = element("h3", "", isEn ? "Strategic Marketing Copilot" : "Helmer-dən soruş");
-  titleRow.appendChild(title);
-
-  const statusSub = element("div", "loading-ask-modal-status");
-  statusSub.innerHTML = `
-    <span class="history-pulse-dot"></span>
-    <span>${isEn ? "Brief analysis running in background…" : "Brif analizi arxa planda davam edir…"}</span>
-  `;
-  titleGroup.append(titleRow, statusSub);
-
-  const closeModal = () => {
-    modalAskController?.abort();
-    document.body.style.overflow = "";
-    overlay.remove();
-    document.removeEventListener("keydown", handleKeydown);
-  };
-
-  overlay._closeAskModal = closeModal;
-
-  const closeBtn = element("button", "analysis-history-close");
-  closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
-  closeBtn.innerHTML = `
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <line x1="18" y1="6" x2="6" y2="18"/>
-      <line x1="6" y1="6" x2="18" y2="18"/>
-    </svg>
-  `;
-  closeBtn.addEventListener("click", closeModal);
-  header.append(titleGroup, closeBtn);
-
-  const messagesBody = element("div", "loading-ask-modal-body");
-  const formWrap = element("div", "loading-ask-modal-footer");
-  const modalForm = element("form", "loading-ask-modal-form");
-  const modalInput = element("input", "loading-ask-modal-input");
-  modalInput.type = "text";
-  modalInput.placeholder = isEn ? "Ask a follow-up or marketing question…" : "Əlavə sualını yaz…";
-  modalInput.autocomplete = "off";
-  modalInput.maxLength = 1000;
-
-  const modalSend = element("button", "loading-ask-send-btn");
-  modalSend.type = "submit";
-  modalSend.setAttribute("aria-label", isEn ? "Send" : "Göndər");
-  modalSend.innerHTML = `
-    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-      <line x1="12" y1="19" x2="12" y2="5"></line>
-      <polyline points="5 12 12 5 19 12"></polyline>
-    </svg>
-  `;
-  modalForm.append(modalInput, modalSend);
-  formWrap.appendChild(modalForm);
-
-  modal.append(dragHandle, header, messagesBody, formWrap);
-  overlay.appendChild(modal);
-
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) closeModal();
-  });
-
-  const handleKeydown = (e) => {
-    if (e.key === "Escape") {
-      closeModal();
-    }
-  };
-  document.addEventListener("keydown", handleKeydown);
-
-  document.body.style.overflow = "hidden";
-  document.body.appendChild(overlay);
-
-  const thread = [];
-
-  const appendUserMessage = (text) => {
-    const item = element("div", "ask-thread-msg is-user");
-    item.innerHTML = `
-      <div class="ask-thread-msg-header">
-        <span class="history-item-icon user-icon">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/>
-            <circle cx="12" cy="7" r="4"/>
-          </svg>
-        </span>
-        <strong>${isEn ? "You" : "Siz"}</strong>
-      </div>
-      <div class="ask-thread-msg-content"><p>${escapeHtml(text)}</p></div>
-    `;
-    messagesBody.appendChild(item);
-    messagesBody.scrollTop = messagesBody.scrollHeight;
-  };
-
-  const askAssistant = async (queryText) => {
-    if (modalAskController) return;
-    const controller = new AbortController();
-    const epoch = state.identityEpoch;
-    const expectedUserId = state.currentUser?.id || null;
-    const isCurrent = () => !controller.signal.aborted && !isIdentityStale(epoch, expectedUserId) && overlay.isConnected;
-    modalAskController = controller;
-    modalSend.disabled = true;
-    const welcome = messagesBody.querySelector(".loading-ask-welcome");
-    if (welcome) welcome.remove();
-    const suggestionsWrap = messagesBody.querySelector(".loading-ask-suggestions");
-    if (suggestionsWrap) suggestionsWrap.remove();
-
-    appendUserMessage(queryText);
-    thread.push({ role: "user", content: queryText });
-
-    const loadingItem = element("div", "ask-thread-msg is-assistant is-thinking");
-    loadingItem.innerHTML = `
-      <div class="ask-thread-msg-header">
-        <span class="history-item-icon ai-icon">✦</span>
-        <strong>Helmer</strong>
-      </div>
-      <div class="ask-thread-msg-content">
-        <div class="loading-processing-dots">
-          <span></span><span></span><span></span>
-        </div>
-      </div>
-    `;
-    messagesBody.appendChild(loadingItem);
-    messagesBody.scrollTop = messagesBody.scrollHeight;
-
-    try {
-      let response = await fetch("/api/ask", {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "text/event-stream",
-          "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
-        },
-        body: JSON.stringify({
-          messages: thread.map(sanitizeAskMessageForApi),
-          model: "gpt-6.1-terra",
-          googleSearchEnabled: isAskGoogleSearchEnabledForCurrentChat(),
-          thinkingLevel: (state.askThinkingEnabled && ["none", "low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
-          strategyId: state.askStrategyId || undefined,
-          briefId: state.askBriefId || undefined,
-          taskId: state.askTaskId || undefined,
-          chatId: state.askChatId || undefined,
-          chatRevision: state.askChatId ? (window.helmerSecurity?.getRevision(state.askChatId) || 1) : undefined,
-          stream: true,
-        }),
-      });
-
-      if (!isCurrent()) return;
-      if (!response.ok && response.status === 409) {
-        const errorData = await response.clone().json().catch(() => ({}));
-        if (!isCurrent()) return;
-        if (errorData.code === "REVISION_CONFLICT" && state.askChatId && errorData.revision) {
-          window.helmerSecurity?.revisions.set(state.askChatId, errorData.revision);
-          response = await fetch("/api/ask", {
-            method: "POST",
-        signal: controller.signal,
-            headers: {
-              "Content-Type": "application/json",
-              "Accept": "text/event-stream",
-              "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
-            },
-            body: JSON.stringify({
-              messages: thread.map(sanitizeAskMessageForApi),
-              model: "gpt-6.1-terra",
-              googleSearchEnabled: isAskGoogleSearchEnabledForCurrentChat(),
-              thinkingLevel: (state.askThinkingEnabled && ["none", "low", "medium", "high", "off"].includes(currentAskThinking)) ? currentAskThinking : undefined,
-              strategyId: state.askStrategyId || undefined,
-              briefId: state.askBriefId || undefined,
-              taskId: state.askTaskId || undefined,
-              chatId: state.askChatId || undefined,
-              chatRevision: errorData.revision,
-              stream: true,
-            }),
-          });
-        }
-      }
-
-      if (!isCurrent()) return;
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        if (!isCurrent()) return;
-        if (response.status === 409 && errorData.code === "REVISION_CONFLICT" && state.askChatId && errorData.revision) {
-          window.helmerSecurity?.revisions.set(state.askChatId, errorData.revision);
-        }
-        throw new Error(errorData.error || (isEn ? "Unable to generate response." : "Cavab almaq mümkün olmadı."));
-      }
-
-      loadingItem.classList.remove("is-thinking");
-      const contentWrap = loadingItem.querySelector(".ask-thread-msg-content");
-      let reply = "", richContent;
-      const renderReply = () => {
-        if (!contentWrap) return;
-        if (!richContent) {
-          richContent = renderAskRichText('');
-          contentWrap.replaceChildren(richContent);
-        }
-        patchAskRichTextElement(richContent, reply);
-      };
-      const reader = response.body.getReader();
-
-      await consumeAskEventStream(reader, async data => {
-        if (!isCurrent()) return;
-        if (data.status === "searching") {
-          const dots = loadingItem.querySelector(".loading-processing-dots");
-          if (dots && !loadingItem.querySelector(".ask-searching-badge")) {
-            const badge = element("div", "ask-searching-badge", isEn ? "Searching the web…" : "Veb axtarışı...");
-            loadingItem.querySelector(".ask-thread-msg-content")?.prepend(badge);
-          }
-        }
-        if (data.chunk) {
-          loadingItem.querySelector(".ask-searching-badge")?.remove();
-          if (contentWrap && !contentWrap.dataset.hasStreamedText) {
-            contentWrap.dataset.hasStreamedText = "true";
-            contentWrap.classList.add("ask-text-glide-in");
-          }
-          reply += data.chunk;
-          renderReply();
-        }
-        if (data.done) {
-          reply = data.reply || reply;
-          renderReply();
-          rememberSavedAskChat(data.chat);
-        }
-      });
-
-      if (!isCurrent()) return;
-      if (!reply) throw new Error(isEn ? "AI returned an empty response." : "AI boş cavab qaytardı.");
-      renderReply();
-      thread.push({ role: "assistant", content: reply });
-    } catch (err) {
-      if (!isCurrent()) return;
-      loadingItem.classList.remove("is-thinking");
-      const contentWrap = loadingItem.querySelector(".ask-thread-msg-content");
-      contentWrap.replaceChildren(element("p", "ask-thread-error", err.message || (isEn ? "Unable to generate response." : "Cavab almaq mümkün olmadı.")));
-    } finally {
-      modalAskController = null;
-      if (isCurrent()) {
-        modalSend.disabled = false;
-        messagesBody.scrollTop = messagesBody.scrollHeight;
-        modalInput.focus();
-      }
-    }
-  };
-
-  modalForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const val = modalInput.value.trim();
-    if (!val) return;
-    modalInput.value = "";
-    askAssistant(val);
-  });
-
-  if (initialQuery) {
-    askAssistant(initialQuery);
-  } else {
-    const welcome = element("div", "loading-ask-welcome");
-    welcome.innerHTML = `
-      <div class="loading-ask-welcome-spark">✦</div>
-      <div class="loading-ask-welcome-text">
-        <strong>${isEn ? "Strategic Marketing Copilot" : "Helmer-dən soruş"}</strong>
-        <p>${isEn ? "Explore marketing questions, unit economics, or channel ideas while your strategy brief is being analyzed." : "Brif analizi arxa planda davam edərkən istənilən marketinq sualınızı verə bilərsiniz."}</p>
-      </div>
-    `;
-    const suggestionsWrap = element("div", "loading-ask-suggestions");
-    const sampleQuestions = LOADING_ASK_PLACEHOLDERS.slice(0, 4);
-    sampleQuestions.forEach((q) => {
-      const pill = element("button", "loading-ask-suggestion-pill", q);
-      pill.type = "button";
-      pill.addEventListener("click", () => {
-        askAssistant(q);
-      });
-      suggestionsWrap.appendChild(pill);
-    });
-    messagesBody.append(welcome, suggestionsWrap);
-    setTimeout(() => modalInput.focus(), 120);
-  }
 }
 
 function isBuildBriefSufficientClient(brief, round = 0, answers = []) {
@@ -13692,7 +12993,6 @@ async function startAssessment() {
 }
 
 function renderClarification() {
-  const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-centered");
   const index = Math.min(state.clarificationIndex, state.questions.length - 1);
   const question = state.questions[index];
@@ -13701,13 +13001,13 @@ function renderClarification() {
   view.setAttribute("aria-labelledby", "clarificationTitle");
   const top = element("div", "clarification-heading");
   top.append(
-    element("div", "step-label", state.round ? (isEn ? "FOLLOW-UP CLARIFICATION" : "BİR DETAL DA DƏQİQLƏŞDİRƏK") : (isEn ? "STRATEGY CLARIFICATION" : "QISA DƏQİQLƏŞDİRMƏ")),
-    element("h1", "clarification-title", isEn ? "Sharpen your strategy details" : "Strategiyanı dəqiqləşdirək"),
-    element("p", "clarification-copy", isEn ? "A few targeted details will ensure an accurate, execution-ready strategy." : "Bir neçə vacib detal strategiyanı real biznesinə uyğunlaşdıracaq."),
+    element("div", "step-label", state.round ? (t("ui.followupCLARIFICATION")) : (t("ui.strategyCLARIFICATION"))),
+    element("h1", "clarification-title", t("ui.sharpenYourStrategyDetails")),
+    element("p", "clarification-copy", t("ui.aFewTargetedDetailsWillEnsureAnAccurate")),
   );
 
   const progressMeta = element("div", "clarification-progress-meta");
-  progressMeta.append(element("span", "", `${index + 1} / ${state.questions.length}`), element("span", "", isEn ? "Question" : "Sual"));
+  progressMeta.append(element("span", "", `${index + 1} / ${state.questions.length}`), element("span", "", t("ui.question")));
   const progressTrack = element("div", "clarification-progress");
   const progressFill = element("span");
   progressFill.style.width = `${((index + 1) / state.questions.length) * 100}%`;
@@ -13724,9 +13024,9 @@ function renderClarification() {
     textInput.name = question.id;
     textInput.rows = 4;
     textInput.maxLength = 1500;
-    textInput.placeholder = isEn ? "Enter your answer or key preferences…" : "Cavabını qısa və konkret yaz…";
+    textInput.placeholder = t("ui.enterYourAnswerOrKeyPreferences");
     textInput.value = state.clarificationDrafts[question.id] || "";
-    stage.append(textInput, element("p", "question-example", isEn ? "e.g. Core offerings, target customer profile, budget constraints, or unique value proposition." : "Məsələn: əsas məhsul, auditoriya, büdcə və ya fərqləndirici yanaşma."));
+    stage.append(textInput, element("p", "question-example", t("ui.egCoreOfferingsTargetCustomerProfileBudgetConstraints")));
   } else {
     const options = element("div", "choice-grid");
     const selected = new Set(Array.isArray(state.clarificationDrafts[question.id]) ? state.clarificationDrafts[question.id] : [state.clarificationDrafts[question.id]].filter(Boolean));
@@ -13737,7 +13037,7 @@ function renderClarification() {
       input.name = question.id;
       input.value = option;
       input.checked = selected.has(option);
-      const displayOption = isEn && option === "Digər" ? "Other (specify)" : option;
+      const displayOption = option === "Digər" ? t("ui.otherSpecify") : option;
       label.append(input, element("span", "", displayOption));
       options.appendChild(label);
     });
@@ -13747,10 +13047,10 @@ function renderClarification() {
 
   const context = document.createElement("details");
   context.className = "clarification-context";
-  const contextSummary = element("summary", "", isEn ? "Captured Context & Brief" : "Helmer nə bilir?");
+  const contextSummary = element("summary", "", t("ui.capturedContextBrief"));
   const contextBody = element("div", "clarification-context-body");
   const briefRow = element("div", "context-summary-row");
-  briefRow.append(element("strong", "", isEn ? "Brief" : "Brif"), element("span", "", state.brief.slice(0, 220)));
+  briefRow.append(element("strong", "", t("ui.brief")), element("span", "", state.brief.slice(0, 220)));
   contextBody.appendChild(briefRow);
   state.answers.slice(-3).forEach((answer) => {
     const row = element("div", "context-summary-row");
@@ -13760,14 +13060,14 @@ function renderClarification() {
   context.append(contextSummary, contextBody);
 
   const actions = element("div", "clarification-actions");
-  const back = button(isEn ? "← Back" : "← Geri", "text-button", () => {
+  const back = button(t("ui.backVariant"), "text-button", () => {
     if (index === 0) return;
     state.clarificationIndex = index - 1;
     render();
   });
   back.disabled = index === 0;
-  const skip = button(isEn ? "Skip / Use Best Estimate" : "Dəqiq bilmirəm", "text-button clarification-skip");
-  const continueButton = button(index === state.questions.length - 1 ? (isEn ? "Generate Strategy" : "Tamamla") : (isEn ? "Continue" : "Davam et"), "primary-button");
+  const skip = button(t("ui.skipUseBestEstimate"), "text-button clarification-skip");
+  const continueButton = button(index === state.questions.length - 1 ? (t("ui.generateStrategy")) : (t("ui.continue")), "primary-button");
   continueButton.type = "submit";
   continueButton.appendChild(element("span", "button-arrow", "→"));
   const actionRight = element("div", "clarification-action-right");
@@ -13777,7 +13077,7 @@ function renderClarification() {
 
   const advance = (answer) => {
     if (!answer) {
-      showToast(isEn ? "Please select or type an answer to continue." : "Davam etmək üçün cavab seç və ya yaz.", "error");
+      showToast(t("ui.pleaseSelectOrTypeAnAnswerToContinue"), "error");
       return;
     }
     state.clarificationDrafts[question.id] = question.inputType === "multi_choice" ? answer.split(", ") : answer;
@@ -13796,7 +13096,7 @@ function renderClarification() {
     startAssessment();
   };
 
-  skip.addEventListener("click", () => advance(isEn ? "Not specified — infer the most strategic industry standard." : "Dəqiq məlum deyil — əsaslandırılmış işçi fərziyyə istifadə et."));
+  skip.addEventListener("click", () => advance(t("ui.notSpecifiedInferTheMostStrategicIndustryStandard")));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const value = textInput ? textInput.value.trim() : new FormData(form).getAll(question.id).join(", ").trim();
@@ -13851,7 +13151,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
   state.buildBackgroundBlock = null;
   state.buildStreamingText = "";
   state.buildStreamingFinishReason = null;
-  state.buildCarbonEscalated = false;
+  state.buildFlagshipEscalated = false;
   setStatus("generating");
   render();
   if (typeof refreshBackgroundLimitStatus === "function") void refreshBackgroundLimitStatus();
@@ -13877,7 +13177,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
         headers: {
           "Content-Type": "application/json",
           "Accept": "text/event-stream",
-          "Accept-Language": getLanguage() === "en" ? "en" : "az",
+          "Accept-Language": getLanguage(),
           "X-Helmer-Language": getLanguage(),
           "X-Helmer-Model-Improvement": String(isModelImprovementActive()),
           "Idempotency-Key": generationKey,
@@ -13892,12 +13192,10 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
         const isProxyGatewayTimeout = response.status === 504 && !errData.code;
-        const isEn = getLanguage() === "en";
         const defaultMessage = isProxyGatewayTimeout
-          ? (isEn
-            ? "The network gateway timed out before the strategy stream completed. Please try again."
-            : "Şəbəkə keçidində (proxy) bağlantı vaxt limitinə çatdı. Yenidən cəhd edin.")
-          : (isEn ? "Unable to prepare the strategy." : "Strategiyanı hazırlamaq mümkün olmadı.");
+          ? (t("ui.theNetworkGatewayTimedOutBeforeTheStrategy"))
+          : (t("ui.unableToPrepareTheStrategy"));
+        /** @type {RequestError} */
         const err = new Error(errData.error || defaultMessage);
         err.code = errData.code || (
           isProxyGatewayTimeout ? "PROXY_GATEWAY_TIMEOUT"
@@ -13939,10 +13237,12 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
             try {
               const evt = JSON.parse(jsonStr);
               if (evt.error) {
-                const streamErr = new Error(evt.error);
-                streamErr.code = evt.code;
-                streamErr.status = evt.status;
-                streamErr.model = evt.model;
+                /** @type {RequestError} */
+                const streamErr = Object.assign(new Error(evt.error), {
+                  code: evt.code,
+                  status: evt.status,
+                  model: evt.model,
+                });
                 if (evt.limitReason) streamErr.limitReason = evt.limitReason;
                 if (Number.isFinite(evt.retryAfterSeconds)) streamErr.retryAfterSeconds = evt.retryAfterSeconds;
                 if (Number.isFinite(evt.nextAvailableAt)) streamErr.nextAvailableAt = evt.nextAvailableAt;
@@ -13952,10 +13252,10 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
 
               if (foreground() && evt.preparationEstimate) updateBuildEstimate(evt.preparationEstimate);
               if (foreground() && evt.escalatedToFlagship === true && state.buildModel !== "faster") {
-                state.buildCarbonEscalated = true;
+                state.buildFlagshipEscalated = true;
                 syncBuildEscalationBanner();
               } else if (foreground() && evt.escalatedToFlagship === false) {
-                state.buildCarbonEscalated = false;
+                state.buildFlagshipEscalated = false;
                 syncBuildEscalationBanner();
               }
               if (foreground() && evt.resetStream) {
@@ -13990,7 +13290,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
         const data = await response.json();
         if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
         if (foreground() && data.escalatedToFlagship === true && state.buildModel !== "faster") {
-          state.buildCarbonEscalated = true;
+          state.buildFlagshipEscalated = true;
           syncBuildEscalationBanner();
         }
         finalStrategy = data.strategy;
@@ -14009,7 +13309,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
       if (!data || data.status === "unknown") throw streamFetchErr;
       if (data.status !== "completed") throw buildRecoveryError(data);
       if (foreground() && data.escalatedToFlagship === true && state.buildModel !== "faster") {
-        state.buildCarbonEscalated = true;
+        state.buildFlagshipEscalated = true;
         syncBuildEscalationBanner();
       }
       finalStrategy = data.strategy;
@@ -14060,11 +13360,10 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
       ? "astra"
       : executionMode === "neon" ? "neon"
       : executionMode === "faster" ? `faster_${state.buildFasterThinkingLevel}`
-        : ((finalStrategy?.orchestration?.escalatedToFlagship || state.buildCarbonEscalated) ? "auto_flagship" : "auto_standard");
-    state.buildCarbonEscalated = false;
+        : ((finalStrategy?.orchestration?.escalatedToFlagship || state.buildFlagshipEscalated) ? "auto_flagship" : "auto_standard");
+    state.buildFlagshipEscalated = false;
     trackEvent("strategy_generated", { clarificationRounds: state.round, model: trackedBuildTier });
 
-    const isEn = getLanguage() === "en";
     if (autoSaveActive) {
       if (savedId) {
         state.savedId = savedId;
@@ -14076,7 +13375,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
         }
         setStatus("saved");
         render();
-        showToast(isEn ? "Strategy generated and saved to archive ✓" : "Strategiya hazırlandı və arxivə saxlanıldı ✓");
+        showToast(t("ui.strategyGeneratedAndSavedToArchive"));
         await loadSavedStrategies();
       } else {
         // Fallback: auto-save via /api/strategy/save if not returned by generator
@@ -14099,21 +13398,21 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
           state.versions = saveData.strategy.versions;
           setStatus("saved");
           render();
-          showToast(isEn ? "Strategy generated and saved to archive ✓" : "Strategiya hazırlandı və arxivə saxlanıldı ✓");
+          showToast(t("ui.strategyGeneratedAndSavedToArchive"));
           await loadSavedStrategies();
         } catch (saveErr) {
           if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted || !foreground()) return;
           console.error("Auto-save fallback failed:", saveErr);
           setStatus("ready");
           render();
-          showToast(isEn ? "Strategy is ready ✓" : "Strategiya hazırdır ✓");
+          showToast(t("ui.strategyIsReady"));
         }
       }
     } else {
       state.savedId = null;
       setStatus("ready");
       render();
-      showToast(isEn ? "Strategy is ready ✓" : "Strategiya hazırdır ✓");
+      showToast(t("ui.strategyIsReady"));
     }
   } catch (error) {
     if (error.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) {
@@ -14128,7 +13427,7 @@ async function startGeneration(retryRequest = null, { observeOnly = false, fresh
       if (state.view === "list") renderStrategyList();
       return;
     }
-    state.buildCarbonEscalated = false;
+    state.buildFlagshipEscalated = false;
     const returnStatus = state.questions.length ? "needs_clarification" : "draft";
     if (generationRequest.buildMode === BUILD_ASTRA_MODE &&
         !["BUILD_ALREADY_RUNNING", "BACKGROUND_TASK_LIMIT_REACHED"].includes(error.code) &&
@@ -14199,15 +13498,14 @@ function createSectionHeading(kicker, title, description) {
 }
 
 function buildFormatSwitcher() {
-  const isEn = getLanguage() === "en";
   const container = element("div", "strategy-format-tabs");
   container.setAttribute("role", "tablist");
-  container.setAttribute("aria-label", isEn ? "View format" : "Görünüş formatı");
+  container.setAttribute("aria-label", t("ui.viewFormat"));
 
   const tabs = [
-    { id: "blog", label: isEn ? "Article (Blog)" : "Məqalə (Blog)" },
-    { id: "faq", label: isEn ? "Q&A (FAQ)" : "Sual-Cavab (FAQ)" },
-    { id: "roadmap", label: isEn ? "Execution Plan" : "İcra Planı" },
+    { id: "blog", label: t("ui.articleBlog") },
+    { id: "faq", label: t("ui.qaFAQ") },
+    { id: "roadmap", label: t("ui.executionPlan") },
   ];
 
   tabs.forEach((tab) => {
@@ -14295,12 +13593,12 @@ function buildBriefFeedbackCard(strategy, isEn) {
 
   const card = element("div", "brief-feedback-card");
   card.setAttribute("role", "group");
-  card.setAttribute("aria-label", isEn ? "Feedback" : "Rəy");
+  card.setAttribute("aria-label", t("ui.feedback"));
 
   const promptText = element(
     "span",
     "brief-feedback-text",
-    isEn ? "Satisfied with the result?" : "Nəticədən razı qaldın?"
+    t("ui.satisfiedWithTheResult")
   );
 
   const actions = element("div", "brief-feedback-actions");
@@ -14311,7 +13609,7 @@ function buildBriefFeedbackCard(strategy, isEn) {
   const likeBtn = document.createElement("button");
   likeBtn.type = "button";
   likeBtn.className = `brief-feedback-btn is-like${currentVote === "like" ? " is-active" : ""}`;
-  const likeLabel = isEn ? "Helpful" : "Bəyəndim";
+  const likeLabel = t("ui.helpfulVariant");
   likeBtn.setAttribute("aria-label", likeLabel);
   likeBtn.title = likeLabel;
   likeBtn.innerHTML =
@@ -14321,7 +13619,7 @@ function buildBriefFeedbackCard(strategy, isEn) {
   const dislikeBtn = document.createElement("button");
   dislikeBtn.type = "button";
   dislikeBtn.className = `brief-feedback-btn is-dislike${currentVote === "dislike" ? " is-active" : ""}`;
-  const dislikeLabel = isEn ? "Not helpful" : "Bəyənmədim";
+  const dislikeLabel = t("ui.notHelpful");
   dislikeBtn.setAttribute("aria-label", dislikeLabel);
   dislikeBtn.title = dislikeLabel;
   dislikeBtn.innerHTML =
@@ -14356,7 +13654,7 @@ function buildBriefFeedbackCard(strategy, isEn) {
     setBriefFeedbackVote(strategy, nextVote);
     sendBriefFeedback(nextVote);
     if (nextVote === "like") {
-      showToast(isEn ? "Feedback recorded ✓" : "Rəyiniz qeydə alındı ✓", "info");
+      showToast(t("ui.feedbackRecorded"), "info");
       trackEvent("brief_feedback", { rating: "positive", strategyId: state.savedId || strategy?.id });
     }
   });
@@ -14370,7 +13668,7 @@ function buildBriefFeedbackCard(strategy, isEn) {
     setBriefFeedbackVote(strategy, nextVote);
     sendBriefFeedback(nextVote);
     if (nextVote === "dislike") {
-      showToast(isEn ? "Feedback recorded ✓" : "Rəyiniz qeydə alındı ✓", "info");
+      showToast(t("ui.feedbackRecorded"), "info");
       trackEvent("brief_feedback", { rating: "negative", strategyId: state.savedId || strategy?.id });
     }
   });
@@ -14382,7 +13680,7 @@ function buildBriefFeedbackCard(strategy, isEn) {
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "brief-feedback-close";
-  const closeLabel = isEn ? "Dismiss" : "Bağla";
+  const closeLabel = t("ui.dismiss");
   closeBtn.setAttribute("aria-label", closeLabel);
   closeBtn.title = closeLabel;
   closeBtn.innerHTML =
@@ -14410,16 +13708,16 @@ function buildStrategyHeader(strategy) {
 
   const topRow = element("div", "strategy-header-top");
   const status = element("span", `status-badge status-${state.status}`);
-  status.append(element("span", "status-dot"), document.createTextNode(STATUS_LABELS[state.status]));
+  status.append(element("span", "status-dot"), document.createTextNode(statusLabel(state.status)));
 
   const meta = element("div", "strategy-meta");
-  const readingTime = element("span", "reading-time-badge", isEn ? `~${calcReadingTime(strategy)} min read` : `~${calcReadingTime(strategy)} dəqiqəlik oxu`);
+  const readingTime = element("span", "reading-time-badge", t("ui.readTime", { minutes: calcReadingTime(strategy) }));
   meta.append(
     status,
     element("span", "meta-divider", "·"),
-    element("span", "", isEn ? `Version ${state.versions.at(-1)?.versionNumber || 1}` : `Versiya ${state.versions.at(-1)?.versionNumber || 1}`),
+    element("span", "", t("ui.version", { number: state.versions.at(-1)?.versionNumber || 1 })),
     element("span", "meta-divider", "·"),
-    element("span", "", isEn ? `Updated ${i18nFormatDate(state.updatedAt)}` : `Yenilənib ${i18nFormatDate(state.updatedAt)}`),
+    element("span", "", t("ui.updated", { date: i18nFormatDate(state.updatedAt) })),
     element("span", "meta-divider", "·"),
     readingTime,
   );
@@ -14439,16 +13737,16 @@ function buildStrategyHeader(strategy) {
     item.append(element("dt", "strategy-context-label", label), element("dd", "strategy-context-value", String(value)));
     contextChips.appendChild(item);
   };
-  appendContextItem(isEn ? "Audience" : "Auditoriya", strategy.context?.targetAudience);
-  appendContextItem(isEn ? "Market" : "Bazar", strategy.context?.market);
+  appendContextItem(t("ui.audience"), strategy.context?.targetAudience);
+  appendContextItem(t("ui.market"), strategy.context?.market);
   const budget = budgetSignal(state.brief);
-  appendContextItem(isEn ? "Budget" : "Büdcə", budget);
-  appendContextItem(isEn ? "Business" : "Biznes", strategy.context?.business);
+  appendContextItem(t("ui.budget"), budget);
+  appendContextItem(t("ui.business"), strategy.context?.business);
 
   const execCard = element("div", "strategy-executive-card");
   const execKicker = element("div", "exec-card-header");
   execKicker.append(
-    element("span", "exec-badge", isEn ? "STRATEGIC SUMMARY & DIRECTION" : "STRATEJİ XÜLASƏ VƏ ƏSAS İSTİQAMƏT"),
+    element("span", "exec-badge", t("ui.strategicSUMMARYDIRECTION")),
   );
   const execText = element("p", "exec-summary-text", strategy.summary);
   execCard.append(execKicker, execText);
@@ -14465,17 +13763,16 @@ function buildStrategyHeader(strategy) {
 }
 
 function buildKpiCard(kpi) {
-  const isEn = getLanguage() === "en";
   const card = element("article", "kpi-card");
   const header = element("div", "kpi-card-header");
-  const kicker = element("span", "kpi-card-kicker", isEn ? "KPI METRIC" : "KPI METRİKİ");
+  const kicker = element("span", "kpi-card-kicker", t("ui.kpiMETRIC"));
   const name = element("h3", "kpi-name", kpi.name);
   header.append(kicker, name);
 
   const targetBox = element("div", "kpi-target-box");
   targetBox.append(
-    element("span", "kpi-target-label", isEn ? "Target / Signal:" : "Hədəf / İlk Siqnal:"),
-    element("p", "kpi-target-value", kpi.target || (isEn ? "Initial baseline period" : "İlk ölçüm dövrü")),
+    element("span", "kpi-target-label", t("ui.targetSignal")),
+    element("p", "kpi-target-value", kpi.target || (t("ui.initialBaselinePeriod"))),
   );
 
   const desc = element("p", "kpi-desc", kpi.reason);
@@ -14554,7 +13851,7 @@ function openPlannerTaskSelectionModal({
   onTasksAdded = null,
 }) {
   if (isIdentityStale(identityEpoch, expectedUserId)) return;
-  document.querySelectorAll(".planner-modal-overlay").forEach((el) => el._closeModal ? el._closeModal() : el.remove());
+  /** @type {NodeListOf<HTMLElement & { _closeModal?: () => void }>} */ (document.querySelectorAll(".planner-modal-overlay")).forEach((el) => el._closeModal ? el._closeModal() : el.remove());
 
   const resolvedAiTasks = Array.isArray(aiTasks) && aiTasks.length > 0 ? aiTasks : (Array.isArray(tasks) ? tasks : []);
   const resolvedRawTasks = Array.isArray(rawTasks) ? rawTasks : [];
@@ -14575,20 +13872,18 @@ function openPlannerTaskSelectionModal({
 
   const header = element("header", "planner-modal-header");
   const headerText = element("div", "planner-modal-header-text");
-  const badge = element("div", "planner-modal-badge", isEn ? "✦ AI Summary" : "✦ AI Xülasəsi");
-  const title = element("h2", "planner-modal-title", isEn ? "Add to Planner" : "Planlaşdırılanlara əlavə et");
+  const badge = element("div", "planner-modal-badge", t("ui.aiSummary"));
+  const title = element("h2", "planner-modal-title", t("ui.addToPlanner"));
   title.id = "planner-modal-title";
   const subtitle = element(
     "p",
     "planner-modal-subtitle",
-    isEn
-      ? "Actionable tasks summarized and optimized by AI."
-      : "AI tərəfindən xülasələnmiş və optimallaşdırılmış icra addımları."
+    t("ui.actionableTasksSummarizedAndOptimizedByAI")
   );
   headerText.append(badge, title, subtitle);
 
   const closeBtn = button("✕", "planner-modal-close", closeModal);
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
   header.append(headerText, closeBtn);
 
   const selectedAiIndices = new Set(resolvedAiTasks.map((_, i) => i));
@@ -14616,7 +13911,7 @@ function openPlannerTaskSelectionModal({
       }
     });
     aiTabBtn.replaceChildren(
-      document.createTextNode(isEn ? "✦ AI Summary " : "✦ AI Xülasəsi "),
+      document.createTextNode(t("ui.aiSummaryVariant")),
       element("span", "planner-modal-tab-badge", String(resolvedAiTasks.length))
     );
 
@@ -14627,7 +13922,7 @@ function openPlannerTaskSelectionModal({
       }
     });
     rawTabBtn.replaceChildren(
-      document.createTextNode(isEn ? "As-Is " : "Olduğu kimi "),
+      document.createTextNode(t("ui.asis")),
       element("span", "planner-modal-tab-badge", String(resolvedRawTasks.length))
     );
 
@@ -14678,7 +13973,7 @@ function openPlannerTaskSelectionModal({
 
       const content = element("div", "planner-modal-item-content");
       const textSpan = element("span", "planner-modal-item-text", task.title || task.text);
-      const pill = element("span", "planner-modal-item-pill", task.timeframe || task.groupLabel || (isEn ? "Today" : "Bu gün"));
+      const pill = element("span", "planner-modal-item-pill", task.timeframe || task.groupLabel || (t("ui.today")));
       content.append(textSpan, pill);
 
       itemRow.append(checkbox, content);
@@ -14695,21 +13990,17 @@ function openPlannerTaskSelectionModal({
       rawTabBtn.classList.toggle("is-active", currentTab === "raw");
     }
     if (currentTab === "ai") {
-      badge.textContent = isEn ? "✦ AI Summary" : "✦ AI Xülasəsi";
-      subtitle.textContent = isEn
-        ? "Actionable tasks summarized and optimized by AI."
-        : "AI tərəfindən xülasələnmiş və optimallaşdırılmış icra addımları.";
+      badge.textContent = t("ui.aiSummary");
+      subtitle.textContent = t("ui.actionableTasksSummarizedAndOptimizedByAI");
     } else {
-      badge.textContent = isEn ? "Original Tasks" : "Orijinal mətnlər";
-      subtitle.textContent = isEn
-        ? "Original execution action items from the strategy."
-        : "Strategiyadakı orijinal icra addımları.";
+      badge.textContent = t("ui.originalTasks");
+      subtitle.textContent = t("ui.originalExecutionActionItemsFromTheStrategy");
     }
     renderList();
   }
 
   const footer = element("footer", "planner-modal-footer");
-  const cancelBtn = button(isEn ? "Cancel" : "İmtina", "planner-modal-cancel-btn", closeModal);
+  const cancelBtn = button(t("ui.cancelVariant"), "planner-modal-cancel-btn", closeModal);
   const confirmBtn = button("", "planner-modal-confirm-btn", async () => {
     if (isIdentityStale(identityEpoch, expectedUserId)) {
       closeModal();
@@ -14720,17 +14011,17 @@ function openPlannerTaskSelectionModal({
     if (activeSelection.size === 0) return;
 
     confirmBtn.disabled = true;
-    confirmBtn.textContent = isEn ? "Adding…" : "Əlavə edilir…";
+    confirmBtn.textContent = t("ui.adding");
 
     const selectedTasks = activeTasks.filter((_, i) => activeSelection.has(i));
-    const itemsToBatch = selectedTasks.map((t) => ({
-      title: t.title || t.text,
-      text: t.title || t.text,
-      timeframe: t.timeframe || t.groupLabel || (isEn ? "Today" : "Bu gün"),
-      groupLabel: t.timeframe || t.groupLabel || (isEn ? "Today" : "Bu gün"),
+    const itemsToBatch = selectedTasks.map((task) => ({
+      title: task.title || task.text,
+      text: task.title || task.text,
+      timeframe: task.timeframe || task.groupLabel || (t("ui.today")),
+      groupLabel: task.timeframe || task.groupLabel || (t("ui.today")),
       status: "todo",
       strategyId: (strategyId && /^[0-9a-f-]{36}$/i.test(strategyId)) ? strategyId : null,
-      strategyTitle: strategyTitle || (isEn ? "Strategy" : "Strategiya"),
+      strategyTitle: strategyTitle || (t("ui.strategy")),
       source: "brief",
     }));
 
@@ -14747,8 +14038,8 @@ function openPlannerTaskSelectionModal({
       updatePlannerBadge();
       const count = res.added?.length ?? itemsToBatch.length;
       const toastMsg = count === 1
-        ? (isEn ? "1 task added to Planner ✓" : "1 tapşırıq Planner-ə əlavə edildi ✓")
-        : (isEn ? `${count} tasks added to Planner ✓` : `${count} tapşırıq Planner-ə əlavə edildi ✓`);
+        ? (t("ui.1TaskAddedToPlanner"))
+        : (t("ui.tasksAdded", { count }));
       showToast(toastMsg, "success");
       closeModal();
       if (typeof onTasksAdded === "function") {
@@ -14759,7 +14050,7 @@ function openPlannerTaskSelectionModal({
         closeModal();
         return;
       }
-      showToast(err.message || (isEn ? "An error occurred" : "Xəta baş verdi"), "error");
+      showToast(err.message || (t("ui.anErrorOccurredVariant")), "error");
       confirmBtn.disabled = false;
       updateCounts();
     }
@@ -14772,18 +14063,14 @@ function openPlannerTaskSelectionModal({
     const activeSelection = getActiveSelection();
     const total = activeTasks.length;
     const selected = activeSelection.size;
-    countIndicator.textContent = isEn
-      ? `${selected} of ${total} selected`
-      : `${total} tapşırıqdan ${selected} seçilib`;
+    countIndicator.textContent = t("ui.selectedTasks", { selected, total });
 
     toggleAllBtn.textContent = selected === total
-      ? (isEn ? "Deselect All" : "Seçimi ləğv et")
-      : (isEn ? "Select All" : "Hamısını seç");
+      ? (t("ui.deselectAll"))
+      : (t("ui.selectAll"));
 
     confirmBtn.disabled = selected === 0;
-    confirmBtn.textContent = isEn
-      ? `Add Selected (${selected})`
-      : `Seçilənləri əlavə et (${selected})`;
+    confirmBtn.textContent = t("ui.addSelected", { count: selected });
   }
 
   function updateListSelection() {
@@ -14826,22 +14113,18 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
 
   if (isRoadmap) {
     headingWrapper.appendChild(
-      isEn
-        ? createSectionHeading("IMMEDIATE NEXT STEPS", "Immediate action items", "Initial steps to set the strategy in motion")
-        : createSectionHeading("NÖVBƏTİ ADDIMLAR", "Dərhal başlanılacaq fəaliyyətlər", "Strategiyanı hərəkətə keçirmək üçün ilk addımlar")
+      createSectionHeading(t("ui.strategyHeadings.immediate.label"), t("ui.strategyHeadings.immediate.title"), t("ui.strategyHeadings.immediate.description"))
     );
   } else {
     headingWrapper.appendChild(
-      isEn
-        ? createSectionHeading("06. IMMEDIATE NEXT STEPS", "Immediate action items", "Actionable step-by-step tasks to set the strategy in motion")
-        : createSectionHeading("06. NÖVBƏTİ ADDIMLAR", "Dərhal başlanılacaq fəaliyyətlər", "Strategiyanı hərəkətə keçirmək üçün ilk addım-addım tapşırıqlar")
+      createSectionHeading(t("ui.strategyHeadings.next.label"), t("ui.strategyHeadings.next.title"), t("ui.strategyHeadings.next.description"))
     );
   }
 
   const rowControllers = [];
 
   const itemsToSummarize = [];
-  const groupLabels = isEn ? ["Today", "Next 48 hours", "This week"] : ["Bu gün", "Növbəti 48 saat", "Bu həftə"];
+  const groupLabels = ["today", "hours48", "week"].map(key => t(`planner.groups.${key}`));
   const nextStepsList = Array.isArray(strategy.nextSteps) ? strategy.nextSteps : [];
   const chunkSize = Math.max(1, Math.ceil(nextStepsList.length / 3));
 
@@ -14865,21 +14148,21 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
 
   // Track 1: Manual Direct Bulk Add (Olduğu kimi əlavə et)
   const addAllManualButton = button(
-    isEn ? "Add All As Is" : "Olduğu kimi əlavə et",
+    t("ui.addAllAsIs"),
     "add-all-manual-btn",
     async () => {
       if (itemsToSummarize.length === 0) return;
       addAllManualButton.disabled = true;
-      addAllManualButton.textContent = isEn ? "Adding…" : "Əlavə edilir…";
+      addAllManualButton.textContent = t("ui.adding");
 
-      const itemsToBatch = itemsToSummarize.map((t) => ({
-        title: t.title || t.text,
-        text: t.title || t.text,
-        timeframe: t.timeframe || t.groupLabel || (isEn ? "Today" : "Bu gün"),
-        groupLabel: t.timeframe || t.groupLabel || (isEn ? "Today" : "Bu gün"),
+      const itemsToBatch = itemsToSummarize.map((task) => ({
+        title: task.title || task.text,
+        text: task.title || task.text,
+        timeframe: task.timeframe || task.groupLabel || (t("ui.today")),
+        groupLabel: task.timeframe || task.groupLabel || (t("ui.today")),
         status: "todo",
         strategyId: (state.savedId && /^[0-9a-f-]{36}$/i.test(state.savedId)) ? state.savedId : null,
-        strategyTitle: strategy.title || (isEn ? "Strategy" : "Strategiya"),
+        strategyTitle: strategy.title || (t("ui.strategy")),
         source: "brief",
       }));
 
@@ -14895,37 +14178,37 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
         updatePlannerBadge();
         const count = res.added?.length ?? itemsToBatch.length;
         const toastMsg = count === 1
-          ? (isEn ? "1 task added to Planner ✓" : "1 tapşırıq olduğu kimi Planner-ə əlavə edildi ✓")
-          : (isEn ? `${count} tasks added to Planner ✓` : `${count} tapşırıq olduğu kimi Planner-ə əlavə edildi ✓`);
+          ? (t("ui.1TaskAddedToPlannerVariant"))
+          : (t("ui.tasksAddedAsIs", { count }));
         showToast(toastMsg, "success");
         rowControllers.forEach(({ setAddedState }) => setAddedState());
         addAllManualButton.classList.add("is-success");
-        addAllManualButton.textContent = isEn ? "✓ Added" : "✓ Əlavə edildi";
+        addAllManualButton.textContent = t("ui.added");
         setTimeout(() => {
           addAllManualButton.classList.remove("is-success");
           addAllManualButton.disabled = false;
-          addAllManualButton.textContent = isEn ? "Add All As Is" : "Olduğu kimi əlavə et";
+          addAllManualButton.textContent = t("ui.addAllAsIs");
         }, 2500);
       } catch (err) {
         if (isIdentityStale(epoch, expectedUserId)) return;
-        showToast(err.message || (isEn ? "An error occurred" : "Xəta baş verdi"), "error");
+        showToast(err.message || (t("ui.anErrorOccurredVariant")), "error");
         addAllManualButton.disabled = false;
-        addAllManualButton.textContent = isEn ? "Add All As Is" : "Olduğu kimi əlavə et";
+        addAllManualButton.textContent = t("ui.addAllAsIs");
       }
     }
   );
 
   // Track 2: AI Summarized Bulk Add (✦ AI ilə xülasələ və əlavə et)
   const addAllToPlannerButton = button(
-    isEn ? "✦ AI Summarize & Add" : "✦ AI ilə xülasələ və əlavə et",
+    t("ui.aiSummarizeAdd"),
     "add-to-planner-btn add-ai-summary-btn",
     async () => {
       const epoch = state.identityEpoch;
       const expectedUserId = state.currentUser?.id || null;
       const capturedStrategyId = state.savedId || null;
-      const capturedStrategyTitle = strategy.title || (isEn ? "Strategy" : "Strategiya");
+      const capturedStrategyTitle = strategy.title || (t("ui.strategy"));
       addAllToPlannerButton.disabled = true;
-      addAllToPlannerButton.textContent = isEn ? "✦ Summarizing with AI…" : "✦ AI ilə xülasələnir…";
+      addAllToPlannerButton.textContent = t("ui.summarizingWithAI");
 
       const triggerModalWithTasks = (summarizedTasks) => {
         if (isIdentityStale(epoch, expectedUserId)) return;
@@ -14946,11 +14229,11 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
               });
               if (wasAdded) setAddedState();
             });
-            addAllToPlannerButton.textContent = isEn ? "✓ Added" : "✓ Əlavə edildi";
+            addAllToPlannerButton.textContent = t("ui.added");
             setTimeout(() => {
               if (isIdentityStale(epoch, expectedUserId)) return;
               addAllToPlannerButton.disabled = false;
-              addAllToPlannerButton.textContent = isEn ? "✦ AI Summarize & Add" : "✦ AI ilə xülasələ və əlavə et";
+              addAllToPlannerButton.textContent = t("ui.aiSummarizeAdd");
             }, 2500);
           },
         });
@@ -14963,16 +14246,16 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
             tasks: itemsToSummarize,
             strategyId: (capturedStrategyId && /^[0-9a-f-]{36}$/i.test(capturedStrategyId)) ? capturedStrategyId : null,
             strategyTitle: capturedStrategyTitle,
-            language: isEn ? "en" : "az",
+            language: getLanguage(),
           }),
         });
         if (isIdentityStale(epoch, expectedUserId)) return;
 
         const summarizedTasks = Array.isArray(res.tasks) && res.tasks.length > 0
           ? res.tasks
-          : itemsToSummarize.map((t) => ({
-            title: cleanTaskText(t.title || t.text),
-            timeframe: t.timeframe || t.groupLabel || (isEn ? "Today" : "Bu gün"),
+          : itemsToSummarize.map((task) => ({
+            title: cleanTaskText(task.title || task.text),
+            timeframe: task.timeframe || task.groupLabel || (t("ui.today")),
             status: "todo",
           }));
 
@@ -14981,16 +14264,16 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
         if (isIdentityStale(epoch, expectedUserId)) return;
         console.warn("AI Task summarization error, falling back to local tasks:", err);
         triggerModalWithTasks(
-          itemsToSummarize.map((t) => ({
-            title: cleanTaskText(t.title || t.text),
-            timeframe: t.timeframe || t.groupLabel || (isEn ? "Today" : "Bu gün"),
+          itemsToSummarize.map((task) => ({
+            title: cleanTaskText(task.title || task.text),
+            timeframe: task.timeframe || task.groupLabel || (t("ui.today")),
             status: "todo",
           }))
         );
       } finally {
         if (!isIdentityStale(epoch, expectedUserId)) {
           addAllToPlannerButton.disabled = false;
-          addAllToPlannerButton.textContent = isEn ? "✦ AI Summarize & Add" : "✦ AI ilə xülasələ və əlavə et";
+          addAllToPlannerButton.textContent = t("ui.aiSummarizeAdd");
         }
       }
     }
@@ -15021,18 +14304,18 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
 
       const singleAddBtn = element("button", "item-plan-btn" + (alreadyAdded ? " is-added" : ""));
       singleAddBtn.type = "button";
-      singleAddBtn.setAttribute("aria-label", isEn ? "Add to Planner" : "Planlaşdırılanlara əlavə et");
+      singleAddBtn.setAttribute("aria-label", t("ui.addToPlanner"));
 
       const setAddedState = () => {
         singleAddBtn.disabled = true;
         singleAddBtn.classList.add("is-added");
-        singleAddBtn.replaceChildren(createCheckSvgIcon(), document.createTextNode(isEn ? " Added" : " Əlavə edildi"));
+        singleAddBtn.replaceChildren(createCheckSvgIcon(), document.createTextNode(t("ui.addedVariant")));
       };
 
       const setDefaultState = () => {
         singleAddBtn.disabled = false;
         singleAddBtn.classList.remove("is-added");
-        singleAddBtn.replaceChildren(createPlusSvgIcon(), document.createTextNode(isEn ? " Add" : " Planlaşdır"));
+        singleAddBtn.replaceChildren(createPlusSvgIcon(), document.createTextNode(t("ui.addVariant")));
       };
 
       if (alreadyAdded) {
@@ -15061,7 +14344,7 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
               groupLabel: label,
               status: "todo",
               strategyId: (state.savedId && /^[0-9a-f-]{36}$/i.test(state.savedId)) ? state.savedId : null,
-              strategyTitle: strategy.title || (isEn ? "Strategy" : "Strategiya"),
+              strategyTitle: strategy.title || (t("ui.strategy")),
               source: "brief",
             }),
           });
@@ -15070,12 +14353,12 @@ function buildNextStepsSection(strategy, isEn, isRoadmap = false) {
           if (res.task) {
             state.plannerTasks = [res.task, ...(state.plannerTasks || []).filter((t) => t.id !== res.task.id)];
             updatePlannerBadge();
-            showToast(isEn ? "1 task added to Planner ✓" : "1 tapşırıq Planner-ə əlavə edildi ✓", "success");
+            showToast(t("ui.1TaskAddedToPlanner"), "success");
             setAddedState();
           }
         } catch (err) {
           if (isIdentityStale(epoch, expectedUserId)) return;
-          showToast(err.message || (isEn ? "An error occurred" : "Xəta baş verdi"), "error");
+          showToast(err.message || (t("ui.anErrorOccurredVariant")), "error");
           setDefaultState();
         }
       });
@@ -15101,9 +14384,7 @@ function buildBlogView(strategy) {
   const priorities = element("section", "strategy-work-section");
   priorities.id = "priorities";
   priorities.appendChild(
-    isEn
-      ? createSectionHeading("01. PRIORITIES", "What do we focus on first?", "High-impact strategic directions where resources and attention are concentrated")
-      : createSectionHeading("01. PRİORİTETLƏR", "İlk növbədə nəyə fokuslanırıq?", "Resursların və diqqətin yönəldiləcəyi ən vacib strateji istiqamətlər")
+    createSectionHeading(t("ui.strategyHeadings.priorities.label"), t("ui.strategyHeadings.priorities.title"), t("ui.strategyHeadings.priorities.description"))
   );
   const pillarGrid = element("div", "strategy-pillar-grid");
   strategy.priorities.forEach((item, index) => {
@@ -15111,10 +14392,10 @@ function buildBlogView(strategy) {
     const top = element("div", "pillar-card-top");
     const num = element("span", "pillar-num", String(index + 1).padStart(2, "0"));
     const priorityLabel = item.priority === "high"
-      ? (isEn ? "High Priority" : "Yüksək Prioritet")
+      ? (t("ui.highPriority"))
       : item.priority === "medium"
-        ? (isEn ? "Medium Priority" : "Orta Prioritet")
-        : (isEn ? "Planned" : "Planlı");
+        ? (t("ui.mediumPriority"))
+        : (t("ui.planned"));
     const badge = element("span", `pillar-badge priority-${item.priority}`, priorityLabel);
     top.append(num, badge);
     const h3 = element("h3", "pillar-title", item.title);
@@ -15128,9 +14409,7 @@ function buildBlogView(strategy) {
   const direction = element("section", "strategy-work-section");
   direction.id = "decisions";
   direction.appendChild(
-    isEn
-      ? createSectionHeading("02. STRATEGIC DECISIONS", "Channel, positioning, and market approach", "Key strategic choices and execution guidelines to achieve the objective")
-      : createSectionHeading("02. STRATEJİ QƏRARLAR", "Kanal, mövqeləndirmə və hədəf yanaşması", "Məqsədə çatmaq üçün verilmiş əsas qərarlar və tətbiq qaydaları")
+    createSectionHeading(t("ui.strategyHeadings.decisions.label"), t("ui.strategyHeadings.decisions.title"), t("ui.strategyHeadings.decisions.description"))
   );
   const sections = element("div", "editorial-sections-list");
   strategy.sections.forEach((section, index) => {
@@ -15144,7 +14423,7 @@ function buildBlogView(strategy) {
 
     const decisionBox = element("div", "editorial-decision-box");
     decisionBox.append(
-      element("strong", "decision-label", isEn ? "Core Decision:" : "Əsas Qərar:"),
+      element("strong", "decision-label", t("ui.coreDecision")),
       element("p", "decision-text", section.summary || firstSentences(section.content, 2)),
     );
     body.appendChild(decisionBox);
@@ -15170,15 +14449,13 @@ function buildBlogView(strategy) {
   const actionPlan = element("section", "strategy-work-section");
   actionPlan.id = "execution";
   actionPlan.appendChild(
-    isEn
-      ? createSectionHeading("03. EXECUTION ROADMAP", "Step-by-step implementation plan", "Sequential action plan organized into phased execution milestones")
-      : createSectionHeading("03. İCRA MƏRHƏLƏLƏRİ", "Addım-addım tətbiq planı", "Strateji qərarların mərhələli və ardıcıl həyata keçirilməsi")
+    createSectionHeading(t("ui.strategyHeadings.execution.label"), t("ui.strategyHeadings.execution.title"), t("ui.strategyHeadings.execution.description"))
   );
   const timeline = element("div", "strategy-timeline");
   strategy.actionPlan.forEach((phase, index) => {
     const card = element("article", "phase-card");
     const header = element("header", "phase-header");
-    const badge = element("span", "phase-badge", isEn ? `Phase ${index + 1}` : `Mərhələ ${index + 1}`);
+    const badge = element("span", "phase-badge", t("ui.phase", { index: index + 1 }));
     const title = element("h3", "phase-title", phase.phase);
     header.append(badge, title);
     card.appendChild(header);
@@ -15190,7 +14467,7 @@ function buildBlogView(strategy) {
     if (phase.expectedOutcome) {
       const outcome = element("div", "phase-outcome");
       outcome.append(
-        element("strong", "", isEn ? "Expected outcome: " : "Gözlənilən nəticə: "),
+        element("strong", "", t("ui.expectedOutcome")),
         document.createTextNode(phase.expectedOutcome),
       );
       card.appendChild(outcome);
@@ -15203,9 +14480,7 @@ function buildBlogView(strategy) {
   const measurement = element("section", "strategy-work-section");
   measurement.id = "kpi";
   measurement.appendChild(
-    isEn
-      ? createSectionHeading("04. SUCCESS METRICS & KPIS", "Measurement and success signals", "Core performance indicators to track strategy effectiveness")
-      : createSectionHeading("04. KPI GÖSTƏRİCİLƏRİ", "Ölçü və uğur siqnalları", "Strategiyanın effektivliyini izləmək üçün əsas performans göstəriciləri")
+    createSectionHeading(t("ui.strategyHeadings.metrics.label"), t("ui.strategyHeadings.metrics.title"), t("ui.strategyHeadings.metrics.description"))
   );
   const kpiGrid = element("div", "kpi-cards-grid");
   strategy.kpis.forEach((kpi) => {
@@ -15217,9 +14492,7 @@ function buildBlogView(strategy) {
   const risks = element("section", "strategy-work-section");
   risks.id = "risks";
   risks.appendChild(
-    isEn
-      ? createSectionHeading("05. RISKS & MITIGATIONS", "Precautionary measures and safeguards", "Risk mitigation strategies for unexpected challenges")
-      : createSectionHeading("05. RİSKLƏR VƏ HƏLLİ", "Ehtiyat tədbirləri və qarşısının alınması", "Gözlənilməz çətinliklərə qarşı sığorta və həll yolları")
+    createSectionHeading(t("ui.strategyHeadings.risks.label"), t("ui.strategyHeadings.risks.title"), t("ui.strategyHeadings.risks.description"))
   );
   const riskGrid = element("div", "risk-cards-grid");
   if (strategy.risks && strategy.risks.length) {
@@ -15229,17 +14502,17 @@ function buildBlogView(strategy) {
       const badge = element(
         "span",
         `risk-badge risk-${index < 2 ? "high" : "medium"}`,
-        index < 2 ? (isEn ? "High Risk" : "Yüksək Risk") : (isEn ? "Medium Risk" : "Orta Risk")
+        index < 2 ? (t("ui.highRisk")) : (t("ui.mediumRisk"))
       );
       const title = element("h3", "risk-title", risk.risk);
       top.append(badge, title);
       const mitigation = element("div", "risk-mitigation");
-      mitigation.append(element("strong", "", isEn ? "Mitigation: " : "Həll yolu: "), document.createTextNode(risk.mitigation));
+      mitigation.append(element("strong", "", t("ui.mitigation")), document.createTextNode(risk.mitigation));
       card.append(top, mitigation);
       riskGrid.appendChild(card);
     });
   } else {
-    riskGrid.appendChild(element("p", "section-empty", isEn ? "No critical risks identified." : "Əlavə kritik risk müəyyən edilməyib."));
+    riskGrid.appendChild(element("p", "section-empty", t("ui.noCriticalRisksIdentified")));
   }
   risks.appendChild(riskGrid);
 
@@ -15253,7 +14526,7 @@ function buildBlogView(strategy) {
   if (strategy.assumptions && strategy.assumptions.length) {
     const assumptions = document.createElement("details");
     assumptions.className = "assumptions-panel";
-    assumptions.appendChild(element("summary", "", isEn ? "Assumptions and Core Context" : "Fərziyyələr və əsas kontekst"));
+    assumptions.appendChild(element("summary", "", t("ui.assumptionsAndCoreContext")));
     const assumptionList = element("ul", "decision-list");
     strategy.assumptions.forEach((item) => assumptionList.appendChild(element("li", "", item)));
     assumptions.append(assumptionList);
@@ -15278,15 +14551,15 @@ function buildOrchestrationMetaPanel(strategy, isEn) {
   if (!sources.length && !searchSuggestions.length) return null;
 
   const panel = element("section", "strategy-sources-card");
-  panel.setAttribute("aria-label", isEn ? "Research sources" : "Araşdırma mənbələri");
+  panel.setAttribute("aria-label", t("ui.researchSources"));
   const heading = element("div", "strategy-sources-heading");
   heading.append(
     element("span", "strategy-sources-icon", "↗"),
     element("div", "strategy-sources-heading-copy")
   );
   heading.lastChild.append(
-    element("h3", "", isEn ? "Web research" : "Veb araşdırması"),
-    element("p", "", isEn ? "Source-linked findings shown separately from the generated plan" : "Mənbələrlə əlaqələndirilmiş tapıntılar plandan ayrıca göstərilir")
+    element("h3", "", t("ui.webResearch")),
+    element("p", "", t("ui.sourcelinkedFindingsShownSeparatelyFromTheGeneratedPlan"))
   );
   panel.appendChild(heading);
   const list = element("div", "strategy-sources-list");
@@ -15353,14 +14626,12 @@ function buildFaqView(strategy) {
   const faqTitle = element(
     "h2",
     "faq-main-title",
-    isEn ? "Frequently Asked Questions and Clear Answers about the Strategy" : "Strategiya haqqında tez-tez verilən suallar və aydın cavablar"
+    t("ui.frequentlyAskedQuestionsAndClearAnswersAboutThe")
   );
   const faqSubtitle = element(
     "p",
     "faq-main-desc",
-    isEn
-      ? "All strategic decisions, target audience insights, execution milestones, and risk mitigations organized into a clear Q&A format."
-      : "Bütün strateji qərarlar, hədəf auditoriyası, icra mərhələləri və risklər sual-cavab formatında ümumiləşdirilib."
+    t("ui.allStrategicDecisionsTargetAudienceInsightsExecutionMilestones")
   );
   faqHeader.append(faqTitle, faqSubtitle);
 
@@ -15368,12 +14639,12 @@ function buildFaqView(strategy) {
   const controlsBar = element("div", "faq-controls-bar");
   const searchInput = element("input", "faq-search-input");
   searchInput.type = "search";
-  searchInput.placeholder = isEn ? "Search questions..." : "Suallarda axtar...";
+  searchInput.placeholder = t("ui.searchQuestions");
   searchInput.value = state.faqFilter || "";
-  searchInput.setAttribute("aria-label", isEn ? "Search questions" : "Suallarda axtar");
+  searchInput.setAttribute("aria-label", t("ui.searchQuestionsVariant"));
 
   const toggleAllBtn = button(
-    state.faqExpandedAll ? (isEn ? "Collapse all" : "Hamısını bağla") : (isEn ? "Expand all" : "Hamısını aç"),
+    state.faqExpandedAll ? (t("ui.collapseAll")) : (t("ui.expandAll")),
     "secondary-button compact faq-toggle-btn",
     () => {
       state.faqExpandedAll = !state.faqExpandedAll;
@@ -15381,7 +14652,7 @@ function buildFaqView(strategy) {
       detailsList.forEach((d) => {
         d.open = state.faqExpandedAll;
       });
-      toggleAllBtn.textContent = state.faqExpandedAll ? (isEn ? "Collapse all" : "Hamısını bağla") : (isEn ? "Expand all" : "Hamısını aç");
+      toggleAllBtn.textContent = state.faqExpandedAll ? (t("ui.collapseAll")) : (t("ui.expandAll"));
     },
   );
 
@@ -15392,14 +14663,14 @@ function buildFaqView(strategy) {
   const faqItemsData = [
     {
       id: "faq-goal",
-      category: isEn ? "Objective & Summary" : "Məqsəd və Xülasə",
-      question: isEn ? "What is the primary business goal and direction of this strategy?" : "Bu strategiyanın əsas biznes məqsədi və istiqaməti nədir?",
+      category: t("ui.objectiveSummary"),
+      question: t("ui.whatIsThePrimaryBusinessGoalAndDirection"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         body.append(element("p", "faq-lead-text", strategy.summary));
         if (strategy.context?.objective) {
           const objBox = element("div", "faq-info-callout");
-          objBox.append(element("strong", "", isEn ? "Targeted Outcome: " : "Hədəflənən Nəticə: "), document.createTextNode(strategy.context.objective));
+          objBox.append(element("strong", "", t("ui.targetedOutcome")), document.createTextNode(strategy.context.objective));
           body.appendChild(objBox);
         }
         return body;
@@ -15407,26 +14678,26 @@ function buildFaqView(strategy) {
     },
     {
       id: "faq-audience",
-      category: isEn ? "Audience & Market" : "Auditoriya və Bazar",
-      question: isEn ? "Who is our target audience and where are we operating?" : "Hədəf auditoriyamız kimlərdir və harada fəaliyyət göstəririk?",
+      category: t("ui.audienceMarket"),
+      question: t("ui.whoIsOurTargetAudienceAndWhereAre"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         if (strategy.context?.targetAudience) {
-          body.append(element("p", "", `${isEn ? "Primary audience" : "Əsas auditoriya"}: ${strategy.context.targetAudience}`));
+          body.append(element("p", "", `${t("ui.primaryAudience")}: ${strategy.context.targetAudience}`));
         }
         if (strategy.context?.market) {
-          body.append(element("p", "", `${isEn ? "Market and geography" : "Fəaliyyət bazarı və coğrafiya"}: ${strategy.context.market}`));
+          body.append(element("p", "", `${t("ui.marketAndGeography")}: ${strategy.context.market}`));
         }
         if (strategy.context?.business) {
-          body.append(element("p", "", `${isEn ? "Business model and proposition" : "Biznes modeli və təklif"}: ${strategy.context.business}`));
+          body.append(element("p", "", `${t("ui.businessModelAndProposition")}: ${strategy.context.business}`));
         }
         return body;
       },
     },
     {
       id: "faq-priorities",
-      category: isEn ? "Priorities" : "Prioritetlər",
-      question: isEn ? "Which strategic priorities should we execute first?" : "İlk növbədə hansı strateji prioritetləri icra etməliyik?",
+      category: t("ui.priorities"),
+      question: t("ui.whichStrategicPrioritiesShouldWeExecuteFirst"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         const list = element("div", "faq-priorities-list");
@@ -15435,7 +14706,7 @@ function buildFaqView(strategy) {
           const tag = element(
             "span",
             `pillar-badge priority-${p.priority}`,
-            p.priority === "high" ? (isEn ? "High" : "Yüksək") : p.priority === "medium" ? (isEn ? "Medium" : "Orta") : (isEn ? "Planned" : "Planlı")
+            p.priority === "high" ? (t("ui.high")) : p.priority === "medium" ? (t("ui.medium")) : (t("ui.planned"))
           );
           const text = element("div", "");
           text.append(element("strong", "", `${idx + 1}. ${p.title}: `), document.createTextNode(p.description));
@@ -15448,8 +14719,8 @@ function buildFaqView(strategy) {
     },
     {
       id: "faq-decisions",
-      category: isEn ? "Strategic Decisions" : "Strateji Qərarlar",
-      question: isEn ? "What core decisions have been made regarding marketing and growth?" : "Marketinq və inkişaf üzrə hansı əsas qərarlar verilib?",
+      category: t("ui.strategicDecisions"),
+      question: t("ui.whatCoreDecisionsHaveBeenMadeRegardingMarketing"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         strategy.sections.forEach((sec, idx) => {
@@ -15474,15 +14745,15 @@ function buildFaqView(strategy) {
     },
     {
       id: "faq-execution",
-      category: isEn ? "Execution Plan" : "İcra Planı",
-      question: isEn ? "What are the execution milestones and timeline?" : "İcra planı hansı mərhələlərlə həyata keçiriləcək?",
+      category: t("ui.executionPlan"),
+      question: t("ui.whatAreTheExecutionMilestonesAndTimeline"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         const timeline = element("div", "roadmap-timeline");
         strategy.actionPlan.forEach((ph, idx) => {
           const card = element("div", "roadmap-phase-card");
           const h = element("div", "phase-card-header");
-          h.append(element("span", "phase-badge", isEn ? `Phase ${idx + 1}` : `Mərhələ ${idx + 1}`), element("h3", "phase-title", ph.phase));
+          h.append(element("span", "phase-badge", t("ui.phase", { index: idx + 1 })), element("h3", "phase-title", ph.phase));
           const ul = element("ul", "phase-action-list");
           ph.actions.forEach((act) => {
             const li = element("li");
@@ -15492,7 +14763,7 @@ function buildFaqView(strategy) {
           card.append(h, ul);
           if (ph.expectedOutcome) {
             const out = element("div", "phase-outcome");
-            out.append(element("span", "outcome-icon", "🎯"), element("strong", "", isEn ? "Expected Outcome: " : "Gözlənilən nəticə: "), document.createTextNode(ph.expectedOutcome));
+            out.append(element("span", "outcome-icon", "🎯"), element("strong", "", t("ui.expectedOutcomeVariant")), document.createTextNode(ph.expectedOutcome));
             card.appendChild(out);
           }
           timeline.appendChild(card);
@@ -15503,8 +14774,8 @@ function buildFaqView(strategy) {
     },
     {
       id: "faq-kpi",
-      category: isEn ? "KPIs & Results" : "KPI və Nəticə",
-      question: isEn ? "How will we measure strategic success and outcome signals?" : "Strategiyanın uğurunu və nəticələrini hansı KPI-larla ölçəcəyik?",
+      category: t("ui.kpisResults"),
+      question: t("ui.howWillWeMeasureStrategicSuccessAndOutcome"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         const kpiGrid = element("div", "kpi-cards-grid");
@@ -15517,8 +14788,8 @@ function buildFaqView(strategy) {
     },
     {
       id: "faq-risks",
-      category: isEn ? "Risks" : "Risklər",
-      question: isEn ? "What risks may arise and how will we mitigate them?" : "Hansı risklər yarana bilər və onların qarşısını necə alacağıq?",
+      category: t("ui.risks"),
+      question: t("ui.whatRisksMayAriseAndHowWillWe"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         const riskGrid = element("div", "risk-cards-grid");
@@ -15527,11 +14798,11 @@ function buildFaqView(strategy) {
             const card = element("article", "risk-card");
             const top = element("div", "risk-card-top");
             top.append(
-              element("span", `risk-badge risk-${idx < 2 ? "high" : "medium"}`, idx < 2 ? (isEn ? "High Risk" : "Yüksək Risk") : (isEn ? "Medium Risk" : "Orta Risk")),
+              element("span", `risk-badge risk-${idx < 2 ? "high" : "medium"}`, idx < 2 ? (t("ui.highRisk")) : (t("ui.mediumRisk"))),
               element("h3", "risk-title", r.risk)
             );
             const mit = element("div", "risk-mitigation");
-            mit.append(element("strong", "", isEn ? "Mitigation Strategy: " : "Həll yolu: "), document.createTextNode(r.mitigation));
+            mit.append(element("strong", "", t("ui.mitigationStrategy")), document.createTextNode(r.mitigation));
             card.append(top, mit);
             riskGrid.appendChild(card);
           });
@@ -15542,12 +14813,12 @@ function buildFaqView(strategy) {
     },
     {
       id: "faq-next",
-      category: isEn ? "Next Steps" : "İlk Addımlar",
-      question: isEn ? "What immediate steps (next 24–48 hours) should we take?" : "Dərhal (növbəti 24–48 saatda) hansı ilk addımları atmalıyıq?",
+      category: t("ui.nextSteps"),
+      question: t("ui.whatImmediateStepsNext2448HoursShouldWe"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         const checklistGrid = element("div", "action-checklist-grid");
-        const groupLabels = isEn ? ["Today", "Next 48 Hours", "This Week"] : ["Bu gün", "Növbəti 48 saat", "Bu həftə"];
+        const groupLabels = ["today", "hours48", "week"].map(key => t(`planner.groups.${key}`));
         const chunkSize = Math.max(1, Math.ceil(strategy.nextSteps.length / 3));
         groupLabels.forEach((label, groupIndex) => {
           const items = strategy.nextSteps.slice(groupIndex * chunkSize, (groupIndex + 1) * chunkSize);
@@ -15575,8 +14846,8 @@ function buildFaqView(strategy) {
   if (strategy.assumptions && strategy.assumptions.length) {
     faqItemsData.push({
       id: "faq-assumptions",
-      category: isEn ? "Assumptions" : "Fərziyyələr",
-      question: isEn ? "What initial assumptions and conditions is this strategy built on?" : "Bu strategiya hansı ilkin fərziyyələrə və şərtlərə əsaslanır?",
+      category: t("ui.assumptions"),
+      question: t("ui.whatInitialAssumptionsAndConditionsIsThisStrategy"),
       renderBody: () => {
         const body = element("div", "faq-body-content");
         const list = element("ul", "editorial-bullets");
@@ -15602,7 +14873,7 @@ function buildFaqView(strategy) {
     });
 
     if (!matched.length) {
-      faqAccordion.appendChild(element("p", "faq-no-results", isEn ? "No questions match your search." : "Axtarışınıza uyğun sual tapılmadı."));
+      faqAccordion.appendChild(element("p", "faq-no-results", t("ui.noQuestionsMatchYourSearch")));
       return;
     }
 
@@ -15649,15 +14920,13 @@ function buildRoadmapView(strategy) {
   const actionPlan = element("section", "strategy-work-section");
   actionPlan.id = "execution";
   actionPlan.appendChild(
-    isEn
-      ? createSectionHeading("EXECUTION ROADMAP", "From strategy to action", "Objectives and expected milestones for each phase")
-      : createSectionHeading("İCRA MƏRHƏLƏLƏRİ", "Strategiyadan hərəkətə", "Hər bir mərhələnin hədəfləri və gözlənilən nəticələri")
+    createSectionHeading(t("ui.strategyHeadings.roadmap.label"), t("ui.strategyHeadings.roadmap.title"), t("ui.strategyHeadings.roadmap.description"))
   );
   const timeline = element("div", "roadmap-timeline");
   strategy.actionPlan.forEach((phase, index) => {
     const card = element("article", "roadmap-phase-card");
     const phaseHeader = element("div", "phase-card-header");
-    const phaseBadge = element("span", "phase-badge", isEn ? `Phase ${index + 1}` : `Mərhələ ${index + 1}`);
+    const phaseBadge = element("span", "phase-badge", t("ui.phase", { index: index + 1 }));
     const phaseTitle = element("h3", "phase-title", phase.phase);
     phaseHeader.append(phaseBadge, phaseTitle);
 
@@ -15674,7 +14943,7 @@ function buildRoadmapView(strategy) {
       const outcome = element("div", "phase-outcome");
       outcome.append(
         element("span", "outcome-icon", "🎯"),
-        element("strong", "", isEn ? "Expected Outcome: " : "Gözlənilən nəticə: "),
+        element("strong", "", t("ui.expectedOutcomeVariant")),
         document.createTextNode(phase.expectedOutcome),
       );
       card.appendChild(outcome);
@@ -15690,9 +14959,7 @@ function buildRoadmapView(strategy) {
   const measurement = element("section", "strategy-work-section");
   measurement.id = "kpi";
   measurement.appendChild(
-    isEn
-      ? createSectionHeading("SUCCESS METRICS & KPI CHECKPOINTS", "Measurement and goal signals")
-      : createSectionHeading("UĞUR VƏ KPI YOXLAMA NÖQTƏLƏRİ", "Ölçü və hədəf siqnalları")
+    createSectionHeading(t("ui.strategyHeadings.checkpoints.label"), t("ui.strategyHeadings.checkpoints.title"))
   );
   const kpiGrid = element("div", "kpi-cards-grid");
   strategy.kpis.forEach((kpi) => {
@@ -15808,7 +15075,6 @@ function buildStrategyAskMessage(message, messageIndex) {
   if (!isStreaming) {
     const chips = renderAskSourceChips(message.groundingMetadata);
     if (chips) content.appendChild(chips);
-    appendArtifactCards(content, message);
   }
   if (!isStreaming && message.content) {
     if (shouldShowAskSearchVerifyButton(message, messageIndex, state.askMessages)) {
@@ -15823,23 +15089,23 @@ function buildStrategyAskMessage(message, messageIndex) {
       setTimeout(() => copy.classList.remove("is-copied"), 1400);
     });
     copy.type = "button";
-    copy.title = isEn ? "Copy" : "Kopyala";
-    copy.setAttribute("aria-label", isEn ? "Copy response" : "Cavabı kopyala");
+    copy.title = t("ui.copy");
+    copy.setAttribute("aria-label", t("ui.copyResponse"));
     copy.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
     actions.appendChild(copy);
 
     if (message.groundingMetadata) {
-      const sourcesBtn = button(isEn ? "🌐 Web Sources" : "🌐 Mənbələr", "strategy-ask-action strategy-ask-sources", () => {
+      const sourcesBtn = button(t("ui.webSourcesVariant"), "strategy-ask-action strategy-ask-sources", () => {
         openGroundingSourcesModal(message.groundingMetadata);
       });
       sourcesBtn.type = "button";
-      sourcesBtn.title = isEn ? "Web sources" : "Veb mənbələri";
+      sourcesBtn.title = t("ui.webSources");
       actions.appendChild(sourcesBtn);
     }
 
     const msgMeta = getAskMessageMeta(message);
     if (msgMeta.thinkingLevel !== "high") {
-      const deeper = button(isEn ? "✦ Think Deeper" : "✦ Dərin düşün", "strategy-ask-action strategy-ask-deeper", () => thinkDeeperWithHigh(messageIndex));
+      const deeper = button(t("ui.thinkDeeper"), "strategy-ask-action strategy-ask-deeper", () => thinkDeeperWithHigh(messageIndex));
       deeper.type = "button";
       deeper.disabled = state.askLoading;
       actions.appendChild(deeper);
@@ -15848,8 +15114,8 @@ function buildStrategyAskMessage(message, messageIndex) {
       openLegalReportModal({ messageContent: message.content, model: getAskMessageModelInfo(message.model).displayName });
     });
     report.type = "button";
-    report.title = isEn ? "Report issue" : "Hüquqi problem bildir";
-    report.setAttribute("aria-label", isEn ? "Report issue" : "Hüquqi problem bildir");
+    report.title = t("ui.reportIssueVariant");
+    report.setAttribute("aria-label", t("ui.reportIssueVariant"));
     report.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5h.01"/></svg>';
     actions.appendChild(report);
     content.appendChild(actions);
@@ -15860,7 +15126,6 @@ function buildStrategyAskMessage(message, messageIndex) {
 }
 
 function buildStrategyAskAssistant() {
-  const isEn = getLanguage() === "en";
   const root = element(
     "div",
     `strategy-ask-root${state.strategyAskOpen ? " is-open" : ""}${state.refinementOpen ? " is-refinement-open" : ""}`,
@@ -15875,22 +15140,22 @@ function buildStrategyAskAssistant() {
     if (askBtn) askBtn.setAttribute("aria-expanded", "false");
   });
   backdrop.type = "button";
-  backdrop.setAttribute("aria-label", isEn ? "Close strategy conversation" : "Strategiya söhbətini bağla");
+  backdrop.setAttribute("aria-label", t("ui.closeStrategyConversation"));
   root.appendChild(backdrop);
 
   const panel = element("section", "strategy-ask-panel");
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-modal", "true");
-  panel.setAttribute("aria-label", isEn ? "Strategy Copilot" : "Strategiya üzrə Helmer Ask");
+  panel.setAttribute("aria-label", t("ui.strategyCopilot"));
 
   const isGroundedCopilot = isActiveStrategyCopilotGrounded();
   const briefCopilotLabel = formatBriefContextLabel(state.brief || state.strategy?.brief || "", 54);
   const header = element("header", "strategy-ask-header");
   const heading = element("div", "strategy-ask-heading");
-  const title = element("strong", "", isEn ? "Strategy Copilot" : "Ask Helmer");
+  const title = element("strong", "", t("ui.strategyCopilotVariant"));
   const contextText = isGroundedCopilot
-    ? `${t("ask.contextSheet.briefPrefix") || (isEn ? "Brief" : "Brif")}: ${briefCopilotLabel || (isEn ? "Original Brief" : "Orijinal brif")}`
-    : (state.strategy?.title || (isEn ? "Active Strategy" : "Aktiv strategiya"));
+    ? `${t("ask.contextSheet.briefPrefix")}: ${briefCopilotLabel || (t("ui.originalBrief"))}`
+    : (state.strategy?.title || (t("ui.activeStrategy")));
   const context = element("span", "strategy-ask-context", contextText);
   heading.append(title, context);
   const close = button("", "strategy-ask-close", (e) => {
@@ -15902,7 +15167,7 @@ function buildStrategyAskAssistant() {
     if (askBtn) askBtn.setAttribute("aria-expanded", "false");
   });
   close.type = "button";
-  close.setAttribute("aria-label", isEn ? "Minimize conversation" : "Söhbəti kiçilt");
+  close.setAttribute("aria-label", t("ui.minimizeConversation"));
   close.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 10 5 5 5-5"/></svg>';
   header.append(heading, close);
 
@@ -15911,32 +15176,15 @@ function buildStrategyAskAssistant() {
   if (!state.askMessages.length) {
     const welcome = element("div", "strategy-ask-welcome");
     const welcomeTitle = isGroundedCopilot
-      ? (isEn ? "Analyze based on your original brief" : "Orijinal brif əsasında təhlil edək")
-      : (isEn ? "Analyze this strategy together" : "Strategiyanı birlikdə təhlil edək");
+      ? (t("ui.analyzeBasedOnYourOriginalBrief"))
+      : (t("ui.analyzeThisStrategyTogether"));
     const welcomeBody = isGroundedCopilot
-      ? (isEn ? "Web-researched strategy content is isolated. Ask questions grounded in your original brief." : "Veb araşdırmalı strategiya izolyasiya edilib. Orijinal brifiniz əsasında suallar verə bilərsiniz.")
-      : (isEn ? "Ask about strategic decisions, key priorities, risks, or next action steps." : "Bu strategiyanın qərarları, prioritetləri, riskləri və icra addımları barədə soruş.");
+      ? (t("ui.webresearchedStrategyContentIsIsolatedAskQuestionsGrounded"))
+      : (t("ui.askAboutStrategicDecisionsKeyPrioritiesRisksOr"));
     welcome.innerHTML = `<span class="strategy-ask-orb">✦</span><strong>${escapeHtml(welcomeTitle)}</strong><p>${escapeHtml(welcomeBody)}</p>`;
     body.appendChild(welcome);
-    const askSuggestions = isGroundedCopilot
-      ? (isEn ? [
-          "What is the biggest risk based on this brief?",
-          "What should I prioritize in the first 30 days for this brief?",
-          "Identify critical blind spots in this brief.",
-        ] : [
-          "Bu brif üzrə ən böyük risk nədir?",
-          "Bu brifə əsasən ilk 30 gündə nəyə fokuslanmalıyam?",
-          "Bu brifdəki mümkün zəif nöqtələri göstər.",
-        ])
-      : (isEn ? [
-          "What is the biggest risk in this strategy?",
-          "What should I prioritize in the first 30 days?",
-          "Identify critical blind spots in this plan.",
-        ] : [
-          "Bu strategiyada ən böyük risk nədir?",
-          "İlk 30 gündə nəyə fokuslanmalıyam?",
-          "Bu planın zəif nöqtələrini göstər.",
-        ]);
+    const group = isGroundedCopilot ? "brief" : "plan";
+    const askSuggestions = ["Risk", "First", "Gaps"].map(key => t(`ui.strategyPrompts.${group}${key}`));
     askSuggestions.forEach((question) => {
       const suggestion = button(question, "strategy-ask-suggestion", async (e) => {
         e.preventDefault();
@@ -15954,7 +15202,7 @@ function buildStrategyAskAssistant() {
   if (state.askError) {
     const error = element("div", "strategy-ask-error", state.askError);
     if (state.askRetry) {
-      const retry = button(isEn ? "Retry" : "Yenidən cəhd et", "ask-artifact-action", retryAskRequest);
+      const retry = button(t("ui.retry"), "strategy-ask-retry", retryAskRequest);
       retry.type = "button"; error.append(retry);
     }
     body.appendChild(error);
@@ -15967,7 +15215,7 @@ function buildStrategyAskAssistant() {
   input.value = state.askDraft || "";
   input.rows = 1;
   input.maxLength = 8000;
-  input.placeholder = isEn ? "Ask a question about this strategy…" : "Strategiya haqqında soruş…";
+  input.placeholder = t("ui.askAQuestionAboutThisStrategy");
   input.disabled = state.askLoading;
   const send = button("", "strategy-ask-send");
   const isStrategyGenerating = Boolean(state.askLoading);
@@ -15977,21 +15225,18 @@ function buildStrategyAskAssistant() {
   if (isStrategyGenerating) {
     send.type = "button";
     send.disabled = false;
-    send.setAttribute("aria-label", isEn ? "Stop generating" : "Dayandır");
-    send.title = isEn ? "Stop generating" : "Dayandır";
+    send.setAttribute("aria-label", t("ui.stopGenerating"));
+    send.title = t("ui.stopGenerating");
     send.appendChild(createAskStopIcon());
   } else {
     send.type = "submit";
     send.disabled = true;
-    send.setAttribute("aria-label", isEn ? "Send question" : "Sualı göndər");
-    send.title = isEn ? "Send question" : "Sualı göndər";
+    send.setAttribute("aria-label", t("ui.sendQuestion"));
+    send.title = t("ui.sendQuestion");
     send.appendChild(createStrategyAskSendIcon());
   }
-  const composerBody = element("div", "strategy-artifact-composer-body");
+  const composerBody = element("div", "strategy-ask-composer-input");
   composerBody.append(input);
-  if (state.currentUser) {
-    window.HelmerArtifacts?.attachComposer({ input, body: composerBody, getSelection: () => state.askPluginIds || [], setSelection: ids => { state.askPluginIds = ids; } });
-  }
   form.append(composerBody, send);
 
   const resize = () => {
@@ -16038,8 +15283,8 @@ function buildStrategyAskAssistant() {
   });
 
   const disclaimerText = isGroundedCopilot
-    ? (isEn ? "Conversation is saved in Chat history · Grounded strategy uses original brief context only." : "Söhbət Ask tarixçəsində saxlanılır · Veb araşdırmalı strategiyada cavab yalnız orijinal brif əsasında hazırlanır.")
-    : (isEn ? "Conversation is saved in Chat history · Answers are grounded in the active strategy." : "Söhbət Ask tarixçəsində saxlanılır · Cavab aktiv strategiya əsasında hazırlanır.");
+    ? (t("ui.conversationIsSavedInChatHistoryGroundedStrategy"))
+    : (t("ui.conversationIsSavedInChatHistoryAnswersAre"));
   footer.append(form, element("p", "strategy-ask-disclaimer", disclaimerText));
   panel.append(header, body, footer);
   root.appendChild(panel);
@@ -16065,14 +15310,13 @@ function buildAstraUsageNotice(strategy) {
 }
 
 function renderStrategyWorkspace() {
-  const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-document");
   const strategy = state.strategy;
   const view = element("div", `strategy-view${state.status === "refining" ? " is-refining" : ""}${state.strategyAskOpen && !splitWorkspace.state.open ? " is-ask-open" : ""}`);
 
   // Toolbar - Clean Top Navigation with Breadcrumb and Format Switcher
   const toolbar = element("div", "strategy-toolbar");
-  const crumb = button(`${isEn ? "Archive" : "Arxiv"} / ${strategy.title}`, "strategy-breadcrumb", () => {
+  const crumb = button(`${t("ui.archive")} / ${strategy.title}`, "strategy-breadcrumb", () => {
     if (!state.currentUser) {
       openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.strategy);
       return;
@@ -16099,64 +15343,18 @@ function renderStrategyWorkspace() {
   let tocItems = [];
   if (state.strategyFormat === "faq") {
     documentCanvas.appendChild(buildFaqView(strategy));
-    tocItems = isEn ? [
-      ["overview", "Summary & Context"],
-      ["faq-goal", "Goal"],
-      ["faq-audience", "Audience"],
-      ["faq-priorities", "Priorities"],
-      ["faq-decisions", "Decisions"],
-      ["faq-execution", "Execution Plan"],
-      ["faq-kpi", "KPI Metrics"],
-      ["faq-risks", "Risks"],
-      ["faq-next", "First Steps"],
-    ] : [
-      ["overview", "Xülasə & Kontekst"],
-      ["faq-goal", "Məqsəd"],
-      ["faq-audience", "Auditoriya"],
-      ["faq-priorities", "Prioritetlər"],
-      ["faq-decisions", "Qərarlar"],
-      ["faq-execution", "İcra Planı"],
-      ["faq-kpi", "KPI Metrikləri"],
-      ["faq-risks", "Risklər"],
-      ["faq-next", "İlk Addımlar"],
-    ];
+    tocItems = ["overview", "faq-goal", "faq-audience", "faq-priorities", "faq-decisions", "faq-execution", "faq-kpi", "faq-risks", "faq-next"].map(id => [id, t(`ui.tocFaq.${id}`)]);
   } else if (state.strategyFormat === "roadmap") {
     documentCanvas.appendChild(buildRoadmapView(strategy));
-    tocItems = isEn ? [
-      ["overview", "Summary"],
-      ["execution", "Phases"],
-      ["next", "Next Steps"],
-      ["kpi", "KPI Points"],
-    ] : [
-      ["overview", "Xülasə"],
-      ["execution", "Mərhələlər"],
-      ["next", "Növbəti Addımlar"],
-      ["kpi", "KPI Nöqtələri"],
-    ];
+    tocItems = ["overview", "execution", "next", "kpi"].map(id => [id, t(`ui.tocRoadmap.${id}`)]);
   } else {
     documentCanvas.appendChild(buildBlogView(strategy));
-    tocItems = isEn ? [
-      ["overview", "Summary & Context"],
-      ["priorities", "01. Priorities"],
-      ["decisions", "02. Strategic Decisions"],
-      ["execution", "03. Execution Plan"],
-      ["kpi", "04. KPI Targets"],
-      ["risks", "05. Risks & Mitigations"],
-      ["next", "06. Immediate Steps"],
-    ] : [
-      ["overview", "Xülasə & Kontekst"],
-      ["priorities", "01. Prioritetlər"],
-      ["decisions", "02. Strateji Qərarlar"],
-      ["execution", "03. İcra Planı"],
-      ["kpi", "04. KPI Hədəfləri"],
-      ["risks", "05. Risklər və Həlli"],
-      ["next", "06. Növbəti Addımlar"],
-    ];
+    tocItems = ["overview", "priorities", "decisions", "execution", "kpi", "risks", "next"].map(id => [id, t(`ui.tocArticle.${id}`)]);
   }
 
   // Sticky TOC
   const toc = element("nav", "strategy-toc");
-  toc.setAttribute("aria-label", isEn ? "Strategy sections" : "Strategiya bölmələri");
+  toc.setAttribute("aria-label", t("ui.strategySections"));
   tocItems.forEach(([id, label], index) => {
     const link = element("a", index === 0 ? "is-active" : "", label);
     link.href = `#${id}`;
@@ -16178,7 +15376,7 @@ function renderStrategyWorkspace() {
 
   if (state.status === "refining") {
     const working = element("div", "refining-banner");
-    working.append(element("span", "inline-spinner"), element("span", "", isEn ? "Strategy is refining — existing version remains visible." : "Strategiya yenilənir — mövcud versiya ekranda qalır."));
+    working.append(element("span", "inline-spinner"), element("span", "", t("ui.strategyIsRefiningExistingVersionRemainsVisible")));
     view.prepend(working);
   }
   const banner = errorBanner();
@@ -16201,22 +15399,15 @@ function firstSentences(value, count = 2, maxLength = count === 1 ? 180 : 360) {
   return summary.length > maxLength ? `${summary.slice(0, maxLength - 1).trim()}…` : summary;
 }
 
-function shortValue(value, max = 28) {
-  const text = String(value || "—").trim();
-  return text.length > max ? `${text.slice(0, max - 1).trim()}…` : text;
-}
-
 function budgetSignal(brief) {
-  const isEn = getLanguage() === "en";
   const match = String(brief || "").match(/(?:₼|AZN|manat|büdcə|budget|\$|USD)\s*[:：-]?\s*([\d.,]+(?:\s*[–-]\s*[\d.,]+)?)/i)
     || String(brief || "").match(/([\d.,]+(?:\s*[–-]\s*[\d.,]+)?)\s*(?:AZN|₼|manat|\$|USD)/i);
-  return match ? `${match[1]} AZN` : (isEn ? "Optimized" : "Optimallaşdırılmış");
+  return match ? `${match[1]} AZN` : (t("ui.optimized"));
 }
 
 function buildRefinementPanel() {
-  const isEn = getLanguage() === "en";
   const panel = element("section", `refinement-dock${state.refinementOpen ? " is-expanded" : ""}`);
-  panel.setAttribute("aria-label", isEn ? "Refine and manage strategy" : "Strategiyanı idarə et və yenilə");
+  panel.setAttribute("aria-label", t("ui.refineAndManageStrategy"));
 
   // Compact document actions live in the same surface as the refinement composer.
   const actionsStrip = element("div", "dock-actions-strip");
@@ -16229,7 +15420,7 @@ function buildRefinementPanel() {
     }
     state.refinementOpen = !state.refinementOpen;
     refineToggle.setAttribute("aria-expanded", String(state.refinementOpen));
-    refineToggle.title = state.refinementOpen ? (isEn ? "Close" : "Bağla") : (isEn ? "Request edit" : "Düzəliş istə");
+    refineToggle.title = state.refinementOpen ? (t("ui.close")) : (t("ui.requestEdit"));
     panel.classList.toggle("is-expanded", state.refinementOpen);
 
     let popover = panel.querySelector(".refinement-popover");
@@ -16252,14 +15443,14 @@ function buildRefinementPanel() {
     }
   });
   refineToggle.type = "button";
-  refineToggle.setAttribute("aria-label", state.refinementOpen ? (isEn ? "Close refinement panel" : "Düzəliş pəncərəsini bağla") : (isEn ? "Request refinement" : "Strategiyada düzəliş istə"));
+  refineToggle.setAttribute("aria-label", state.refinementOpen ? (t("ui.closeRefinementPanel")) : (t("ui.requestRefinement")));
   refineToggle.setAttribute("aria-expanded", String(state.refinementOpen));
-  refineToggle.title = state.refinementOpen ? (isEn ? "Close" : "Bağla") : (isEn ? "Request strategic revisions" : "Düzəliş istə");
+  refineToggle.title = state.refinementOpen ? (t("ui.close")) : (t("ui.requestStrategicRevisions"));
   refineToggle.innerHTML = `
     <svg class="dock-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
     </svg>
-    <span>${isEn ? "Refine Strategy" : "Düzəliş istə"}</span>
+    <span>${t("ui.refineStrategy")}</span>
   `;
 
   // Export wrap + button with minimalist download/export icon + menu
@@ -16273,7 +15464,7 @@ function buildRefinementPanel() {
       <polyline points="7 10 12 15 17 10"/>
       <line x1="12" y1="15" x2="12" y2="3"/>
     </svg>
-    <span>${isEn ? "Export" : "Yüklə"}</span>
+    <span>${t("ui.export")}</span>
     <svg class="dock-chevron-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
   `;
   const menu = buildExportMenu(exportBtn);
@@ -16310,7 +15501,7 @@ function buildRefinementPanel() {
     : `<svg class="dock-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>`;
   saveBtn.innerHTML = `
     ${saveIconSvg}
-    <span>${state.savedId ? (isEn ? "Saved" : "Yadda saxlanıldı") : (isEn ? "Save" : "Yadda saxla")}</span>
+    <span>${state.savedId ? (t("ui.saved")) : (t("ui.save"))}</span>
   `;
 
   const askSeparator = element("span", "dock-toolbar-separator dock-ask-separator");
@@ -16334,7 +15525,7 @@ function buildRefinementPanel() {
       root.classList.add("is-open");
       strategyView?.classList.add("is-ask-open");
       askBtn.setAttribute("aria-expanded", "true");
-      const askInput = root.querySelector(".strategy-ask-input");
+      const askInput = /** @type {HTMLElement | null} */ (root.querySelector(".strategy-ask-input"));
       const askBody = root.querySelector(".strategy-ask-body");
       if (askBody) askBody.scrollTop = askBody.scrollHeight;
       if (askInput && window.innerWidth > 767) askInput.focus();
@@ -16343,18 +15534,18 @@ function buildRefinementPanel() {
     }
   });
   askBtn.type = "button";
-  askBtn.setAttribute("aria-label", isEn ? "Ask Helmer about this strategy" : "Bu strategiya haqqında Helmer-dən soruş");
+  askBtn.setAttribute("aria-label", t("ui.askHelmerAboutThisStrategy"));
   askBtn.setAttribute("aria-expanded", String(state.strategyAskOpen));
   askBtn.innerHTML = `
     <svg class="dock-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 9h8M8 13h5"/></svg>
-    <span>${isEn ? "Ask Strategy Copilot" : "Strategiya barədə soruş"}</span>
+    <span>${t("ui.askStrategyCopilot")}</span>
   `;
 
   actionsStrip.append(refineToggle, exportWrap, toolbarSeparator, saveBtn, askSeparator, askBtn);
 
   // Suggestions are presented as an animated placeholder instead of controls.
   const form = element("form", "refinement-form");
-  const label = element("label", "sr-only", isEn ? "Refinement request" : "Dəyişiklik istəyi");
+  const label = element("label", "sr-only", t("ui.refinementRequest"));
   label.htmlFor = "refinementInput";
 
   const inputPrefix = element("div", "refine-input-prefix");
@@ -16364,13 +15555,13 @@ function buildRefinementPanel() {
   input.id = "refinementInput";
   input.rows = 1;
   input.maxLength = 2000;
-  input.placeholder = isEn ? "Shorten" : "Qısalt";
+  input.placeholder = t("ui.shorten");
   input.disabled = state.status === "refining";
 
   const scopePicker = element("select", "refinement-scope-picker");
-  scopePicker.setAttribute("aria-label", isEn ? "Refinement scope" : "Dəyişiklik sahəsi");
+  scopePicker.setAttribute("aria-label", t("ui.refinementScope"));
   scopePicker.disabled = input.disabled;
-  const placeholder = element("option", "", isEn ? "Choose what to change" : "Dəyişəcək sahəni seç");
+  const placeholder = element("option", "", t("ui.chooseWhatToChange"));
   placeholder.value = "";
   scopePicker.append(placeholder);
   const scopes = [];
@@ -16381,35 +15572,35 @@ function buildRefinementPanel() {
     parent.append(option);
   };
   const addField = (parent, title, target) => addScope(parent, title, { mode: "fields", fields: [target] });
-  addScope(scopePicker, isEn ? "Entire strategy" : "Bütün strategiya", { mode: "strategy" });
-  for (const [field, en, az] of [
-    ["title", "Title", "Başlıq"], ["summary", "Summary", "Xülasə"],
-    ["sections", "All sections", "Bütün bölmələr"], ["priorities", "Priorities", "Prioritetlər"],
-    ["actionPlan", "Action plan", "Fəaliyyət planı"], ["kpis", "Metrics", "Göstəricilər"],
-    ["risks", "Risks", "Risklər"], ["assumptions", "Assumptions", "Fərziyyələr"],
-    ["nextSteps", "Next steps", "Növbəti addımlar"],
-  ]) addField(scopePicker, isEn ? en : az, { field });
+  addScope(scopePicker, t("ui.entireStrategy"), { mode: "strategy" });
+  for (const [field, label] of [
+    ["title", t("ui.fieldTitle")], ["summary", t("ui.fieldSummary")],
+    ["sections", t("ui.allSections")], ["priorities", t("ui.priorities")],
+    ["actionPlan", t("ui.actionPlan")], ["kpis", t("ui.metrics")],
+    ["risks", t("ui.risks")], ["assumptions", t("ui.assumptions")],
+    ["nextSteps", t("ui.fieldNextSteps")],
+  ]) addField(scopePicker, label, { field });
   const contextGroup = element("optgroup");
-  contextGroup.label = isEn ? "Context" : "Kontekst";
-  for (const [key, en, az] of [
-    ["business", "Business", "Biznes"], ["objective", "Objective", "Məqsəd"],
-    ["market", "Market", "Bazar"], ["targetAudience", "Audience", "Auditoriya"],
-  ]) addField(contextGroup, isEn ? en : az, { field: "context", key });
+  contextGroup.label = t("ui.context");
+  for (const [key, label] of [
+    ["business", t("ui.business")], ["objective", t("ui.objective")],
+    ["market", t("ui.market")], ["targetAudience", t("ui.audience")],
+  ]) addField(contextGroup, label, { field: "context", key });
   scopePicker.append(contextGroup);
   for (const section of state.strategy?.sections || []) {
     const group = element("optgroup");
     group.label = section.title;
-    for (const [key, en, az] of [
-      ["title", "Title", "Başlıq"], ["summary", "Summary", "Xülasə"],
-      ["content", "Content", "Məzmun"], ["bullets", "Bullet points", "Bəndlər"],
-    ]) addField(group, isEn ? en : az, { field: "section", id: section.id, key });
+    for (const [key, label] of [
+      ["title", t("ui.fieldTitle")], ["summary", t("ui.fieldSummary")],
+      ["content", t("ui.fieldContent")], ["bullets", t("ui.bulletPoints")],
+    ]) addField(group, label, { field: "section", id: section.id, key });
     scopePicker.append(group);
   }
 
   const submit = button("", "refine-submit");
   submit.type = "submit";
   submit.disabled = true;
-  submit.setAttribute("aria-label", isEn ? "Send refinement request" : "Dəyişiklik istəyini göndər");
+  submit.setAttribute("aria-label", t("ui.sendRefinementRequest"));
   submit.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`;
 
   form.append(label, inputPrefix, input, submit);
@@ -16451,10 +15642,7 @@ function buildRefinementPanel() {
 }
 
 function startRefinementPlaceholderTyping(input) {
-  const isEn = getLanguage() === "en";
-  const suggestions = isEn
-    ? ["Make it more concise...", "Localize for regional market...", "Deepen competitive analysis...", "Focus on immediate quick wins...", "Optimize budget allocation..."]
-    : ["Qısalt", "Lokallaşdır", "Daha dərindən düşün", "Praktik et", "Büdcəni optimallaşdır"];
+  const suggestions = TRANSLATIONS[getLanguage()].ui.refinementSuggestions;
   let suggestionIndex = 0;
   let characterIndex = 0;
   let deleting = false;
@@ -16551,14 +15739,10 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
         createdAt: state.updatedAt,
       });
     }
-    const isEn = getLanguage() === "en";
-    const actionLabel = QUICK_ACTIONS.find(([id]) => id === action)?.[1];
-    state.changeSummary = isEn
-      ? `Updated — ${actionLabel || "requested revisions"} applied to relevant strategy sections.`
-      : `Yeniləndi — ${actionLabel || "istədiyin dəyişiklik"} strategiyanın əlaqəli hissələrinə tətbiq olundu.`;
+    state.changeSummary = t("ui.changed", { action: t("ui.requested") });
     setStatus(state.savedId ? "saved" : "ready");
     render();
-    showToast(isEn ? "New strategy version is ready." : "Yeni strategiya versiyası hazırdır.");
+    showToast(t("ui.newStrategyVersionIsReady"));
     if (state.savedId) loadSavedStrategies();
   } catch (error) {
     if (currentAbortController === controller) currentAbortController = null;
@@ -16578,7 +15762,6 @@ async function saveStrategy() {
   const strategy = state.strategy;
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
-  const isEn = getLanguage() === "en";
   try {
     const data = await api("/api/strategy/save", {
       method: "POST",
@@ -16599,7 +15782,7 @@ async function saveStrategy() {
     setStatus("saved");
     trackEvent("strategy_saved", { versionCount: state.versions.length });
     render();
-    showToast(isEn ? "Strategy saved to workspace." : "Strategiya workspace-ə əlavə edildi.");
+    showToast(t("ui.strategySavedToWorkspace"));
     await loadSavedStrategies();
   } catch (error) {
     if (isIdentityStale(epoch, expectedUserId) || getSplitBuildId() !== buildId || state.strategy !== strategy) return;
@@ -16659,13 +15842,12 @@ function sendExportTelemetry(format, title = "") {
 }
 
 function buildExportMenu(trigger) {
-  const isEn = getLanguage() === "en";
   const menu = element("div", "export-menu");
   menu.setAttribute("role", "menu");
-  const title = element("span", "export-label", isEn ? "Export" : "İxrac et");
+  const title = element("span", "export-label", t("ui.exportVariant"));
   menu.appendChild(title);
 
-  const pdf = button(isEn ? "PDF Document (.pdf)" : "PDF sənədi (.pdf)", "export-option", async () => {
+  const pdf = button(t("ui.pdfDocumentPdf"), "export-option", async () => {
     if (!state.strategy || state.strategyPdfExportController) return;
     const epoch = state.identityEpoch;
     const expectedUserId = state.currentUser?.id || null;
@@ -16676,16 +15858,16 @@ function buildExportMenu(trigger) {
     sendExportTelemetry("pdf");
     menu.classList.remove("is-open");
     trigger.setAttribute("aria-expanded", "false");
-    showToast(isEn ? "Preparing PDF…" : "PDF hazırlanır…");
+    showToast(t("ui.preparingPDF"));
     try {
-      const file = await exportStrategyToPDF(strategy, isEn ? "en" : "az", { signal: controller.signal });
+      const file = await exportStrategyToPDF(strategy, getLanguage(), { signal: controller.signal });
       if (isIdentityStale(epoch, expectedUserId)) return;
       downloadExport(file, strategy.title);
     } catch (error) {
       if (controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) return;
       const message = error.status === 429
-        ? (isEn ? "Too many PDF requests. Try again shortly." : "PDF sorğularının sayı həddi keçib. Bir az sonra yenidən cəhd edin.")
-        : (isEn ? "Couldn't prepare the PDF. Please try again." : "PDF-i hazırlamaq mümkün olmadı. Yenidən cəhd edin.");
+        ? (t("ui.tooManyPDFRequestsTryAgainShortly"))
+        : (t("ui.couldntPrepareThePDFPleaseTryAgain"));
       showToast(message, "error");
     } finally {
       if (!isIdentityStale(epoch, expectedUserId) && state.strategyPdfExportController === controller) {
@@ -16694,7 +15876,7 @@ function buildExportMenu(trigger) {
     }
   });
 
-  const doc = button(isEn ? "HTML Report (.html)" : "HTML sənədi (.html)", "export-option", () => {
+  const doc = button(t("ui.htmlReportHtml"), "export-option", () => {
     trackEvent("export_requested", { format: "document" });
     sendExportTelemetry("html");
     downloadExport(createDocumentExport(state.strategy));
@@ -16702,7 +15884,7 @@ function buildExportMenu(trigger) {
     trigger.setAttribute("aria-expanded", "false");
   });
 
-  const excel = button(isEn ? "Excel Spreadsheet (.xls)" : "Excel cədvəli (.xls)", "export-option", () => {
+  const excel = button(t("ui.excelSpreadsheetXls"), "export-option", () => {
     trackEvent("export_requested", { format: "excel" });
     sendExportTelemetry("excel");
     downloadExport(createExcelExport(state.strategy));
@@ -16710,7 +15892,7 @@ function buildExportMenu(trigger) {
     trigger.setAttribute("aria-expanded", "false");
   });
 
-  const csv = button(isEn ? "CSV Data (.csv)" : "CSV / Cədvəl (.csv)", "export-option", () => {
+  const csv = button(t("ui.csvDataCsv"), "export-option", () => {
     trackEvent("export_requested", { format: "spreadsheet" });
     sendExportTelemetry("csv");
     downloadExport(createSpreadsheetExport(state.strategy));
@@ -16723,7 +15905,6 @@ function buildExportMenu(trigger) {
 }
 
 function downloadExport(file, title = state.strategy.title) {
-  const isEn = getLanguage() === "en";
   const content = file.extension === "xls" && !String(file.content).startsWith("\ufeff")
     ? `\ufeff${file.content}`
     : file.content;
@@ -16735,7 +15916,7 @@ function downloadExport(file, title = state.strategy.title) {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
-  showToast(isEn ? "Export file ready." : "Export faylı hazırdır.");
+  showToast(t("ui.exportFileReady"));
 }
 
 async function loadSavedStrategies() {
@@ -16767,7 +15948,7 @@ async function loadSavedStrategies() {
     if (state.view === "list") renderStrategyList();
     else if (state.view === "workspace" && state.mode === "ask" && (state.askStrategyId || state.askBriefId) && !state.askLoading) render();
     else if ((state.view === "home" || state.view === "workspace") && state.mode === "ask" && state.askSubMode !== "deep-research" && !state.askMessages.length && !state.askLoading && !state.askDraft) render();
-    const railPopover = document.querySelector("#railArchivePopover");
+    const railPopover = /** @type {HTMLElement | null} */ (document.querySelector("#railArchivePopover"));
     if (railPopover && !railPopover.hidden) renderRailArchivePopover();
   } catch {
     if (isIdentityStale(epoch, expectedUserId) || sequence !== state.savedStrategiesLoadSequence) return;
@@ -16820,11 +16001,10 @@ async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, {
   stopAskRunPolling();
   const streamController = new AbortController();
   activeAskReconnectController = streamController;
-  const isEn = getLanguage() === "en";
   let lastSequence = Number.isInteger(run.sequence) ? run.sequence : 0;
   let targetMsg = assistantMsg || state.askMessages.find((m) => m && m.isStreaming && m.role === "assistant") || null;
 
-  const isStillActive = () => !isIdentityStale(epoch, expectedUserId) && !streamController.signal.aborted && state.askChatId === chatId;
+  const isStillActive = () => !isIdentityStale(epoch, expectedUserId) && !streamController.signal.aborted && (state.askChatId || activeAskRunMeta?.chatId) === chatId;
   const clearStreamingPlaceholder = () => {
     if (targetMsg && !targetMsg.content) {
       const idx = state.askMessages.indexOf(targetMsg);
@@ -16851,7 +16031,7 @@ async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, {
       if (response.status === 404 || response.status === 401 || response.status === 403) {
         return pollActiveAskRun(chatId, run.runId, epoch, expectedUserId);
       }
-      throw new Error(isEn ? "Reconnect stream unavailable" : "Axın bağlantısını bərpa etmək mümkün olmadı");
+      throw new Error(t("ui.reconnectStreamUnavailable"));
     }
 
     const contentType = response.headers?.get?.("content-type") || "";
@@ -16880,7 +16060,7 @@ async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, {
           if (data.model) targetMsg.model = data.model;
           if (!targetMsg.content && (data.statusText || data.stage)) {
             targetMsg.status = data.stage || "thinking";
-            targetMsg.statusText = data.statusText || (isEn ? "Generating response..." : "Cavab hazırlanır...");
+            targetMsg.statusText = data.statusText || (t("ui.generatingResponse"));
             updateActiveAskThinkingStatus(targetMsg);
           }
         }
@@ -16899,13 +16079,13 @@ async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, {
         updateActiveAskMessageContent(targetMsg, true);
       } else if (data.done || data.type === "done") {
         terminalHandled = true;
-        cleanupObserver();
         let savedChat = data.chat || null;
         if (!savedChat) {
           const fresh = await api(`/api/ask/chats/${chatId}`).catch(() => null);
           savedChat = fresh?.chat || null;
         }
-        if (!isStillActive() && state.askChatId !== chatId) return;
+        if (!isStillActive()) return;
+        cleanupObserver();
         if (savedChat) {
           state.askMessages = Array.isArray(savedChat.messages) ? savedChat.messages : [];
           rememberSavedAskChat(savedChat);
@@ -16927,7 +16107,7 @@ async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, {
         terminalHandled = true;
         cleanupObserver();
         clearStreamingPlaceholder();
-        state.askError = data.error || (isEn ? "The background response could not be completed." : "Cavabı tamamlamaq mümkün olmadı. Yenidən cəhd edin.");
+        state.askError = data.error || (t("ui.theBackgroundResponseCouldNotBeCompleted"));
         if (retryContext) state.askRetry = retryContext;
         render();
       }
@@ -16947,10 +16127,9 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
   stopAskRunPolling();
   const pollController = new AbortController();
   activeAskPollController = pollController;
-  const isEn = getLanguage() === "en";
 
   for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (isIdentityStale(epoch, expectedUserId) || pollController.signal.aborted || state.askChatId !== chatId || state.mode !== "ask") {
+    if (isIdentityStale(epoch, expectedUserId) || pollController.signal.aborted || (state.askChatId || activeAskRunMeta?.chatId) !== chatId || state.mode !== "ask") {
       return;
     }
     await new Promise((resolve) => {
@@ -16960,13 +16139,13 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
         resolve();
       }, { once: true });
     });
-    if (isIdentityStale(epoch, expectedUserId) || pollController.signal.aborted || state.askChatId !== chatId || state.mode !== "ask") {
+    if (isIdentityStale(epoch, expectedUserId) || pollController.signal.aborted || (state.askChatId || activeAskRunMeta?.chatId) !== chatId || state.mode !== "ask") {
       return;
     }
 
     try {
       const data = await api(`/api/ask/chats/${chatId}`, { signal: pollController.signal });
-      if (isIdentityStale(epoch, expectedUserId) || pollController.signal.aborted || state.askChatId !== chatId) {
+      if (isIdentityStale(epoch, expectedUserId) || pollController.signal.aborted || (state.askChatId || activeAskRunMeta?.chatId) !== chatId) {
         return;
       }
       if (data?.activeRun && data.activeRun.status === "running") {
@@ -16996,7 +16175,7 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
         } else {
           state.askMessages = state.askMessages.filter((m) => m && !m.isStreaming);
           if (latestRun && ["failed", "interrupted"].includes(latestRun.status)) {
-            state.askError = latestRun.error?.message || (isEn ? "The background response could not be completed." : "Cavabı tamamlamaq mümkün olmadı.");
+            state.askError = latestRun.error?.message || (t("ui.theBackgroundResponseCouldNotBeCompletedVariant"));
           } else if (latestRun?.status === "cancelled" && latestRun.runId) {
             stoppedAskRunKeys.add(String(latestRun.runId).toLowerCase());
           }
@@ -17007,14 +16186,14 @@ async function pollActiveAskRun(chatId, runId, epoch, expectedUserId) {
         return;
       }
     } catch (error) {
-      if (error?.name === "AbortError" || pollController.signal.aborted || isIdentityStale(epoch, expectedUserId)) {
+      if (error?.name === "AbortError" || (state.askChatId || activeAskRunMeta?.chatId) !== chatId || pollController.signal.aborted || isIdentityStale(epoch, expectedUserId)) {
         return;
       }
       if (activeAskPollController === pollController) activeAskPollController = null;
       if (activeAskRunMeta?.chatId === chatId) activeAskRunMeta = null;
       state.askLoading = false;
       state.askMessages = state.askMessages.filter((m) => m && !m.isStreaming);
-      state.askError = isEn ? "The background response could not be recovered." : "Arxa planda tamamlanan cavabı yükləmək mümkün olmadı.";
+      state.askError = t("ui.theBackgroundResponseCouldNotBeRecovered");
       render();
       return;
     }
@@ -17056,7 +16235,6 @@ async function openSavedChat(chatId) {
     showToast(t("split.askBusy"), "info");
     return;
   }
-  const isEn = getLanguage() === "en";
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   if (typeof detachActiveAskUiObserver === "function") detachActiveAskUiObserver({ clearMeta: true });
@@ -17069,8 +16247,8 @@ async function openSavedChat(chatId) {
       rememberSavedAskChat(data.chat);
     } else if (data.activeRun?.chatId || data.latestRun?.chatId) {
       const recoveredId = data.activeRun?.chatId || data.latestRun?.chatId;
-      state.askChatId = recoveredId;
-      rememberActiveAskChat(recoveredId);
+      if (data.activeRun?.status === "running") rememberActiveAskChat(recoveredId);
+      else try { sessionStorage.removeItem("helmer_active_ask_chat"); } catch { }
     }
     const msgs = Array.isArray(data.chat?.messages) ? [...data.chat.messages] : [];
     const activeRun = data.activeRun && data.activeRun.status === "running" ? data.activeRun : null;
@@ -17079,7 +16257,7 @@ async function openSavedChat(chatId) {
       msgs.push({ role: "user", content: activeRun?.promptPreview || latestRun?.promptPreview });
     }
     const isResearchChat = msgs.length > 0 && msgs.some((m) => m && (m.type === "research" || m.jobId)) && !msgs.some((m) => m && m.role === "assistant" && m.type !== "research" && !m.jobId);
-    state.currentChatId = data.chat?.id || chatId;
+    state.currentChatId = data.chat?.id || null;
     if (isResearchChat) {
       state.view = "deep-research";
       state.deepResearchChatId = data.chat.id;
@@ -17093,10 +16271,7 @@ async function openSavedChat(chatId) {
     } else {
       state.mode = "ask";
       state.view = "home";
-      state.askChatId = data.chat?.id || chatId;
-      state.askPluginIds = [];
-      state.askArtifactId = null;
-      state.askArtifactName = "";
+      state.askChatId = data.chat?.id || null;
       state.askRetry = null;
       state.askStrategyId = data.chat?.strategyId || "";
       state.askBriefId = data.chat?.briefId || "";
@@ -17106,10 +16281,10 @@ async function openSavedChat(chatId) {
         const pendingAssistant = {
           role: "assistant",
           content: typeof activeRun.partialContent === "string" ? activeRun.partialContent : "",
-          model: activeRun.model || "gpt-6.1-terra",
+          model: activeRun.model || ASK_DEFAULT_MODEL,
           isStreaming: true,
           status: activeRun.stage || "thinking",
-          statusText: activeRun.statusText || (isEn ? "Generating response..." : "Cavab hazırlanır..."),
+          statusText: activeRun.statusText || (t("ui.generatingResponse")),
         };
         msgs.push(pendingAssistant);
         state.askMessages = msgs;
@@ -17117,7 +16292,7 @@ async function openSavedChat(chatId) {
         if (typeof activeAskRunMeta !== "undefined") {
           activeAskRunMeta = {
             runId: activeRun.runId,
-            chatId: state.askChatId,
+            chatId,
             idempotencyKey: null,
             surface: "ask",
           };
@@ -17130,14 +16305,14 @@ async function openSavedChat(chatId) {
         if (!pendingAssistant.content) startAskWaitStages(pendingAssistant);
         else updateActiveAskMessageContent(pendingAssistant, true);
         if (typeof connectToActiveAskRunStream === "function") {
-          connectToActiveAskRunStream(state.askChatId, activeRun, epoch, expectedUserId, { assistantMsg: pendingAssistant }).catch(() => { });
+          connectToActiveAskRunStream(chatId, activeRun, epoch, expectedUserId, { assistantMsg: pendingAssistant }).catch(() => { });
         } else if (typeof pollActiveAskRun === "function") {
-          pollActiveAskRun(state.askChatId, activeRun.runId, epoch, expectedUserId).catch(() => { });
+          pollActiveAskRun(chatId, activeRun.runId, epoch, expectedUserId).catch(() => { });
         }
         return;
       }
       if (latestRun && ["failed", "interrupted"].includes(latestRun.status) && (!data.chat || msgs.at(-1)?.role === "user")) {
-        state.askError = latestRun.error?.message || (isEn ? "The previous response could not be completed." : "Cavabı tamamlamaq mümkün olmadı. Yenidən cəhd edin.");
+        state.askError = latestRun.error?.message || (t("ui.thePreviousResponseCouldNotBeCompleted"));
       }
       state.askMessages = msgs;
       state.askLoading = false;
@@ -17156,13 +16331,12 @@ async function openSavedChat(chatId) {
     });
   } catch (error) {
     if (epoch !== state.identityEpoch || (state.currentUser?.id || null) !== expectedUserId) return;
-    showToast(isEn ? "Unable to load chat." : "Söhbəti yükləmək mümkün olmadı.", "error");
+    showToast(t("ui.unableToLoadChat"), "error");
   }
 }
 
 async function deleteSavedChat(event, chatId) {
   event.stopPropagation();
-  const isEn = getLanguage() === "en";
   const epoch = state.identityEpoch;
   const expectedUserId = state.currentUser?.id || null;
   try {
@@ -17175,15 +16349,14 @@ async function deleteSavedChat(event, chatId) {
       startNewDeepResearch();
     }
     await loadSavedChats();
-    showToast(isEn ? "Chat deleted." : "Söhbət silindi.");
+    showToast(t("ui.chatDeleted"));
   } catch (error) {
     if (isIdentityStale(epoch, expectedUserId)) return;
-    showToast(isEn ? "Unable to delete chat." : "Söhbəti silmək mümkün olmadı.", "error");
+    showToast(t("ui.unableToDeleteChat"), "error");
   }
 }
 
 function renderRecentList() {
-  const isEn = getLanguage() === "en";
   const showChatHistory = state.mode === "ask" || state.view === "deep-research";
   const labelEl = document.querySelector("#sidebarLabelText") || sidebarLabel;
   if (labelEl) {
@@ -17198,8 +16371,8 @@ function renderRecentList() {
     if (!visibleSavedChats.length) {
       const empty = element("div", "recent-empty");
       empty.append(
-        element("strong", "", isEn ? "Chats will appear here." : "Söhbətlər burada görünəcək."),
-        element("span", "", isEn ? "Your conversations with Helmer Ask are saved here." : "Helmer Ask ilə apardığın söhbətlər burada saxlanılır.")
+        element("strong", "", t("ui.chatsWillAppearHere")),
+        element("span", "", t("ui.yourConversationsWithHelmerAskAreSavedHere"))
       );
       recentList.appendChild(empty);
       return;
@@ -17212,13 +16385,13 @@ function renderRecentList() {
 
       const textWrap = element("div", "recent-text-wrap");
       textWrap.append(
-        element("span", "recent-title", chat.title || (isEn ? "Chat" : "Söhbət")),
+        element("span", "recent-title", chat.title || (t("ui.chat"))),
         element("span", "recent-date", formatDate(chat.updatedAt || chat.createdAt))
       );
 
       const deleteBtn = button("", "recent-delete-btn", (e) => deleteSavedChat(e, chat.id));
-      deleteBtn.setAttribute("aria-label", isEn ? "Delete chat" : "Söhbəti sil");
-      deleteBtn.setAttribute("title", isEn ? "Delete chat" : "Söhbəti sil");
+      deleteBtn.setAttribute("aria-label", t("ui.deleteChat"));
+      deleteBtn.setAttribute("title", t("ui.deleteChat"));
 
       const delSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       delSvg.setAttribute("viewBox", "0 0 24 24");
@@ -17244,8 +16417,8 @@ function renderRecentList() {
   if (!state.savedStrategies.length && !backgroundJobs.some((j) => j.status === "generating")) {
     const empty = element("div", "recent-empty");
     empty.append(
-      element("strong", "", isEn ? "Strategies will appear here." : "Strategiyalar burada görünəcək."),
-      element("span", "", isEn ? "Your saved strategy roadmaps are preserved here." : "Yadda saxladığın işlər bu bölmədə qalır.")
+      element("strong", "", t("ui.strategiesWillAppearHere")),
+      element("span", "", t("ui.yourSavedStrategyRoadmapsArePreservedHere"))
     );
     recentList.appendChild(empty);
     return;
@@ -17256,8 +16429,8 @@ function renderRecentList() {
     const item = button("", "recent-item is-bg-job", () => openBackgroundJob(job.id));
     const pulse = element("span", "recent-bg-pulse");
     const textWrap = element("div", "recent-text-wrap");
-    const jobTitle = job.brief ? (job.brief.length > 26 ? job.brief.slice(0, 26) + "…" : job.brief) : (isEn ? "New Strategy" : "Yeni Strategiya");
-    textWrap.append(element("span", "recent-title", jobTitle), element("span", "recent-date", (isEn ? "Generating · " : "Hazırlanır · ") + formatDate(job.startedAt)));
+    const jobTitle = job.brief ? (job.brief.length > 26 ? job.brief.slice(0, 26) + "…" : job.brief) : (t("ui.newStrategy"));
+    textWrap.append(element("span", "recent-title", jobTitle), element("span", "recent-date", (t("ui.generating")) + formatDate(job.startedAt)));
     item.append(pulse, textWrap);
     recentList.appendChild(item);
   });
@@ -17286,9 +16459,9 @@ function clearMemorySummaryWorkspace() {
   memorySummaryWorkspace.operation?.controller.abort();
   memorySummaryWorkspace.cancelImport?.();
   Object.assign(memorySummaryWorkspace, { operation: null, view: null, feedback: null, attempted: null });
-  const dialog = document.querySelector(".memory-summary-dialog");
+  const dialog = /** @type {HTMLDialogElement | null} */ (document.querySelector(".memory-summary-dialog"));
   if (!dialog) return;
-  const nested = [...dialog.querySelectorAll("dialog[open]")].reverse();
+  const nested = [.../** @type {NodeListOf<HTMLDialogElement>} */ (dialog.querySelectorAll("dialog[open]"))].reverse();
   nested.forEach((child) => child.close());
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
@@ -17307,14 +16480,14 @@ function memorySummaryParagraphs(summary) {
   });
 }
 
-function formatMemorySummaryTime(timestamp, isEn) {
+function formatMemorySummaryTime(timestamp) {
   const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
-  if (!minutes) return isEn ? "Updated just now" : "İndicə yeniləndi";
-  if (minutes < 60) return isEn ? `Updated ${minutes}m ago` : `${minutes} dəq əvvəl yeniləndi`;
+  if (!minutes) return t("ui.updatedJustNow");
+  if (minutes < 60) return t("ui.updatedMinutes", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return isEn ? `Updated ${hours}h ago` : `${hours} saat əvvəl yeniləndi`;
+  if (hours < 24) return t("ui.updatedHours", { count: hours });
   const days = Math.floor(hours / 24);
-  return isEn ? `Updated ${days}d ago` : `${days} gün əvvəl yeniləndi`;
+  return t("ui.updatedDays", { count: days });
 }
 
 function openMemorySubdialog(dialog, parent) {
@@ -17323,7 +16496,7 @@ function openMemorySubdialog(dialog, parent) {
   dialog.showModal();
 }
 
-function syncMemorySummaryViewport(dialog = document.querySelector(".memory-summary-dialog[open]")) {
+function syncMemorySummaryViewport(dialog = /** @type {HTMLDialogElement | null} */ (document.querySelector(".memory-summary-dialog[open]"))) {
   if (!dialog) return;
   const viewport = window.visualViewport;
   if (!viewport || viewport.scale !== 1) {
@@ -17337,16 +16510,15 @@ function syncMemorySummaryViewport(dialog = document.querySelector(".memory-summ
 window.visualViewport?.addEventListener("resize", () => syncMemorySummaryViewport());
 window.visualViewport?.addEventListener("scroll", () => syncMemorySummaryViewport());
 
-function createMemorySummaryEntry({ isEn }) {
-  const copy = (en, az) => isEn ? en : az;
-  const language = isEn ? "en" : "az";
+function createMemorySummaryEntry() {
+  const language = getLanguage();
   const ownerId = state.currentUser.id;
   const identityEpoch = state.identityEpoch;
   const isCurrent = () => !isIdentityStale(identityEpoch, ownerId);
   const settings = () => state.currentUser?.settings || {};
   const notes = () => settings().memories || [];
-  const titleText = copy("Memory Summary", "Yaddaş icmalı");
-  const description = copy("What Helmer knows about you.", "Helmer-in sənin haqqında bildikləri.");
+  const titleText = t("ui.memoryPanel.title", {}, language);
+  const description = t("ui.memoryPanel.description", {}, language);
   const dialog = element("dialog", "memory-summary-dialog");
   dialog.id = "memory-summary-dialog";
   dialog.setAttribute("aria-labelledby", "memory-summary-title");
@@ -17411,12 +16583,12 @@ function createMemorySummaryEntry({ isEn }) {
   heading.append(title, subtitle);
   const headerActions = element("div", "memory-summary-header-actions");
   const refresh = button("", "memory-summary-icon-button", () => loadSummary(true));
-  refresh.title = copy("Refresh summary", "İcmalı yenilə");
+  refresh.title = t("ui.memoryPanel.refresh", {}, language);
   refresh.setAttribute("aria-label", refresh.title);
   refresh.append(settingsIcon("memoryRefresh", "memory-summary-icon"));
   const close = button("", "memory-summary-icon-button", () => dialog.close());
   close.setAttribute("autofocus", "");
-  close.setAttribute("aria-label", copy("Close", "Bağla"));
+  close.setAttribute("aria-label", t("ui.memoryPanel.close", {}, language));
   close.append(settingsIcon("close", "memory-summary-icon"));
   headerActions.append(refresh, close);
   header.append(heading, headerActions);
@@ -17435,14 +16607,14 @@ function createMemorySummaryEntry({ isEn }) {
   const notesView = element("section", "memory-summary-notes");
   notesView.id = "memory-summary-notes";
   notesView.hidden = true;
-  const notesHeading = element("h3", "", copy("Memory notes", "Yaddaş qeydləri"));
+  const notesHeading = element("h3", "", t("ui.memoryPanel.notes", {}, language));
   notesHeading.tabIndex = -1;
   const notesControls = element("fieldset", "memory-summary-notes-controls");
   const memoryList = element("div", "experience-memory-list");
-  const addLink = button(copy("Add a note", "Qeyd əlavə et"), "memory-summary-text-button", () => input.focus());
-  const clearLink = button(copy("Clear all memories", "Bütün yaddaşı təmizlə"), "danger-text-button", () => {
-    if (confirm(copy("Are you sure you want to delete all stored memories?", "Bütün yaddaş qeydlərini silmək istədiyindən əminsən?"))) {
-      saveNotes([], copy("I cleared your memory notes.", "Yaddaş qeydlərini sildim."));
+  const addLink = button(t("ui.memoryPanel.add", {}, language), "memory-summary-text-button", () => input.focus());
+  const clearLink = button(t("ui.memoryPanel.clear", {}, language), "danger-text-button", () => {
+    if (confirm(t("ui.memoryPanel.confirm", {}, language))) {
+      saveNotes([], t("ui.memoryPanel.cleared", {}, language));
     }
   });
   const notesActions = element("div", "memory-summary-actions");
@@ -17463,10 +16635,10 @@ function createMemorySummaryEntry({ isEn }) {
   const input = element("textarea", "memory-summary-input");
   input.rows = 1;
   input.maxLength = 500;
-  input.placeholder = copy("Add or remove a detail...", "Detal əlavə et və ya sil...");
-  input.setAttribute("aria-label", copy("Add or remove a detail", "Detal əlavə et və ya sil"));
+  input.placeholder = t("ui.memoryPanel.placeholder", {}, language);
+  input.setAttribute("aria-label", t("ui.memoryPanel.detail", {}, language));
   const submit = button("", "memory-summary-submit", submitDetail);
-  submit.setAttribute("aria-label", copy("Send memory request", "Yaddaş sorğusunu göndər"));
+  submit.setAttribute("aria-label", t("ui.memoryPanel.send", {}, language));
   submit.append(settingsIcon("memorySend", "memory-summary-icon"));
   composer.append(input, submit);
   input.addEventListener("input", () => {
@@ -17523,7 +16695,7 @@ function createMemorySummaryEntry({ isEn }) {
         notesView.hidden = true;
         summaryView.hidden = false;
         manage.setAttribute("aria-pressed", "false");
-        manage.textContent = copy("Manage memories", "Yaddaş qeydlərini idarə et");
+        manage.textContent = t("ui.memoryPanel.manage", {}, language);
         scroll.scrollTop = 0;
       },
     });
@@ -17532,13 +16704,13 @@ function createMemorySummaryEntry({ isEn }) {
       dialog.querySelector("#memory-import-title")?.focus({ preventScroll: true });
     }
   }
-  const manage = button(copy("Manage memories", "Yaddaş qeydlərini idarə et"), "memory-summary-text-button", () => {
+  const manage = button(t("ui.memoryPanel.manage", {}, language), "memory-summary-text-button", () => {
     notesView.hidden = !notesView.hidden;
     summaryView.hidden = !notesView.hidden;
     manage.setAttribute("aria-pressed", String(!notesView.hidden));
     manage.textContent = notesView.hidden
-      ? copy("Manage memories", "Yaddaş qeydlərini idarə et")
-      : copy("Back to summary", "İcmala qayıt");
+      ? t("ui.memoryPanel.manage", {}, language)
+      : t("ui.memoryPanel.back", {}, language);
     scroll.scrollTop = 0;
     if (!notesView.hidden) notesHeading.focus({ preventScroll: true });
   });
@@ -17570,7 +16742,7 @@ function createMemorySummaryEntry({ isEn }) {
     if (imported) {
       renderSettings();
       const selector = returnFocus === migrationEntry ? ".personalization-migration" : ".memory-summary-entry";
-      document.querySelector(selector)?.focus({ preventScroll: true });
+      /** @type {HTMLElement | null} */ (document.querySelector(selector))?.focus({ preventScroll: true });
     } else {
       returnFocus.focus({ preventScroll: true });
     }
@@ -17595,8 +16767,8 @@ function createMemorySummaryEntry({ isEn }) {
     const changed = shownSummary !== summary;
     const paragraphs = memorySummaryParagraphs(summary);
     const empty = !notes().length
-      ? copy("Tell me what you’d like me to remember.", "Nəyi yadda saxlamağımı istədiyini yaz.")
-      : copy("I can put your saved memories into a summary.", "Yaddaş qeydlərini icmalda birləşdirə bilərəm.");
+      ? t("ui.memoryPanel.prompt", {}, language)
+      : t("ui.memoryPanel.intro", {}, language);
     if (changed || (!paragraphs.length && shownHash !== memorySourceHash)) {
       summaryBody.replaceChildren(...(paragraphs.length
         ? paragraphs.map((paragraph) => element("p", "", paragraph))
@@ -17616,7 +16788,7 @@ function createMemorySummaryEntry({ isEn }) {
       updated.title = new Intl.DateTimeFormat(language, {
         day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
       }).format(timestamp);
-      updated.textContent = formatMemorySummaryTime(timestamp, isEn);
+      updated.textContent = formatMemorySummaryTime(timestamp);
     }
     if (shownHash !== memorySourceHash || !memoryList.hasChildNodes()) {
       shownHash = memorySourceHash;
@@ -17634,8 +16806,8 @@ function createMemorySummaryEntry({ isEn }) {
     pendingRequest.hidden = !request;
     if (pendingRequest.textContent !== request) pendingRequest.textContent = request;
     const message = operation?.phase === "saving"
-      ? copy("Saving your change…", "Dəyişikliyi saxlayıram…")
-      : operation ? copy("Updating your summary…", "Yaddaş icmalını hazırlayıram…") : result?.message || "";
+      ? t("ui.memoryPanel.saving", {}, language)
+      : operation ? t("ui.memoryPanel.updating", {}, language) : result?.message || "";
     if (status.textContent !== message) status.textContent = message;
     feedback.hidden = !message && !request;
     feedback.classList.toggle("has-error", Boolean(!operation && result?.error));
@@ -17649,7 +16821,7 @@ function createMemorySummaryEntry({ isEn }) {
     paint();
   }
 
-  async function runOperation({ mutate, onSaved, onMutationError, skipUnchangedSummary = false, reply, request = "", force = false } = {}) {
+  async function runOperation({ mutate = undefined, onSaved = undefined, onMutationError = undefined, skipUnchangedSummary = false, reply = undefined, request = "", force = false } = {}) {
     if (!isCurrent() || memorySummaryWorkspace.operation) return false;
     const controller = new AbortController();
     const operation = { controller, phase: mutate ? "saving" : "summary", request };
@@ -17690,7 +16862,7 @@ function createMemorySummaryEntry({ isEn }) {
       memorySummaryWorkspace.feedback = {
         language,
         request,
-        message: reply || (force ? copy("Your summary is up to date.", "Yaddaş icmalın aktualdır.") : ""),
+        message: reply || (force ? t("ui.memoryPanel.current", {}, language) : ""),
       };
       return true;
     } catch (error) {
@@ -17701,12 +16873,12 @@ function createMemorySummaryEntry({ isEn }) {
         language,
         request, error: true, inputError: Boolean(request && !saved),
         message: saved
-          ? copy("I saved your change, but couldn’t update the summary. Try refreshing.", "Dəyişikliyi saxladım, amma icmalı yeniləyə bilmədim. İcmalı yenidən yeniləməyə çalış.")
+          ? t("ui.memoryPanel.partial", {}, language)
           : conflict
-            ? copy("Your memories changed elsewhere. Refresh before trying again.", "Yaddaş qeydləri başqa yerdə dəyişib. Yenidən cəhd etməzdən əvvəl icmalı yenilə.")
+            ? t("ui.memoryPanel.conflict", {}, language)
             : mutate
-              ? copy("I couldn’t save your change. Try again.", "Dəyişikliyi saxlaya bilmədim. Yenidən cəhd et.")
-              : copy("I couldn’t update your summary. Try refreshing.", "İcmalı yeniləyə bilmədim. Yenidən cəhd et."),
+              ? t("ui.memoryPanel.saveFailed", {}, language)
+              : t("ui.memoryPanel.refreshFailed", {}, language),
       };
       return saved;
     } finally {
@@ -17737,7 +16909,7 @@ function createMemorySummaryEntry({ isEn }) {
     const request = input.value.trim();
     if (!isCurrent() || !request || memorySummaryWorkspace.operation) return;
     if (checkSensitiveData(request)) {
-      notify(copy("This detail contains sensitive information.", "Bu detalda həssas məlumat var."), { inputError: true });
+      notify(t("ui.memoryPanel.sensitive", {}, language), { inputError: true });
       return;
     }
     const clearInput = () => { input.value = ""; };
@@ -17747,14 +16919,14 @@ function createMemorySummaryEntry({ isEn }) {
       const needle = remove[1].trim().toLocaleLowerCase("az");
       const remaining = notes().filter((note) => !note.text.toLocaleLowerCase("az").includes(needle));
       if (!needle || remaining.length === notes().length) {
-        notify(copy("I couldn’t find a matching note to remove.", "Silmək üçün uyğun qeyd tapa bilmədim."), { inputError: true });
+        notify(t("ui.memoryPanel.notFound", {}, language), { inputError: true });
         return;
       }
-      saveNotes(remaining, copy("I removed the matching notes.", "Uyğun qeydləri sildim."), { request, onSaved: clearInput });
+      saveNotes(remaining, t("ui.memoryPanel.removedMatches", {}, language), { request, onSaved: clearInput });
       return;
     }
     if (notes().length >= 50) {
-      notify(copy("You can save up to 50 memory notes.", "50-dək yaddaş qeydi saxlaya bilərsən."), { inputError: true });
+      notify(t("ui.memoryPanel.limit", {}, language), { inputError: true });
       return;
     }
     runOperation({
@@ -17763,7 +16935,7 @@ function createMemorySummaryEntry({ isEn }) {
         body: JSON.stringify({ text: request, category: "general" }),
         signal,
       }),
-      reply: copy("I’ll remember that.", "Bunu yadda saxladım."),
+      reply: t("ui.memoryPanel.remember", {}, language),
       request,
       onSaved: clearInput,
     });
@@ -17772,24 +16944,24 @@ function createMemorySummaryEntry({ isEn }) {
   function renderNotes() {
     const rows = notes().map((note) => {
       const row = element("div", "experience-memory-item");
-      const edit = button(copy("Edit", "Düzəliş et"), "memory-summary-text-button", () => {
+      const edit = button(t("ui.memoryPanel.edit", {}, language), "memory-summary-text-button", () => {
         const editor = element("textarea", "settings-input memory-summary-note-editor");
         editor.value = note.text;
         editor.maxLength = 500;
         editor.rows = 2;
-        editor.setAttribute("aria-label", copy("Edit note", "Qeydə düzəliş et"));
-        const save = button(copy("Save", "Saxla"), "memory-summary-text-button", () => {
+        editor.setAttribute("aria-label", t("ui.memoryPanel.editNote", {}, language));
+        const save = button(t("ui.memoryPanel.save", {}, language), "memory-summary-text-button", () => {
           const text = editor.value.trim();
           if (!text) return;
           if (checkSensitiveData(text)) {
-            notify(copy("This detail contains sensitive information.", "Bu detalda həssas məlumat var."));
+            notify(t("ui.memoryPanel.sensitive", {}, language));
             return;
           }
           saveNotes(notes().map((item) => item.id === note.id ? { ...item, text } : item),
-            copy("I updated your note.", "Qeydini yenilədim."),
+            t("ui.memoryPanel.updated", {}, language),
             { onSaved: () => { renderNotes(); notesHeading.focus({ preventScroll: true }); } });
         });
-        const cancel = button(copy("Cancel", "Ləğv et"), "memory-summary-text-button", () => {
+        const cancel = button(t("ui.memoryPanel.cancel", {}, language), "memory-summary-text-button", () => {
           row.classList.remove("is-editing");
           row.replaceChildren(noteText, rowActions);
           edit.focus();
@@ -17801,10 +16973,10 @@ function createMemorySummaryEntry({ isEn }) {
         editor.focus();
       });
       const remove = button("", "memory-summary-icon-button", () => {
-        saveNotes(notes().filter((item) => item.id !== note.id), copy("I removed your note.", "Qeydini sildim."),
+        saveNotes(notes().filter((item) => item.id !== note.id), t("ui.memoryPanel.removed", {}, language),
           { onSaved: () => notesHeading.focus({ preventScroll: true }) });
       });
-      remove.title = copy("Delete note", "Qeydi sil");
+      remove.title = t("ui.memoryPanel.remove", {}, language);
       remove.setAttribute("aria-label", remove.title);
       remove.append(settingsIcon("trash", "memory-summary-icon"));
       const noteText = element("span", "memory-text", note.text);
@@ -17814,7 +16986,7 @@ function createMemorySummaryEntry({ isEn }) {
       return row;
     });
     memoryList.replaceChildren(...(rows.length ? rows : [
-      element("p", "memory-summary-empty", copy("You haven’t saved any notes yet.", "Hələ yaddaş qeydi saxlamamısan.")),
+      element("p", "memory-summary-empty", t("ui.memoryPanel.empty", {}, language)),
     ]));
     clearLink.hidden = !rows.length;
   }
@@ -17869,7 +17041,6 @@ function clearUserScopedWorkspaceState() {
   try { sessionStorage.removeItem(SPLIT_CHECKPOINT_KEY); } catch {}
   state.askFileReadController?.abort();
   state.askFileReadController = null;
-  window.HelmerArtifacts?.closePreviews?.();
   closeSearchModal();
   if (typeof closeReleaseIntro === "function") closeReleaseIntro({ immediate: true });
   if (typeof closeLegalModal === "function") closeLegalModal();
@@ -17878,7 +17049,6 @@ function clearUserScopedWorkspaceState() {
   if (typeof hideRailArchivePopover === "function") hideRailArchivePopover(true);
   if (typeof stopBuildCountdown === "function") stopBuildCountdown();
   if (typeof stopBuildIntelligence === "function") stopBuildIntelligence();
-  if (typeof stopAskPlaceholderAnimation === "function") stopAskPlaceholderAnimation();
   document.querySelectorAll(".build-menu-actions, .build-rail-actions").forEach(node => node.remove());
   state.buildStartedAt = null;
   if (currentAbortController) {
@@ -17940,10 +17110,9 @@ function clearUserScopedWorkspaceState() {
     activeResearchStreams.clear();
   }
   try {
-    document.querySelector(".loading-ask-modal-overlay")?._closeAskModal?.();
-    document.querySelectorAll(".planner-modal-overlay").forEach((el) => el._closeModal ? el._closeModal() : el.remove());
+    /** @type {NodeListOf<HTMLElement & { _closeModal?: () => void }>} */ (document.querySelectorAll(".planner-modal-overlay")).forEach((el) => el._closeModal ? el._closeModal() : el.remove());
     document.querySelector(".analysis-history-overlay")?.remove();
-    document.querySelectorAll(".ask-sources-drawer-overlay").forEach(node => node._closeSources ? node._closeSources() : node.remove());
+    /** @type {NodeListOf<HTMLElement & { _closeSources?: () => void }>} */ (document.querySelectorAll(".ask-sources-drawer-overlay")).forEach(node => node._closeSources ? node._closeSources() : node.remove());
     document.querySelectorAll(".planner-visit-toast, .planner-notif-popover, .archive-modal-overlay").forEach(node => node.remove());
   } catch {}
 
@@ -17953,7 +17122,7 @@ function clearUserScopedWorkspaceState() {
   state.buildPreparationEstimate = null;
   state.buildEstimateBrief = "";
   state.buildEstimateUnavailable = false;
-  state.buildCarbonEscalated = false;
+  state.buildFlagshipEscalated = false;
   state.questions = [];
   state.clarificationIndex = 0;
   state.clarificationDrafts = {};
@@ -17987,15 +17156,15 @@ function clearUserScopedWorkspaceState() {
 
   // Clear Ask state
   state.askModel = "auto";
+  state.askThinkingEnabled = false;
+  state.askThinkingLevel = "low";
+  currentAskThinking = "low";
   state.askChatId = null;
   state.currentChatId = null;
   state.savedChats = [];
   state.askMessages = [];
   splitFollowInsertAfterCount = null;
   state.askDraft = "";
-  state.askPluginIds = [];
-  state.askArtifactId = null;
-  state.askArtifactName = "";
   state.askRetry = null;
   state.askLoading = false;
   state.askError = "";
@@ -18051,9 +17220,24 @@ function clearUserScopedWorkspaceState() {
     localStorage.removeItem("helmer_model_improvement");
     localStorage.removeItem("helmer_personal_intelligence");
     localStorage.removeItem("helmer_auto_save_strategies");
+    localStorage.removeItem("helmer_ask_model");
+    localStorage.removeItem("helmer_ask_thinking_enabled");
+    localStorage.removeItem("helmer_ask_thinking_level");
+    localStorage.removeItem("helmer_planner_notif_enabled");
+    localStorage.removeItem("helmer_planner_snooze_until");
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
       if (k && k.startsWith("helmer_brief_fb_")) localStorage.removeItem(k);
+    }
+  } catch {}
+  try {
+    if (typeof setCookie === "function") {
+      setCookie("helmer_model_improvement", "", 0);
+      setCookie("helmer_auto_save_strategies", "", 0);
+    } else if (typeof document !== "undefined") {
+      const secure = typeof window !== "undefined" && window.location?.protocol === "https:" ? "; Secure" : "";
+      document.cookie = `helmer_model_improvement=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+      document.cookie = `helmer_auto_save_strategies=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
     }
   } catch {}
   try {
@@ -18068,18 +17252,20 @@ function clearUserScopedWorkspaceState() {
 
 window.addEventListener("helmer:logout", () => {
   state.currentUser = null;
+  state.view = "home";
   clearUserScopedWorkspaceState();
   render();
 });
 
 window.addEventListener("helmer:auth-required", () => {
   state.currentUser = null;
+  state.view = "home";
   clearUserScopedWorkspaceState();
   render();
 });
 
 window.addEventListener("helmer:user-changed", (event) => {
-  const nextUser = event?.detail?.user || null;
+  const nextUser = /** @type {CustomEvent<{user?: {id: string}}>} */ (event)?.detail?.user || null;
   if ((state.currentUser?.id || null) !== (nextUser?.id || null)) {
     updateWorkspaceIdentity(nextUser);
   }
@@ -18090,17 +17276,17 @@ function updateWorkspaceIdentity(user) {
   const nextId = user?.id || null;
   if (prevId !== nextId) {
     clearUserScopedWorkspaceState();
+    if (prevId) state.view = "home";
   }
   state.currentUser = user;
   const settingsProfile = workspaceRoot.querySelector(".settings-profile");
   if (settingsProfile) updateSettingsProfile(settingsProfile);
   backgroundJobs = loadBackgroundJobs();
-  const isEn = getLanguage() === "en";
   if (!user) {
     workspaceAvatar.textContent = "H";
     railWorkspaceAvatar.textContent = "H";
     workspaceName.textContent = "Helmer";
-    workspaceMeta.textContent = isEn ? "Guest session · account recommended" : "Hesabsız istifadə · hesab yaratmaq tövsiyə olunur";
+    workspaceMeta.textContent = t("ui.guestSessionAccountRecommended");
     return;
   }
   const initials = user.fullName
@@ -18112,7 +17298,7 @@ function updateWorkspaceIdentity(user) {
   workspaceAvatar.textContent = initials;
   railWorkspaceAvatar.textContent = initials;
   workspaceName.textContent = user.fullName;
-  workspaceMeta.textContent = isEn ? `@${user.username} · Personal workspace` : `@${user.username} · Şəxsi hesab`;
+  workspaceMeta.textContent = t("ui.personalWorkspace", { name: user.username });
   if (user?.settings && typeof user.settings.modelImprovement === "boolean") {
     try {
       localStorage.setItem("helmer_model_improvement", String(user.settings.modelImprovement));
@@ -18162,7 +17348,7 @@ function buildLanguageSelectorSection() {
   trigger.append(current, settingsIcon("chevron", "settings-lang-chevron"));
 
   const menu = element("div", "settings-lang-menu");
-  for (const code of ["az", "en"]) {
+  for (const code of LANGUAGES) {
     const selected = currentLang === code;
     const option = button("", `settings-lang-option${selected ? " is-selected" : ""}`, async () => {
       dropdown.open = false;
@@ -18178,7 +17364,7 @@ function buildLanguageSelectorSection() {
       } finally {
         accountLanguageDraft = null;
       }
-      workspace.querySelector(".settings-account-panel .settings-lang-trigger")?.focus({ preventScroll: true });
+      /** @type {HTMLElement | null} */ (workspace.querySelector(".settings-account-panel .settings-lang-trigger"))?.focus({ preventScroll: true });
       if (expectedUserId) {
         try {
           await authRequest("/api/auth/settings", { method: "PATCH", body: JSON.stringify({ language: code }) });
@@ -18229,23 +17415,23 @@ function renderExperienceHubPanel(view, isEn) {
   const toneOptions = [
     {
       id: "professional",
-      name: isEn ? "Strategic & Analytical" : "Strateji və Analitik",
-      desc: isEn ? "Data-backed market positioning, unit economics, and ROI-driven action plans." : "Məlumatlara əsaslanan mövqeləndirmə, vahid iqtisadiyyatı və ROI hədəfli planlar.",
+      name: t("ui.strategicAnalytical"),
+      desc: t("ui.databackedMarketPositioningUnitEconomicsAndROIdrivenAction"),
     },
     {
       id: "direct",
-      name: isEn ? "Bold & High-Converting" : "Cəsarətli və Satış Yönümlü",
-      desc: isEn ? "Punchy direct-response hooks, bold headlines, and uncompromising CTA triggers." : "Dəqiq çağırışlar, güclü başlıqlar və yüksək konversiyalı marketinq mətni.",
+      name: t("ui.boldHighConverting"),
+      desc: t("ui.punchyDirectresponseHooksBoldHeadlinesAndUncompromisingCTA"),
     },
     {
       id: "creative",
-      name: isEn ? "Storyteller & Creative" : "Yaradıcı və Hekayəçi",
-      desc: isEn ? "Narrative-driven voice, emotional brand resonance, and lifestyle storytelling." : "Hekayə əsaslı brend dili, emosional bağ və cəlbedici brend hekayəsi.",
+      name: t("ui.storytellerCreative"),
+      desc: t("ui.narrativedrivenVoiceEmotionalBrandResonanceAndLifestyleStorytelling"),
     },
     {
       id: "executive",
-      name: isEn ? "Executive & Concise" : "İcraçı və Qısa",
-      desc: isEn ? "High-level bulleted summaries, action-item delegation, and zero marketing jargon." : "Yüksək səviyyəli xülasələr, konkret tapşırıqlar və lüzumsuz sözlərdən azad dil.",
+      name: t("ui.executiveConcise"),
+      desc: t("ui.highlevelBulletedSummariesActionitemDelegationAndZeroMarketing"),
     },
   ];
 
@@ -18276,9 +17462,7 @@ function renderExperienceHubPanel(view, isEn) {
   );
 
   const syncInfoText = t("settings.experience.masterSyncNote") ||
-    (isEn
-      ? 'Note: Personalized AI and "Model Improvement" are linked — turning off either one automatically disables the other.'
-      : 'Qeyd: Fərdiləşdirilmiş AI və "Model inkişafına töhfə" parametrləri əlaqəlidir — birini söndürdükdə digəri də avtomatik deaktiv edilir.');
+    (t("ui.notePersonalizedAIAndModelImprovementAreLinked"));
 
   const syncInfoWrap = element("div", "experience-sync-info-wrap");
   const syncInfoBtn = element("button", "experience-sync-info-btn");
@@ -18500,7 +17684,7 @@ function renderExperienceHubPanel(view, isEn) {
     toolbar.append(saveActions);
 
     const memory = element("section", "personalization-group");
-    memory.append(element("h2", "personalization-label", copy("memory")), createMemorySummaryEntry({ isEn }));
+    memory.append(element("h2", "personalization-label", copy("memory")), createMemorySummaryEntry());
 
     const context = element("section", "personalization-group");
     context.append(element("h2", "personalization-label", copy("context")));
@@ -18555,8 +17739,8 @@ function renderExperienceHubPanel(view, isEn) {
       syncSaveState();
       showToast(
         isAutoSave
-          ? (t("settings.experience.autoSaveToastActive") || (isEn ? "Strategy auto-save enabled." : "Build rejimində avtomatik arxivləmə aktiv edildi."))
-          : (t("settings.experience.autoSaveToastInactive") || (isEn ? "Strategy auto-save disabled." : "Build rejimində avtomatik arxivləmə deaktiv edildi."))
+          ? (t("settings.experience.autoSaveToastActive"))
+          : (t("settings.experience.autoSaveToastInactive"))
       );
     });
     const autoSaveRow = createSettingRow(
@@ -18569,7 +17753,7 @@ function renderExperienceHubPanel(view, isEn) {
     const plannerNotifToggle = element("button", "settings-toggle");
     plannerNotifToggle.type = "button";
     plannerNotifToggle.setAttribute("role", "switch");
-    plannerNotifToggle.setAttribute("aria-label", t("settings.experience.plannerNotifTitle") || (isEn ? "Planner Priority Reminders" : "Planlaşdırılanlar Xatırlatmaları"));
+    plannerNotifToggle.setAttribute("aria-label", t("settings.experience.plannerNotifTitle"));
     plannerNotifToggle.appendChild(element("span", "settings-toggle-thumb"));
     const syncPlannerNotifToggle = () => {
       plannerNotifToggle.classList.toggle("is-active", isPlannerNotif);
@@ -18583,8 +17767,8 @@ function renderExperienceHubPanel(view, isEn) {
       setPlannerNotificationsEnabled(isPlannerNotif);
     });
     const plannerNotifRow = createSettingRow(
-      t("settings.experience.plannerNotifTitle") || (isEn ? "Planner Priority Reminders" : "Planlaşdırılanlar Xatırlatmaları"),
-      t("settings.experience.plannerNotifToggleDesc") || (isEn ? "Display reminders about pending priority tasks each time you open the workspace." : "Sayta hər dəfə daxil olduqda icra gözləyən prioritet tapşırıqlar barədə bildiriş göstərilsin."),
+      t("settings.experience.plannerNotifTitle"),
+      t("settings.experience.plannerNotifToggleDesc"),
       plannerNotifToggle
     );
 
@@ -18597,10 +17781,10 @@ function renderExperienceHubPanel(view, isEn) {
     const profileBlock = element("section", "personalization-group");
     const profileGrid = element("div", "experience-grid-fields");
     profileGrid.append(
-      settingsField(t("settings.experience.brandName"), "brandName", userSettings.brandName || "", "text", "organization", isEn ? "e.g. Helmer" : "Məs: Helmer"),
-      settingsField(t("settings.experience.industry"), "industry", userSettings.industry || "", "text", "off", isEn ? "e.g. B2B SaaS, E-commerce" : "Məs: B2B SaaS, E-ticarət, Kosmetika"),
-      settingsField(t("settings.experience.primaryMarket"), "primaryMarket", userSettings.primaryMarket || "", "text", "off", isEn ? "e.g. Global, North America, Azerbaijan" : "Məs: Azərbaycan (Bakı və regionlar)"),
-      settingsField(t("settings.experience.targetAudience"), "targetAudience", userSettings.targetAudience || "", "text", "off", isEn ? "e.g. Tech founders, Growth marketers" : "Məs: 20-35 yaş gənclər, startaplar")
+      settingsField(t("settings.experience.brandName"), "brandName", userSettings.brandName || "", "text", "organization", t("ui.egHelmer")),
+      settingsField(t("settings.experience.industry"), "industry", userSettings.industry || "", "text", "off", t("ui.egB2BSaaSEcommerce")),
+      settingsField(t("settings.experience.primaryMarket"), "primaryMarket", userSettings.primaryMarket || "", "text", "off", t("ui.egGlobalNorthAmericaAzerbaijan")),
+      settingsField(t("settings.experience.targetAudience"), "targetAudience", userSettings.targetAudience || "", "text", "off", t("ui.egTechFoundersGrowthMarketers"))
     );
     profileGrid.querySelectorAll("input").forEach((inputEl) => {
       inputEl.addEventListener("input", () => syncSaveState());
@@ -18634,7 +17818,7 @@ function renderExperienceHubPanel(view, isEn) {
       dirtyBadge.hidden = !hasChanges;
       saveActions.classList.toggle("is-visible", hasChanges || saving);
       saveBtn.disabled = !hasChanges || saving;
-      saveBtn.textContent = saving ? (isEn ? "Saving…" : "Saxlanılır…") : t("settings.experience.saveBtn");
+      saveBtn.textContent = saving ? (t("ui.saving")) : t("settings.experience.saveBtn");
     };
     syncSaveState();
 
@@ -18671,7 +17855,7 @@ function renderExperienceHubPanel(view, isEn) {
         syncMode();
         syncNav();
         savedSettings = submittedSettings;
-        showToast(isEn ? "Settings saved." : "Parametrlər yadda saxlanıldı.", "success");
+        showToast(t("ui.settingsSaved"), "success");
       } catch (error) {
         if (isIdentityStale(epoch, expectedUserId)) return;
         showToast(error.message, "error");
@@ -18766,11 +17950,15 @@ function leaveSettings() {
 
 function selectSettingsPage(page) {
   if (state.settingsTab === page) return;
+  const prevIndex = SETTINGS_DESTINATIONS.findIndex(([id]) => id === state.settingsTab);
   if (desktopSettings.matches || page !== "account" || settingsTabFromLocation()) pushSettingsLocation(page);
   state.settingsTab = page;
   syncSettingsRail();
   renderSettings();
   syncMobileSettingsNavigation();
+  if (!mobileSettingsNav.hidden && prevIndex >= 0) {
+    glassMotions.get(mobileSettingsNav)?.(prevIndex);
+  }
   const nextView = workspace.querySelector(".settings-view");
   nextView.scrollIntoView({ block: "start", behavior: "instant" });
   const current = isSettingsRailActive() ? settingsRailButtons.get(page) :
@@ -18788,6 +17976,170 @@ const mobileSettingsButtons = new Map(SETTINGS_DESTINATIONS.map(([page, , icon])
   return [page, control];
 }));
 workspaceRoot.after(mobileSettingsNav);
+
+function bindSettingsGlassNav(track) {
+  const pages = SETTINGS_DESTINATIONS.map(([page]) => page);
+  const buttons = pages.map((page) => mobileSettingsButtons.get(page)).filter(Boolean);
+  if (buttons.length < 2) return;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const activeIndex = () => Math.max(0, pages.indexOf(state.settingsTab));
+  let gesture = null;
+  let suppressClick = false;
+  let stopMotion, wake;
+
+  function animate(position, velocity = 0, lift = 0) {
+    stopMotion?.();
+    const rect = track.getBoundingClientRect();
+    if (!rect.width || !document.documentElement.classList.contains("apple-workspace")) return;
+    const left = rect.left + track.clientLeft;
+    const boxes = buttons.map((btn) => btn.getBoundingClientRect());
+    const centers = boxes.map((box) => box.left - left + box.width / 2);
+    const maxIndex = buttons.length - 1;
+    const span = centers[maxIndex] - centers[0];
+    const stepDist = span / maxIndex;
+    const lens = element("span", "workspace-lens");
+    lens.setAttribute("aria-hidden", "true");
+    const clones = buttons.map((btn, i) => {
+      const item = element("span", "workspace-lens-item");
+      item.style.width = boxes[i].width + "px";
+      Array.from(btn.childNodes).forEach((node) => item.append(node.cloneNode(true)));
+      lens.append(item);
+      return item;
+    });
+    track.append(lens);
+    track.classList.add("lens-moving");
+    let frame, last = performance.now(), riseSpeed = 0;
+    stopMotion = () => {
+      cancelAnimationFrame(frame);
+      lens.remove();
+      track.classList.remove("lens-moving");
+      buttons.forEach((btn) => { btn.style.clipPath = ""; });
+      wake = null;
+      stopMotion = null;
+    };
+
+    function tick(now) {
+      if (!track.isConnected || track.hidden || !document.documentElement.classList.contains("apple-workspace")) {
+        gesture = null;
+        stopMotion();
+        return;
+      }
+      const dt = Math.min(.032, Math.max(0, (now - last) / 1000));
+      last = now;
+      const target = activeIndex();
+      const still = reduced.matches;
+      if (gesture) {
+        position = gesture.position;
+        velocity = gesture.velocity * Math.exp(-Math.max(0, now - gesture.time) / 65);
+      }
+      for (let time = dt; time > 0; time -= .008) {
+        const step = Math.min(time, .008);
+        if (!gesture) {
+          velocity += ((target - position) * 480 - velocity * 34) * step;
+          position += velocity * step;
+        }
+        riseSpeed += (((gesture ? 1 : 0) - lift) * 630 - riseSpeed * 41) * step;
+        lift += riseSpeed * step;
+      }
+      if (!gesture && (still || (Math.abs(target - position) < .001 && Math.abs(velocity) < .02 && lift < .003))) {
+        stopMotion();
+        return;
+      }
+      const energy = still ? 0 : Math.min(1, Math.abs(velocity) / 8);
+      const height = still ? 0 : lift;
+      const direction = Math.sign(velocity) * energy;
+      const center = centers[0] + position * stepDist - direction * 2;
+      const baseWidth = boxes[Math.max(0, Math.min(maxIndex, Math.round(position)))].width;
+      const width = baseWidth * (1 + .09 * height + .105 * energy);
+      const x = center - width / 2;
+      const light = gesture ? (gesture.x - left - center) / width : 0;
+      lens.style.width = width + "px";
+      const leading = 50 + direction * 14;
+      lens.style.borderRadius = `${100 - leading}px ${leading}px ${leading}px ${100 - leading}px / 100%`;
+      lens.style.transform = `translate3d(${x}px,-50%,0) scaleY(${1 + height * .19 - energy * .07})`;
+      lens.style.setProperty("--shine-x", Math.max(-3, Math.min(3, light * 6 - velocity * .3)) + "px");
+      lens.style.setProperty("--shine-y", gesture?.y < rect.top + rect.height / 2 ? "2px" : "-2px");
+      lens.style.setProperty("--lift", height);
+      const zoom = 1 + height * .12 + energy * .04;
+      boxes.forEach((box, i) => {
+        const bLeft = box.left - left;
+        const bRight = box.right - left;
+        const cutLeft = Math.max(0, Math.min(box.width, x + width - bLeft));
+        const cutRight = Math.max(0, Math.min(box.width, bRight - x));
+        if (x <= bLeft && x + width >= bRight) {
+          buttons[i].style.clipPath = "inset(0 100% 0 0)";
+        } else if (x > bLeft && x < bRight) {
+          buttons[i].style.clipPath = `inset(-5px ${cutRight}px -5px -5px)`;
+        } else if (x + width > bLeft && x + width < bRight) {
+          buttons[i].style.clipPath = `inset(-5px -5px -5px ${cutLeft}px)`;
+        } else {
+          buttons[i].style.clipPath = "";
+        }
+        clones[i].style.transform = `translateX(${(centers[i] - center) * zoom}px) scale(${zoom},${1 + energy * .04})`;
+      });
+      frame = 0;
+      if (!gesture || Math.abs(1 - lift) > .001 || energy > .001) wake();
+    }
+    wake = () => { if (!frame) frame = requestAnimationFrame(tick); };
+    tick(last);
+  }
+
+  track.addEventListener("pointerdown", (event) => {
+    suppressClick = false;
+    if (!event.isPrimary || event.button !== 0 || gesture || !document.documentElement.classList.contains("apple-workspace")) return;
+    const active = activeIndex();
+    const btn = buttons[active];
+    if (!btn || !btn.contains(event.target) || !btn.setPointerCapture) return;
+    btn.setPointerCapture(event.pointerId);
+    const maxIndex = buttons.length - 1;
+    gesture = {
+      id: event.pointerId, start: event.clientX, x: event.clientX, y: event.clientY,
+      active, position: active, velocity: 0, time: performance.now(),
+      distance: track.clientWidth / buttons.length, maxIndex,
+    };
+    animate(active);
+  });
+
+  track.addEventListener("pointermove", (event) => {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const now = performance.now();
+    wake?.();
+    const delta = (event.clientX - gesture.start) / gesture.distance;
+    const raw = gesture.active + delta;
+    const bounded = Math.max(0, Math.min(gesture.maxIndex, raw));
+    const position = bounded + .075 * Math.tanh((raw - bounded) * 3);
+    const speed = (position - gesture.position) * 1000 / Math.max(8, now - gesture.time);
+    Object.assign(gesture, {
+      x: event.clientX, y: event.clientY, time: now,
+      velocity: Math.max(-9, Math.min(9, .4 * gesture.velocity + .6 * speed)), position,
+    });
+  });
+
+  function release(event) {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const drag = gesture;
+    gesture = null;
+    wake?.();
+    if (event.type !== "pointerup" || track.hidden || !track.isConnected || !track.offsetWidth ||
+        drag.active !== activeIndex()) return;
+    const destination = Math.max(0, Math.min(drag.maxIndex, Math.round(drag.position)));
+    if (destination === drag.active) return;
+    suppressClick = true;
+    selectSettingsPage(pages[destination]);
+    animate(drag.position, drag.velocity * Math.exp(-(performance.now() - drag.time) / 65), 1);
+  }
+
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) track.addEventListener(type, release);
+  track.addEventListener("click", (event) => {
+    if (!suppressClick || !event.detail) return;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  glassMotions.set(track, animate);
+}
+
+if (appleWorkspace) bindSettingsGlassNav(mobileSettingsNav);
 
 function syncMobileSettingsNavigation() {
   mobileSettingsNav.hidden = state.view !== "settings";
@@ -18826,11 +18178,8 @@ function setSettingsRailLabel(control, label, text = label) {
 function setSettingsRailExpanded(expanded) {
   navigationRail.classList.toggle("is-settings-expanded", expanded);
   settingsRailToggle.setAttribute("aria-expanded", String(expanded));
-  const isEn = getLanguage() === "en";
-  const label = isEn
-    ? (expanded ? "Collapse settings navigation" : "Expand settings navigation")
-    : (expanded ? "Parametrlər naviqasiyasını yığ" : "Parametrlər naviqasiyasını genişləndir");
-  setSettingsRailLabel(settingsRailToggle, label, isEn ? "Settings" : "Parametrlər");
+  const label = t(expanded ? "ui.collapseSettings" : "ui.expandSettings");
+  setSettingsRailLabel(settingsRailToggle, label, t("ui.settings"));
 }
 
 const settingsRailToggle = settingsRailButton("panel", () => {
@@ -18871,7 +18220,7 @@ function syncSettingsRail() {
 
 desktopSettings.addEventListener("change", syncSettingsRail);
 
-function securitySettingRow(title, description, action, { tag = "div", rowId, onClick } = {}) {
+function securitySettingRow(title, description, action, { tag = "div", rowId = undefined, onClick = undefined } = {}) {
   const row = tag === "button"
     ? button("", "settings-security-row", onClick)
     : element(tag, "settings-security-row");
@@ -18896,7 +18245,7 @@ function securitySettingsSection(key) {
   return section;
 }
 
-function closeSettingsPasswordDialog(dialog = document.querySelector(".settings-password-dialog[open]")) {
+function closeSettingsPasswordDialog(dialog = /** @type {HTMLDialogElement | null} */ (document.querySelector(".settings-password-dialog[open]"))) {
   if (!dialog?.open) return;
   dialog.querySelector("form").reset();
   dialog.querySelector(".settings-password-message").replaceChildren();
@@ -18914,7 +18263,7 @@ function createSettingsPasswordDialog(isEn) {
   heading.appendChild(title);
   const dismiss = () => closeSettingsPasswordDialog(dialog);
   const close = button("", "legal-modal-close", dismiss);
-  close.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  close.setAttribute("aria-label", t("ui.close"));
   close.appendChild(settingsIcon("close"));
   header.append(heading, close);
 
@@ -18926,7 +18275,7 @@ function createSettingsPasswordDialog(isEn) {
   const actions = element("div", "settings-security-actions");
   const save = button(t("settings.security.changePasswordBtn"), "security-button security-button-primary");
   save.type = "submit";
-  actions.append(button(isEn ? "Cancel" : "İmtina et", "security-button", dismiss), save);
+  actions.append(button(t("ui.cancelVariantDialog"), "security-button", dismiss), save);
   form.append(
     message,
     currentPassword,
@@ -18944,7 +18293,7 @@ function createSettingsPasswordDialog(isEn) {
     event.preventDefault();
     if (save.disabled) return;
     if (form.newPassword.value !== form.confirmPassword.value) {
-      settingsMessage(message, isEn ? "New passwords do not match." : "Yeni şifrələr eyni deyil.");
+      settingsMessage(message, t("ui.newPasswordsDoNotMatch"));
       return;
     }
     const epoch = state.identityEpoch;
@@ -18961,7 +18310,7 @@ function createSettingsPasswordDialog(isEn) {
       });
       if (isIdentityStale(epoch, expectedUserId)) return;
       form.reset();
-      const success = isEn ? "Password updated. Other sessions terminated." : "Şifrə yeniləndi. Digər sessiyalar bağlandı.";
+      const success = t("ui.passwordUpdatedOtherSessionsTerminated");
       if (dialog.open) settingsMessage(message, success, "success");
       else showToast(success, "success");
     } catch (error) {
@@ -19478,55 +18827,6 @@ function renderSettings() {
   }
   sidebar.append(profile, destinations, back);
 
-  function createExperienceAccordion({ title, desc, badgeNode = null, isOpen = false, contentNode }) {
-    const details = document.createElement("details");
-    details.className = "experience-accordion";
-    if (isOpen) details.open = true;
-
-    const summary = element("summary", "experience-accordion-summary");
-    const summaryLeft = element("div", "experience-accordion-left");
-    const titleRow = element("div", "experience-accordion-title-row");
-    titleRow.appendChild(element("strong", "experience-accordion-title", title));
-    if (badgeNode) titleRow.appendChild(badgeNode);
-    summaryLeft.appendChild(titleRow);
-    if (desc) summaryLeft.appendChild(element("p", "experience-accordion-desc", desc));
-
-    const iconWrap = element("span", "experience-accordion-icon");
-    iconWrap.innerHTML = '<svg class="experience-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
-
-    summary.append(summaryLeft, iconWrap);
-    const body = element("div", "experience-accordion-content");
-    body.appendChild(contentNode);
-    details.append(summary, body);
-    return details;
-  }
-
-  function createExperienceCategorySection({ title, desc, iconSvg, contentNodes = [] }) {
-    const section = element("div", "experience-category-section");
-    const header = element("div", "experience-category-header");
-
-    if (iconSvg) {
-      const iconWrap = element("span", "experience-category-icon");
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.innerHTML = iconSvg;
-      header.appendChild(iconWrap);
-    }
-
-    const textWrap = element("div", "experience-category-text");
-    textWrap.appendChild(element("h3", "experience-category-title", title));
-    if (desc) {
-      textWrap.appendChild(element("p", "experience-category-desc", desc));
-    }
-    header.appendChild(textWrap);
-
-    const cardsContainer = element("div", "experience-category-cards");
-    contentNodes.filter(Boolean).forEach((node) => cardsContainer.appendChild(node));
-
-    section.append(header, cardsContainer);
-    return { section, cardsContainer };
-  }
-
-  let panel;
   if (state.settingsTab === "account") {
     content.classList.add("settings-content-account");
     content.appendChild(buildAccountPanel());
@@ -19601,8 +18901,8 @@ function renderSettings() {
     dataPrivacy.append(securityDetails, modelRow);
 
     if (!state.currentUser) {
-      const resetBtn = button(isEn ? "Reset Local Session" : "Lokal sessiyanı sıfırla", "security-button", async () => {
-        if (confirm(isEn ? "Reset local guest data and refresh workspace?" : "Lokal məlumatları sıfırlamaq və səhifəni yeniləmək istəyirsiniz?")) {
+      const resetBtn = button(t("ui.resetLocalSession"), "security-button", async () => {
+        if (confirm(t("ui.resetLocalGuestDataAndRefreshWorkspace"))) {
           const epoch = state.identityEpoch;
           const expectedUserId = state.currentUser?.id || null;
           resetBtn.disabled = true;
@@ -19619,20 +18919,20 @@ function renderSettings() {
       });
       const guestActions = element("div", "settings-security-actions");
       guestActions.append(
-        button(isEn ? "Create account" : "Hesab yarat", "security-button security-button-outlined", () => { window.location.href = "/signup?returnTo=/workspace"; }),
-        button(isEn ? "Log in" : "Daxil ol", "security-button", () => { window.location.href = "/login?returnTo=/workspace"; })
+        button(t("ui.createAccount"), "security-button security-button-outlined", () => { window.location.href = "/signup?returnTo=/workspace"; }),
+        button(t("ui.logIn"), "security-button", () => { window.location.href = "/login?returnTo=/workspace"; })
       );
       authentication.append(
         securitySettingRow(
-          isEn ? "Guest Local Sandbox Controls" : "Qonaq Mühiti İdarəetməsi",
-          isEn ? "Reset this browser's isolated local memory and purge session cookies immediately." : "Bu brauzerdəki lokal yaddaşı və sessiya kukilərini dərhal sıfırlayın.",
+          t("ui.guestLocalSandboxControls"),
+          t("ui.resetThisBrowsersIsolatedLocalMemoryAndPurge"),
           resetBtn
         )
       );
       accountActions.append(
         securitySettingRow(
-          isEn ? "Secure your workspace with an account" : "İş mühitinizi hesabla qoruyun",
-          isEn ? "Create an account to enable Argon2id password protection and multi-device session security." : "Şifrə mühafizəsi və çoxcihazlı təhlükəsizlik üçün hesab yaradın.",
+          t("ui.secureYourWorkspaceWithAnAccount"),
+          t("ui.createAnAccountToEnableArgon2idPasswordProtection"),
           guestActions
         )
       );
@@ -19649,7 +18949,7 @@ function renderSettings() {
       );
 
       const logoutOtherBtn = button(
-        isEn ? "Sign out other devices" : "Digər cihazlardan çıxış",
+        t("ui.signOutOtherDevices"),
         "security-button",
         async () => {
           const epoch = state.identityEpoch;
@@ -19658,10 +18958,10 @@ function renderSettings() {
           try {
             await authRequest("/api/auth/logout-all", { method: "POST", body: "{}" });
             if (isIdentityStale(epoch, expectedUserId)) return;
-            showToast(isEn ? "Signed out of all other devices." : "Digər bütün cihazlardakı sessiyalar bağlandı.", "success");
+            showToast(t("ui.signedOutOfAllOtherDevices"), "success");
           } catch (err) {
             if (isIdentityStale(epoch, expectedUserId)) return;
-            showToast(err.message || (isEn ? "Could not sign out other devices." : "Xəta baş verdi."), "error");
+            showToast(err.message || (t("ui.couldNotSignOutOtherDevices")), "error");
           } finally {
             if (!isIdentityStale(epoch, expectedUserId)) logoutOtherBtn.disabled = false;
           }
@@ -19683,31 +18983,29 @@ function renderSettings() {
       let deleteAccountRow;
       if (isPendingDeletion) {
         const schedDate = state.currentUser.scheduledDeletionAt
-          ? new Date(state.currentUser.scheduledDeletionAt).toLocaleDateString(isEn ? "en-US" : "az-AZ", { day: "numeric", month: "long", year: "numeric" })
-          : (isEn ? "in 14 days" : "14 gün sonra");
-        const cancelDeletionBtn = button(isEn ? "Cancel deletion" : "Silinməni ləğv et", "security-button security-button-outlined", async () => {
+          ? new Date(state.currentUser.scheduledDeletionAt).toLocaleDateString(localeFor(getLanguage()), { day: "numeric", month: "long", year: "numeric" })
+          : (t("ui.in14Days"));
+        const cancelDeletionBtn = button(t("ui.cancelDeletion"), "security-button security-button-outlined", async () => {
           const epoch = state.identityEpoch;
           const expectedUserId = state.currentUser?.id || null;
           cancelDeletionBtn.disabled = true;
-          cancelDeletionBtn.textContent = isEn ? "Restoring…" : "Bərpa edilir…";
+          cancelDeletionBtn.textContent = t("ui.restoring");
           try {
             const res = await authRequest("/api/auth/account/cancel-deletion", { method: "POST" });
             if (isIdentityStale(epoch, expectedUserId)) return;
             if (res?.user) state.currentUser = res.user;
-            showToast(isEn ? "Deletion cancelled and account restored." : "Silinmə sorğusu ləğv edildi və hesabınız bərpa olundu.", "success");
+            showToast(t("ui.deletionCancelledAndAccountRestored"), "success");
             render();
           } catch (err) {
             if (isIdentityStale(epoch, expectedUserId)) return;
-            showToast(err.message || (isEn ? "An error occurred." : "Xəta baş verdi."), "error");
+            showToast(err.message || (t("ui.anErrorOccurredVariantDialog")), "error");
             cancelDeletionBtn.disabled = false;
-            cancelDeletionBtn.textContent = isEn ? "Cancel deletion" : "Silinməni ləğv et";
+            cancelDeletionBtn.textContent = t("ui.cancelDeletion");
           }
         });
         deleteAccountRow = securitySettingRow(
-          isEn ? "Account deletion pending" : "Hesabın silinməsi gözlənilir",
-          isEn
-            ? `Your account is scheduled for deletion on ${schedDate}. You can cancel deletion anytime before this date.`
-            : `Hesabınız 14 günlük gözləmə rejimindədir. Yekun silinmə tarixi: ${schedDate}. Bu tarixə qədər silinməni istədiyiniz vaxt ləğv edə bilərsiniz.`,
+          t("ui.accountDeletionPending"),
+          t("ui.deletionDate", { date: schedDate }),
           cancelDeletionBtn
         );
         deleteAccountRow.classList.add("is-pending");
@@ -19790,35 +19088,28 @@ function renderSettings() {
 }
 
 function formatArchiveDate(value) {
-  const isEn = getLanguage() === "en";
-  if (!value) return isEn ? "Just now" : "İndi";
+  if (!value) return t("ui.justNow");
   const date = new Date(value);
-  if (isNaN(date.getTime())) return isEn ? "Just now" : "İndi";
+  if (isNaN(date.getTime())) return t("ui.justNow");
 
   const now = new Date();
   const isToday = date.toDateString() === now.toDateString();
-  if (isToday) return isEn ? "Today" : "Bu gün";
+  if (isToday) return t("ui.today");
 
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
   const isYesterday = date.toDateString() === yesterday.toDateString();
-  if (isYesterday) return isEn ? "Yesterday" : "Dünən";
+  if (isYesterday) return t("ui.yesterday");
 
-  const monthsAz = ["Yan", "Fev", "Mar", "Apr", "May", "İyn", "İyl", "Avq", "Sen", "Okt", "Noy", "Dek"];
-  const monthsEn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const months = isEn ? monthsEn : monthsAz;
-  const day = date.getDate();
-  const month = months[date.getMonth()] || "";
-
-  if (date.getFullYear() === now.getFullYear()) {
-    return isEn ? `${month} ${day}` : `${day} ${month}`;
-  }
-  return isEn ? `${month} ${day}, ${date.getFullYear()}` : `${day} ${month} ${date.getFullYear()}`;
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return new Intl.DateTimeFormat(localeFor(getLanguage()), {
+    day: "numeric", month: "short", year: sameYear ? undefined : "numeric",
+  }).format(date);
 }
 
 function closeAllArchiveMenus(restoreFocus = false) {
-  document.querySelectorAll(".archive-context-menu:not([hidden]), .archive-sort-menu:not([hidden])").forEach((menu) => {
-    const trigger = menu.previousElementSibling;
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".archive-context-menu:not([hidden]), .archive-sort-menu:not([hidden])")).forEach((menu) => {
+    const trigger = /** @type {HTMLElement | null} */ (menu.previousElementSibling);
     if (restoreFocus || menu.contains(document.activeElement)) trigger.focus({ preventScroll: true });
     trigger.setAttribute("aria-expanded", "false");
     menu.inert = true;
@@ -19850,12 +19141,12 @@ function bindArchiveMenu(trigger, menu) {
 }
 
 document.addEventListener("click", (e) => {
-  if (!e.target.closest("#railArchiveContainer")) {
+  if (!/** @type {Element} */ (e.target).closest("#railArchiveContainer")) {
     hideRailArchivePopover(true);
   }
   closeAllArchiveMenus();
   document.querySelectorAll(".settings-lang-dropdown[open]").forEach((d) => {
-    if (!d.contains(e.target)) d.removeAttribute("open");
+    if (!d.contains(/** @type {Element} */ (e.target))) d.removeAttribute("open");
   });
 });
 
@@ -19867,8 +19158,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 function openArchivePromptModal({ title, label, initialValue, confirmText = "", onConfirm }) {
-  const isEn = getLanguage() === "en";
-  const defaultConfirmText = confirmText || (isEn ? "Save" : "Yadda saxla");
+  const defaultConfirmText = confirmText || (t("ui.save"));
   document.querySelectorAll(".archive-modal-overlay").forEach((el) => el.remove());
   const overlay = element("div", "archive-modal-overlay");
   const card = element("div", "archive-modal-card");
@@ -19879,10 +19169,10 @@ function openArchivePromptModal({ title, label, initialValue, confirmText = "", 
   const input = element("input", "archive-modal-input");
   input.type = "text";
   input.value = initialValue || "";
-  input.placeholder = label || (isEn ? "Strategy name" : "Strategiya adı");
+  input.placeholder = label || (t("ui.strategyName"));
 
   const actions = element("div", "archive-modal-actions");
-  const cancelBtn = button(isEn ? "Cancel" : "Ləğv et", "archive-modal-cancel", () => overlay.remove());
+  const cancelBtn = button(t("ui.cancel"), "archive-modal-cancel", () => overlay.remove());
   const confirmBtn = button(defaultConfirmText, "archive-modal-confirm", async () => {
     const val = input.value.trim();
     if (!val) return;
@@ -19915,9 +19205,8 @@ function openArchivePromptModal({ title, label, initialValue, confirmText = "", 
 }
 
 function openArchiveConfirmModal({ title, message, cancelText = "", confirmText = "", isDestructive = false, onConfirm }) {
-  const isEn = getLanguage() === "en";
-  const defaultCancelText = cancelText || (isEn ? "Cancel" : "Ləğv et");
-  const defaultConfirmText = confirmText || (isEn ? "Confirm" : "Təsdiq et");
+  const defaultCancelText = cancelText || (t("ui.cancel"));
+  const defaultConfirmText = confirmText || (t("ui.confirm"));
   const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   document.querySelectorAll(".archive-modal-overlay").forEach((el) => el.remove());
   const overlay = element("div", "archive-modal-overlay");
@@ -19990,23 +19279,22 @@ function handleRailHomeClick() {
 }
 
 function createStrategyRowContextMenu(record) {
-  const isEn = getLanguage() === "en";
   const menu = element("div", "archive-context-menu");
 
-  const openItem = button(isEn ? "Open" : "Aç", "archive-menu-item", (e) => {
+  const openItem = button(t("ui.open"), "archive-menu-item", (e) => {
     e.stopPropagation();
     closeAllArchiveMenus(true);
     openSavedStrategy(record.id);
   });
 
-  const renameItem = button(isEn ? "Rename" : "Adını dəyiş", "archive-menu-item", (e) => {
+  const renameItem = button(t("ui.rename"), "archive-menu-item", (e) => {
     e.stopPropagation();
     closeAllArchiveMenus(true);
     openArchivePromptModal({
-      title: isEn ? "Rename strategy" : "Adını dəyiş",
-      label: isEn ? "Strategy name" : "Strategiya adı",
+      title: t("ui.renameStrategy"),
+      label: t("ui.strategyName"),
       initialValue: record.title,
-      confirmText: isEn ? "Save" : "Yadda saxla",
+      confirmText: t("ui.save"),
       onConfirm: async (newTitle) => {
         const epoch = state.identityEpoch;
         const expectedUserId = state.currentUser?.id || null;
@@ -20021,16 +19309,16 @@ function createStrategyRowContextMenu(record) {
           }
           await loadSavedStrategies();
           if (isIdentityStale(epoch, expectedUserId)) return;
-          showToast(isEn ? "Strategy renamed ✓" : "Strategiyanın adı dəyişdirildi ✓");
+          showToast(t("ui.strategyRenamed"));
         } catch (error) {
           if (isIdentityStale(epoch, expectedUserId)) return;
-          showToast(error.message || (isEn ? "Unable to rename strategy." : "Adı dəyişmək mümkün olmadı."), "error");
+          showToast(error.message || (t("ui.unableToRenameStrategy")), "error");
         }
       },
     });
   });
 
-  const duplicateItem = button(isEn ? "Duplicate" : "Dublikat yarat", "archive-menu-item", async (e) => {
+  const duplicateItem = button(t("ui.duplicate"), "archive-menu-item", async (e) => {
     e.stopPropagation();
     closeAllArchiveMenus(true);
     const epoch = state.identityEpoch;
@@ -20040,30 +19328,28 @@ function createStrategyRowContextMenu(record) {
       if (isIdentityStale(epoch, expectedUserId)) return;
       await loadSavedStrategies();
       if (isIdentityStale(epoch, expectedUserId)) return;
-      showToast(isEn ? "Strategy duplicated ✓" : "Strategiyanın dublikatı yaradıldı ✓");
+      showToast(t("ui.strategyDuplicated"));
     } catch (error) {
       if (isIdentityStale(epoch, expectedUserId)) return;
-      showToast(error.message || (isEn ? "Unable to duplicate strategy." : "Dublikat yaratmaq mümkün olmadı."), "error");
+      showToast(error.message || (t("ui.unableToDuplicateStrategy")), "error");
     }
   });
 
-  const saveItem = button(isEn ? "Archive / Saved" : "Arxivlə / Yadda saxla", "archive-menu-item", (e) => {
+  const saveItem = button(t("ui.archiveSaved"), "archive-menu-item", (e) => {
     e.stopPropagation();
     closeAllArchiveMenus(true);
-    showToast(isEn ? "Strategy already preserved in Archive ✓" : "Strategiya artıq arxivdə saxlanılıb ✓");
+    showToast(t("ui.strategyAlreadyPreservedInArchive"));
   });
 
   const divider = element("div", "archive-menu-divider");
 
-  const deleteItem = button(isEn ? "Delete" : "Sil", "archive-menu-item is-destructive", (e) => {
+  const deleteItem = button(t("ui.delete"), "archive-menu-item is-destructive", (e) => {
     e.stopPropagation();
     closeAllArchiveMenus(true);
     openArchiveConfirmModal({
-      title: isEn ? "Delete strategy" : "Strategiyanı sil",
-      message: isEn
-        ? `"${record.title || "This strategy"}" will be permanently removed from Archive. This action cannot be undone.`
-        : `"${record.title || "Bu strategiya"}" arxivdən birdəfəlik silinəcək. Bu əməliyyat geri qaytarılmır.`,
-      confirmText: isEn ? "Delete" : "Sil",
+      title: t("ui.deleteStrategy"),
+      message: t("ui.deleteRecord", { title: record.title || t("ui.thisStrategy") }),
+      confirmText: t("ui.delete"),
       isDestructive: true,
       onConfirm: async () => {
         const epoch = state.identityEpoch;
@@ -20076,10 +19362,10 @@ function createStrategyRowContextMenu(record) {
           }
           await loadSavedStrategies();
           if (isIdentityStale(epoch, expectedUserId)) return;
-          showToast(isEn ? "Strategy deleted from Archive." : "Strategiya arxivdən silindi.");
+          showToast(t("ui.strategyDeletedFromArchive"));
         } catch (error) {
           if (isIdentityStale(epoch, expectedUserId)) return;
-          showToast(error.message || (isEn ? "Unable to delete strategy." : "Strategiyanı silmək mümkün olmadı."), "error");
+          showToast(error.message || (t("ui.unableToDeleteStrategy")), "error");
         }
       },
     });
@@ -20089,77 +19375,11 @@ function createStrategyRowContextMenu(record) {
   return menu;
 }
 
-function renderArchiveBackgroundCta() {
-  if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED) {
-    return null;
-  }
-  try {
-    if (localStorage.getItem("helmer_archive_bg_cta_dismissed") === "1") {
-      return null;
-    }
-  } catch { }
-
-  const banner = element("aside", "archive-bg-cta");
-  banner.setAttribute("role", "note");
-  banner.setAttribute("aria-label", t("archive.bgCtaTitle"));
-
-  const left = element("div", "archive-bg-cta-left");
-  const iconWrap = element("div", "archive-bg-cta-icon");
-  iconWrap.setAttribute("aria-hidden", "true");
-  iconWrap.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`;
-
-  const textWrap = element("div", "archive-bg-cta-text");
-  const tag = element("span", "archive-bg-cta-tag");
-  const tagSparkle = document.createElement("span");
-  tagSparkle.className = "archive-bg-cta-tag-sparkle";
-  tagSparkle.setAttribute("aria-hidden", "true");
-  tagSparkle.innerHTML = `<svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor"><path d="M12 2l2.4 5.6L20 10l-4.4 3.8L16.8 20 12 16.9 7.2 20l1.2-6.2L4 10l5.6-2.4z"/></svg>`;
-  tag.append(tagSparkle, document.createTextNode(t("archive.bgCtaTag")));
-
-  const title = element("strong", "archive-bg-cta-title", t("archive.bgCtaTitle"));
-  const desc = element("p", "archive-bg-cta-desc", t("archive.bgCtaDesc"));
-  textWrap.append(tag, title, desc);
-  left.append(iconWrap, textWrap);
-
-  const actions = element("div", "archive-bg-cta-actions");
-  const actionBtn = button("", "archive-bg-cta-btn", () => {
-    try { localStorage.setItem("helmer_archive_bg_cta_dismissed", "1"); } catch { }
-    resetStrategy();
-  });
-  actionBtn.type = "button";
-  actionBtn.setAttribute("aria-label", t("archive.bgCtaAction"));
-  const arrow = document.createElement("span");
-  arrow.setAttribute("aria-hidden", "true");
-  arrow.className = "archive-bg-cta-arrow";
-  arrow.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>`;
-  actionBtn.append(document.createTextNode(t("archive.bgCtaAction")), arrow);
-
-  const dismissBtn = element("button", "archive-bg-cta-dismiss");
-  dismissBtn.type = "button";
-  dismissBtn.setAttribute("aria-label", t("archive.bgCtaDismiss"));
-  dismissBtn.title = t("archive.bgCtaDismiss");
-  dismissBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
-  dismissBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    try { localStorage.setItem("helmer_archive_bg_cta_dismissed", "1"); } catch { }
-    banner.classList.add("is-dismissed");
-    setTimeout(() => {
-      banner.remove();
-    }, 220);
-  });
-
-  actions.append(actionBtn, dismissBtn);
-  banner.append(left, actions);
-
-  return banner;
-}
-
 let railArchiveHoverTimeout = null;
 
 function renderRailArchivePopover() {
   const popover = document.querySelector("#railArchivePopover");
   if (!popover) return;
-  const isEn = getLanguage() === "en";
   popover.replaceChildren();
 
   const header = element("div", "rail-archive-popover-header", t("archive.recentStrategies"));
@@ -20187,7 +19407,7 @@ function renderRailArchivePopover() {
       const title = element(
         "span",
         "rail-archive-popover-item-title",
-        strat.title || (isEn ? "Untitled strategy" : "Adsız strategiya")
+        strat.title || (t("ui.untitledStrategyVariant"))
       );
       const date = element(
         "span",
@@ -20232,7 +19452,7 @@ function showRailArchivePopover() {
     clearTimeout(railArchiveHoverTimeout);
     railArchiveHoverTimeout = null;
   }
-  const popover = document.querySelector("#railArchivePopover");
+  const popover = /** @type {HTMLElement | null} */ (document.querySelector("#railArchivePopover"));
   if (!popover) return;
 
   if (!popover.hidden && popover.classList.contains("is-visible")) {
@@ -20249,7 +19469,7 @@ function hideRailArchivePopover(immediate = false) {
     clearTimeout(railArchiveHoverTimeout);
     railArchiveHoverTimeout = null;
   }
-  const popover = document.querySelector("#railArchivePopover");
+  const popover = /** @type {HTMLElement | null} */ (document.querySelector("#railArchivePopover"));
   if (!popover) return;
 
   if (immediate) {
@@ -20267,7 +19487,7 @@ function hideRailArchivePopover(immediate = false) {
 
 function setupRailArchiveHover() {
   const container = document.querySelector("#railArchiveContainer");
-  const popover = document.querySelector("#railArchivePopover");
+  const popover = /** @type {HTMLElement | null} */ (document.querySelector("#railArchivePopover"));
   const btn = document.querySelector("#railStrategiesButton");
   if (!container || !popover || !btn) return;
 
@@ -20287,15 +19507,15 @@ function setupRailArchiveHover() {
     cancelHide();
   });
 
-  container.addEventListener("mouseleave", (e) => {
-    if (e.relatedTarget && (container.contains(e.relatedTarget) || popover.contains(e.relatedTarget))) {
+  container.addEventListener("mouseleave", (/** @type {MouseEvent} */ e) => {
+    if (e.relatedTarget instanceof Node && (container.contains(e.relatedTarget) || popover.contains(e.relatedTarget))) {
       return;
     }
     hideRailArchivePopover();
   });
 
   popover.addEventListener("mouseleave", (e) => {
-    if (e.relatedTarget && (container.contains(e.relatedTarget) || popover.contains(e.relatedTarget))) {
+    if (e.relatedTarget instanceof Node && (container.contains(e.relatedTarget) || popover.contains(e.relatedTarget))) {
       return;
     }
     hideRailArchivePopover();
@@ -20389,7 +19609,6 @@ function createArchiveOpenButton(title, onOpen) {
 }
 
 function renderStrategyList() {
-  const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-list");
   workspace.replaceChildren();
 
@@ -20406,10 +19625,10 @@ function renderStrategyList() {
 
   if (!state.currentUser) {
     const locked = element("div", "archive-guest-notice");
-    const signUp = element("a", "archive-guest-signup", isEn ? "Sign Up" : "Qeydiyyatdan keç");
+    const signUp = element("a", "archive-guest-signup", t("ui.signUp"));
     signUp.href = `/signup?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
     locked.append(
-      element("p", "archive-guest-locked-text", getGuestRestrictionNotice(GUEST_RESTRICTION_NOTICES.strategy, isEn)),
+      element("p", "archive-guest-locked-text", getGuestRestrictionNotice(GUEST_RESTRICTION_NOTICES.strategy)),
       signUp,
     );
     view.appendChild(locked);
@@ -20424,8 +19643,8 @@ function renderStrategyList() {
     const emptyNewBtn = button("", "archive-new-btn", resetStrategy);
     emptyNewBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span>${t("archive.buildSomethingNew")}</span>`;
     empty.append(
-      element("h2", "archive-empty-title", isEn ? "No strategies yet" : "Hələ strategiya yoxdur"),
-      element("p", "archive-empty-desc", isEn ? "Get started by building your first go-to-market strategy." : "İlk strategiyanı yaradaraq işə başla."),
+      element("h2", "archive-empty-title", t("ui.noStrategiesYet")),
+      element("p", "archive-empty-desc", t("ui.getStartedByBuildingYourFirstGotomarketStrategy")),
       emptyNewBtn,
     );
     view.appendChild(empty);
@@ -20439,9 +19658,9 @@ function renderStrategyList() {
       }
     };
     const filterTabsConfig = [
-      { key: "all", label: isEn ? "All" : "Hamısı" },
-      { key: "recent", label: isEn ? "Recent" : "Son" },
-      { key: "saved", label: isEn ? "Saved" : "Yadda saxlanmış" },
+      { key: "all", label: t("ui.all") },
+      { key: "recent", label: t("ui.recent") },
+      { key: "saved", label: t("ui.savedVariant") },
     ];
     filterTabsConfig.forEach(({ key, label }) => {
       const tabBtn = button(label, "archive-tab", () => {
@@ -20455,14 +19674,14 @@ function renderStrategyList() {
 
     let currentSort = "newest";
     const sortLabels = {
-      newest: isEn ? "Most Recent" : "Son yenilənən",
-      oldest: isEn ? "Oldest First" : "Ən köhnə",
-      alphabetical: isEn ? "Alphabetical (A–Z)" : "Əlifba sırası",
+      newest: t("ui.mostRecent"),
+      oldest: t("ui.oldestFirst"),
+      alphabetical: t("ui.alphabeticalAZ"),
     };
     const sortWrap = element("div", "archive-sort-wrap");
     const sortBtn = button("", "archive-sort-btn");
     const labelSortButton = () => {
-      const label = `${isEn ? "Sort strategies" : "Strategiyaları sırala"} · ${sortLabels[currentSort]}`;
+      const label = `${t("ui.sortStrategies")} · ${sortLabels[currentSort]}`;
       sortBtn.setAttribute("aria-label", label);
       sortBtn.title = label;
     };
@@ -20488,7 +19707,7 @@ function renderStrategyList() {
     bindArchiveMenu(sortBtn, sortMenu);
     sortWrap.append(sortBtn, sortMenu);
 
-    const searchLabel = isEn ? "Search strategies" : "Strategiyalarda axtar";
+    const searchLabel = t("ui.searchStrategies");
     const searchIcon = `<svg class="archive-search-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/></svg>`;
     const searchBtn = button("", "archive-search-btn", () => search.focus());
     searchBtn.innerHTML = searchIcon;
@@ -20501,7 +19720,7 @@ function renderStrategyList() {
 
     const search = element("input", "archive-search-input");
     search.type = "search";
-    search.placeholder = isEn ? "Search strategies…" : "Strategiya axtar…";
+    search.placeholder = t("ui.searchStrategiesVariantDialog");
     search.setAttribute("aria-label", searchLabel);
     searchWrap.appendChild(search);
 
@@ -20521,11 +19740,11 @@ function renderStrategyList() {
     const list = element("div", "strategy-library");
 
     const drawRows = () => {
-      const query = search.value.trim().toLocaleLowerCase(isEn ? "en" : "az");
+      const query = search.value.trim().toLocaleLowerCase(getLanguage());
       list.replaceChildren();
 
       // Render active background jobs seamlessly
-      const matchingBgJobs = activeBgJobs.filter((job) => !query || `${job.brief || ""} ${job.strategy?.summary || ""}`.toLocaleLowerCase(isEn ? "en" : "az").includes(query));
+      const matchingBgJobs = activeBgJobs.filter((job) => !query || `${job.brief || ""} ${job.strategy?.summary || ""}`.toLocaleLowerCase(getLanguage()).includes(query));
       if (currentFilterKey !== "saved") {
         matchingBgJobs.forEach((job) => {
           const isGenerating = job.status === "generating";
@@ -20533,32 +19752,32 @@ function renderStrategyList() {
           const isError = job.status === "error" || unavailable;
           const row = element("article", "strategy-library-row");
 
-          const briefTitle = job.brief ? (job.brief.length > 70 ? job.brief.slice(0, 70) + "…" : job.brief) : (isEn ? "New Strategy" : "Yeni Strategiya");
+          const briefTitle = job.brief ? (job.brief.length > 70 ? job.brief.slice(0, 70) + "…" : job.brief) : (t("ui.newStrategy"));
           const subtitle = isGenerating
-            ? (isEn ? "Analyzing inputs and synthesizing strategic framework…" : "Məlumatlar analiz olunur və strateji plan formalaşdırılır…")
+            ? (t("ui.analyzingInputsAndSynthesizingStrategicFramework"))
             : isError
-              ? (job.error || (isEn ? "An error occurred during generation." : "Generasiya zamanı xəta baş verdi."))
+              ? (job.error || (t("ui.anErrorOccurredDuringGeneration")))
               : (firstSentences(job.strategy?.summary || job.brief, 1));
 
           const title = isGenerating ? briefTitle : (job.strategy?.title || briefTitle);
           const copy = element("div", "archive-row-copy");
           const metaLine = element("div", "archive-row-meta-line");
-          const startedAt = element("span", "", `${isEn ? "Started " : "Başladı "}${formatArchiveDate(job.startedAt)} · ${isGenerating ? (isEn ? "Background" : "Arxa planda") : isError ? (isEn ? "Error" : "Xəta") : "v1"}`);
-          const status = unavailable ? (isEn ? "Status unavailable" : "Vəziyyət məlum deyil")
-            : isGenerating ? (isEn ? "Generating" : "Hazırlanır") : isError ? (isEn ? "Error" : "Xəta") : (isEn ? "Ready" : "Hazırdır");
+          const startedAt = element("span", "", `${t("ui.started")}${formatArchiveDate(job.startedAt)} · ${isGenerating ? (t("ui.background")) : isError ? (t("ui.error")) : "v1"}`);
+          const status = unavailable ? (t("ui.statusUnavailable"))
+            : isGenerating ? (t("ui.generatingVariant")) : isError ? (t("ui.error")) : (t("ui.ready"));
           metaLine.append(startedAt, element("span", isError ? "archive-row-status is-error" : "archive-row-status", status));
           copy.append(element("h2", "archive-row-title", title), element("p", "archive-row-desc", subtitle), metaLine);
           row.append(copy);
 
           if (isError) {
-            const retryBtn = button(isEn ? "Retry" : "Yoxla", "bg-job-retry-btn", (e) => {
+            const retryBtn = button(t("ui.retryVariant"), "bg-job-retry-btn", (e) => {
               e.stopPropagation();
               job.status = "generating";
               job.error = null;
               resumeBackgroundJobs();
               render();
             });
-            const deleteBtn = button(isEn ? "Delete" : "Sil", "bg-job-delete-btn", (e) => {
+            const deleteBtn = button(t("ui.delete"), "bg-job-delete-btn", (e) => {
               e.stopPropagation();
               dismissBuildFailure(job.idempotencyKey);
               removeBackgroundJob(job.id);
@@ -20575,7 +19794,7 @@ function renderStrategyList() {
         });
       }
 
-      let records = state.savedStrategies.filter((record) => !query || `${record.title} ${record.strategy?.summary || record.brief}`.toLocaleLowerCase(isEn ? "en" : "az").includes(query));
+      let records = state.savedStrategies.filter((record) => !query || `${record.title} ${record.strategy?.summary || record.brief}`.toLocaleLowerCase(getLanguage()).includes(query));
 
       if (currentFilterKey === "recent") {
         const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -20590,7 +19809,7 @@ function renderStrategyList() {
           return (a.updatedAt || a.createdAt || "").localeCompare(b.updatedAt || b.createdAt || "");
         }
         if (currentSort === "alphabetical") {
-          return (a.title || "").localeCompare(b.title || "", isEn ? "en" : "az");
+          return (a.title || "").localeCompare(b.title || "", getLanguage());
         }
         return (b.updatedAt || b.createdAt || "").localeCompare(a.updatedAt || a.createdAt || "");
       });
@@ -20598,11 +19817,11 @@ function renderStrategyList() {
       if (!records.length && (!matchingBgJobs.length || currentFilterKey === "saved")) {
         const noRes = element("div", "archive-no-results");
         noRes.append(
-          element("h3", "", isEn ? "No results found" : "Nəticə tapılmadı"),
+          element("h3", "", t("ui.noResultsFound")),
           element("p", "", query
-            ? (isEn ? `No strategies found matching “${search.value.trim()}”.` : `“${search.value.trim()}” üçün uyğun strategiya yoxdur.`)
-            : (isEn ? "No strategies match this filter." : "Bu filter üçün uyğun strategiya yoxdur.")),
-          button(isEn ? "Clear filters" : "Filterləri təmizlə", "archive-clear-filters-btn", () => {
+            ? (t("ui.noStrategies", { query: search.value.trim() }))
+            : (t("ui.noStrategiesMatchThisFilter"))),
+          button(t("ui.clearFilters"), "archive-clear-filters-btn", () => {
             search.value = "";
             selectFilter("all");
             updateRows();
@@ -20630,10 +19849,10 @@ function renderStrategyList() {
         const row = element("article", "strategy-library-row");
         const copy = element("div", "archive-row-copy");
         const metaLine = element("div", "archive-row-meta-line");
-        metaLine.title = `${formatDate(recordDate)} · ${isEn ? "Version " : "Versiya "}${record.versionCount || 1}`;
+        metaLine.title = `${formatDate(recordDate)} · ${t("ui.version")}${record.versionCount || 1}`;
         metaLine.append(
           element("span", "", `${dateLabel} · v${record.versionCount || 1}`),
-          element("span", "archive-row-status", isEn ? "Ready" : "Hazırdır"),
+          element("span", "archive-row-status", t("ui.ready")),
         );
 
         const title = element("h2", "archive-row-title", record.title);
@@ -20644,7 +19863,7 @@ function renderStrategyList() {
 
         const actionsWrap = element("div", "archive-row-actions");
         const moreBtn = button("", "archive-more-btn");
-        moreBtn.setAttribute("aria-label", isEn ? "Strategy actions" : "Strategiya əməliyyatları");
+        moreBtn.setAttribute("aria-label", t("ui.strategyActions"));
         moreBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>`;
 
         const contextMenu = createStrategyRowContextMenu(record);
@@ -20685,8 +19904,7 @@ async function openSavedStrategy(id) {
       return;
     }
     if (typeof BUILD_BACKGROUND_EXECUTION_ENABLED === "boolean" && !BUILD_BACKGROUND_EXECUTION_ENABLED && state.status === "generating") {
-      const isEn = getLanguage() === "en";
-      showToast(isEn ? "A strategy is currently generating. Stop it first to open another strategy." : "Strategiya hazırda hazırlanır. Başqa strategiyanı açmaq üçün əvvəlcə dayandırın.", "info");
+      showToast(t("ui.aStrategyIsCurrentlyGeneratingStopItFirstVariant"), "info");
       return;
     }
     if (state.status === "generating") {
@@ -20793,11 +20011,10 @@ function isPlannerNotificationSnoozed() {
 }
 
 function snoozePlannerNotification(hours = 2) {
-  const isEn = getLanguage() === "en";
   const snoozeTime = Date.now() + hours * 60 * 60 * 1000;
   localStorage.setItem("helmer_planner_snooze_until", String(snoozeTime));
   showToast(
-    t("planner.notifSnoozedToast") || (isEn ? "Reminder snoozed for 2 hours" : "Xatırlatma 2 saatlıq təxirə salındı"),
+    t("planner.notifSnoozedToast"),
     "info"
   );
 }
@@ -20837,8 +20054,7 @@ function checkAndShowPlannerVisitNotification() {
     toast.remove();
   };
 
-  const isEn = getLanguage() === "en";
-  const rawName = getUserFirstName() || (isEn ? "Leader" : "Lider");
+  const rawName = getUserFirstName() || (t("ui.leader"));
 
   document.querySelectorAll(".planner-visit-toast").forEach((el) => el.remove());
 
@@ -20855,30 +20071,28 @@ function checkAndShowPlannerVisitNotification() {
     </svg>
   `;
   const titleWrap = element("div", "planner-visit-toast-title-wrap");
-  const title = element("strong", "planner-visit-toast-title", isEn ? "Planner Reminder" : "Planlaşdırılanlar Xatırlatması");
+  const title = element("strong", "planner-visit-toast-title", t("ui.plannerReminder"));
   const taskCountBadge = element(
     "span",
     "planner-visit-toast-badge",
-    isEn ? `${urgentTasks.length} pending` : `${urgentTasks.length} icra gözləyən`
+    t("ui.pending", { count: urgentTasks.length })
   );
   titleWrap.append(title, taskCountBadge);
 
   const closeBtn = button("✕", "planner-visit-toast-close", dismiss);
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
 
   topRow.append(iconWrap, titleWrap, closeBtn);
 
-  const messageText = isEn
-    ? `Hello, ${rawName}! You still have pending priority task(s) in Planner waiting for execution. Don't forget to review them.`
-    : `Salam, ${rawName}! Planlaşdırılanlarda hələ də icra gözləyən prioritet tapşırıq(ların) mövcuddur. Nəzərdən keçirməyi unutma.`;
+  const messageText = t("ui.reminder", { name: rawName });
 
   const messageEl = element("p", "planner-visit-toast-message", messageText);
 
   const actionsRow = element("div", "planner-visit-toast-actions");
 
   const reviewBtn = button(
-    t("planner.notifReviewTasks") || (isEn ? "Review tasks" : "Nəzərdən keçir"),
+    t("planner.notifReviewTasks"),
     "planner-visit-btn-review primary-button",
     () => {
       dismiss();
@@ -20891,7 +20105,7 @@ function checkAndShowPlannerVisitNotification() {
   reviewBtn.type = "button";
 
   const remindLaterBtn = button(
-    t("planner.notifRemindLater") || (isEn ? "Remind me later" : "Daha sonra xatırlat"),
+    t("planner.notifRemindLater"),
     "planner-visit-btn-snooze secondary-button",
     () => {
       toast.remove();
@@ -20904,7 +20118,7 @@ function checkAndShowPlannerVisitNotification() {
 
   const bottomRow = element("div", "planner-visit-toast-bottom");
   const disableBtn = button(
-    t("planner.notifDeactivate") || (isEn ? "Turn off reminders" : "Bildirişləri deaktiv et"),
+    t("planner.notifDeactivate"),
     "planner-visit-btn-disable",
     async () => {
       dismiss();
@@ -20919,14 +20133,13 @@ function checkAndShowPlannerVisitNotification() {
 }
 
 function renderPlannerNotificationContent(container, closeFn) {
-  const isEn = getLanguage() === "en";
   container.replaceChildren();
 
   const isEnabled = isPlannerNotificationsEnabled();
   if (!isEnabled) {
     const disabledCard = element("div", "planner-notif-empty-state");
     disabledCard.innerHTML = `
-      <p>${escapeHtml(isEn ? "Priority task reminders are disabled." : "Prioritet tapşırıq xatırlatmaları deaktiv edilib.")}</p>
+      <p>${escapeHtml(t("ui.priorityTaskRemindersAreDisabled"))}</p>
     `;
     container.appendChild(disabledCard);
     return;
@@ -20940,8 +20153,8 @@ function renderPlannerNotificationContent(container, closeFn) {
         <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
         <polyline points="22 4 12 14.01 9 11.01"/>
       </svg>
-      <strong>${escapeHtml(t("planner.notifAllCaughtUp") || (isEn ? "All caught up" : "Hər şey qaydasındadır"))}</strong>
-      <p>${escapeHtml(t("planner.notifAllCaughtUpDesc") || (isEn ? "No pending priority tasks waiting for execution ✓" : "İcra gözləyən prioritet tapşırıq yoxdur ✓"))}</p>
+      <strong>${escapeHtml(t("planner.notifAllCaughtUp"))}</strong>
+      <p>${escapeHtml(t("planner.notifAllCaughtUpDesc"))}</p>
     `;
     container.appendChild(emptyState);
     return;
@@ -20950,7 +20163,7 @@ function renderPlannerNotificationContent(container, closeFn) {
   const subhead = element(
     "div",
     "planner-notif-subhead",
-    t("planner.notifWindowSubtitle") || (isEn ? "Pending priority tasks" : "İcra gözləyən prioritet tapşırıqlar")
+    t("planner.notifWindowSubtitle")
   );
   container.appendChild(subhead);
 
@@ -20959,7 +20172,7 @@ function renderPlannerNotificationContent(container, closeFn) {
     const item = element("div", "planner-notif-task-item");
     const dot = element("span", "planner-notif-task-dot");
     const text = element("span", "planner-notif-task-text", task.text);
-    const badge = element("span", "planner-notif-task-badge", task.groupLabel || (isEn ? "Priority" : "Prioritet"));
+    const badge = element("span", "planner-notif-task-badge", task.groupLabel || (t("ui.priority")));
     item.append(dot, text, badge);
     item.addEventListener("click", () => {
       closeFn();
@@ -20972,7 +20185,7 @@ function renderPlannerNotificationContent(container, closeFn) {
 
   const actionButtons = element("div", "planner-notif-popover-actions");
   const viewAllBtn = button(
-    isEn ? "View all priorities" : "Bütün prioritetlərə bax",
+    t("ui.viewAllPriorities"),
     "primary-button",
     () => {
       closeFn();
@@ -20983,7 +20196,7 @@ function renderPlannerNotificationContent(container, closeFn) {
   viewAllBtn.type = "button";
 
   const snoozeBtn = button(
-    t("planner.notifRemindLater") || (isEn ? "Remind me later" : "Daha sonra xatırlat"),
+    t("planner.notifRemindLater"),
     "secondary-button",
     () => {
       closeFn();
@@ -20997,7 +20210,7 @@ function renderPlannerNotificationContent(container, closeFn) {
 }
 
 function closePlannerNotificationSheet() {
-  const overlay = document.querySelector("#mobileNotifSheetOverlay");
+  const overlay = /** @type {HTMLElement | null} */ (document.querySelector("#mobileNotifSheetOverlay"));
   const bellBtn = document.querySelector(".planner-notif-btn");
   if (bellBtn) bellBtn.classList.remove("is-active");
   if (!overlay || overlay.hidden || overlay.classList.contains("is-closing")) return;
@@ -21023,10 +20236,9 @@ function closePlannerNotificationSheet() {
 }
 
 function openPlannerNotificationSheet(anchorBtn) {
-  const overlay = document.querySelector("#mobileNotifSheetOverlay");
+  const overlay = /** @type {HTMLElement | null} */ (document.querySelector("#mobileNotifSheetOverlay"));
   if (!overlay) return;
 
-  const isEn = getLanguage() === "en";
 
   if (!overlay.hidden && overlay.classList.contains("is-open")) {
     closePlannerNotificationSheet();
@@ -21049,7 +20261,7 @@ function openPlannerNotificationSheet(anchorBtn) {
   const sheet = element("div", "mobile-action-sheet mobile-notif-sheet");
   sheet.setAttribute("role", "dialog");
   sheet.setAttribute("aria-modal", "true");
-  sheet.setAttribute("aria-label", t("planner.notifications") || "Bildirişlər");
+  sheet.setAttribute("aria-label", t("planner.notifications"));
 
   // Drag area & handle
   const dragArea = element("div", "mobile-sheet-drag-area");
@@ -21057,17 +20269,17 @@ function openPlannerNotificationSheet(anchorBtn) {
 
   // Sheet Header
   const header = element("header", "mobile-sheet-header mobile-notif-sheet-header");
-  const title = element("h3", "mobile-sheet-title", t("planner.notifications") || (isEn ? "Notifications" : "Bildirişlər"));
+  const title = element("h3", "mobile-sheet-title", t("planner.notifications"));
 
   const headerActions = element("div", "mobile-notif-sheet-header-actions");
 
   // Reminders Switch Toggle
   const toggleWrap = element("div", "planner-notif-popover-toggle-wrap");
-  const toggleLabel = element("span", "planner-notif-toggle-label", t("planner.notifRemindersActive") || (isEn ? "Reminders active" : "Xatırlatmalar"));
+  const toggleLabel = element("span", "planner-notif-toggle-label", t("planner.notifRemindersActive"));
   const toggleBtn = element("button", `settings-toggle${isPlannerNotificationsEnabled() ? " is-active" : ""}`);
   toggleBtn.type = "button";
   toggleBtn.setAttribute("role", "switch");
-  toggleBtn.setAttribute("aria-label", t("planner.notifRemindersActive") || (isEn ? "Reminders active" : "Xatırlatmalar"));
+  toggleBtn.setAttribute("aria-label", t("planner.notifRemindersActive"));
   toggleBtn.appendChild(element("span", "settings-toggle-thumb"));
 
   const body = element("div", "mobile-sheet-body mobile-notif-sheet-body");
@@ -21091,7 +20303,7 @@ function openPlannerNotificationSheet(anchorBtn) {
   // Close button
   const closeBtn = button("✕", "mobile-sheet-close-btn", closePlannerNotificationSheet);
   closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", t("common.close") || (isEn ? "Close" : "Bağla"));
+  closeBtn.setAttribute("aria-label", t("common.close"));
 
   headerActions.append(toggleWrap, closeBtn);
   header.append(title, headerActions);
@@ -21109,7 +20321,6 @@ function openPlannerNotificationSheet(anchorBtn) {
 }
 
 function togglePlannerNotificationPopover(anchorBtn) {
-  const isEn = getLanguage() === "en";
   const isMobile = window.innerWidth <= 767;
 
   if (isMobile) {
@@ -21128,14 +20339,14 @@ function togglePlannerNotificationPopover(anchorBtn) {
   const popover = element("div", "planner-notif-popover");
 
   const header = element("div", "planner-notif-popover-header");
-  const title = element("strong", "planner-notif-popover-title", t("planner.notifications") || (isEn ? "Notifications" : "Bildirişlər"));
+  const title = element("strong", "planner-notif-popover-title", t("planner.notifications"));
 
   const toggleWrap = element("div", "planner-notif-popover-toggle-wrap");
-  const toggleLabel = element("span", "planner-notif-toggle-label", t("planner.notifRemindersActive") || (isEn ? "Reminders active" : "Xatırlatmalar aktivdir"));
+  const toggleLabel = element("span", "planner-notif-toggle-label", t("planner.notifRemindersActive"));
   const toggleBtn = element("button", `settings-toggle${isPlannerNotificationsEnabled() ? " is-active" : ""}`);
   toggleBtn.type = "button";
   toggleBtn.setAttribute("role", "switch");
-  toggleBtn.setAttribute("aria-label", t("planner.notifRemindersActive") || (isEn ? "Reminders active" : "Xatırlatmalar"));
+  toggleBtn.setAttribute("aria-label", t("planner.notifRemindersActive"));
   toggleBtn.appendChild(element("span", "settings-toggle-thumb"));
 
   const body = element("div", "planner-notif-popover-body");
@@ -21177,7 +20388,6 @@ function togglePlannerNotificationPopover(anchorBtn) {
 
 function executePlannerTask(task) {
   if (!task) return;
-  const isEn = getLanguage() === "en";
 
   setMode("ask");
 
@@ -21206,15 +20416,13 @@ function executePlannerTask(task) {
   state.askMessages = [];
   state.askError = "";
 
-  const taskPrompt = isEn
-    ? `How can I execute this task step-by-step: "${task.text}"? Provide a practical, concrete action plan.`
-    : `"${task.text}" tapşırığını necə icra edə bilərəm? Mənə addım-addım konkret və praktiki icra planı təqdim et.`;
+  const taskPrompt = t("ui.taskPrompt", { task: task.text });
   state.askDraft = taskPrompt;
 
   render();
 
   requestAnimationFrame(() => {
-    const askInput = document.querySelector("#askInput");
+    const askInput = /** @type {HTMLTextAreaElement | null} */ (document.querySelector("#askInput"));
     if (askInput) {
       askInput.focus();
       try {
@@ -21224,14 +20432,13 @@ function executePlannerTask(task) {
   });
 
   const toastMsg = matchedStrategy
-    ? (isEn ? `Context loaded: ${matchedStrategy.title}` : `Strategiya konteksti yükləndi: ${matchedStrategy.title}`)
-    : (isEn ? "Task context loaded" : "Tapşırıq kontekst kimi seçildi");
+    ? (t("ui.loaded", { title: matchedStrategy.title }))
+    : (t("ui.taskContextLoaded"));
   showToast(toastMsg, "info");
 }
 
 function generateExecutionRoadmapForTasks(tasks, groupName = "") {
   if (!tasks || !tasks.length) return;
-  const isEn = getLanguage() === "en";
 
   state.askBriefId = "";
   const primaryStrategyId = tasks.find((t) => t.strategyId)?.strategyId || "";
@@ -21265,15 +20472,12 @@ function generateExecutionRoadmapForTasks(tasks, groupName = "") {
 
   const taskListBullets = tasks.map((t, idx) => `${idx + 1}. ${t.text}`).join("\n");
   const groupLabel = groupName ? ` (${groupName})` : "";
-  const roadmapPrompt = isEn
-    ? `Prepare a detailed execution roadmap for the following planned tasks${groupLabel}:\n\n${taskListBullets}\n\nPlease format the execution roadmap with:\n1. Phased timeline & priority sequencing\n2. Detailed tactical execution steps per task\n3. Required resources, team ownership & marketing channels\n4. Risk analysis, bottlenecks & proactive solutions\n5. Measurable checkpoints and KPI targets`
-    : `Aşağıdakı planlaşdırılan tapşırıqlar${groupLabel} üçün detallı icra xəritəsi hazırla:\n\n${taskListBullets}\n\nZəhmət olmasa icra xəritəsini aşağıdakı aydın strukturda təqdim et:\n1. Mərhələli icra qrafiki və prioritet ardıcıllığı\n2. Hər tapşırıq üzrə addım-addım konkret taktiki plan\n3. Lazımi resurslar, məsuliyyət bölgüsü və marketinq kanalları\n4. Gözlənilən risklər, potensial maneələr və qabaqlayıcı həllər\n5. Ölçülə bilən yoxlama nöqtələri və əsas KPI hədəfləri`;
+  const roadmapPrompt = t("ui.roadmap", { group: groupLabel, tasks: taskListBullets });
 
   submitAskMessage(roadmapPrompt);
 }
 
 async function prioritizePlannerTasksWithLuna({ forceRefresh = false } = {}) {
-  const isEn = getLanguage() === "en";
   if (!Array.isArray(state.plannerTasks) || state.plannerTasks.length === 0) {
     return [];
   }
@@ -21291,7 +20495,7 @@ async function prioritizePlannerTasksWithLuna({ forceRefresh = false } = {}) {
       method: "POST",
       body: JSON.stringify({
         taskIds: targetTaskIds,
-        language: isEn ? "en" : "az",
+        language: getLanguage(),
       }),
     });
 
@@ -21330,7 +20534,6 @@ async function prioritizePlannerTasksWithLuna({ forceRefresh = false } = {}) {
 }
 
 function renderPlannerView() {
-  const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-list");
   workspace.replaceChildren();
 
@@ -21368,7 +20571,7 @@ function renderPlannerView() {
         <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
       </div>
       <h2 class="archive-guest-locked-title">${t("planner.registrationRequired")}</h2>
-      <p class="archive-guest-locked-text">${escapeHtml(getGuestRestrictionNotice(GUEST_RESTRICTION_NOTICES.planner, isEn))}</p>
+      <p class="archive-guest-locked-text">${escapeHtml(getGuestRestrictionNotice(GUEST_RESTRICTION_NOTICES.planner))}</p>
       <a href="/signup?returnTo=${encodeURIComponent(location.pathname + location.search + location.hash)}" class="archive-guest-locked-btn">${t("planner.signUp")}</a>
     `;
     view.appendChild(locked);
@@ -21701,7 +20904,7 @@ function renderPlannerView() {
       notifBtn.appendChild(element("span", "planner-notif-badge", urgentTasks.length > 9 ? "9+" : String(urgentTasks.length)));
     }
 
-    const query = searchInput.value.trim().toLocaleLowerCase(isEn ? "en" : "az");
+    const query = searchInput.value.trim().toLocaleLowerCase(getLanguage());
     let tasks = state.plannerTasks;
 
     if (state.plannerFilter === "active") tasks = tasks.filter((t) => !t.completed);
@@ -21710,9 +20913,9 @@ function renderPlannerView() {
 
     if (query) {
       tasks = tasks.filter((t) =>
-        t.text.toLocaleLowerCase(isEn ? "en" : "az").includes(query) ||
-        (t.strategyTitle && t.strategyTitle.toLocaleLowerCase(isEn ? "en" : "az").includes(query)) ||
-        (t.groupLabel && t.groupLabel.toLocaleLowerCase(isEn ? "en" : "az").includes(query))
+        t.text.toLocaleLowerCase(getLanguage()).includes(query) ||
+        (t.strategyTitle && t.strategyTitle.toLocaleLowerCase(getLanguage()).includes(query)) ||
+        (t.groupLabel && t.groupLabel.toLocaleLowerCase(getLanguage()).includes(query))
       );
     }
 
@@ -21817,7 +21020,7 @@ function renderPlannerView() {
     const localizePlannerGroup = (label) => {
       const raw = String(label || "").trim().toLowerCase();
       if (!raw || raw === "general tasks") return groupLabel("general");
-      const key = groupKeys.find((item) => ["az", "en"].some((lang) => groupLabel(item, lang).toLowerCase() === raw));
+      const key = groupKeys.find((item) => LANGUAGES.some((lang) => groupLabel(item, lang).toLowerCase() === raw));
       return key ? groupLabel(key) : label;
     };
     // Relative planning windows are anchored to creation, never to each page visit.
@@ -22532,18 +21735,17 @@ async function loadUsageStats() {
   }
 
   const dailyBreakdown = [];
-  const isEn = getLanguage() === "en";
   for (let i = 29; i >= 0; i--) {
     const dayStart = todayStart - i * DAY_MS;
     const dayEnd = dayStart + DAY_MS;
     const d = new Date(dayStart);
-    const dateStr = d.toLocaleDateString(isEn ? "en-US" : "az-AZ", { month: "short", day: "numeric" });
+    const dateStr = d.toLocaleDateString(localeFor(getLanguage()), { month: "short", day: "numeric" });
     const isoDate = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     const dayBuild = buildEvents.filter((e) => e.timestamp >= dayStart && e.timestamp < dayEnd).length;
     const dayAsk = askEvents.filter((e) => e.timestamp >= dayStart && e.timestamp < dayEnd).length;
     dailyBreakdown.push({
       date: isoDate,
-      label: i === 0 ? (isEn ? "Today" : "Bugün") : dateStr,
+      label: i === 0 ? (t("ui.todayVariant")) : dateStr,
       build: dayBuild,
       ask: dayAsk,
       total: dayBuild + dayAsk,
@@ -22553,8 +21755,8 @@ async function loadUsageStats() {
   state.usageStats = {
     plan: {
       isUnlimited: true,
-      planTitle: isEn ? "Unlimited Usage Plan" : "Limitsiz İstifadə Planı",
-      statusText: isEn ? "All AI Models Active" : "Bütün AI Modelləri Aktivdir",
+      planTitle: t("ui.unlimitedUsagePlan"),
+      statusText: t("ui.allAIModelsActive"),
     },
     statsByPeriod,
     dailyBreakdown,
@@ -22569,13 +21771,14 @@ async function loadUsageStats() {
 }
 
 function renderLimitsView() {
-  const isEn = getLanguage() === "en";
   workspace.classList.add("workspace-limits");
   workspace.replaceChildren();
 
   if (!state.usageStats) {
-    loadUsageStats().then(() => {
-      if (state.view === "limits") renderLimitsView();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    loadUsageStats().then((loaded) => {
+      if (loaded && !isIdentityStale(epoch, expectedUserId) && state.view === "limits") renderLimitsView();
     });
   }
 
@@ -22600,10 +21803,10 @@ function renderLimitsView() {
   // Desktop Period Segmented Filter
   const filterPills = element("div", "limits-segmented-control");
   const PERIOD_OPTIONS = [
-    { id: "today", label: isEn ? "Today" : "Bugün" },
-    { id: "7d", label: isEn ? "Last 7 Days" : "7 gün" },
-    { id: "14d", label: isEn ? "Last 14 Days" : "14 gün" },
-    { id: "30d", label: isEn ? "Last 30 Days" : "30 gün" },
+    { id: "today", label: t("ui.todayVariant") },
+    { id: "7d", label: t("ui.last7Days") },
+    { id: "14d", label: t("ui.last14Days") },
+    { id: "30d", label: t("ui.last30Days") },
   ];
 
   PERIOD_OPTIONS.forEach(({ id, label }) => {
@@ -22618,7 +21821,7 @@ function renderLimitsView() {
   const mobileSelectWrap = element("div", "limits-mobile-select-wrap");
   const mobileSelect = document.createElement("select");
   mobileSelect.className = "limits-mobile-select";
-  mobileSelect.setAttribute("aria-label", isEn ? "Select period" : "Dövr seçimi");
+  mobileSelect.setAttribute("aria-label", t("ui.selectPeriod"));
   PERIOD_OPTIONS.forEach(({ id, label }) => {
     const opt = document.createElement("option");
     opt.value = id;
@@ -22627,7 +21830,7 @@ function renderLimitsView() {
     mobileSelect.appendChild(opt);
   });
   mobileSelect.addEventListener("change", (e) => {
-    state.limitsPeriod = e.target.value;
+    state.limitsPeriod = /** @type {HTMLSelectElement} */ (e.target).value;
     renderLimitsView();
   });
   mobileSelectWrap.innerHTML = `
@@ -22643,9 +21846,9 @@ function renderLimitsView() {
     refreshBtn.classList.add("is-loading");
     await loadUsageStats();
     if (state.view === "limits") renderLimitsView();
-    showToast(isEn ? "Usage statistics refreshed ✓" : "Statistikalar yeniləndi ✓", "info");
+    showToast(t("ui.usageStatisticsRefreshed"), "info");
   });
-  refreshBtn.setAttribute("title", isEn ? "Refresh statistics" : "Statistikanı yenilə");
+  refreshBtn.setAttribute("title", t("ui.refreshStatistics"));
   refreshBtn.innerHTML = `
     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <polyline points="23 4 23 10 17 10"/>
@@ -22670,18 +21873,18 @@ function renderLimitsView() {
         </div>
         <div>
           <h4>Build</h4>
-          <span class="limits-mode-sub">${isEn ? "Strategic roadmap generation & refinement" : "Strateji generasiya və dəqiqləşdirmə"}</span>
+          <span class="limits-mode-sub">${t("ui.strategicRoadmapGenerationRefinement")}</span>
         </div>
       </div>
-      <span class="limits-tag tag-build">${isEn ? "Unlimited" : "Limitsiz"}</span>
+      <span class="limits-tag tag-build">${t("ui.unlimited")}</span>
     </div>
     <div class="limits-mode-value-wrap">
       <span class="limits-mode-big-num">${stats.build.total}</span>
-      <span class="limits-mode-unit">${isEn ? "strategy operations" : "əməliyyat"}</span>
+      <span class="limits-mode-unit">${t("ui.strategyOperations")}</span>
     </div>
     <div class="limits-mode-meta-pills">
-      <span class="limits-meta-pill"><strong>${stats.build.strategiesCreated}</strong> ${isEn ? "strategies built" : "yeni strategiya"}</span>
-      <span class="limits-meta-pill"><strong>${stats.build.refinements}</strong> ${isEn ? "refinements" : "dəqiqləşdirmə"}</span>
+      <span class="limits-meta-pill"><strong>${stats.build.strategiesCreated}</strong> ${t("ui.strategiesBuilt")}</span>
+      <span class="limits-meta-pill"><strong>${stats.build.refinements}</strong> ${t("ui.refinements")}</span>
     </div>
   `;
 
@@ -22695,18 +21898,18 @@ function renderLimitsView() {
         </div>
         <div>
           <h4>Ask</h4>
-          <span class="limits-mode-sub">${isEn ? "Interactive strategic Q&A and analysis" : "İnteraktiv sual-cavab və analiz"}</span>
+          <span class="limits-mode-sub">${t("ui.interactiveStrategicQAAndAnalysis")}</span>
         </div>
       </div>
-      <span class="limits-tag tag-ask">${isEn ? "Unlimited" : "Limitsiz"}</span>
+      <span class="limits-tag tag-ask">${t("ui.unlimited")}</span>
     </div>
     <div class="limits-mode-value-wrap">
       <span class="limits-mode-big-num">${stats.ask.total}</span>
-      <span class="limits-mode-unit">${isEn ? "consultations" : "əməliyyat"}</span>
+      <span class="limits-mode-unit">${t("ui.consultations")}</span>
     </div>
     <div class="limits-mode-meta-pills">
-      <span class="limits-meta-pill"><strong>${stats.ask.questions}</strong> ${isEn ? "questions asked" : "sual"}</span>
-      <span class="limits-meta-pill"><strong>${stats.ask.responses}</strong> ${isEn ? "AI responses" : "AI cavabı"}</span>
+      <span class="limits-meta-pill"><strong>${stats.ask.questions}</strong> ${t("ui.questionsAsked")}</span>
+      <span class="limits-meta-pill"><strong>${stats.ask.responses}</strong> ${t("ui.aiResponses")}</span>
     </div>
   `;
 
@@ -22717,17 +21920,17 @@ function renderLimitsView() {
   const chartSection = element("div", "limits-chart-card");
   const chartHeader = element("div", "limits-chart-header");
   const periodTitle = period === "today"
-    ? (isEn ? "Today" : "Bugün")
+    ? (t("ui.todayVariant"))
     : period === "7d"
-      ? (isEn ? "Past 7 days" : "Son 7 gün")
+      ? (t("ui.past7Days"))
       : period === "14d"
-        ? (isEn ? "Past 14 days" : "Son 14 gün")
-        : (isEn ? "Past 30 days" : "Son 30 gün");
+        ? (t("ui.past14Days"))
+        : (t("ui.past30Days"));
 
   chartHeader.innerHTML = `
     <div>
-      <h3>${isEn ? "Activity Timeline" : "Fəallığınız"}</h3>
-      <p>${escapeHtml(isEn ? `Visual distribution of strategic operations over ${periodTitle.toLowerCase()}.` : `${periodTitle} üzrə sorğu və generasiyaların vizual bölgüsü.`)}</p>
+      <h3>${t("ui.activityTimeline")}</h3>
+      <p>${escapeHtml(t("ui.distribution", { period: periodTitle }))}</p>
     </div>
     <div class="limits-chart-legend">
       <div class="legend-item"><span class="legend-dot dot-build"></span><span>Build</span></div>
@@ -22763,8 +21966,8 @@ function renderLimitsView() {
           <line x1="6" y1="20" x2="6" y2="14"/>
         </svg>
       </div>
-      <p class="limits-empty-title">${escapeHtml(isEn ? "No strategic activity recorded yet today" : "Bugün üçün hələlik strateji fəallıq qeydə alınmayıb")}</p>
-      <span class="limits-empty-hint">${escapeHtml(isEn ? "Execute a Build generation or consult Ask Copilot to see real-time distribution." : "Real vaxt rejimində fəallığı görmək üçün Build generasiyası edin və ya Ask məsləhətçisinə sual verin.")}</span>
+      <p class="limits-empty-title">${escapeHtml(t("ui.noStrategicActivityRecordedYetToday"))}</p>
+      <span class="limits-empty-hint">${escapeHtml(t("ui.executeABuildGenerationOrConsultAskCopilot"))}</span>
     `;
     chartBody.appendChild(emptyState);
   } else {
@@ -22795,14 +21998,14 @@ function renderLimitsView() {
         `;
       }
 
-      const labelText = escapeHtml(isEn ? dayItem.label.replace("Bugün", "Today") : dayItem.label.replace("Bu gün", "Bugün"));
+      const labelText = escapeHtml(dayItem.label.replace(/Bu gün|Bugün|Today/, t("ui.today")));
 
       col.innerHTML = `
         <div class="limits-chart-tooltip">
           <strong>${labelText}</strong>
           <div class="tooltip-row"><span class="t-dot dot-build"></span> Build: ${dayItem.build || 0}</div>
           <div class="tooltip-row"><span class="t-dot dot-ask"></span> Ask: ${dayItem.ask || 0}</div>
-          <div class="tooltip-row t-total">${isEn ? "Total" : "Cəmi"}: ${dayItem.total || 0}</div>
+          <div class="tooltip-row t-total">${t("ui.total")}: ${dayItem.total || 0}</div>
         </div>
         ${barsTrackHtml}
         <span class="limits-col-label${showLabel ? "" : " is-hidden-label"}">${showLabel ? labelText : "&nbsp;"}</span>
@@ -22829,8 +22032,8 @@ function renderLimitsView() {
         </svg>
       </div>
       <div>
-        <h3>${isEn ? "Frequently Asked Questions" : "Tez-tez verilən suallar"}</h3>
-        <p>${isEn ? "Key facts about usage, modes, and activity metrics." : "İstifadə, rejimlər və fəallıq statistikaları haqqında faydalı məlumatlar."}</p>
+        <h3>${t("ui.frequentlyAskedQuestions")}</h3>
+        <p>${t("ui.keyFactsAboutUsageModesAndActivityMetrics")}</p>
       </div>
     </div>
     <div class="limits-faq-main-toggle" aria-hidden="true">
@@ -22842,50 +22045,9 @@ function renderLimitsView() {
   faqSection.appendChild(faqHeader);
 
   const faqList = element("div", "limits-faq-list");
-  const FAQ_ITEMS = isEn ? [
-    {
-      q: "What is the difference between Build and Ask modes?",
-      a: "<strong>Build mode</strong> crafts comprehensive go-to-market strategies, competitor mappings, target audiences, and execution roadmaps. <strong>Ask mode</strong> provides real-time strategic Q&A, deep analysis, and tactical advice."
-    },
-    {
-      q: "How are activity metrics and timelines computed?",
-      a: "The system automatically tracks your Build and Ask operations across the selected timeframe (Today, 7 days, 14 days, 30 days) and plots them dynamically."
-    },
-    {
-      q: "Are there any usage or rate limits on Helmer?",
-      a: "All strategic intelligence models and workflows are fully enabled for uninterrupted high-velocity marketing execution."
-    },
-    {
-      q: "Where are my strategies and conversations stored?",
-      a: "All generated strategies and chat histories are securely stored in your personal workspace. You can access them anytime via the <strong>Archive</strong> and <strong>Planner</strong> tabs in the sidebar."
-    },
-    {
-      q: "When and how are these statistics updated?",
-      a: "Usage statistics update automatically with each new generation or conversation. You can also click the <strong>Refresh</strong> button at the top to instantly reload latest stats."
-    }
-  ] : [
-    {
-      q: "Build və Ask rejimləri arasındakı fərq nədir?",
-      a: "<strong>Build rejimi</strong> strukturlaşdırılmış marketinq strategiyaları, bazar analizi, hədəf auditoriya xəritələri və icra planları hazırlayır. <strong>Ask rejimi</strong> isə operativ sual-cavab, araşdırmalar və analitik dəqiqləşdirmələr üçün optimallaşdırılıb."
-    },
-    {
-      q: "Fəallıq statistikaları və dövrlər necə hesablanır?",
-      a: "Sistem seçdiyiniz dövr (Bugün, 7 gün, 14 gün, 30 gün) üzrə Build və Ask əməliyyatlarınızı avtomatik qeydə alır və dinamika qrafikində anlıq əks etdirir."
-    },
-    {
-      q: "Helmer-də istifadə və ya kvota limiti varmı?",
-      a: "Bütün modellər üzrə sorğu və strategiya generasiyası fasiləsiz iş axını üçün tam açıqdır. Sistem sabit və rahat iş üçün optimallaşdırılmışdır."
-    },
-    {
-      q: "Hazırladığım strategiyalar və söhbətlər harada saxlanılır?",
-      a: "Yaratdığınız bütün strategiyalar və söhbətlər profilinizə bağlı şəkildə saxlanılır. Sol paneldəki <strong>Arxiv</strong> və <strong>Planlaşdırılanlar</strong> bölmələrindən onlara istənilən vaxt baxa və davam etdirə bilərsiniz."
-    },
-    {
-      q: "Göstəricilər nə zaman və necə yenilənir?",
-      a: "Statistikalar hər yeni əməliyyatdan sonra avtomatik yenilənir. Həmçinin yuxarıdakı <strong>Yenilə</strong> düyməsini sıxaraq məlumatları anında təzələyə bilərsiniz."
-    }
-  ];
-
+  const FAQ_ITEMS = ["modes", "chart", "limits", "history", "refresh"].map(key => ({
+    q: t(`ui.usageHelp.${key}`), a: t(`ui.usageHelp.${key}Body`),
+  }));
   FAQ_ITEMS.forEach((item) => {
     const details = document.createElement("details");
     details.className = "limits-faq-item";
@@ -22900,7 +22062,7 @@ function renderLimitsView() {
         </span>
       </summary>
       <div class="limits-faq-content">
-        <p>${item.a}</p>
+        <p>${escapeHtml(item.a)}</p>
       </div>
     `;
     faqList.appendChild(details);
@@ -22913,7 +22075,7 @@ function renderLimitsView() {
 }
 
 function openPersonalizationConsentModal(onAccept, parent = null) {
-  const isEn = getLanguage() === "en";
+  /** @type {HTMLElement | null} */
   const overlay = parent ? null : document.querySelector("#legalModalOverlay");
   if (!parent && !overlay) return;
   overlay?.replaceChildren();
@@ -22927,15 +22089,15 @@ function openPersonalizationConsentModal(onAccept, parent = null) {
 
   const header = element("header", "legal-modal-header");
   const titleGroup = element("div", "legal-modal-title-group");
-  const title = element("h2", "", isEn ? "Enable personalized experience?" : "Fərdiləşdirilmiş təcrübəni aktivləşdir?");
+  const title = element("h2", "", t("ui.enablePersonalizedExperience"));
   title.id = "personalizationConsentTitle";
   titleGroup.append(
     title,
-    element("p", "", isEn ? "Leverage brand knowledge for contextual AI responses." : "Daha uyğun cavablar üçün brend məlumatlarından istifadə et.")
+    element("p", "", t("ui.leverageBrandKnowledgeForContextualAIResponses"))
   );
 
   const closeBtn = button("✕", "legal-modal-close", dismiss);
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
   header.append(titleGroup, closeBtn);
 
   const body = element("div", "legal-modal-body personalization-consent-body");
@@ -22943,23 +22105,19 @@ function openPersonalizationConsentModal(onAccept, parent = null) {
     element(
       "p",
       "",
-      isEn
-        ? "When enabled, Helmer adapts strategies, frameworks, and analyses based on your brand profile, tone of voice, and memory notes."
-        : "Aktiv olduqda Helmer cavabları və strategiyaları brend profilin, seçdiyin üslub və yaddaş qeydlərin əsasında fərdiləşdirəcək."
+      t("ui.whenEnabledHelmerAdaptsStrategiesFrameworksAndAnalyses")
     ),
     element(
       "p",
       "",
-      isEn
-        ? "This feature is optional and can be turned off anytime in Settings."
-        : "Bu funksiya könüllüdür və istənilən vaxt Parametrlər bölməsindən söndürülə bilər."
+      t("ui.thisFeatureIsOptionalAndCanBeTurned")
     )
   );
 
   const privacyLink = element(
     "a",
     "personalization-consent-privacy-link",
-    isEn ? "Read Privacy Policy →" : "Məxfilik Siyasətini oxu →"
+    t("ui.readPrivacyPolicy")
   );
   privacyLink.href = "/privacy";
   privacyLink.target = "_blank";
@@ -22967,8 +22125,8 @@ function openPersonalizationConsentModal(onAccept, parent = null) {
   body.appendChild(privacyLink);
 
   const footer = element("div", "legal-modal-footer personalization-consent-footer");
-  const cancelBtn = button(isEn ? "Not now" : "İndi yox", "secondary-button", dismiss);
-  const acceptBtn = button(isEn ? "Agree & enable" : "Razıyam, aktiv et", "primary-button", () => {
+  const cancelBtn = button(t("ui.notNow"), "secondary-button", dismiss);
+  const acceptBtn = button(t("ui.agreeEnable"), "primary-button", () => {
     dismiss();
     if (typeof onAccept === "function") onAccept();
   });
@@ -22990,7 +22148,7 @@ let dismissAccountDeletion = null;
 
 function closeLegalModal() {
   dismissLegalReport?.(false);
-  const overlay = document.querySelector("#legalModalOverlay");
+  const overlay = /** @type {HTMLElement | null} */ (document.querySelector("#legalModalOverlay"));
   if (dismissAccountDeletion) {
     dismissAccountDeletion();
   } else if (overlay && !overlay.hidden) {
@@ -23001,12 +22159,11 @@ function closeLegalModal() {
 }
 
 function openDeleteAccountModal() {
-  const isEn = getLanguage() === "en";
-  const overlay = document.querySelector("#legalModalOverlay");
+  const overlay = /** @type {HTMLElement | null} */ (document.querySelector("#legalModalOverlay"));
   if (!overlay) return;
 
   overlay.replaceChildren();
-  const trigger = document.querySelector('button[aria-labelledby="security-delete-account"]');
+  const trigger = /** @type {HTMLElement | null} */ (document.querySelector('button[aria-labelledby="security-delete-account"]'));
   const card = element("div", "legal-modal-card delete-account-modal-card");
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-modal", "true");
@@ -23014,26 +22171,19 @@ function openDeleteAccountModal() {
 
   const header = element("header", "legal-modal-header");
   const titleGroup = element("div", "legal-modal-title-group");
-  const title = element("h2", "", isEn ? "Confirm account deletion" : "Hesabın silinməsini təsdiqləyirsiniz?");
+  const title = element("h2", "", t("ui.confirmAccountDeletion"));
   title.id = "delete-account-modal-title";
-  titleGroup.append(title, element("p", "", isEn ? "14-day recovery period" : "14 günlük bərpa müddəti"));
+  titleGroup.append(title, element("p", "", t("ui.14dayRecoveryPeriod")));
 
   const closeBtn = button("", "legal-modal-close", closeLegalModal);
-  closeBtn.setAttribute("aria-label", isEn ? "Close" : "Bağla");
+  closeBtn.setAttribute("aria-label", t("ui.close"));
   closeBtn.append(settingsIcon("close"));
   header.append(titleGroup, closeBtn);
 
   const body = element("div", "legal-modal-body delete-account-modal-body");
   const rules = element("ul", "delete-rules-container");
-  const steps = isEn ? [
-    ["Immediate deactivation", "Your current session will end immediately and your account will enter a protected 14-day deactivation state."],
-    ["Recovery within 14 days", "Sign in within 14 days to cancel deletion and restore your workspace."],
-    ["Permanent deletion after 14 days", "If you do not sign in within 14 days, all strategies, chat histories, planner tasks, and account data will be permanently deleted."],
-  ] : [
-    ["Dərhal deaktivasiya", "Təsdiq etdiyiniz an cari sessiyanız bağlanacaq və hesabınız təhlükəsiz gözləmə rejiminə keçəcək."],
-    ["14 gün ərzində bərpa", "Silinməni ləğv etmək və iş mühitinizi bərpa etmək üçün 14 gün ərzində hesabınıza yenidən daxil olun."],
-    ["14 gündən sonra birdəfəlik silinmə", "Bu müddətdə hesabınıza daxil olmasanız, strategiyalarınız, çatlarınız, planlaşdırıcı qeydləriniz və hesab məlumatlarınız birdəfəlik silinəcək."],
-  ];
+  const steps = ["deactivate", "restore", "erase"].map(key =>
+    [t(`ui.deleteSteps.${key}`), t(`ui.deleteSteps.${key}Body`)]);
   for (const [label, description] of steps) {
     const item = element("li", "delete-rule-item");
     item.append(element("strong", "", label), element("p", "", description));
@@ -23042,16 +22192,16 @@ function openDeleteAccountModal() {
   body.append(rules);
 
   const footer = element("div", "legal-modal-footer delete-modal-footer settings-security-actions");
-  const cancelBtn = button(isEn ? "Cancel" : "İmtina et", "security-button", closeLegalModal);
-  const confirmBtn = button(isEn ? "Yes, submit deletion request" : "Bəli, silinmə sorğusu göndər", "security-button security-button-outlined security-button-destructive", async () => {
+  const cancelBtn = button(t("ui.cancelVariantDialog"), "security-button", closeLegalModal);
+  const confirmBtn = button(t("ui.yesSubmitDeletionRequest"), "security-button security-button-outlined security-button-destructive", async () => {
     confirmBtn.disabled = true;
-    confirmBtn.textContent = isEn ? "Requesting deletion…" : "Silinmə tələb edilir…";
+    confirmBtn.textContent = t("ui.requestingDeletion");
     const epoch = state.identityEpoch;
     const expectedUserId = state.currentUser?.id || null;
     try {
       card.inert = true;
       const reauthentication = window.helmerSecurity.reauthenticate();
-      const password = document.querySelector("#helmer-reauth-pw");
+      const password = /** @type {HTMLInputElement | null} */ (document.querySelector("#helmer-reauth-pw"));
       const reauthOverlay = password?.closest(".modal-backdrop");
       if (reauthOverlay) {
         reauthOverlay.classList.add("security-reauth-overlay");
@@ -23064,14 +22214,14 @@ function openDeleteAccountModal() {
         password.setAttribute("aria-label", password.placeholder);
         password.focus({ preventScroll: true });
 
-        reauthOverlay.addEventListener("keydown", (event) => {
+        reauthOverlay.addEventListener("keydown", (/** @type {KeyboardEvent} */ event) => {
           if (!reauthOverlay.isConnected) return;
           if (event.key === "Escape") {
             event.preventDefault();
-            reauthOverlay.querySelector("#helmer-reauth-cancel").click();
+            /** @type {HTMLElement | null} */ (reauthOverlay.querySelector("#helmer-reauth-cancel")).click();
           }
           if (event.key !== "Tab") return;
-          const controls = Array.from(reauthCard.querySelectorAll("input, button:not(:disabled), iframe"))
+          const controls = Array.from(/** @type {NodeListOf<HTMLElement>} */ (reauthCard.querySelectorAll("input, button:not(:disabled), iframe")))
             .filter((control) => control.getClientRects().length);
           const edge = event.shiftKey ? controls[0] : controls.at(-1);
           if (document.activeElement === edge) {
@@ -23087,14 +22237,14 @@ function openDeleteAccountModal() {
       await authRequest("/api/auth/account/delete-request", { method: "POST", body: JSON.stringify(deletionProof) });
       if (isIdentityStale(epoch, expectedUserId)) return;
       closeLegalModal();
-      showToast(isEn ? "Your account has entered the 14-day deletion grace period." : "Hesabınız 14 günlük silinmə rejiminə keçirildi. 14 gün ərzində daxil olmasanız, hesabınız birdəfəlik silinəcək.", "info");
+      showToast(t("ui.yourAccountHasEnteredThe14dayDeletionGrace"), "info");
       window.dispatchEvent(new CustomEvent("helmer:auth-required"));
     } catch (err) {
       if (isIdentityStale(epoch, expectedUserId)) return;
       card.inert = false;
-      showToast(err.message || (isEn ? "An error occurred." : "Xəta baş verdi."), "error");
+      showToast(err.message || (t("ui.anErrorOccurredVariantDialog")), "error");
       confirmBtn.disabled = false;
-      confirmBtn.textContent = isEn ? "Yes, submit deletion request" : "Bəli, silinmə sorğusu göndər";
+      confirmBtn.textContent = t("ui.yesSubmitDeletionRequest");
       confirmBtn.focus({ preventScroll: true });
     }
   });
@@ -23128,7 +22278,7 @@ function openDeleteAccountModal() {
     card.inert = true;
     overlay.hidden = true;
     trigger?.focus({ preventScroll: true });
-    const transitions = overlay.getAnimations().filter((animation) => animation.transitionProperty === "opacity");
+    const transitions = overlay.getAnimations().filter((animation) => /** @type {CSSTransition} */ (animation).transitionProperty === "opacity");
     if (transitions.length) {
       void Promise.allSettled(transitions.map((animation) => animation.finished)).then(() => card.remove());
     } else {
@@ -23137,7 +22287,7 @@ function openDeleteAccountModal() {
   };
 }
 
-function openLegalReportModal({ messageContent = "", model = "", settingsTrigger = document.activeElement } = {}) {
+function openLegalReportModal({ messageContent = "", model = "", settingsTrigger = /** @type {HTMLElement | null} */ (document.activeElement) } = {}) {
   if (dismissLegalReport) return;
   document.querySelector(".legal-report-dialog:not([open])")?.remove();
 
@@ -23442,8 +22592,7 @@ function openLegalReportModal({ messageContent = "", model = "", settingsTrigger
 
 function checkSensitiveData(txt) {
   if (!txt) return null;
-  const isEn = getLanguage() === "en";
-  const t = txt.trim();
+  const trimmed = txt.trim();
   const phonePats = [
     /(?:\+994|00994|994)?[\s.-]?(?:0?(?:10|50|51|55|60|70|77|99|12|18|20|21|22|23|24|25|26|36))[\s.-]?[0-9]{3}[\s.-]?[0-9]{2}[\s.-]?[0-9]{2}/i,
     /(?:\btelefon|\bnömrə|\bnömrəm|\bmobil|\bwhatsapp|\bəlaqə|\bphone|\bcall|\btel)[\s:]*[\s.-]?(?:\+?[0-9]{1,4}[\s.-]?)?[0-9]{5,12}/i,
@@ -23451,7 +22600,7 @@ function checkSensitiveData(txt) {
     /\b0[1-9][0-9]{8}\b/,
   ];
   for (const r of phonePats) {
-    if (r.test(t)) return isEn ? "Storing phone numbers in memory is not permitted." : "Yaddaşda telefon və ya mobil nömrələrin saxlanılmasına icazə verilmir.";
+    if (r.test(trimmed)) return t("ui.storingPhoneNumbersInMemoryIsNotPermitted");
   }
   const addrPats = [
     /(?:yaşayış\s*ünvanı|ev\s*ünvanı|ev\s*ünvanım|yaşayış\s*yeri|evimin\s*ünvanı|qeydiyyat\s*ünvanı)/i,
@@ -23462,7 +22611,7 @@ function checkSensitiveData(txt) {
     /(?:yaşayıram|yaşayırıq)\s*:\s*.+/i,
   ];
   for (const r of addrPats) {
-    if (r.test(t)) return isEn ? "Storing residential addresses in memory is not permitted." : "Yaddaşda dəqiq yaşayış və ya ev ünvanlarının saxlanılmasına icazə verilmir.";
+    if (r.test(trimmed)) return t("ui.storingResidentialAddressesInMemoryIsNotPermitted");
   }
   const payPats = [
     /\b(?:\d{4}[ -]?){3}\d{4}\b/,
@@ -23471,20 +22620,20 @@ function checkSensitiveData(txt) {
     /(?:kart\s*nömrəsi|hesab\s*nömrəsi|kredit\s*kartı|bank\s*kartı)[\s:]*[0-9]{8,20}/i,
   ];
   for (const r of payPats) {
-    if (r.test(t)) return isEn ? "Storing payment card or bank account details in memory is not permitted." : "Yaddaşda bank kartı, CVV və ya hesab məlumatlarının saxlanılmasına icazə verilmir.";
+    if (r.test(trimmed)) return t("ui.storingPaymentCardOrBankAccountDetailsIn");
   }
   const idPats = [
     /(?:fin(?:\s*kodu?m?)?|f[iİ]n|şv(?:\s*seriya(?:sı)?)?|şəxsiyyət\s*vəsiqəsi|pasport(?:\s*nömrəsi)?|pin(?:\s*code|\s*kodu?m?)?|ssn)[\s:=]*[a-zA-Z0-9]{6,10}/i,
     /\b(?:AZE|AA)\s*[0-9]{7,8}\b/i,
   ];
   for (const r of idPats) {
-    if (r.test(t)) return isEn ? "Storing government ID, passport, or PIN codes in memory is not permitted." : "Yaddaşda FİN kod, şəxsiyyət vəsiqəsi və ya pasport məlumatlarının saxlanılmasına icazə verilmir.";
+    if (r.test(trimmed)) return t("ui.storingGovernmentIDPassportOrPINCodesIn");
   }
   const secPats = [
     /(?:şifrə(?:m)?|parol(?:um)?|password|api[_-]?key|secret[_-]?key|token|auth[_-]?token)[\s:=]+[\S]{4,}/i,
   ];
   for (const r of secPats) {
-    if (r.test(t)) return isEn ? "Storing passwords, API keys, or confidential tokens in memory is not permitted." : "Yaddaşda şifrə, API açarı və ya məxfi tokenlərin saxlanılmasına icazə verilmir.";
+    if (r.test(trimmed)) return t("ui.storingPasswordsAPIKeysOrConfidentialTokensIn");
   }
   return null;
 }
@@ -23878,8 +23027,7 @@ function openImportMemoryModal({ dialog, trigger, userSettings, onImport, onDone
 }
 
 window.addEventListener("helmer:account-restored", () => {
-  const isEn = getLanguage() === "en";
-  showToast(isEn ? "Welcome back! The 14-day deletion request was canceled and your account has been restored." : "Xoş gəldiniz! 14 günlük silinmə sorğusu ləğv edildi və hesabınız bərpa olundu.", "success");
+  showToast(t("ui.welcomeBackThe14dayDeletionRequestWasCanceled"), "success");
 });
 
 function navigateHome() {
@@ -23946,16 +23094,18 @@ railInstallAppButton?.addEventListener("click", () => {
 });
 railLangToggleButton?.addEventListener("click", async () => {
   const currentLang = getLanguage();
-  const nextLang = currentLang === "az" ? "en" : "az";
+  const epoch = state.identityEpoch;
+  const expectedUserId = state.currentUser?.id || null;
+  const nextLang = nextLanguage(currentLang);
   setLanguage(nextLang, true);
   if (state.currentUser) {
     try {
       await authRequest("/api/auth/settings", { method: "PATCH", body: JSON.stringify({ language: nextLang }) });
     } catch { }
   }
+  if (isIdentityStale(epoch, expectedUserId) || getLanguage() !== nextLang) return;
   showToast(
-    t("settings.languageSelector.toastChanged", {}, nextLang) ||
-    (nextLang === "en" ? "Interface language updated." : "İnterfeys dili dəyişdirildi."),
+    t("settings.languageSelector.toastChanged", {}, nextLang),
     "success"
   );
 });
@@ -24031,7 +23181,7 @@ deepResearchNav?.addEventListener("click", () => {
   }
 });
 const navMoreToggleBtn = document.querySelector("#navMoreToggle");
-const navMoreMenuEl = document.querySelector("#navMoreMenu");
+const navMoreMenuEl = /** @type {HTMLElement | null} */ (document.querySelector("#navMoreMenu"));
 navMoreToggleBtn?.addEventListener("click", () => {
   if (!navMoreMenuEl) return;
   const isOpening = navMoreMenuEl.hidden;
@@ -24083,13 +23233,14 @@ guideModalOverlay?.addEventListener("click", (event) => {
 });
 mobileWorkspaceNav?.addEventListener("click", (event) => {
   if (mobileWorkspaceNav.hidden) return;
-  const destination = event.target.closest("[data-workspace-mode]");
+  const destination = /** @type {HTMLElement | null} */ (/** @type {Element} */ (event.target).closest("[data-workspace-mode]"));
   if (destination && destination.dataset.workspaceMode !== state.mode) {
     setMode(destination.dataset.workspaceMode);
+    glassMotions.get(mobileWorkspaceNav)?.(state.mode === "build" ? 0 : 1, 0, .45);
   }
 });
 document.querySelector("#mobileChatMenuButton")?.addEventListener("click", openSidebar);
-mobileChatModelButton?.addEventListener("click", () => openMobileModelSheet());
+mobileChatModelButton?.addEventListener("click", () => openMobileModelSheet("ask", mobileChatModelButton));
 document.querySelector("#mobileMoreButton")?.addEventListener("click", (event) => {
   event.stopPropagation();
   openUserProfileMenu(document.querySelector("#mobileMoreButton"));
@@ -24142,16 +23293,16 @@ railModeToggleButton?.addEventListener("dblclick", (event) => {
 
 function handleKeyboardShortcut(event) {
   if (event.key === "Escape" && activeProfileMenu) return;
-  if (dismissLegalReport || dismissAccountDeletion || document.querySelector(".settings-password-dialog[open]")) return;
-  const memoryDialog = document.querySelector(".memory-summary-dialog[open]");
+  if (dismissLegalReport || dismissAccountDeletion || /** @type {HTMLDialogElement | null} */ (document.querySelector(".settings-password-dialog[open]"))) return;
+  const memoryDialog = /** @type {HTMLDialogElement | null} */ (document.querySelector(".memory-summary-dialog[open]"));
   if (memoryDialog) {
     if (event.key === "Escape" && !event.isComposing) {
       event.preventDefault();
       if (!event.repeat) {
         if (memoryDialog.classList.contains("is-importing-memory")) {
-          memoryDialog.querySelector(".memory-import-close")?.click();
+          /** @type {HTMLElement | null} */ (memoryDialog.querySelector(".memory-import-close"))?.click();
         } else {
-          const nested = memoryDialog.querySelectorAll(".memory-summary-subdialog[open]");
+          const nested = /** @type {NodeListOf<HTMLDialogElement>} */ (memoryDialog.querySelectorAll(".memory-summary-subdialog[open]"));
           (nested[nested.length - 1] || memoryDialog).close();
         }
       }
@@ -24273,107 +23424,6 @@ window.addEventListener("drop", (e) => {
     e.preventDefault();
   }
 });
-
-export function showV35ReleaseToast() {
-  const STORAGE_KEY = "helmer_v4_5_release_toast_dismissed";
-  const LEGACY_STORAGE_KEY = "helmer_v3_5_release_toast_dismissed";
-  try {
-    if (localStorage.getItem(STORAGE_KEY) === "dismissed") return;
-  } catch { }
-  if (document.querySelector("#v35ReleaseToast")) return;
-
-  const AUTO_DISMISS_SECONDS = 16;
-
-  const toast = element("aside", "v35-release-toast");
-  toast.id = "v35ReleaseToast";
-  toast.setAttribute("role", "status");
-  toast.setAttribute("aria-live", "polite");
-
-  let autoDismissTimer;
-
-  const dismiss = () => {
-    clearTimeout(autoDismissTimer);
-    toast.classList.add("is-dismissing");
-    setTimeout(() => toast.remove(), 280);
-  };
-
-  const dismissPermanently = () => {
-    try {
-      localStorage.setItem(STORAGE_KEY, "dismissed");
-    } catch { }
-    dismiss();
-  };
-
-  const header = element("div", "v35-toast-header");
-  const title = element(
-    "h3",
-    "v35-toast-title",
-    t("announcement.title")
-  );
-  title.id = "v35ToastTitle";
-
-  const closeBtn = button("✕", "v35-toast-close", dismissPermanently);
-  closeBtn.setAttribute("aria-label", t("announcement.closeAria"));
-  closeBtn.id = "v35ToastCloseBtn";
-  header.append(title, closeBtn);
-
-  const body = element(
-    "p",
-    "v35-toast-body",
-    t("announcement.body")
-  );
-  body.id = "v35ToastBody";
-
-  const actions = element("div", "v35-toast-actions");
-  const dontShowBtn = button(t("announcement.dontShow"), "secondary-button v35-toast-dontshow-btn", dismissPermanently);
-  dontShowBtn.type = "button";
-  dontShowBtn.id = "v35ToastDontShowBtn";
-
-  const ctaBtn = button(t("announcement.cta"), "primary-button v35-toast-cta-btn", () => {
-    dismissPermanently();
-    document.querySelector("#intakeQueryInput")?.focus();
-  });
-  ctaBtn.type = "button";
-  ctaBtn.id = "v35ToastCtaBtn";
-
-  actions.append(dontShowBtn, ctaBtn);
-  toast.append(header, body, actions);
-
-  // Auto-dismiss progress bar
-  const progressWrap = element("div", "v35-toast-progress-wrap");
-  const progressBar = element("div", "v35-toast-progress-bar");
-  progressWrap.appendChild(progressBar);
-  toast.appendChild(progressWrap);
-  progressBar.style.animationDuration = AUTO_DISMISS_SECONDS + "s";
-
-  document.body.appendChild(toast);
-  requestAnimationFrame(() => {
-    toast.classList.add("is-visible");
-    progressBar.classList.add("is-running");
-  });
-
-  autoDismissTimer = setTimeout(dismiss, AUTO_DISMISS_SECONDS * 1000);
-
-  // Pause auto-dismiss on hover
-  toast.addEventListener("mouseenter", () => {
-    clearTimeout(autoDismissTimer);
-    progressBar.style.animationPlayState = "paused";
-  });
-  toast.addEventListener("mouseleave", () => {
-    autoDismissTimer = setTimeout(dismiss, AUTO_DISMISS_SECONDS * 1000);
-    progressBar.style.animationPlayState = "running";
-  });
-
-  // Language update listener
-  const updateToastLanguage = () => {
-    if (title) title.textContent = t("announcement.title");
-    if (body) body.textContent = t("announcement.body");
-    if (dontShowBtn) dontShowBtn.textContent = t("announcement.dontShow");
-    if (ctaBtn) ctaBtn.textContent = t("announcement.cta");
-    if (closeBtn) closeBtn.setAttribute("aria-label", t("announcement.closeAria"));
-  };
-  window.addEventListener("helmer:language-change", updateToastLanguage);
-}
 
 // ── Reusable Versioned Launch Intro (Helmer 5+) ──────────────────────────────
 export const CURRENT_RELEASE_INTRO_ID = "helmer-5";
@@ -24504,6 +23554,7 @@ export function closeReleaseIntro({ immediate = false, persist = false, releaseI
     document.body.classList.remove("release-intro-open");
     activeReleaseIntroContext = null;
     if (focusWorkspace) {
+      /** @type {HTMLElement | null} */
       const targetInput =
         document.querySelector("#askInput") ||
         document.querySelector("#intakeQueryInput");
@@ -24632,7 +23683,7 @@ window.addEventListener("helmer:language-change", () => {
 });
 
 window.addEventListener("storage", (event) => {
-  if (event.key === "helmer_language" && (event.newValue === "az" || event.newValue === "en")) {
+  if (event.key === "helmer_language" && isLanguage(event.newValue)) {
     setLanguage(event.newValue, false);
   }
 });
@@ -24767,21 +23818,21 @@ function openRecentWorkArchive() {
 document.querySelector("#recentViewAll").addEventListener("click", openRecentWorkArchive);
 document.querySelector("#navigationHide").addEventListener("click", () => {
   closeSidebar();
-  document.querySelector(".navigation-rail").inert = true;
+  /** @type {HTMLElement | null} */ (document.querySelector(".navigation-rail")).inert = true;
   document.querySelector("#appShell").classList.add("navigation-hidden");
-  document.querySelector("#navigationRestore").hidden = false;
-  document.querySelector("#navigationRestore").focus();
+  /** @type {HTMLElement | null} */ (document.querySelector("#navigationRestore")).hidden = false;
+  /** @type {HTMLElement | null} */ (document.querySelector("#navigationRestore")).focus();
 });
 document.querySelector("#navigationRestore").addEventListener("click", () => {
-  document.querySelector(".navigation-rail").inert = false;
+  /** @type {HTMLElement | null} */ (document.querySelector(".navigation-rail")).inert = false;
   document.querySelector("#appShell").classList.remove("navigation-hidden");
-  document.querySelector("#navigationRestore").hidden = true;
+  /** @type {HTMLElement | null} */ (document.querySelector("#navigationRestore")).hidden = true;
   (isSettingsRailActive() ? settingsRailToggle : railMenuButton).focus();
 });
 window.matchMedia("(max-width: 820px)").addEventListener("change", () => closeSidebar());
 sidebar.addEventListener("keydown", (event) => {
   if (event.key !== "Tab" || !window.matchMedia("(max-width: 820px)").matches) return;
-  const controls = [...sidebar.querySelectorAll("button:not(:disabled), a[href]")].filter(node => node.getClientRects().length);
+  const controls = [.../** @type {NodeListOf<HTMLElement>} */ (sidebar.querySelectorAll("button:not(:disabled), a[href]"))].filter(node => node.getClientRects().length);
   const first = controls[0], last = controls.at(-1);
   if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }

@@ -1,3 +1,4 @@
+import { responseEvents } from './helpers/responses-fixture.js';
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -11,17 +12,12 @@ import {
   ResearchService,
   buildResearchPrompt,
   enrichSourcesFromText,
-  decomposeResearchTopic,
-  analyzeResearchGaps,
   isLowQualityDomain,
   isHighSignalDomain,
-  scoreDomain,
-  CreateResearchJobSchema,
 } from "../src/services/ai/research-service.js";
 import { createResearchRouter } from "../src/http/research-router.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
-import { askRequestSchema } from "../src/http/capability-router.js";
-import { createPluginRegistry } from "../src/services/plugins/registry.js";
+import { askRequestSchema } from "../src/http/ask-request.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -44,80 +40,38 @@ async function safeRmDir(dirPath, maxRetries = 10, delayMs = 50) {
 test("1. UI/UX: Deep Research removed from @ menu and exposed as dedicated /deep-research page & sidebar item without model names", async () => {
   const scriptContent = await fs.readFile(path.join(rootDir, "public/script.js"), "utf8");
   const styleContent = await fs.readFile(path.join(rootDir, "public/style.css"), "utf8");
-  const artifactsContent = await fs.readFile(path.join(rootDir, "public/artifacts.js"), "utf8");
-  const capabilityRouterContent = await fs.readFile(path.join(rootDir, "src/http/capability-router.js"), "utf8");
 
   // Verify switcher is removed from composer leading in script.js
   assert.doesNotMatch(scriptContent, /composerLeading\.append\([^)]*modeSwitcher/, "modeSwitcher must be removed from composerLeading");
   assert.doesNotMatch(scriptContent, /const modeSwitcher = element\("div", "ask-mode-switcher"\)/, "modeSwitcher DOM element must not be created");
-
-  // Verify Deep Research is registered in createPluginRegistry (for backend compatibility) without exposing model names
-  const registry = createPluginRegistry();
-  const deepResearchPlugin = registry.get("deep-research");
-  assert.ok(deepResearchPlugin, "deep-research plugin must be registered");
-  assert.equal(deepResearchPlugin.name, "Deep Research");
-  assert.equal(deepResearchPlugin.icon, "research");
-  assert.ok(deepResearchPlugin.capabilities.includes("deep_research"), "Must have deep_research capability");
-  assert.ok(deepResearchPlugin.capabilities.includes("web_research"), "Must have web_research capability");
-
-  // Verify alias 'research' resolves to 'deep-research'
-  const aliasedPlugin = registry.get("research");
-  assert.equal(aliasedPlugin?.id, "deep-research", "Alias 'research' must resolve to deep-research");
-
-  // Strictly verify that plugin metadata does NOT contain model names (Gemini, Flash, High, GPT, Claude, etc.)
-  assert.doesNotMatch(deepResearchPlugin.name, /gemini|flash|high|gpt|claude/i, "Plugin name must not reveal model names");
-  assert.doesNotMatch(deepResearchPlugin.description, /gemini|flash|high|gpt|claude/i, "Plugin description must not reveal model names");
-  assert.doesNotMatch(deepResearchPlugin.descriptionEn, /gemini|flash|high|gpt|claude/i, "Plugin descriptionEn must not reveal model names");
-
-  // Verify @ composer menu excludes deep-research in both capability-router GET /plugins and public/artifacts.js
-  assert.match(capabilityRouterContent, /router\.get\("\/plugins"[\s\S]*plugin\.id\s*!==\s*"deep-research"/, "GET /api/ask/plugins must exclude deep-research");
-  assert.match(artifactsContent, /isComposerPluginVisible[\s\S]*plugin\.id\s*!==\s*"deep-research"/, "public/artifacts.js must filter deep-research out of @ composer");
 
   // Verify dedicated Deep Research surface & route trigger deep research instead of @ mentions
   assert.match(scriptContent, /const DEEP_RESEARCH_ROUTE_PATH\s*=\s*"\/deep-research"/, "Dedicated /deep-research route constant must be defined");
   assert.match(scriptContent, /const isDeepResearch = Boolean\(conv\.isDeepResearch \|\| forceResearch\)/, "submitAskMessage must run deep research for dedicated Deep Research surface");
   assert.doesNotMatch(scriptContent, /\@\s*\(deep-research\|research\)/, "Ask composer @mention regex for deep research must be removed");
 
-  // Verify CSS contains classes for pulsing indicator, deep research intro, and card, while switcher is removed
+  // Verify CSS contains classes for the running step, deep research intro, and card, while switcher is removed
   assert.doesNotMatch(styleContent, /\.ask-mode-switcher\s*\{/, "Old switcher CSS must be removed");
-  assert.match(styleContent, /\.ask-research-pulsing-indicator/, "CSS must style pulsing indicator");
+  assert.ok(scriptContent.includes("ask-research-step-spinner dr-progress-spinner"));
+  assert.match(styleContent, /\.ask-research-step-spinner\s*\{[^}]*animation: ask-research-spin/);
+  assert.match(styleContent, /@keyframes ask-research-spin/);
   assert.match(styleContent, /\.deep-research-intro-icon/, "CSS must style Deep Research intro icon");
-  assert.match(styleContent, /@keyframes ask-research-pulse/, "CSS must define calming pulse animation");
+  assert.match(styleContent, /\.dr-progress-spinner\s*\{[^}]*border-top-color:/);
 });
 
-test("2. Backend Model Routing & Web Search Grounding: ResearchService enforces Gemini 3.8 Flash High & Google Search", async () => {
-  let capturedModel = null;
-  let capturedConfig = null;
-  let capturedContents = null;
-
-  const mockGeminiClient = {
-    models: {
-      generateContent: async (args) => {
-        capturedModel = args.model;
-        capturedConfig = args.config;
-        capturedContents = args.contents;
-        return {
-          text: "## Executive Summary\nStrategic findings based on live web search.\n\n## Key Findings\n1. Market trends.\n\n## Sources\n[1] TechCrunch: https://techcrunch.com/article",
-          candidates: [
-            {
-              groundingMetadata: {
-                groundingChunks: [
-                  { web: { uri: "https://techcrunch.com/article", title: "TechCrunch Article" } },
-                  { web: { uri: "javascript:evil()", title: "XSS Attempt" } },
-                ],
-              },
-            },
-          ],
-        };
-      },
-    },
-  };
+test("2. Backend Model Routing & Web Search Grounding: ResearchService enforces Sol Low and hosted web search", async () => {
+  const requests = [];
+  const client = { responses: { create: async params => {
+    requests.push(params);
+    return responseEvents(params, [{ text: "## Executive Summary\nStrategic findings based on live web search.",
+      links: [{ url: "https://techcrunch.com/article", title: "TechCrunch Article" }, { url: "javascript:evil()", title: "XSS Attempt" }] }]);
+  } } };
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-research-test-"));
   const chatRepo = new FileChatRepository(path.join(tempDir, "chats.json"));
   const researchService = new ResearchService({
     chatRepository: chatRepo,
-    geminiClient: mockGeminiClient,
+    openAIClient: client,
   });
 
   const ownerId = `usr_${randomUUID()}`;
@@ -143,10 +97,14 @@ test("2. Backend Model Routing & Web Search Grounding: ResearchService enforces 
 
   assert.ok(completedJob, "Completed job should be retrievable");
   assert.equal(completedJob.status, "completed", "Job should finish with completed status");
-  assert.equal(capturedModel, "gemini-3.8-flash", "Must route to gemini-3.8-flash");
-  assert.deepEqual(capturedConfig.tools, [{ googleSearch: {} }], "Must enforce Google Search tool");
-  assert.ok(capturedConfig.thinkingConfig, "Must have thinkingConfig for reasoning");
-  assert.ok(capturedConfig.thinkingConfig.thinkingBudget > 0, "Thinking budget must be configured");
+  assert.equal(requests.length, 1);
+  const [request] = requests;
+  assert.equal(request.model, "gpt-6.2-sol");
+  assert.equal(request.tool_choice.type, "web_search");
+  assert.equal(request.tools[0].type, "web_search");
+  assert.equal(request.reasoning.effort, "low");
+  assert.equal(request.max_tool_calls, 6);
+  assert.equal(request.store, false);
 
   // Verify sources sanitization: XSS uri removed, https retained
   assert.ok(completedJob.sources.length >= 1, "Must contain grounded sources");
@@ -164,26 +122,11 @@ test("3. Data Schema & Persistence: Chat repository stores research message with
   const chatRepo = new FileChatRepository(path.join(tempDir, "chats.json"));
   const ownerId = `usr_${randomUUID()}`;
 
-  const mockGeminiClient = {
-    models: {
-      generateContent: async () => ({
-        text: "## Summary\nValidated content.\n\n## Sources\n[1] Forbes: https://forbes.com/item",
-        candidates: [
-          {
-            groundingMetadata: {
-              groundingChunks: [
-                { web: { uri: "https://forbes.com/item", title: "Forbes Item" } },
-              ],
-            },
-          },
-        ],
-      }),
-    },
-  };
+  const client = { responses: { create: async params => responseEvents(params, [{ text: "## Summary\nValidated content.", links: [{ url: "https://forbes.com/item", title: "Forbes Item" }] }]) } };
 
   const researchService = new ResearchService({
     chatRepository: chatRepo,
-    geminiClient: mockGeminiClient,
+    openAIClient: client,
   });
 
   const job = await researchService.createResearchJob({
@@ -220,18 +163,18 @@ test("3. Data Schema & Persistence: Chat repository stores research message with
   assert.ok(Array.isArray(assistantMsg.sources), "Sources array must be persisted");
   assert.equal(assistantMsg.sources[0].domain, "forbes.com");
 
-  // Verify that askRequestSchema in capability-router accepts this stored chat structure on follow-up questions
+  // Verify that askRequestSchema in the Ask router accepts this stored chat structure on follow-up questions
   const followUpPayload = {
     chatId: savedChat.id,
     messages: [
-      ...savedChat.messages,
+      ...savedChat.messages.map(({ artifacts: _removedArtifacts, ...message }) => message),
       { role: "user", content: "Tell me more about the second point" },
     ],
     mode: "research",
   };
 
   const parseResult = askRequestSchema.safeParse(followUpPayload);
-  assert.ok(parseResult.success, "askRequestSchema must strictly validate stored research message schema without error: " + JSON.stringify(parseResult.error?.errors));
+  assert.ok(parseResult.success, "askRequestSchema must strictly validate stored research message schema without error: " + JSON.stringify(parseResult.error?.issues));
 
   // Cleanup
   await researchService.waitForAllJobs();
@@ -281,20 +224,17 @@ test("5. HTTP Router & SSE Streaming: POST /api/ask/research and GET /jobs/:jobI
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-research-test-4-"));
   const chatRepo = new FileChatRepository(path.join(tempDir, "chats.json"));
 
+  /** @type {(value?: unknown) => void} */
   let resolveGenerate;
   const generatePromise = new Promise((resolve) => {
     resolveGenerate = resolve;
   });
 
-  const mockGeminiClient = {
-    models: {
-      generateContent: async () => generatePromise,
-    },
-  };
+  const client = { responses: { create: async params => responseEvents(params, [await generatePromise]) } };
 
   const researchService = new ResearchService({
     chatRepository: chatRepo,
-    geminiClient: mockGeminiClient,
+    openAIClient: client,
   });
 
   const app = express();
@@ -349,7 +289,7 @@ test("5. HTTP Router & SSE Streaming: POST /api/ask/research and GET /jobs/:jobI
     // Pre-resolve AI generation completion so it's ready when background worker enters search stage
     resolveGenerate({
       text: "## Deep Research Report\nComprehensive findings.\n\n## Sources\n[1] BBC: https://bbc.com/news",
-      candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://bbc.com/news", title: "BBC News" } }] } }],
+      links: [{ url: "https://bbc.com/news", title: "BBC News" }],
     });
 
     // Read SSE stream chunks
@@ -390,39 +330,18 @@ test("5. HTTP Router & SSE Streaming: POST /api/ask/research and GET /jobs/:jobI
   }
 });
 
-test("6. Multi-Step Pipeline: Topic decomposition breaks inquiry into 3-4 concrete sub-queries with real dynamic labels", async () => {
-  const azPrompt = "Google vs Anthropic süni intellekt infrastruktur xərcləri 2026";
-  const azSubqueries = await decomposeResearchTopic({
-    prompt: azPrompt,
-    language: "az",
+for (const language of ["az", "en", "tr", "es", "ru"]) {
+  test(`Research planning, search and synthesis are localized in ${language}`, () => {
+    const service = new ResearchService({});
+    const steps = service.createInitialSteps(language);
+    assert.deepEqual(steps.map(step => step.key), ["plan", "search", "gap_analysis", "synthesize"]);
+    const labels = { az: "Araşdırma", en: "Preparing", tr: "Araştırma", es: "Preparando", ru: "Составляем" };
+    assert.ok(steps[0].label.startsWith(labels[language]));
+    assert.ok(steps.every(step => step.label.length > 8));
+    const { systemInstruction } = buildResearchPrompt({ prompt: "research", language, enableSearch: true });
+    assert.match(systemInstruction, /hosted web_search/);
   });
-
-  assert.ok(Array.isArray(azSubqueries), "Must return array of subqueries");
-  assert.ok(azSubqueries.length >= 3 && azSubqueries.length <= 4, "Must decompose into 3-4 subqueries");
-  azSubqueries.forEach((sq) => {
-    assert.ok(sq.query && sq.query.length > 5, "Subquery must have search keywords: " + JSON.stringify(sq));
-    assert.ok(sq.label && sq.label.length > 5, "Subquery must have human-readable progress label: " + JSON.stringify(sq));
-  });
-
-  const enPrompt = "Hyperscaler Capex and custom silicon margins 2026";
-  const enSubqueries = await decomposeResearchTopic({
-    prompt: enPrompt,
-    language: "en",
-  });
-  assert.ok(enSubqueries.length >= 3 && enSubqueries.length <= 4);
-  assert.ok(enSubqueries.some((s) => s.label.includes("…") || s.label.includes("...")));
-
-  // Verify Gap Analysis function
-  const gapResult = await analyzeResearchGaps({
-    prompt: enPrompt,
-    gatheredEvidence: "Initial reports show high investments in AI data centers.",
-    language: "en",
-  });
-  assert.ok(gapResult.hasGap !== undefined, "Gap analysis must return hasGap boolean");
-  if (gapResult.hasGap) {
-    assert.ok(gapResult.query && gapResult.query.length > 0, "Gap query must be populated");
-  }
-});
+}
 
 test("7. Source Filtering: Drops SEO spam/clickbait/aggregators and prioritizes high-signal domains (SEC, SemiAnalysis, Reuters)", async () => {
   // Direct domain classification tests
@@ -459,7 +378,7 @@ test("7. Source Filtering: Drops SEO spam/clickbait/aggregators and prioritizes 
     { title: "SEC Form 10-K Alphabet", url: "https://sec.gov/edgar/data/1652044/alphabet-10k.htm", domain: "sec.gov" },
   ];
 
-  const filtered = enrichSourcesFromText(rawSources, "");
+  const filtered = enrichSourcesFromText(rawSources);
   const domains = filtered.map((s) => s.domain);
 
   // Assert low quality domains are eliminated
@@ -547,4 +466,3 @@ test("10. Source Accordion UI & Trailing Link Sanitization: Sources grouped into
   assert.match(styleContent, /\.ask-research-sources-accordion\[open\]\s*\.ask-research-sources-chevron\s*\{\s*transform:\s*rotate\(180deg\)/, "Must rotate chevron when open");
   assert.match(styleContent, /\[data-theme="dark"\]\s*\.ask-research-sources-summary/, "Must support dark theme for accordion");
 });
-

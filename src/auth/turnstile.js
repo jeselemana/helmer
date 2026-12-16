@@ -6,12 +6,12 @@ const MAX_TOKEN_LENGTH = 2048;
  * Skips verification only when no Turnstile secret key is configured.
  */
 export async function verifyTurnstileToken({
-  token,
-  secretKey,
-  remoteIp,
-  appUrl,
+  token = undefined,
+  secretKey = undefined,
+  remoteIp = undefined,
+  appUrl = undefined,
   expectedAction = "signup",
-  fetcher = fetch,
+  fetcher = /** @type {(url: string, init: RequestInit) => Promise<Pick<Response, "ok" | "json">>} */ (fetch),
   nodeEnv = process.env.NODE_ENV,
 } = {}) {
   const secret = String(secretKey || "").trim();

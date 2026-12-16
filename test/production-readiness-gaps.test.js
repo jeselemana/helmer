@@ -12,7 +12,6 @@ import { FileUserRepository } from "../src/repositories/file-user-repository.js"
 import {
   computePayloadFingerprint,
   computeLegacyPayloadFingerprint,
-  canonicalize,
 } from "../src/http/strategy-router.js";
 
 async function createTempDir() {
@@ -217,7 +216,7 @@ test("[P1] Tenant deletion: false success prevention & tombstone OCC retry", asy
         record: cloudData.record,
         etag: cloudData.etag,
         notFound: cloudData.notFound,
-        tombstone: Boolean(cloudData.record && cloudData.record._tombstone),
+        tombstone: Boolean(cloudData.record && "_tombstone" in cloudData.record && cloudData.record._tombstone),
       }),
       writeCloud: async (key, record, etag) => {
         tombstoneAttempts++;
@@ -276,7 +275,7 @@ test("[P1] Tenant deletion: false success prevention & tombstone OCC retry", asy
     await repo.deleteAllByOwner(ownerId);
 
     // Attempt mutation on tombstoned tenant
-    const mutated = await repo.appendVersion(created.id, ownerId, { title: "Resurrect" });
+    const mutated = await repo.appendVersion(created.id, ownerId, { title: "Resurrect" }, "");
     assert.equal(mutated, null, "Mutation on deleted tombstoned tenant must return null and abort");
 
     // Verify reading tenant still returns 0 records

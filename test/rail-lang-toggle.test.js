@@ -40,6 +40,6 @@ test("script.js wires railLangToggleButton with toggle logic, nav sync, and stor
   assert.ok(scriptJs.includes("railLangBadge = document.querySelector(\"#railLangBadge\")"), "queries railLangBadge");
   assert.ok(scriptJs.includes("railLangToggleButton?.addEventListener(\"click\""), "attaches click listener");
   assert.ok(scriptJs.includes("railLangToggleButton.setAttribute(\"data-tooltip\""), "syncs tooltip in syncNav");
-  assert.ok(scriptJs.includes("railLangBadge.textContent = isEn ? \"EN\" : \"AZ\""), "syncs badge text in syncNav");
+  assert.ok(scriptJs.includes("railLangBadge.textContent = currentLang.toUpperCase()"), "syncs badge text in syncNav");
   assert.ok(scriptJs.includes("event.key === \"helmer_language\""), "syncs language across tabs on storage event");
 });

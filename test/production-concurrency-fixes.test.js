@@ -1,14 +1,11 @@
-import { createBuildOrchestrator as createLegacyBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
-const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
-import { installBuildRoutingFixture } from "./helpers/build-routing-fixture.js";
-installBuildRoutingFixture();
+import { buildFixture } from './helpers/build-routing-fixture.js';
+const { orchestrate: fixtureBuild, provider: fixtureProvider } = buildFixture();
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { randomUUID, createHash } from "node:crypto";
-import express from "express";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
@@ -16,12 +13,11 @@ import { FileAuthStore } from "../src/auth/auth-store.js";
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 import { FilePlannerRepository } from "../src/repositories/file-planner-repository.js";
-import { createStrategyRouter, strategyErrorHandler, computePayloadFingerprint } from "../src/http/strategy-router.js";
+import { createStrategyRouter, strategyErrorHandler } from "../src/http/strategy-router.js";
 import { extractGroundingSources } from "../src/services/ai/strategy-service.js";
-import { getGeminiClient } from "../src/services/ai/client.js";
 
 process.env.GEMINI_API_KEY = "test-gemini-key";
-const geminiClient = getGeminiClient();
+const buildProvider = fixtureProvider;
 
 class MockReq extends EventEmitter {
   constructor({ url = "/", method = "POST", body = {}, ownerId = "usr_test", user = null, headers = {} } = {}) {
@@ -341,15 +337,15 @@ test("5. Idempotency: Separate router instances with same idempotencyKey produce
   await repoA.ensure();
   await repoB.ensure();
 
-  const routerA = createStrategyRouter(repoA, null, { buildOrchestrator: legacyBuildOrchestrator });
-  const routerB = createStrategyRouter(repoB, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const routerA = createStrategyRouter(repoA, null, { buildOrchestrator: fixtureBuild });
+  const routerB = createStrategyRouter(repoB, null, { buildOrchestrator: fixtureBuild });
 
   const OWNER_ID = `usr_idem_${randomUUID()}`;
   const IDEMPOTENCY_KEY = `idem_key_${randomUUID()}`;
 
   let modelCallCount = 0;
-  const originalGenerateContent = geminiClient.models.generateContent;
-  geminiClient.models.generateContent = async () => {
+  const originalGenerateContent = buildProvider.generate;
+  buildProvider.generate = async () => {
     modelCallCount++;
     await new Promise((r) => setTimeout(r, 60)); // Simulate AI latency
     return {
@@ -398,7 +394,7 @@ test("5. Idempotency: Separate router instances with same idempotencyKey produce
     // Replay after restart: instantiate a fresh router
     const repoC = new FileStrategyRepository(tmpDir);
     await repoC.ensure();
-    const routerC = createStrategyRouter(repoC, null, { buildOrchestrator: legacyBuildOrchestrator });
+    const routerC = createStrategyRouter(repoC, null, { buildOrchestrator: fixtureBuild });
 
     const replayRes = await runRequest(routerC);
     assert.equal(replayRes.status, 200, "Replay request after restart must succeed with HTTP 200");
@@ -428,7 +424,7 @@ test("5. Idempotency: Separate router instances with same idempotencyKey produce
     assert.equal(conflictRes.status, 409, "Different payload with reused idempotencyKey must return HTTP 409");
     assert.equal(conflictRes.body?.code, "IDEMPOTENCY_CONFLICT");
   } finally {
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
@@ -462,7 +458,7 @@ test("6. Error Recovery: Storage write failure rejects without committing unveri
       async () => {
         await repo.create(userPayload);
       },
-      (err) => {
+      (/** @type {NodeJS.ErrnoException} */ err) => {
         return err.message.includes("R2 connection aborted") || err.code === "STORAGE_BUSY";
       },
       "Storage write error must be propagated",
@@ -483,7 +479,7 @@ test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE di
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-test-hygiene-"));
   const repo = new FileStrategyRepository(tmpDir);
   await repo.ensure();
-  const router = createStrategyRouter(repo, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter(repo, null, { buildOrchestrator: fixtureBuild });
 
   try {
     // Part A: Listener hygiene on validation errors
@@ -517,7 +513,9 @@ test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE di
 
     // Part B: SSE Multi-Caller Disconnect Safety
     // Caller 1 and Caller 2 connect to the same in-flight generation
+    /** @type {AbortSignal | null} */
     let modelAbortSignal = null;
+    /** @type {((value?: unknown) => void) | null} */
     let modelFinishResolve = null;
     const modelFinishPromise = new Promise((resolve) => {
       modelFinishResolve = resolve;
@@ -525,12 +523,12 @@ test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE di
     let markModelStarted;
     const modelStarted = new Promise(resolve => { markModelStarted = resolve; });
 
-    const originalGenerateContent = geminiClient.models.generateContent;
+    const originalGenerateContent = buildProvider.generate;
     t.after(() => {
       modelFinishResolve();
-      geminiClient.models.generateContent = originalGenerateContent;
+      buildProvider.generate = originalGenerateContent;
     });
-    geminiClient.models.generateContent = async (_params, options) => {
+    buildProvider.generate = async (_params, options) => {
       modelAbortSignal = options?.signal || _params?.config?.abortSignal;
       markModelStarted();
       await modelFinishPromise;
@@ -587,7 +585,7 @@ test("7. Hygiene & Security: Invalid body removes listeners; multi-client SSE di
     const caller2Output = (caller2Res.chunks || []).join("");
     assert.ok(caller2Output.includes("Multi-Caller Strategy"), "Caller 2 must receive completed strategy event");
 
-    geminiClient.models.generateContent = originalGenerateContent;
+    buildProvider.generate = originalGenerateContent;
 
     // Part C: Grounding Scheme Allowlist: extractGroundingSources
     const testMetadata = {

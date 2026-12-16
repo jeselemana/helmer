@@ -72,7 +72,7 @@ export class TelemetryService {
     brief = "",
     answers = [],
     strategy = null,
-    model = "gemini-4-hydrogen",
+    model = null,
     latencyMs = null,
     usage = null,
     groundingActive = false,
@@ -149,7 +149,7 @@ export class TelemetryService {
   async trackAskQuery({
     ownerId = null,
     sessionId = null,
-    model = "gpt-5.6-luna",
+    model = null,
     latencyMs = null,
     usage = null,
     providerUsage = null,
@@ -164,7 +164,7 @@ export class TelemetryService {
     const isRestricted = Boolean(groundingActive) || onlyNecessaryData === true || modelImprovement === false || (this.privacyPolicy && !await this.privacyPolicy.allows(ownerId));
     const resolvedAskTokens = resolveTelemetryTokens(usage);
     searchCalls = Number.isSafeInteger(searchCalls) && searchCalls > 0 ? searchCalls : 0;
-    const cost = providerUsage?.length ? providerUsage.map(item => calculateEstimatedCost(item.model, item.inputTokens, item.outputTokens, item)).reduce((sum, item) => ({ costUsd: sum.costUsd + item.costUsd, costAzn: sum.costAzn + item.costAzn, inputTokens: sum.inputTokens + item.inputTokens, outputTokens: sum.outputTokens + item.outputTokens, totalTokens: sum.totalTokens + item.totalTokens }), { costUsd: 0, costAzn: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }) : calculateEstimatedCost(model, resolvedAskTokens.promptTokens, resolvedAskTokens.completionTokens, { ...usage, searchCalls });
+    const cost = providerUsage?.length ? providerUsage.map(item => calculateEstimatedCost(item.model, item.inputTokens, item.outputTokens, item)).reduce((sum, item) => ({ costUsd: sum.costUsd == null || item.costUsd == null ? null : sum.costUsd + item.costUsd, costAzn: sum.costAzn == null || item.costAzn == null ? null : sum.costAzn + item.costAzn, inputTokens: sum.inputTokens + item.inputTokens, outputTokens: sum.outputTokens + item.outputTokens, totalTokens: sum.totalTokens + item.totalTokens }), { costUsd: 0, costAzn: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 }) : calculateEstimatedCost(model, resolvedAskTokens.promptTokens, resolvedAskTokens.completionTokens, { ...usage, searchCalls });
     const rawMarket = isRestricted ? "global" : detectTargetMarket({ brief: querySnippet });
     const marketMode = rawMarket === "azerbaijan" ? "LOCAL_AZ_MODE" : "GLOBAL_MODE";
     const summary = isRestricted
@@ -222,7 +222,7 @@ export class TelemetryService {
   async trackSummary({
     ownerId = null,
     sessionId = null,
-    model = "gpt-5.6-luna",
+    model = null,
     latencyMs = null,
     usage = null,
     status = "success",
@@ -567,7 +567,7 @@ export class TelemetryService {
     });
   }
 
-  async syncHistoricalIfEmpty({ strategyRepository, chatRepository, aiLearningRepository } = {}) {
+  async syncHistoricalIfEmpty({ strategyRepository = undefined, chatRepository = undefined, aiLearningRepository = undefined } = {}) {
     try {
       const store = await this.repository.readStore();
       if (store.events.length > 0) return; // Already has telemetry records
@@ -602,7 +602,7 @@ export class TelemetryService {
               maskedUserId: maskIdentifier(item.ownerId || item.sessionId),
               marketMode,
               category: isRestricted ? "Zəruri Əməliyyat" : (item.mode === "build" ? categorizeBrief(item.userPrompt) : "İnteraktiv Məsləhət"),
-              model: item.modelName || "gemini-4-hydrogen",
+              model: item.modelName || null,
               groundingActive,
               latencyMs: item.latencyMs || null,
               tokens: {

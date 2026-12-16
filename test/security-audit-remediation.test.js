@@ -8,12 +8,11 @@ import test from "node:test";
 import express from "express";
 import { EventEmitter } from "node:events";
 import { createResearchRouter } from "../src/http/research-router.js";
-import { askRequestSchema } from "../src/http/capability-router.js";
+import { askRequestSchema } from "../src/http/ask-request.js";
 import { createTelemetryClientRouter } from "../src/http/telemetry-router.js";
 import { TenantLockManager } from "../src/repositories/tenant-lock.js";
 import { renderArtifact } from "../src/services/artifacts/render.js";
 import { PasswordResetEmailService } from "../src/auth/email-service.js";
-import { hashOpaqueToken } from "../src/auth/password.js";
 import { SignupSchema } from "../src/auth/validation.js";
 import { FileAuthStore } from "../src/auth/auth-store.js";
 import { createRequireAdmin } from "../src/http/admin-authorization.js";
@@ -124,6 +123,7 @@ test("HIGH-1: FileAiLearningRepository partitions writes into sha256 tenant shar
 
 test("HIGH-1: AtomicJsonStore and FileTelemetryRepository pass force: true on R2 shard reads", async (t) => {
   const dir = await tempDir(t);
+  /** @type {{force: boolean} | null} */
   let capturedOpts = null;
   const store = new AtomicJsonStore(
     path.join(dir, "atomic.json"),
@@ -224,7 +224,7 @@ test("HIGH-3: GuestRetention normalizes data/<prefix>/<hash>.json keys, uses for
       },
       readObject: async (prefix, tenantKey, opts) => {
         readForceArgs.push(opts?.force);
-        return { record: structuredClone(r2Objects.get(`data/${prefix}/${tenantKey}.json`) || null) };
+        return { isCloud: true, etag: null, record: structuredClone(r2Objects.get(`data/${prefix}/${tenantKey}.json`) || null) };
       },
     },
   );
@@ -502,6 +502,7 @@ test("LOW-1, LOW-2, LOW-3: requireAdmin blocks pending_deletion admins, CSP has 
   // LOW-1: pending_deletion admin masked with 404
   const adminMiddleware = createRequireAdmin(new Set(["admin-1"]));
   let status = null;
+  /** @type {{code: string} | null} */
   let body = null;
   let nextCalled = false;
   adminMiddleware(
@@ -606,7 +607,7 @@ test("mail requires a configured legal recipient and only test mode can persist 
 
   const withTransport = new PasswordResetEmailService({ env: { NODE_ENV: "production", RESEND_API_KEY: "fixture", LEGAL_REPORT_EMAIL: " " } });
   withTransport.sendWithResend = () => assert.fail("Mail requires a recipient");
-  await assert.rejects(withTransport.sendLegalReportEmail({ description: "Privacy report" }), /LEGAL_REPORT_EMAIL is required/);
+  await assert.rejects(withTransport.sendLegalReportEmail({ issueType: "privacy", description: "Privacy report" }), /LEGAL_REPORT_EMAIL is required/);
 });
 
 test("public recovery responds independently of account lookups and resend cooldown", async t => {
@@ -721,10 +722,10 @@ test("nested request contracts and Planner deletion reject unexpected fields", a
   app.use("/planner", createPlannerRouter({ delete: () => assert.fail("Invalid body must not mutate tasks") }));
   app.use("/telemetry", createTelemetryClientRouter({}, { rateLimit: (_req, _res, next) => next() }));
   const base = await listen(t, app);
-  for (const [route, method, body] of [
+  for (const [route, method, body] of /** @type {const} */ ([
     [`/planner/${randomUUID()}`, "DELETE", { extra: true }],
     ["/telemetry/event", "POST", { eventType: "ui_action", metadata: { extra: true } }],
-  ]) {
+  ])) {
     const response = await fetch(base + route, {
       method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });

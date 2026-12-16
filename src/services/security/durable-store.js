@@ -7,7 +7,15 @@ import { writeJsonAtomically } from '../../repositories/atomic-json-store.js';
 
 export class DurableStore {
   constructor(directory, { cloud = isR2Configured(), read = readTenantObject, write = writeTenantObject, list = listTenantObjects, listPage = listTenantObjectsPage, remove = deleteTenantObject, prefix = 'security-v4', scoped = false } = {}) {
-    Object.assign(this, { directory, cloud, readCloud: read, writeCloud: write, listCloud: list, listPage, removeCloud: remove, prefix, scoped });
+    this.directory = directory;
+    this.cloud = cloud;
+    this.readCloud = read;
+    this.writeCloud = write;
+    this.listCloud = list;
+    this.listPage = listPage;
+    this.removeCloud = remove;
+    this.prefix = prefix;
+    this.scoped = scoped;
     this.locks = new TenantLockManager(directory);
   }
   name(key) {
@@ -29,7 +37,7 @@ export class DurableStore {
     return this.locks.runInLock(lockKey, async () => {
       for (let attempt = 0; attempt < 12; attempt++) {
         const objectKey = `${this.prefix}/${name}.json`;
-        const existing = this.cloud ? await this.readCloud(objectKey, { force: true }) : { record: { value: await this.read(key) } };
+        const existing = this.cloud ? await this.readCloud(objectKey, { force: true }) : { record: { value: await this.read(key) }, etag: null };
         const { value, result } = await operation(structuredClone(existing.record?.value ?? null));
         const record = { key, value, updatedAt: Date.now() };
         if (this.cloud && !await this.writeCloud(objectKey, record, existing.etag)) continue;
@@ -48,7 +56,7 @@ export class DurableStore {
       await fs.rm(path.join(this.directory, filename), { force: true });
     });
   }
-  async entriesPage(scope = '', { cursor, limit = 64, select = () => true } = {}) {
+  async entriesPage(scope = '', { cursor = undefined, limit = 64, select = (_filename) => Boolean(true) } = {}) {
     if (scope) this.name(scope.slice(0, -1));
     const prefix = `${this.prefix}/${scope}`;
     let filenames, nextCursor;

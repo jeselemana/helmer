@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import express from "express";
-import { FileAuthStore, RedisAuthStore } from "../src/auth/auth-store.js";
+import { RedisAuthStore } from "../src/auth/auth-store.js";
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
 import { createIdentityMiddleware } from "../src/http/auth-middleware.js";
 import { authErrorHandler, createAuthRouter } from "../src/http/auth-router.js";

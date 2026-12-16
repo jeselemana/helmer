@@ -1,3 +1,4 @@
+import { t } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -225,7 +226,14 @@ test("Search modal, nav deduplication, and selection handlers are correct and fu
 
   // Search translations say 'Search' rather than 'Search chats'
   assert.ok(i18n.includes('searchChats: "Search",'), "EN searchChats is 'Search'");
-  assert.ok(i18n.includes('searchPlaceholder: "Search...",'), "EN searchPlaceholder is 'Search...'");
+  assert.match(js, /input.placeholder = isAsk[\s\S]*?t\("ui.searchChatHistory"\)[\s\S]*?t\("ui.searchStrategiesVariant"\)/);
+  const languages = ["az", "en", "tr", "es", "ru"];
+  assert.deepEqual(languages.map(lang => t("ui.searchChatHistory", {}, lang)), [
+    "Söhbət tarixçəsində axtar...", "Search chat history...", "Sohbet geçmişinde ara…", "Buscar en el historial de chats…", "Поиск по истории чатов…",
+  ]);
+  assert.deepEqual(languages.map(lang => t("ui.searchStrategiesVariant", {}, lang)), [
+    "Strategiyalarda axtar...", "Search strategies...", "Stratejilerde ara…", "Buscar estrategias…", "Поиск стратегий…",
+  ]);
 
   // Both Build and Ask modes hide newStrategyButton, keeping only Home (Başlanğıc / Chat)
   assert.ok(html.includes('id="newStrategyButton" type="button" style="display: none;"'), "newStrategyButton is hidden in HTML");

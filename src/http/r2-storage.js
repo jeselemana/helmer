@@ -50,7 +50,6 @@ export async function readArtifactObject(key) {
     throw error;
   }
 }
-export async function getArtifactObject(key) { return (await readArtifactObject(key)).buffer; }
 export async function deleteArtifactObject(key) {
   if (isR2Configured()) await getS3Client().send(new DeleteObjectCommand({ Bucket: getBucket(), Key: artifactKey(key) }));
 }
@@ -413,7 +412,7 @@ function resolveTenantStorageKey(prefixOrKey, maybeTenantKey = null) {
  * Reads a tenant-sharded JSON object from Cloudflare R2, returning data and ETag for OCC.
  * Supports both readTenantObject(fullKey) and readTenantObject(prefix, tenantKey).
  * @param {string} prefixOrKey - e.g. "chats-v1" or "data/chats-v1/${tenantKey}.json"
- * @param {string} [maybeTenantKey] - 64-char hex SHA-256 hash of ownerId (optional)
+ * @param {string | {force?: boolean, coalesce?: boolean} | null} [maybeTenantKey] - Tenant hash or conditional read options
  * @returns {Promise<{ record: any, etag: string | null, notFound?: boolean, isCloud: boolean, tombstone?: boolean }>}
  */
 export async function readTenantObject(prefixOrKey, maybeTenantKey = null, options = {}) {
@@ -558,32 +557,6 @@ export async function deletePlannerObject(tenantKey) {
   return deleteTenantObject("planner-v1", tenantKey);
 }
 
-// Tombstone helpers
-export async function tombstoneTenantObject(prefixOrKey, maybeTenantKey = null, etag = null) {
-  const tombstone = {
-    _tombstone: true,
-    deletedAt: new Date().toISOString(),
-  };
-  if (maybeTenantKey && typeof maybeTenantKey === "string" && !etag) {
-    return writeTenantObject(prefixOrKey, maybeTenantKey, tombstone, null);
-  }
-  return writeTenantObject(prefixOrKey, maybeTenantKey, tombstone, etag);
-}
-
-export async function tombstoneStrategyObject(tenantKey, etag = null) {
-  return tombstoneTenantObject("strategies-v1", tenantKey, etag);
-}
-
-export async function tombstoneChatObject(tenantKey, etag = null) {
-  return tombstoneTenantObject("chats-v1", tenantKey, etag);
-}
-
-export async function tombstonePlannerObject(tenantKey, etag = null) {
-  return tombstoneTenantObject("planner-v1", tenantKey, etag);
-}
-
-
-
 export async function listTenantObjects(prefix) {
   const keys = [];
   let cursor;
@@ -595,7 +568,7 @@ export async function listTenantObjects(prefix) {
   return keys;
 }
 
-export async function listTenantObjectsPage(prefix, { cursor, limit = 64 } = {}) {
+export async function listTenantObjectsPage(prefix, { cursor = undefined, limit = 64 } = {}) {
   if (!/^(?:[a-z0-9-]+\/)+$/.test(prefix)) throw new Error('Invalid storage prefix');
   if (!isR2Configured()) return { keys: [] };
   const page = await getS3Client().send(new ListObjectsV2Command({

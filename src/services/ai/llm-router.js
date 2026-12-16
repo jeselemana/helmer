@@ -1,11 +1,16 @@
-import { assertExecutionActive } from '../security/execution-control.js';
+import { assertExecutionActive, assertExecutionAuthorized } from '../security/execution-control.js';
 import { createHash } from "node:crypto";
 import { zodTextFormat } from "openai/helpers/zod";
 import { z } from "zod";
-import { getGeminiClient, getOpenAIClient } from "./client.js";
-import { aiConfig, hasGeminiConfiguration, hasOpenAIConfiguration } from "./config.js";
+import { getOpenAIClient } from "./client.js";
+import { ASK_RESPONSES_MODEL, resolveResponsesOutputLimit } from "./responses-config.js";
+import { hasOpenAIConfiguration } from "./config.js";
 
 export class LLMProviderError extends Error {
+  /**
+   * @param {string} message
+   * @param {{ code?: string, status?: number, model?: string, provider?: string, details?: unknown }} [options]
+   */
   constructor(message, { code = "AI_PROVIDER_ERROR", status = 502, model, provider, details = null } = {}) {
     super(message);
     this.name = "LLMProviderError";
@@ -293,7 +298,7 @@ export function normalizeStructuredOutput(parsed, name) {
   return parsed;
 }
 
-export function formatGeminiResponseSchema(schema) {
+export function formatGeminiResponseSchema(schema, _name = undefined) {
   const rawSchema = z.toJSONSchema(schema, { target: "draft-07", io: "input" });
   const definitions = rawSchema.definitions || rawSchema.$defs || {};
 
@@ -331,226 +336,61 @@ export function formatGeminiResponseSchema(schema) {
   return resolve(rawSchema);
 }
 
-export async function streamOpenAIContent({ model = aiConfig.strategyFallbackModel, instructions, input, onChunk, onUsage, ownerId, signal, maxOutputTokens = aiConfig.strategyMaxOutputTokens, reasoning = "medium" }) {
-  if (!hasOpenAIConfiguration()) {
-    throw new LLMProviderError("OpenAI xidməti hələ konfiqurasiya edilməyib. OPENAI_API_KEY əlavə et və yenidən yoxla.", { code: "AI_NOT_CONFIGURED", status: 503, model, provider: "openai" });
+function attachmentPart(file) {
+  const mime = file.mimeType || file.type;
+  const data = file.data?.replace(/^data:[^,]+,/, "");
+  if (data && mime === "application/pdf") {
+    return { type: "input_file", filename: "attachment.pdf", file_data: `data:application/pdf;base64,${data}`, detail: "low" };
   }
-  try {
-    const stream = await getOpenAIClient().chat.completions.create({
-      model,
-      messages: [...(instructions ? [{ role: "system", content: instructions }] : []), { role: "user", content: input }],
-      stream: true,
-      max_completion_tokens: maxOutputTokens,
-      reasoning_effort: reasoning,
-      user: privacySafeIdentifier(ownerId),
-    }, signal ? { signal } : undefined);
-    let text = "";
-    let finishReason = null;
-    let usage = null;
-    for await (const chunk of stream) {
-      const delta = chunk.choices?.[0]?.delta?.content || "";
-      finishReason = chunk.choices?.[0]?.finish_reason || finishReason;
-      usage = chunk.usage || usage;
-      if (delta) {
-        text += delta;
-        onChunk?.({ chunk: delta, finishReason, model });
-      }
-    }
-    onUsage?.({ usage, model, provider: "openai" });
-    return { text, finishReason: finishReason || "STOP", model, provider: "openai", usage };
-  } catch (error) {
-    assertExecutionActive(error, signal);
-    throw new LLMProviderError(`OpenAI xidməti ilə əlaqə qurmaq mümkün olmadı: ${error.message}`, { code: "AI_PROVIDER_ERROR", status: error.status || 503, model, provider: "openai", details: error });
+  if (data && /^image\/(?:png|jpeg|webp|gif)$/.test(mime)) {
+    return { type: "input_image", image_url: `data:${mime};base64,${data}`, detail: "auto" };
   }
+  throw new LLMProviderError("Invalid attachment", { code: "FILE_INVALID", status: 400 });
 }
 
-export async function routeStructuredGeneration({ schema, name, instructions, input, fallbackInput = null, maxOutputTokens, reasoning = "medium", ownerId, signal, onChunk, onUsage, askRoute = null, attachments = [] }) {
-  const primaryModel = askRoute ? aiConfig.askGeminiModel : aiConfig.strategyModel;
-  const fallbackModel = askRoute ? null : aiConfig.strategyFallbackModel;
-  if (attachments.length && !hasGeminiConfiguration()) {
-    throw new LLMProviderError("Binary attachment processing requires the configured Gemini multimodal route.", {
-      code: "AI_ATTACHMENT_UNAVAILABLE", status: 503, model: primaryModel, provider: "gemini",
-    });
-  }
-
-  if (askRoute && !hasGeminiConfiguration()) {
-    throw new LLMProviderError("Gemini xidməti konfiqurasiya edilməyib. Zəhmət olmasa .env faylında GEMINI_API_KEY əlavə edin.", {
-      code: "GEMINI_NOT_CONFIGURED",
-      status: 503,
-      model: primaryModel,
-      provider: "google",
-    });
-  }
-
-  // 1. Primary: Try Gemini via Vertex AI / Google GenAI
-  if (hasGeminiConfiguration() && (!askRoute || askRoute === "gemini-3.8-flash" || askRoute === "gemini-4-hydrogen")) {
-    try {
-      const gemini = getGeminiClient();
-      const geminiSchema = formatGeminiResponseSchema(schema, name);
-
-      const response = await gemini.models.generateContent(
-        {
-          model: primaryModel,
-          contents: attachments.length ? [{ role: "user", parts: [{ text: input }, ...attachments.map(file => ({ inlineData: { mimeType: file.mimeType || file.type, data: file.data } }))] }] : input,
-          config: {
-            systemInstruction: instructions || undefined,
-            responseMimeType: "application/json",
-            responseSchema: geminiSchema,
-            abortSignal: signal,
-            maxOutputTokens: maxOutputTokens || aiConfig.strategyMaxOutputTokens,
-            thinkingConfig: {
-              thinkingLevel: aiConfig.strategyThinkingLevel || "HIGH",
-            },
-          },
-        },
-        signal ? { signal } : undefined,
-      );
-
-      const rawText = response.text?.trim() || "";
-      if (!rawText) {
-        throw new LLMProviderError("Gemini 3.8 Flash boş cavab qaytardı.", {
-          code: "AI_INVALID_OUTPUT",
-          status: 502,
-          model: primaryModel,
-          provider: "google",
-          details: response,
-        });
-      }
-
-      let parsedJson;
-      try {
-        parsedJson = extractJsonFromText(rawText);
-      } catch (parseError) {
-        throw new LLMProviderError("Gemini 3.8 Flash JSON formatı etibarsızdır.", {
-          code: "AI_INVALID_OUTPUT",
-          status: 502,
-          model: primaryModel,
-          provider: "google",
-          details: parseError,
-        });
-      }
-
-      const data = schema.parse(normalizeStructuredOutput(parsedJson, name));
-      const finalRawText = JSON.stringify(data);
-
-      let usage = null;
-      if (response.usageMetadata) {
-        const promptTokens = response.usageMetadata.promptTokenCount || 0;
-        const candidateTokens = response.usageMetadata.candidatesTokenCount || 0;
-        const thoughtsTokens = response.usageMetadata.thoughtsTokenCount || 0;
-        const completionTokens = candidateTokens + thoughtsTokens;
-        usage = {
-          prompt_tokens: promptTokens || null,
-          completion_tokens: completionTokens || null,
-          thoughts_tokens: thoughtsTokens || 0,
-          total_tokens: response.usageMetadata.totalTokenCount || (promptTokens + completionTokens) || null,
-        };
-      }
-
-      onChunk?.({ chunk: finalRawText, finishReason: "STOP", model: primaryModel });
-      onUsage?.({ usage, model: primaryModel, provider: "google" });
-
-      return {
-        data,
-        model: primaryModel,
-        provider: "google",
-        usage,
-        finishReason: "STOP",
-        rawText: finalRawText,
-      };
-    } catch (geminiError) {
-      assertExecutionActive(geminiError, signal);
-      if (askRoute) {
-        // Ask mode must never fall back to GPT models.
-        throw geminiError;
-      }
-      console.warn(`[Build Route] ${primaryModel} xətası baş verdi, fallback modelinə (${fallbackModel}) yönləndirilir:`, { name: geminiError?.name, code: geminiError?.code, status: geminiError?.status });
-      if (attachments.length) throw geminiError;
-    }
-  }
-
-  // 2. Fallback for Build: GPT-6.1 Sol (medium reasoning) via the Responses API.
-  if (askRoute) {
-    throw new LLMProviderError("Ask rejimində GPT fallback icazə verilmir.", {
-      code: "AI_PROVIDER_ERROR",
-      status: 503,
-      model: primaryModel,
-      provider: "google",
-    });
-  }
-  if (attachments.length) throw new LLMProviderError("Binary attachment processing requires the configured Gemini multimodal route.", {
-    code: "AI_ATTACHMENT_UNAVAILABLE", status: 503, model: primaryModel, provider: "gemini",
-  });
+export async function routeStructuredGeneration({
+  schema, name, instructions = undefined, input, maxOutputTokens = undefined, reasoning = "medium",
+  ownerId = undefined, signal = undefined, onChunk = undefined, onUsage = undefined, attachments = [], getClient = getOpenAIClient,
+}) {
+  const model = ASK_RESPONSES_MODEL;
+  const limit = resolveResponsesOutputLimit(model);
+  await assertExecutionAuthorized(signal);
   if (!hasOpenAIConfiguration()) {
-    throw new LLMProviderError("OpenAI xidməti hələ konfiqurasiya edilməyib. OPENAI_API_KEY əlavə et və yenidən yoxla.", {
-      code: "AI_NOT_CONFIGURED",
-      status: 503,
-      model: fallbackModel,
-      provider: "openai",
+    throw new LLMProviderError("Provider unavailable", {
+      code: attachments.length ? "AI_ATTACHMENT_UNAVAILABLE" : "AI_NOT_CONFIGURED",
+      status: 503, model, provider: "openai",
     });
   }
-
   try {
-    const response = await getOpenAIClient().responses.parse(
-      {
-        model: fallbackModel,
-        instructions,
-        input: fallbackInput || input,
-        text: { format: zodTextFormat(schema, name) },
-        reasoning: { effort: reasoning || "medium" },
-        max_output_tokens: maxOutputTokens || aiConfig.strategyMaxOutputTokens,
-        safety_identifier: privacySafeIdentifier(ownerId),
-        store: false,
-      },
-      signal ? { signal } : undefined,
-    );
-
-    if (!response.output_parsed) {
-      throw new LLMProviderError("OpenAI cavabı doğrulana bilmədi.", {
-        code: "AI_INVALID_OUTPUT",
-        status: 502,
-        model: fallbackModel,
-        provider: "openai",
-        details: response,
-      });
+    const response = await getClient().responses.parse({
+      model, instructions,
+      input: attachments.length ? [{
+        role: "user", content: [{ type: "input_text", text: input }, ...attachments.map(attachmentPart)],
+      }] : input,
+      text: { format: zodTextFormat(schema, name) },
+      reasoning: { effort: reasoning },
+      max_output_tokens: Math.min(maxOutputTokens || limit, limit),
+      safety_identifier: privacySafeIdentifier(ownerId),
+      store: false,
+    }, signal ? { signal } : undefined);
+    await assertExecutionAuthorized(signal);
+    if (!response.output_parsed || (response.status && response.status !== "completed")) {
+      throw new LLMProviderError("Invalid output", { code: "AI_INVALID_OUTPUT", model, provider: "openai" });
     }
-
     const data = schema.parse(normalizeStructuredOutput(response.output_parsed, name));
     const rawText = JSON.stringify(data);
-    onChunk?.({ chunk: rawText, finishReason: "STOP", model: fallbackModel });
-    onUsage?.({ usage: response.usage || null, model: fallbackModel, provider: "openai" });
-
-    return {
-      data,
-      model: fallbackModel,
-      provider: "openai",
-      usage: response.usage || null,
-      finishReason: "STOP",
-      rawText,
-    };
+    const metadata = { usage: response.usage || null, model, provider: "openai" };
+    onChunk?.({ chunk: rawText, finishReason: "STOP", model });
+    onUsage?.(metadata);
+    return { data, ...metadata, finishReason: "STOP", rawText };
   } catch (error) {
-    if (error instanceof LLMProviderError) throw error;
     assertExecutionActive(error, signal);
-
-    if (error.name === "ZodError") throw new LLMProviderError("Model output did not match the artifact schema.", { code: "AI_INVALID_OUTPUT", status: 502, model: fallbackModel, provider: "openai", details: error.issues });
-
-    const httpStatus = error.status || 500;
-    if (httpStatus === 429 || error.code === "rate_limit_exceeded") {
-      throw new LLMProviderError("GPT-6.1 Sol xidmətində sorğu limiti aşılıb (429). Zəhmət olmasa bir az sonra yenidən cəhd edin.", {
-        code: "AI_RATE_LIMITED",
-        status: 429,
-        model: fallbackModel,
-        provider: "openai",
-        details: error,
-      });
-    }
-
-    throw new LLMProviderError(`OpenAI generasiya xətası: ${error.message}`, {
-      code: error.code || "AI_PROVIDER_ERROR",
-      status: httpStatus >= 500 ? 503 : httpStatus,
-      model: fallbackModel,
-      provider: "openai",
-      details: error,
+    if (error instanceof LLMProviderError) throw error;
+    const limited = error.status === 429 || error.code === "rate_limit_exceeded";
+    const invalid = error.name === "ZodError" || error instanceof SyntaxError;
+    throw new LLMProviderError("Structured generation failed", {
+      code: limited ? "AI_RATE_LIMITED" : invalid ? "AI_INVALID_OUTPUT" : "AI_PROVIDER_ERROR",
+      status: limited ? 429 : invalid ? 502 : 503, model, provider: "openai",
     });
   }
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { OnboardingSchema } from "../src/auth/validation.js";
-import { createAuthRouter, publicUser } from "../src/http/auth-router.js";
+import { publicUser } from "../src/http/auth-router.js";
 import { t, TRANSLATIONS } from "../public/i18n.js";
 
 test("OnboardingSchema enforces strict validation and supports role, goal, focus, skipped (Rule 2)", () => {

@@ -1,3 +1,4 @@
+import { TRANSLATIONS } from "../public/i18n.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs/promises";
@@ -51,14 +52,18 @@ test("3. FileUserRepository creates new user with autoSaveStrategies: true", asy
   assert.equal(user.settings.autoSaveStrategies, true);
 });
 
-test("4. i18n contains strategy autoSave translations in both AZ and EN", async () => {
-  const i18nFile = await fs.readFile(path.join(process.cwd(), "public/i18n.js"), "utf8");
-  assert.ok(i18nFile.includes("autoSaveTitle:"), "autoSaveTitle key exists in i18n");
-  assert.ok(i18nFile.includes("autoSaveDesc:"), "autoSaveDesc key exists in i18n");
-  assert.ok(i18nFile.includes("autoSaveToggleTitle:"), "autoSaveToggleTitle key exists in i18n");
-  assert.ok(i18nFile.includes("autoSaveActive:"), "autoSaveActive key exists in i18n");
-  assert.ok(i18nFile.includes("autoSaveInactive:"), "autoSaveInactive key exists in i18n");
-  assert.ok(i18nFile.includes("scopeAutoSaveTitle:"), "scopeAutoSaveTitle key exists in i18n");
+test("4. Build archive controls and both save confirmations are localized", async () => {
+  const script = await fs.readFile("public/script.js", "utf8");
+  const expected = { az: "Build Arxivləmə", en: "Build Auto-Save", tr: "Build otomatik kayıt", es: "Guardado automático de Build", ru: "Автосохранение Build" };
+  for (const [lang, title] of Object.entries(expected)) {
+    const copy = TRANSLATIONS[lang].settings.experience;
+    assert.equal(copy.scopeAutoSaveTitle, title);
+    assert.notEqual(copy.autoSaveToastActive, copy.autoSaveToastInactive);
+    for (const key of ["scopeAutoSaveTitle", "scopeAutoSaveDesc", "autoSaveToastActive", "autoSaveToastInactive"]) {
+      assert.ok(copy[key].trim());
+      assert.ok(script.includes(`t("settings.experience.${key}")`));
+    }
+  }
 });
 
 test("5. script.js implements autoSave helpers, accordion, and generation logic", async () => {

@@ -27,6 +27,8 @@ export class FileChatRepository {
    */
   constructor(filePath, redis = null, options = {}) {
     this.filePath = filePath;
+    /** @type {Pick<import("../services/security/cleanup-queue.js").CleanupQueue, "enqueue"> & Partial<Pick<import("../services/security/cleanup-queue.js").CleanupQueue, "enqueueChat">> | null} */
+    this.cleanupQueue = null;
     this.redis = redis;
     this.cloud = options.cloud ?? isR2Configured();
     this.hasCustomCloudReads = Boolean(options.readCloud);
@@ -339,9 +341,8 @@ export class FileChatRepository {
 
   /**
    * Read tenant records and R2 ETag across R2, Redis, and local filesystem.
-   * @param {string} ownerId
    * @param {string} tenantKey
-   * @returns {Promise<{ records: any[], etag: string | null, tombstone?: boolean, deletedAt?: string }>}
+   * @returns {ReturnType<typeof readChatObject>}
    */
   async readCloudSnapshot(tenantKey, { clone = true, coalesce = true } = {}) {
     // Coalesce only the remote read, never the following local mirror writes.
@@ -477,10 +478,9 @@ export class FileChatRepository {
     return this.runInTenantLock(ownerId, async (tenantKey) => {
       const isCloud = this.cloud ?? isR2Configured();
       const maxAttempts = isCloud ? 10 : 1;
-      const mutationStartedAt = Date.now();
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const { records, etag, tombstone, deletedAt } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false, syncMirrors: false });
+        const { records, etag, tombstone } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false, syncMirrors: false });
 
         if (tombstone) {
           return null;
@@ -561,9 +561,10 @@ export class FileChatRepository {
         return returnValue;
       }
 
-      const err = new Error("Chat storage concurrency conflict. Maximum retries exceeded.");
-      err.code = "STORAGE_BUSY";
-      err.statusCode = 503;
+      const err = Object.assign(new Error("Chat storage concurrency conflict. Maximum retries exceeded."), {
+        code: "STORAGE_BUSY",
+        statusCode: 503,
+      });
       throw err;
     });
   }
@@ -963,7 +964,7 @@ export class FileChatRepository {
   /**
    * Save or update a chat for a tenant.
    */
-  async saveChat({ id, ownerId, title, messages, appendMessages, strategyId, briefId, taskId, mustExist = false, expectedRevision = null, onCommitted = null }) {
+  async saveChat({ id = undefined, ownerId, title = undefined, messages = undefined, appendMessages = undefined, strategyId = undefined, briefId = undefined, taskId = undefined, mustExist = false, expectedRevision = null, onCommitted = null }) {
     if (!ownerId) throw new Error("ownerId is required to save chat");
     await this.ensureMigrated();
     const isCloud = this.cloud ?? isR2Configured();
@@ -1056,7 +1057,7 @@ export class FileChatRepository {
     });
   }
 
-  async patchResearchMessage(id, ownerId, jobId, message, { executionFence, assertOwned } = {}) {
+  async patchResearchMessage(id, ownerId, jobId, message, { executionFence = undefined, assertOwned = undefined } = {}) {
     return this.mutateTenant(ownerId, async records => {
       const chat = records.find(record => record.id === id && !record.deleted && record.ownerId === ownerId);
       if (!chat) throw Object.assign(new Error('Conversation removed'), { code: 'NOT_FOUND', status: 404 });
@@ -1190,9 +1191,10 @@ export class FileChatRepository {
       }
 
       if (!committed) {
-        const conflictErr = new Error(`Migration conflict: destination shard ${userKey} could not be updated after ${maxRetries} attempts`);
-        conflictErr.code = "STORAGE_CONFLICT";
-        conflictErr.statusCode = 409;
+        const conflictErr = Object.assign(new Error(`Migration conflict: destination shard ${userKey} could not be updated after ${maxRetries} attempts`), {
+          code: "STORAGE_CONFLICT",
+          statusCode: 409,
+        });
         throw conflictErr;
       }
 
@@ -1330,19 +1332,17 @@ export class FileChatRepository {
         }
 
         if (!written) {
-          const conflictErr = new Error(`Tenant deletion conflict: failed to write tombstone after ${maxRetries} attempts`);
-          conflictErr.code = "STORAGE_CONFLICT";
-          conflictErr.statusCode = 409;
+          const conflictErr = Object.assign(new Error(`Tenant deletion conflict: failed to write tombstone after ${maxRetries} attempts`), {
+            code: "STORAGE_CONFLICT",
+            statusCode: 409,
+          });
           throw conflictErr;
         }
       }
 
-      // 2. Write tombstone to local shard with unique temp file + rename
-      const targetPath = this.tenantFilePath(tenantKey);
-      const tempPath = `${targetPath}.${randomUUID()}.tmp`;
-      await fs.mkdir(path.dirname(targetPath), { recursive: true });
-      await fs.writeFile(tempPath, `${JSON.stringify(tombstoneRecord, null, 2)}\n`, "utf8");
-      await fs.rename(tempPath, targetPath);
+      // 2. Write tombstone to local shard atomically with 0o600 permissions
+      this.syncedShardTags.delete(tenantKey);
+      await writeJsonAtomically(this.tenantFilePath(tenantKey), tombstoneRecord);
 
       // 3. Remove Redis key ONLY AFTER authoritative commit
       if (this.redis?.isReady) {

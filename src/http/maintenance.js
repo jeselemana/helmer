@@ -43,7 +43,7 @@ const page = `<!doctype html>
 export function maintenanceMiddleware(req, res, next) {
   if (process.env.MAINTENANCE_MODE !== "true") return next();
   // Infrastructure probes remain available; no application or admin bypass.
-  if ((req.method === "GET" || req.method === "HEAD") && req.path === "/api/health") return next();
+  if ((req.method === "GET" || req.method === "HEAD") && ["/api/health", "/live", "/ready"].includes(req.path)) return next();
   res.set({ "Cache-Control": "no-store, max-age=0", "Retry-After": "3600", "X-Robots-Tag": "noindex" });
   if (/^\/(?:api|admin\/api)(?:\/|$)/i.test(req.path)) {
     return res.status(503).json({ error: MAINTENANCE_MESSAGE, code: "MAINTENANCE_MODE" });

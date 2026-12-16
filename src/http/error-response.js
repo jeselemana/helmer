@@ -31,6 +31,23 @@ function looksLikeInternalOrThirdPartyError(error) {
   return false;
 }
 
+const PUBLIC_5XX_CODE_PREFIXES = /^(?:EXECUTION_|STORAGE_(?:BUSY|CORRUPT)|AI_|ASK_|BUILD_|RESEARCH_|ASTRA_|NEON_|GROUNDING_|PROVENANCE_|EMAIL_|BOT_VERIFICATION_|MAINTENANCE_MODE|DAILY_BUDGET_|MODEL_PRICING_|TOOL_PRICING_|BUDGET_CONFIGURATION_|PROVIDER_)/;
+
+export function publicErrorCode(error, fallback = "INTERNAL_ERROR") {
+  if (error instanceof SyntaxError || error?.type === "entity.parse.failed" || error?.name === "SyntaxError") {
+    return "INVALID_JSON";
+  }
+  if (error?.type === "entity.too.large") {
+    return "PAYLOAD_TOO_LARGE";
+  }
+  const rawCode = typeof error?.code === "string" ? error.code.trim() : "";
+  if (!rawCode) return fallback;
+  if (httpStatusOf(error) < 500 || error?.expose === true) {
+    return looksLikeInternalOrThirdPartyError(error) ? fallback : rawCode;
+  }
+  return PUBLIC_5XX_CODE_PREFIXES.test(rawCode) ? rawCode : fallback;
+}
+
 export function publicErrorMessage(error, fallback) {
   if (!error?.message) return fallback;
   if (error instanceof SyntaxError || error?.type === "entity.parse.failed" || error?.name === "SyntaxError") {

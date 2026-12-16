@@ -259,7 +259,7 @@ function initTelemetryDashboard() {
 }
 
 function initGeminiLogoFallback() {
-  const logoImg = document.getElementById("geminiOfficialLogo");
+  const logoImg = /** @type {HTMLImageElement | null} */ (document.getElementById("geminiOfficialLogo"));
   const fallbackWrap = document.getElementById("geminiFallbackLogo");
   if (!logoImg || !fallbackWrap) return;
 

@@ -11,13 +11,6 @@ export function isComplexAskQuery(lastUserMsg = "", hasStrategyContext = false) 
   return false;
 }
 
-// Ask mode exclusively routes to Gemini 4 Hydrogen. GPT models and GPT fallbacks
-// are completely eliminated from Ask.
-export function resolveAskModelRoute() {
-  return "gemini-4-hydrogen";
-}
-
-// Auto-routing for Gemini 4 Hydrogen thinking levels (low, medium, high)
 export function resolveAskThinkingLevel({ requestedThinkingLevel = "auto", lastUserMsg = "", hasStrategyContext = false } = {}) {
   const normalized = String(requestedThinkingLevel || "auto").toLowerCase().trim();
   if (["none", "low", "medium", "high", "off"].includes(normalized)) {

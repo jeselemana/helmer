@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import nodemailer from "nodemailer";
+import { localeFor, normalizeLanguage } from "../../public/languages.js";
 
 export function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
@@ -8,8 +9,99 @@ export function escapeHtml(value) {
   })[character]);
 }
 
+export const accountEmailCopy = {
+  az: {
+    hello: "Salam", account: "Helmer istifadəçisi",
+    verifySubject: "Helmer e-poçt təsdiqi", verifyHeading: "E-poçtunu təsdiqlə",
+    verifyText: "Helmer hesabını təsdiqləmək üçün kodun:", verifyHtml: "hesabını aktivləşdirmək üçün aşağıdakı kodu daxil et.",
+    verifyFooter: "Kod 10 dəqiqə ərzində etibarlıdır. Bu sorğunu sən etməmisənsə, mesajı nəzərə alma.",
+    resetSubject: "Helmer şifrəsini yenilə", resetHeading: "Şifrəni yenilə",
+    resetText: "Helmer şifrəsini yeniləmək üçün bu keçiddən istifadə et:", resetHtml: "Helmer hesabının şifrəsini yeniləmək üçün aşağıdakı düymədən istifadə et.",
+    resetFooter: "Keçid 20 dəqiqə ərzində etibarlıdır və yalnız bir dəfə işləyir. Bu sorğunu sən etməmisənsə, mesajı nəzərə alma.",
+  },
+  en: {
+    hello: "Hello", account: "Helmer user",
+    verifySubject: "Verify your Helmer email", verifyHeading: "Verify your email",
+    verifyText: "Your Helmer account verification code is:", verifyHtml: "enter the code below to activate your account.",
+    verifyFooter: "This code is valid for 10 minutes. If you didn’t request it, ignore this email.",
+    resetSubject: "Reset your Helmer password", resetHeading: "Reset your password",
+    resetText: "Use this link to reset your Helmer password:", resetHtml: "use the button below to reset your Helmer password.",
+    resetFooter: "This link is valid for 20 minutes and can only be used once. If you didn’t request it, ignore this email.",
+  },
+  tr: {
+    hello: "Merhaba", account: "Helmer kullanıcısı",
+    verifySubject: "Helmer e-posta doğrulaması", verifyHeading: "E-postanızı doğrulayın",
+    verifyText: "Helmer hesabınızı doğrulama kodunuz:", verifyHtml: "hesabınızı etkinleştirmek için aşağıdaki kodu girin.",
+    verifyFooter: "Kod 10 dakika geçerlidir. Bu isteği siz yapmadıysanız e-postayı dikkate almayın.",
+    resetSubject: "Helmer parolanızı sıfırlayın", resetHeading: "Parolayı sıfırla",
+    resetText: "Helmer parolanızı sıfırlamak için bu bağlantıyı kullanın:", resetHtml: "Helmer parolanızı sıfırlamak için aşağıdaki düğmeyi kullanın.",
+    resetFooter: "Bağlantı 20 dakika geçerlidir ve yalnızca bir kez kullanılabilir. Bu isteği siz yapmadıysanız e-postayı dikkate almayın.",
+  },
+  es: {
+    hello: "Hola,", account: "usuario de Helmer",
+    verifySubject: "Verifica tu correo de Helmer", verifyHeading: "Verifica tu correo",
+    verifyText: "Tu código de verificación de la cuenta de Helmer es:", verifyHtml: "ingresa el siguiente código para activar tu cuenta.",
+    verifyFooter: "El código es válido durante 10 minutos. Si no lo solicitaste, ignora este correo.",
+    resetSubject: "Restablece tu contraseña de Helmer", resetHeading: "Restablecer contraseña",
+    resetText: "Usa este enlace para restablecer tu contraseña de Helmer:", resetHtml: "usa el botón de abajo para restablecer tu contraseña de Helmer.",
+    resetFooter: "El enlace es válido durante 20 minutos y solo se puede usar una vez. Si no lo solicitaste, ignora este correo.",
+  },
+  ru: {
+    hello: "Здравствуйте,", account: "пользователь Helmer",
+    verifySubject: "Подтвердите электронную почту в Helmer", verifyHeading: "Подтвердите почту",
+    verifyText: "Ваш код подтверждения аккаунта Helmer:", verifyHtml: "введите код ниже, чтобы активировать аккаунт.",
+    verifyFooter: "Код действует 10 минут. Если вы его не запрашивали, проигнорируйте это письмо.",
+    resetSubject: "Сброс пароля Helmer", resetHeading: "Сбросить пароль",
+    resetText: "Чтобы сбросить пароль Helmer, перейдите по ссылке:", resetHtml: "нажмите кнопку ниже, чтобы сбросить пароль Helmer.",
+    resetFooter: "Ссылка действует 20 минут и может быть использована только один раз. Если вы её не запрашивали, проигнорируйте это письмо.",
+  },
+};
+
+export const legalEmailCopy = {
+  az: {
+    title: "Hüquqi Problem Bildirişi", badge: "Hüquqi Bildiriş", general: "Ümumi", date: "Tarix",
+    issue: "Problem Növü", unspecified: "Qeyd edilməyib", user: "İstifadəçi", anonymous: "Anonim",
+    id: "İstifadəçi ID", session: "Sessiya", email: "E-poçt", unknown: "Məlum deyil", guest: "Qonaq",
+    model: "Model", ip: "IP Ünvanı", agent: "İstifadəçi agenti", description: "İstifadəçinin Şikayəti / Təsvir",
+    response: "İstinad Edilən AI Cavabı", empty: "(Cavab konteksti yoxdur)",
+    footer: "Bu bildiriş Helmer cavab generasiyası ekranından avtomatik göndərilmişdir.",
+  },
+  en: {
+    title: "Legal issue report", badge: "Legal notice", general: "General", date: "Date",
+    issue: "Issue type", unspecified: "Not provided", user: "User", anonymous: "Anonymous",
+    id: "User ID", session: "Session", email: "Email", unknown: "Unknown", guest: "Guest",
+    model: "Model", ip: "IP address", agent: "User agent", description: "User complaint / Description",
+    response: "Referenced AI response", empty: "(No response context)",
+    footer: "This notice was sent automatically from the Helmer response screen.",
+  },
+  tr: {
+    title: "Yasal sorun bildirimi", badge: "Yasal bildirim", general: "Genel", date: "Tarih",
+    issue: "Sorun türü", unspecified: "Belirtilmedi", user: "Kullanıcı", anonymous: "Anonim",
+    id: "Kullanıcı kimliği", session: "Oturum", email: "E-posta", unknown: "Bilinmiyor", guest: "Misafir",
+    model: "Model", ip: "IP adresi", agent: "Tarayıcı bilgileri", description: "Kullanıcı şikâyeti / Açıklama",
+    response: "İlgili yapay zekâ yanıtı", empty: "(Yanıt bilgisi yok)",
+    footer: "Bu bildirim Helmer yanıt ekranından otomatik olarak gönderildi.",
+  },
+  es: {
+    title: "Reporte de un problema legal", badge: "Aviso legal", general: "General", date: "Fecha",
+    issue: "Tipo de problema", unspecified: "Sin especificar", user: "Usuario", anonymous: "Anónimo",
+    id: "ID de usuario", session: "Sesión", email: "Correo", unknown: "Desconocido", guest: "Invitado",
+    model: "Modelo", ip: "Dirección IP", agent: "Agente de usuario", description: "Reclamo del usuario / Descripción",
+    response: "Respuesta de la IA en cuestión", empty: "(Sin contexto de respuesta)",
+    footer: "Este aviso se envió automáticamente desde la pantalla de respuestas de Helmer.",
+  },
+  ru: {
+    title: "Сообщение о правовой проблеме", badge: "Правовое уведомление", general: "Общее", date: "Дата",
+    issue: "Тип проблемы", unspecified: "Не указано", user: "Пользователь", anonymous: "Аноним",
+    id: "ID пользователя", session: "Сеанс", email: "Эл. почта", unknown: "Неизвестно", guest: "Гость",
+    model: "Модель", ip: "IP-адрес", agent: "Данные браузера", description: "Жалоба пользователя / Описание",
+    response: "Ответ ИИ, к которому относится жалоба", empty: "(Контекст ответа отсутствует)",
+    footer: "Уведомление отправлено автоматически со страницы ответа Helmer.",
+  },
+};
+
 export class PasswordResetEmailService {
-  constructor({ dataDir, env = process.env } = {}) {
+  constructor({ dataDir = undefined, env = process.env } = {}) {
     this.dataDir = dataDir;
     this.env = env;
     this.inFlight = new Set();
@@ -45,7 +137,7 @@ export class PasswordResetEmailService {
     ]).finally(() => clearTimeout(timer));
   }
 
-  async sendWithResend({ to, subject, text, html, replyTo, idempotencyKey }) {
+  async sendWithResend({ to, subject, text, html, replyTo = undefined, idempotencyKey = undefined }) {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       signal: AbortSignal.timeout(10000),
@@ -76,7 +168,7 @@ export class PasswordResetEmailService {
     return !this.env.RESEND_API_KEY && Boolean(this.transport);
   }
 
-  async deliver({ to, subject, text, html, replyTo, idempotencyKey }) {
+  async deliver({ to, subject, text, html, replyTo = undefined, idempotencyKey = undefined }) {
     if (this.env.RESEND_API_KEY) return this._track(this.sendWithResend({ to, subject, text, html, replyTo, idempotencyKey }));
     if (this.transport) {
       return this._track(this.transport.sendMail({
@@ -101,48 +193,65 @@ export class PasswordResetEmailService {
     await fs.writeFile(outboxPath, `${JSON.stringify(outbox, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   }
 
-  async sendEmailVerificationCode({ email, fullName, code }) {
-    const subject = "Helmer e-poçt təsdiqi";
-    const text = `Salam ${fullName},\n\nHelmer hesabını təsdiqləmək üçün kodun: ${code}\n\nKod 10 dəqiqə ərzində etibarlıdır. Bu sorğunu sən etməmisənsə, mesajı nəzərə alma.`;
-    const html = `<!doctype html><html><body style="margin:0;background:#f5f6f8;color:#171b24;font-family:Inter,Arial,sans-serif"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:40px 16px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:auto;background:#fff;border:1px solid #e4e7ec;border-radius:16px"><tr><td style="padding:34px"><div style="font-weight:700;margin-bottom:32px">Helmer</div><h1 style="margin:0 0 12px;font-size:25px">E-poçtunu təsdiqlə</h1><p style="margin:0 0 24px;color:#667085;line-height:1.65">Salam ${escapeHtml(fullName)}, hesabını aktivləşdirmək üçün aşağıdakı kodu daxil et.</p><div style="font-size:32px;letter-spacing:8px;font-weight:700;background:#f3f4f6;border-radius:10px;padding:16px;text-align:center">${escapeHtml(code)}</div><p style="margin:24px 0 0;color:#98a2b3;font-size:12px;line-height:1.6">Kod 10 dəqiqə ərzində etibarlıdır. Sorğunu sən etməmisənsə, mesajı nəzərə alma.</p></td></tr></table></td></tr></table></body></html>`;
+  async sendEmailVerificationCode({ email, fullName, code, language = undefined }) {
+    const lang = normalizeLanguage(language);
+    const c = accountEmailCopy[lang];
+    const greeting = `${c.hello} ${fullName || c.account},`;
+    const subject = c.verifySubject;
+    const text = `${greeting}\n\n${c.verifyText} ${code}\n\n${c.verifyFooter}`;
+    const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"></head><body style="margin:0;background:#f5f6f8;color:#171b24;font-family:Inter,Arial,sans-serif"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:40px 16px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:auto;background:#fff;border:1px solid #e4e7ec;border-radius:16px"><tr><td style="padding:34px"><div style="font-weight:700;margin-bottom:32px">Helmer</div><h1 style="margin:0 0 12px;font-size:25px">${c.verifyHeading}</h1><p style="margin:0 0 24px;color:#667085;line-height:1.65">${escapeHtml(greeting)} ${c.verifyHtml}</p><div style="font-size:32px;letter-spacing:8px;font-weight:700;background:#f3f4f6;border-radius:10px;padding:16px;text-align:center">${escapeHtml(code)}</div><p style="margin:24px 0 0;color:#98a2b3;font-size:12px;line-height:1.6">${c.verifyFooter}</p></td></tr></table></td></tr></table></body></html>`;
     await this.deliver({ to: email, subject, text, html });
   }
 
-  async sendPasswordResetEmail({ email, fullName, resetUrl }) {
-    const subject = "Helmer şifrəsini yenilə";
-    const text = `Salam ${fullName},\n\nHelmer şifrəsini yeniləmək üçün bu keçiddən istifadə et:\n${resetUrl}\n\nKeçid 20 dəqiqə ərzində etibarlıdır və yalnız bir dəfə işləyir. Bu sorğunu sən etməmisənsə, mesajı nəzərə alma.`;
-    const html = `<!doctype html><html><body style="margin:0;background:#f5f6f8;color:#171b24;font-family:Inter,Arial,sans-serif"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:40px 16px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:auto;background:#fff;border:1px solid #e4e7ec;border-radius:16px"><tr><td style="padding:34px"><div style="font-weight:700;margin-bottom:32px">Helmer</div><h1 style="margin:0 0 12px;font-size:25px;letter-spacing:-.5px">Şifrəni yenilə</h1><p style="margin:0 0 24px;color:#667085;line-height:1.65">Salam ${escapeHtml(fullName)}, Helmer hesabının şifrəsini yeniləmək üçün aşağıdakı düymədən istifadə et.</p><a href="${escapeHtml(resetUrl)}" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#111827;color:#fff;text-decoration:none;font-size:14px;font-weight:600">Şifrəni yenilə</a><p style="margin:24px 0 0;color:#98a2b3;font-size:12px;line-height:1.6">Bu keçid 20 dəqiqə ərzində etibarlıdır və yalnız bir dəfə işləyir. Sorğunu sən etməmisənsə, bu mesajı nəzərə alma.</p></td></tr></table></td></tr></table></body></html>`;
+  async sendPasswordResetEmail({ email, fullName, resetUrl, language = undefined }) {
+    const url = new URL(resetUrl);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+      throw new Error("Invalid password reset destination");
+    }
+    const lang = normalizeLanguage(language);
+    const c = accountEmailCopy[lang];
+    const greeting = `${c.hello} ${fullName || c.account},`;
+    const subject = c.resetSubject;
+    const text = `${greeting}\n\n${c.resetText}\n${resetUrl}\n\n${c.resetFooter}`;
+    const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"></head><body style="margin:0;background:#f5f6f8;color:#171b24;font-family:Inter,Arial,sans-serif"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="padding:40px 16px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:auto;background:#fff;border:1px solid #e4e7ec;border-radius:16px"><tr><td style="padding:34px"><div style="font-weight:700;margin-bottom:32px">Helmer</div><h1 style="margin:0 0 12px;font-size:25px;letter-spacing:-.5px">${c.resetHeading}</h1><p style="margin:0 0 24px;color:#667085;line-height:1.65">${escapeHtml(greeting)} ${c.resetHtml}</p><a href="${escapeHtml(resetUrl)}" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#111827;color:#fff;text-decoration:none;font-size:14px;font-weight:600">${c.resetHeading}</a><p style="margin:24px 0 0;color:#98a2b3;font-size:12px;line-height:1.6">${c.resetFooter}</p></td></tr></table></td></tr></table></body></html>`;
     await this.deliver({ to: email, subject, text, html });
   }
 
   async sendLegalReportEmail({
+    language = undefined,
     issueType,
     description,
-    userEmail,
-    userName,
-    userId,
-    model,
-    messageContent,
+    userEmail = undefined,
+    userName = undefined,
+    userId = undefined,
+    model = undefined,
+    messageContent = undefined,
     timestamp = new Date().toISOString(),
-    userAgent,
-    ip,
+    userAgent = undefined,
+    ip = undefined,
   }) {
     const recipient = this.env.LEGAL_REPORT_EMAIL?.trim();
     if (!recipient) throw new Error("LEGAL_REPORT_EMAIL is required.");
-    const subject = `[Helmer] Hüquqi Problem Bildirişi: ${issueType || "Ümumi"}`;
-    const text = `Helmer - Yeni Hüquqi Problem Bildirişi\n\n`
-      + `Tarix: ${timestamp}\n`
-      + `Problem Növü: ${issueType || "Qeyd edilməyib"}\n`
-      + `İstifadəçi: ${userName || "Anonim"} (${userEmail || "Qeyd edilməyib"})\n`
-      + `İstifadəçi ID / Sessiya: ${userId || "Məlum deyil"}\n`
-      + `Model: ${model || "Məlum deyil"}\n`
-      + `IP Ünvanı: ${ip || "Məlum deyil"}\n`
-      + `User Agent: ${userAgent || "Məlum deyil"}\n\n`
-      + `--- Şikayət / Təsvir ---\n${description}\n\n`
-      + `--- İstinad edilən AI Cavabı ---\n${messageContent || "(Cavab konteksti yoxdur)"}\n`;
+    const lang = normalizeLanguage(language);
+    const c = legalEmailCopy[lang];
+    const subject = `[Helmer] ${c.title}: ${issueType || c.general}`.replace(/[\r\n]+/g, " ");
+    const date = new Date(timestamp);
+    const formatted = Number.isNaN(date.getTime()) ? c.unknown : new Intl.DateTimeFormat(localeFor(lang), {
+      dateStyle: "medium", timeStyle: "long", timeZone: "UTC",
+    }).format(date);
+    const text = `Helmer - ${c.title}\n\n`
+      + `${c.date}: ${formatted} (${timestamp})\n`
+      + `${c.issue}: ${issueType || c.unspecified}\n`
+      + `${c.user}: ${userName || c.anonymous} (${userEmail || c.unspecified})\n`
+      + `${c.id} / ${c.session}: ${userId || c.unknown}\n`
+      + `${c.model}: ${model || c.unknown}\n`
+      + `${c.ip}: ${ip || c.unknown}\n`
+      + `${c.agent}: ${userAgent || c.unknown}\n\n`
+      + `--- ${c.description} ---\n${description}\n\n`
+      + `--- ${c.response} ---\n${messageContent || c.empty}\n`;
 
     const html = `<!doctype html>
-<html>
+<html lang="${lang}">
 <head>
   <meta charset="utf-8">
   <style>
@@ -165,28 +274,28 @@ export class PasswordResetEmailService {
 <body>
   <div class="container">
     <div class="header">
-      <div class="badge">Hüquqi Bildiriş</div>
-      <h1 class="title">Helmer Hüquqi Problem Bildirişi</h1>
+      <div class="badge">${c.badge}</div>
+      <h1 class="title">Helmer ${c.title}</h1>
     </div>
     <div class="content">
       <table class="meta-table">
-        <tr><td class="label">Problem Növü:</td><td class="value">${escapeHtml(issueType || "Ümumi")}</td></tr>
-        <tr><td class="label">Tarix:</td><td class="value">${escapeHtml(timestamp)}</td></tr>
-        <tr><td class="label">İstifadəçi:</td><td class="value">${escapeHtml(userName || "Anonim")}</td></tr>
-        <tr><td class="label">Email:</td><td class="value">${userEmail ? `<a href="mailto:${escapeHtml(userEmail)}">${escapeHtml(userEmail)}</a>` : "Qeyd edilməyib"}</td></tr>
-        <tr><td class="label">Model:</td><td class="value">${escapeHtml(model || "Məlum deyil")}</td></tr>
-        <tr><td class="label">İstifadəçi ID:</td><td class="value">${escapeHtml(userId || "Qonaq")}</td></tr>
-        <tr><td class="label">IP / Şəbəkə:</td><td class="value">${escapeHtml(ip || "Məlum deyil")}</td></tr>
+        <tr><td class="label">${c.issue}:</td><td class="value">${escapeHtml(issueType || c.general)}</td></tr>
+        <tr><td class="label">${c.date}:</td><td class="value">${escapeHtml(formatted)}</td></tr>
+        <tr><td class="label">${c.user}:</td><td class="value">${escapeHtml(userName || c.anonymous)}</td></tr>
+        <tr><td class="label">${c.email}:</td><td class="value">${userEmail ? `<a href="mailto:${escapeHtml(userEmail)}">${escapeHtml(userEmail)}</a>` : c.unspecified}</td></tr>
+        <tr><td class="label">${c.model}:</td><td class="value">${escapeHtml(model || c.unknown)}</td></tr>
+        <tr><td class="label">${c.id}:</td><td class="value">${escapeHtml(userId || c.guest)}</td></tr>
+        <tr><td class="label">${c.ip}:</td><td class="value">${escapeHtml(ip || c.unknown)}</td></tr>
       </table>
 
-      <div class="section-title">İstifadəçinin Şikayəti / Təsvir:</div>
+      <div class="section-title">${c.description}:</div>
       <div class="card-box" style="border-left:4px solid #ef4444; font-weight:500;">${escapeHtml(description)}</div>
 
-      <div class="section-title">İstinad Edilən AI Cavabı:</div>
-      <div class="card-box ai-box">${escapeHtml(messageContent || "(Cavab mətni yoxdur)")}</div>
+      <div class="section-title">${c.response}:</div>
+      <div class="card-box ai-box">${escapeHtml(messageContent || c.empty)}</div>
     </div>
     <div class="footer">
-      Bu bildiriş Helmer cavab generasiyası ekranından avtomatik göndərilmişdir.
+      ${c.footer}
     </div>
   </div>
 </body>

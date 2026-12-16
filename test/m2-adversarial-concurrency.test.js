@@ -474,7 +474,7 @@ test("SUITE 3.2: FileChatRepository retries up to 10 times and throws 503 STORAG
         messages: [{ role: "user", content: "Hi" }],
       });
     },
-    (err) => {
+    (/** @type {{code: string, statusCode: number}} */ err) => {
       assert.equal(err.code, "STORAGE_BUSY");
       assert.equal(err.statusCode, 503);
       return true;

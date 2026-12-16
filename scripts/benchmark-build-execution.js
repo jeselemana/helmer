@@ -126,13 +126,14 @@ const holdoutSeed = { ...seed, assumptions: ["The venue is available at no cost.
 const evaluation = useHoldout ? buildExecutionHoldout(holdoutSeed).map(entry => ({ ...entry, seed: holdoutSeed })) : cases;
 const tasks = evaluation.flatMap(entry => variants.map(variant => ({ entry, variant })));
 if (useHoldout && tasks.length !== 60) throw new Error("Expected 30 holdout cases in both routing modes");
+const results = [];
 let cursor = 0;
 async function runWorker() {
   while (cursor < tasks.length) {
     const index = cursor++;
     const { entry, variant } = tasks[index];
-    tasks[index] = await benchmark(variant, entry);
+    results[index] = await benchmark(variant, entry);
   }
 }
 await Promise.all(Array.from({ length: 8 }, runWorker));
-console.log(JSON.stringify(tasks, null, 2));
+console.log(JSON.stringify(results, null, 2));

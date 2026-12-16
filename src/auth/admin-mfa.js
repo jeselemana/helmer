@@ -26,7 +26,7 @@ export function decryptMfaSecret(value, userId, env = process.env) {
   cipher.setAAD(Buffer.from(userId)); cipher.setAuthTag(tag);
   return Buffer.concat([cipher.update(body), cipher.final()]).toString('utf8');
 }
-export function createAdminMfaRouter({ users, store, adminIds, env = process.env, audit = async () => {} }) {
+export function createAdminMfaRouter({ users, store, adminIds, env = process.env, audit = async (_ownerId, _event) => {} }) {
   const router = express.Router();
   router.use(requireAuth, (req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -62,7 +62,7 @@ export function createAdminMfaRouter({ users, store, adminIds, env = process.env
     const payload = confirm.parse(req.body), token = await store.consumeResetToken(hashOpaqueToken(payload.setupToken));
     if (!token || token.userId !== req.user.id || token.sessionId !== req.auth.sessionId || token.purpose !== 'mfa-setup') return res.status(403).json({ code: 'INVALID_MFA_SETUP' });
     const verified = verifySync({ secret: decryptMfaSecret(token.secret, req.user.id, env), token: payload.code, epochTolerance: 30 });
-    if (!verified.valid) return res.status(403).json({ code: 'INVALID_MFA_CODE' });
+    if (!verified.valid || !("timeStep" in verified) || !Number.isSafeInteger(verified.timeStep) || verified.timeStep < 0) return res.status(403).json({ code: 'INVALID_MFA_CODE' });
     const recoveryCodes = Array.from({ length: 10 }, () => randomBytes(16).toString('hex'));
     const result = await users.mutateUsers(async state => {
       const user = state.users.find(item => item.id === req.user.id);
@@ -85,7 +85,7 @@ export function createAdminMfaRouter({ users, store, adminIds, env = process.env
       else {
         if (!/^\d{6}$/.test(payload.code)) return { store: state, result: false };
         const result = verifySync({ secret: decryptMfaSecret(user.mfa.secret, user.id, env), token: payload.code, epochTolerance: 30, afterTimeStep: user.mfa.lastTimeStep });
-        if (!result.valid) return { store: state, result: false };
+        if (!result.valid || !("timeStep" in result) || !Number.isSafeInteger(result.timeStep) || result.timeStep < 0) return { store: state, result: false };
         user.mfa.lastTimeStep = result.timeStep;
       }
       return { store: state, result: true };

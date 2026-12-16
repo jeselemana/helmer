@@ -210,7 +210,7 @@ export async function analyzeMemoryImport({ text, user, sessionId, secret, signa
   return {
     candidates: candidates.map((entry) => ({
       ...entry,
-      ...((entry.status === "new" || (entry.status === "conflict" && entry.current && entry.candidate.kind !== "memory")) && {
+      ...((entry.status === "new" || (entry.status === "conflict" && "current" in entry && entry.current && entry.candidate.kind !== "memory")) && {
         signature: signCandidate(secret, user.id, sessionId, snapshot, expiresAt, entry.candidate),
       }),
     })),

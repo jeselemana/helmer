@@ -27,7 +27,12 @@ function retryable(error, smtp) {
 // cleanup and Build checkpoint rotation. DurableStore serializes claims via locks + R2 CAS.
 export class BuildCompletionEmails {
   constructor({ store, users, strategies, email, appUrl, now = Date.now }) {
-    Object.assign(this, { store, users, strategies, email, appUrl, now });
+    this.store = store;
+    this.users = users;
+    this.strategies = strategies;
+    this.email = email;
+    this.appUrl = appUrl;
+    this.now = now;
   }
 
   async index({ ownerId, idempotencyKey, savedId, execution }) {

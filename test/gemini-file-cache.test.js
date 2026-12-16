@@ -35,31 +35,21 @@ test("GeminiFileCache resolves lightweight file metadata with stored data", () =
   assert.equal(resolved.textContent, "id,name,price\n1,apple,2.5");
 });
 
-test("GeminiFileCache token estimation works for text and binary files", () => {
-  const cache = new GeminiFileCache();
-  const smallText = { textContent: "Hello world" };
-  assert.equal(cache.estimateTokens(smallText), 3);
-
-  const largeText = { textContent: "A".repeat(160000) };
-  assert.equal(cache.estimateTokens(largeText), 40000);
-
-  const binary = { data: "A".repeat(120000) }; // ~90KB
-  assert.equal(cache.estimateTokens(binary), 3000);
-});
-
-test("GeminiFileCache getOrCreateGeminiCachedContent safely returns null for small files or blocked API", async () => {
-  const cache = new GeminiFileCache();
-  const file = { name: "small.png", size: 100, data: "smallBase64" };
-
-  // For small files (<32k tokens), returns null without calling gemini.caches.create
-  const mockGemini = { caches: { create: async () => { throw new Error("Should not be called"); } } };
-  const result = await cache.getOrCreateGeminiCachedContent({
-    geminiClient: mockGemini,
-    model: "gemini-3.8-flash",
-    file,
+for (const file of [
+  { name: "large.txt", textContent: "A".repeat(160000) },
+  { name: "large.png", type: "image/png", data: "A".repeat(180000) },
+]) {
+  test(`Large ${file.name} stays owner-scoped and reusable without remote model caching`, t => {
+    const cache = new GeminiFileCache({ persist: false });
+    t.after(() => cache.stop());
+    const id = cache.storeFile(file, "owner");
+    const resolved = cache.resolveFile({ fileId: id }, "owner");
+    assert.equal(resolved.data || resolved.textContent, file.data || file.textContent);
+    assert.equal(cache.getFile(id, "other"), null);
+    cache.clearOwner("owner");
+    assert.equal(cache.getFile(id, "owner"), null);
   });
-  assert.equal(result, null);
-});
+}
 
 test("GeminiFileCache cleans up expired entries after TTL", async () => {
   const cache = new GeminiFileCache({ ttlMs: 10 }); // 10ms TTL

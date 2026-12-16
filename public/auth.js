@@ -1,8 +1,8 @@
-import { t, getLanguage, setLanguage } from "./i18n.js";
+import { t, getLanguage, setLanguage, nextLanguage } from "./i18n.js";
 import { LEGAL_REVISION } from "./legal-revision.js";
 
-const authRoot = document.querySelector("#authRoot");
-const appShell = document.querySelector("#appShell");
+const authRoot = /** @type {HTMLElement | null} */ (document.querySelector("#authRoot"));
+const appShell = /** @type {HTMLElement | null} */ (document.querySelector("#appShell"));
 
 let runtimeGoogleClientId = "";
 let runtimeTurnstileSiteKey = "";
@@ -62,16 +62,6 @@ function authLegalLink(text, path, className) {
   return link;
 }
 
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "\"": "&quot;",
-    "'": "&#39;",
-  })[character]);
-}
-
 function safeInternalPath(value) {
   if (
     typeof value !== "string" ||
@@ -98,7 +88,7 @@ function safeInternalPath(value) {
 async function request(path, options = {}) {
   const response = await fetch(path, {
     ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    headers: { "Content-Type": "application/json", "X-Helmer-Language": getLanguage(), ...(options.headers || {}) },
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -108,14 +98,18 @@ async function request(path, options = {}) {
     if (response.status === 403 && data.code === "PENDING_REGISTRATION_REQUIRED" && path !== "/api/auth/me" && location.pathname !== "/complete-registration") {
       window.dispatchEvent(new CustomEvent("helmer:pending-registration-required", { detail: { redirectTo: data.redirectTo || "/complete-registration" } }));
     }
-    const error = new Error(data.error || t("common.genericError"));
-    error.status = response.status;
-    error.code = data.code;
-    error.field = data.field;
-    error.details = data.details;
-    error.email = data.email;
-    error.redirectTo = data.redirectTo;
-    error.resendAfterSeconds = data.resendAfterSeconds || data.retryAfter;
+    const field = data.code === "VALIDATION_ERROR" ? data.details?.[0]?.field : null;
+    const message = field === "ageConfirmed" || field === "legalRevision"
+      ? t(`securityUi.${field}`) : data.error;
+    const error = Object.assign(new Error(message || t("common.genericError")), {
+      status: response.status,
+      code: data.code,
+      field: data.field,
+      details: data.details,
+      email: data.email,
+      redirectTo: data.redirectTo,
+      resendAfterSeconds: data.resendAfterSeconds || data.retryAfter,
+    });
     throw error;
   }
   return data;
@@ -138,11 +132,13 @@ function withAuthBootstrap(operation) {
   return globalThis.navigator?.locks?.request("helmer-auth-bootstrap", operation) ?? operation();
 }
 
-function shell(title, subtitle, { pure = false, step, switcher, onLanguageChange = null } = {}) {
+function shell(title, subtitle, { pure = false, step = undefined, switcher = undefined, onLanguageChange = null } = {}) {
   cancelGoogleOneTap();
   googleButtonObserver?.disconnect();
   clearTimeout(googleNonceTimer);
   rerenderAuthStage = onLanguageChange;
+  const skip = document.querySelector(".skip-link");
+  if (skip) skip.textContent = t("nav.skipToMain");
   authRoot.replaceChildren();
   const layout = document.createElement("div");
   layout.className = pure ? "auth-layout auth-pure" : "auth-layout";
@@ -201,10 +197,10 @@ function shell(title, subtitle, { pure = false, step, switcher, onLanguageChange
   langBtn.setAttribute("title", t("nav.languageToggle"));
   const langBadge = document.createElement("span");
   langBadge.className = "auth-lang-badge";
-  langBadge.textContent = currentLang === "az" ? "EN" : "AZ";
+  langBadge.textContent = nextLanguage(currentLang).toUpperCase();
   langBtn.appendChild(langBadge);
   langBtn.addEventListener("click", () => {
-    const next = getLanguage() === "az" ? "en" : "az";
+    const next = nextLanguage(getLanguage());
     setLanguage(next, true);
   });
 
@@ -714,33 +710,31 @@ window.addEventListener("helmer:theme-change", () => {
 
 function resolveOAuthErrorMessage(errorCode, fallback) {
   if (!errorCode) return fallback || "";
-  const isEn = getLanguage() === "en";
   const messages = {
-    REGISTRATION_CONSENT_REQUIRED: isEn ? "To create an account, confirm that you are at least 18 and accept the Terms of Service." : "Hesab yaratmaq üçün 18 yaşınızı təsdiqləyin və İstifadəçi Razılaşmasını qəbul edin.",
-    PENDING_REGISTRATION_REQUIRED: isEn ? "Confirm your age and legal terms to finish creating your account." : "Qeydiyyatı tamamlamaq üçün yaş və hüquqi razılıq təsdiqi tələb olunur.",
-    PENDING_REGISTRATION_EXPIRED: isEn ? "Your confirmation session has expired. Try again with Google." : "Təsdiq sessiyasının vaxtı bitib. Google ilə yenidən cəhd edin.",
-    GOOGLE_AUTH_NOT_CONFIGURED: isEn ? "Google Sign-In is not configured on the server." : "Google girişi serverdə konfiqurasiya edilməyib.",
-    GOOGLE_OAUTH_CANCELLED: isEn ? "Google sign-in was cancelled." : "Google girişi ləğv edildi.",
-    INVALID_GOOGLE_STATE: isEn ? "Google security state expired. Please try again." : "Google təhlükəsizlik təsdiqi (state) vaxtı bitib. Yenidən yoxla.",
-    INVALID_GOOGLE_PKCE: isEn ? "Google PKCE verification failed. Please try again." : "Google PKCE doğrulaması uğursuz oldu. Yenidən yoxla.",
-    INVALID_GOOGLE_CODE: isEn ? "Google authorization code expired. Please try again." : "Google avtorizasiya kodu etibarsızdır və ya vaxtı bitib.",
-    INVALID_GOOGLE_TOKEN: isEn ? "Google ID token is invalid or expired." : "Google giriş məlumatı etibarsızdır və ya vaxtı bitib.",
-    INVALID_GOOGLE_NONCE: isEn ? "Your Google sign-in request expired or your session changed. Use the Google button to try again." : "Google giriş sorğusunun vaxtı bitib və ya sessiya dəyişib. Google düyməsindən yenidən istifadə edin.",
-    GOOGLE_ACCOUNT_MISMATCH: isEn ? "This email is linked to another Google account." : "Bu e-poçt başqa Google hesabına bağlıdır.",
-    GOOGLE_ACCOUNT_LINK_REQUIRED: isEn ? "An account with this email already exists. Sign in to that account to connect Google." : "Bu e-poçtla Helmer hesabı mövcuddur. Google-u əlaqələndirmək üçün həmin hesaba daxil olun.",
-    GOOGLE_REGISTRATION_REQUIRED: isEn ? "There is no Helmer account connected to this Google identity. Sign up to create one." : "Bu Google hesabına bağlı Helmer hesabı tapılmadı. Yeni hesab üçün qeydiyyatdan keçin.",
-    GOOGLE_CONTACT_VERIFICATION_REQUIRED: isEn ? "Verify this email with Helmer first. You can create an account with your email and a password." : "Əvvəlcə e-poçtunuzu Helmer-də təsdiqləyin. E-poçt və şifrə ilə hesab yarada bilərsiniz.",
-    INVALID_GOOGLE_AUDIENCE: isEn ? "Google token audience mismatch." : "Google token auditoriyası etibarsızdır.",
-    INVALID_GOOGLE_ISSUER: isEn ? "Google token issuer mismatch." : "Google token mənbəyi etibarsızdır.",
-    ACCOUNT_EXPIRED_DELETED: isEn ? "This account was permanently deleted after the 14-day grace period." : "Hesabınız 14 günlük gözləmə müddəti bitdiyinə görə tamamilə silinib.",
+    REGISTRATION_CONSENT_REQUIRED: t("ui.toCreateAnAccountConfirmThatYouAre"),
+    PENDING_REGISTRATION_REQUIRED: t("ui.confirmYourAgeAndLegalTermsToFinish"),
+    PENDING_REGISTRATION_EXPIRED: t("ui.yourConfirmationSessionHasExpiredTryAgainWith"),
+    GOOGLE_AUTH_NOT_CONFIGURED: t("ui.googleSignInIsNotConfiguredOnTheServer"),
+    GOOGLE_OAUTH_CANCELLED: t("ui.googleSigninWasCancelled"),
+    INVALID_GOOGLE_STATE: t("ui.googleSecurityStateExpiredPleaseTryAgain"),
+    INVALID_GOOGLE_PKCE: t("ui.googlePKCEVerificationFailedPleaseTryAgain"),
+    INVALID_GOOGLE_CODE: t("ui.googleAuthorizationCodeExpiredPleaseTryAgain"),
+    INVALID_GOOGLE_TOKEN: t("ui.googleIDTokenIsInvalidOrExpired"),
+    INVALID_GOOGLE_NONCE: t("ui.yourGoogleSigninRequestExpiredOrYourSession"),
+    GOOGLE_ACCOUNT_MISMATCH: t("ui.thisEmailIsLinkedToAnotherGoogleAccount"),
+    GOOGLE_ACCOUNT_LINK_REQUIRED: t("ui.anAccountWithThisEmailAlreadyExistsSign"),
+    GOOGLE_REGISTRATION_REQUIRED: t("ui.thereIsNoHelmerAccountConnectedToThis"),
+    GOOGLE_CONTACT_VERIFICATION_REQUIRED: t("ui.verifyThisEmailWithHelmerFirstYouCan"),
+    INVALID_GOOGLE_AUDIENCE: t("ui.googleTokenAudienceMismatch"),
+    INVALID_GOOGLE_ISSUER: t("ui.googleTokenIssuerMismatch"),
+    ACCOUNT_EXPIRED_DELETED: t("ui.thisAccountWasPermanentlyDeletedAfterThe14day"),
   };
-  return messages[errorCode] || fallback || (isEn ? "Sign-in could not be completed." : "Giriş tamamlana bilmədi.");
+  return messages[errorCode] || fallback || (t("ui.signinCouldNotBeCompleted"));
 }
 
 function showOAuthError(form, code, fallback) {
   setFormError(form, resolveOAuthErrorMessage(code, fallback));
   form.querySelector(".auth-oauth-recovery")?.remove();
-  const isEn = getLanguage() === "en";
   const provider = code === "GOOGLE_ACCOUNT_LINK_REQUIRED" ? "google" : null;
   const showSignup = code === "GOOGLE_REGISTRATION_REQUIRED";
   if (!provider && !showSignup) return;
@@ -751,7 +745,7 @@ function showOAuthError(form, code, fallback) {
   if (provider) {
     params.set("linkProvider", provider);
     if (showSignup) actions.append(" · ");
-    actions.append(linkButton(isEn ? "Connect to my existing account" : "Mövcud hesabımı əlaqələndir", `/login?${params}`));
+    actions.append(linkButton(t("ui.connectToMyExistingAccount"), `/login?${params}`));
   }
   form.querySelector(".auth-error")?.after(actions);
 }
@@ -835,15 +829,14 @@ async function finishSignIn(user, intent) {
 }
 
 function renderProviderLink(provider) {
-  const isEn = getLanguage() === "en";
   const name = "Google";
-  const content = shell(isEn ? `Connect ${name}` : `${name} hesabını əlaqələndir`,
-    isEn ? `Choose the ${name} account you want to connect to your signed-in Helmer account.` : `Daxil olduğunuz Helmer hesabına bağlamaq istədiyiniz ${name} hesabını seçin.`,
+  const content = shell(t("ui.connectProvider", { name }),
+    t("ui.connectBody", { name }),
     { pure: true, onLanguageChange: () => renderProviderLink(provider) });
   const { form } = formBase(t("auth.login.submitBtn"));
   const skip = document.createElement("a");
   skip.href = pendingReturnPath;
-  skip.textContent = isEn ? "Continue to workspace" : "İş sahəsinə davam et";
+  skip.textContent = t("ui.continueToWorkspace");
   form.append(googleSignInButton({ intent: "link" }), skip);
   content.append(form);
   const error = new URLSearchParams(location.search).get("error");
@@ -922,14 +915,12 @@ function renderLogin() {
   if (oauthError) {
     showOAuthError(form, oauthError);
   } else if (linkProvider) {
-    const isEn = getLanguage() === "en";
-    setFormError(form, isEn ? "Sign in to your existing Helmer account first." : "Əvvəlcə mövcud Helmer hesabınıza daxil olun.");
+    setFormError(form, t("ui.signInToYourExistingHelmerAccountFirst"));
   }
 }
 
 function renderSignup() {
   document.title = `${t("auth.signup.title")} — Helmer Workspace`;
-  const isEn = getLanguage() === "en";
   const content = shell(t("auth.signup.title"), null, {
     pure: true,
     step: 1,
@@ -1037,20 +1028,20 @@ function renderSignup() {
       return;
     }
     availability.className = "auth-field-hint";
-    availability.textContent = isEn ? "Checking…" : "Yoxlanılır…";
+    availability.textContent = t("ui.checking");
     timer = setTimeout(async () => {
       try {
         const data = await request(`/api/auth/username-availability?username=${encodeURIComponent(clean)}`);
         if (!data.valid) {
-          availability.textContent = data.error || (isEn ? "3–30 chars · letters, numbers, dot, underscore" : "3–30 simvol · hərf, rəqəm, nöqtə və alt xətt");
+          availability.textContent = data.error || (t("ui.330CharsLettersNumbersDotUnderscore"));
           availability.className = "auth-field-hint is-invalid";
           isUsernameAvailable = false;
         } else if (data.available) {
-          availability.textContent = isEn ? `@${clean.toLowerCase()} is available` : `@${clean.toLowerCase()} istifadəyə uyğundur`;
+          availability.textContent = t("ui.availableName", { name: clean.toLowerCase() });
           availability.className = "auth-field-hint is-valid";
           isUsernameAvailable = true;
         } else {
-          availability.textContent = isEn ? "This username is already taken" : "Bu istifadəçi adı artıq götürülüb";
+          availability.textContent = t("ui.thisUsernameIsAlreadyTaken");
           availability.className = "auth-field-hint is-invalid";
           isUsernameAvailable = false;
         }
@@ -1065,14 +1056,12 @@ function renderSignup() {
     if (!ageCheckbox.checked) {
       setFormError(
         form,
-        isEn
-          ? "You must confirm that you are at least 18 years old and accept the Terms of Service."
-          : "Qeydiyyat üçün ən azı 18 yaşınızın olduğunu və İstifadə Şərtlərini təsdiqləməlisiniz.",
+        t("ui.youMustConfirmThatYouAreAtLeast"),
       );
       return;
     }
     if (isUsernameAvailable === false) {
-      setFormError(form, isEn ? "This username is already taken. Please choose another." : "Bu istifadəçi adı artıq götürülüb. Başqa ad seç.", "username");
+      setFormError(form, t("ui.thisUsernameIsAlreadyTakenPleaseChooseAnother"), "username");
       return;
     }
     setFormError(form, "");
@@ -1091,9 +1080,7 @@ function renderSignup() {
       }
       if (runtimeTurnstileSiteKey && !turnstileToken) {
         throw new Error(
-          isEn
-            ? "Security verification did not complete. Please wait a moment and try again."
-            : "Təhlükəsizlik yoxlaması (Turnstile) tamamlanmadı. Bir neçə saniyə gözləyib yenidən cəhd edin."
+          t("ui.securityVerificationDidNotCompletePleaseWaitA")
         );
       }
 
@@ -1118,7 +1105,7 @@ function renderSignup() {
         renderRoute();
         return;
       }
-      throw new Error(isEn ? "Could not initiate verification process." : "Təsdiq prosesini başlatmaq mümkün olmadı.");
+      throw new Error(t("ui.couldNotInitiateVerificationProcess"));
     } catch (error) {
       resetTurnstileWidget();
       setFormError(form, error.message, error.field);
@@ -1132,20 +1119,19 @@ function renderSignup() {
 
 function renderEmailVerification() {
   document.title = `${t("auth.verifyEmail.title")} — Helmer Workspace`;
-  const isEn = getLanguage() === "en";
   const params = new URLSearchParams(location.search);
   const googleEnrollment = params.get("provider") === "google";
   const enrollmentPath = "/api/auth/google/enrollment";
   const email = params.get("email") || "";
   const deliveryPending = params.get("delivery") === "pending";
   const requestedCooldown = Number(params.get("cooldown"));
-  const subtitle = t("auth.verifyEmail.subtitle", { email: email || (isEn ? "your email" : "e-poçtunuza") });
+  const subtitle = t("auth.verifyEmail.subtitle", { email: email || (t("ui.yourEmail")) });
   const content = shell(t("auth.verifyEmail.title"), subtitle);
   const { form, submit } = formBase(t("auth.verifyEmail.submitBtn"));
-  const emailField = field({ label: t("auth.signup.emailLabel"), name: "email", type: "email", autocomplete: "email", placeholder: isEn ? "name@company.com" : "ad@sirket.az" });
+  const emailField = field({ label: t("auth.signup.emailLabel"), name: "email", type: "email", autocomplete: "email", placeholder: t("ui.namecompanycom") });
   emailField.querySelector("input").value = email;
   emailField.querySelector("input").readOnly = googleEnrollment;
-  const codeField = field({ label: t("auth.verifyEmail.codeLabel"), name: "code", autocomplete: "one-time-code", placeholder: "123456", hint: isEn ? "Code is valid for 10 minutes." : "Kod 10 dəqiqə ərzində etibarlıdır." });
+  const codeField = field({ label: t("auth.verifyEmail.codeLabel"), name: "code", autocomplete: "one-time-code", placeholder: "123456", hint: t("ui.codeIsValidFor10Minutes") });
   const codeInput = codeField.querySelector("input");
   codeInput.inputMode = "numeric";
   codeInput.maxLength = 6;
@@ -1166,11 +1152,11 @@ function renderEmailVerification() {
       const secondsPart = remaining % 60;
       resend.disabled = remaining > 0;
       const resendText = googleEnrollment && !codeRequested
-        ? (isEn ? "Send code" : "Kodu göndər")
+        ? (t("ui.sendCode"))
         : t("auth.verifyEmail.resendBtn");
       resend.textContent = remaining > 0 ? `${resendText} · ${minutes}:${String(secondsPart).padStart(2, "0")}` : resendText;
-      resendHint.textContent = remaining > 0 ? (isEn ? "Please wait before requesting a new code" : "Yeni kod üçün qısa gözləmə") :
-        (isEn ? "Didn't receive the code? Resend." : "Kod gəlməyibsə, yenidən göndər.");
+      resendHint.textContent = remaining > 0 ? (t("ui.pleaseWaitBeforeRequestingANewCode")) :
+        (t("ui.didntReceiveTheCodeResend"));
       if (remaining > 0) window.setTimeout(update, 1000);
     };
     update();
@@ -1203,16 +1189,16 @@ function renderEmailVerification() {
   resendWrap.append(resend, resendHint);
   const switcher = document.createElement("div");
   switcher.className = "auth-switch";
-  switcher.append(resendWrap, linkButton(isEn ? "Back to sign in" : "Daxil olmağa qayıt",
+  switcher.append(resendWrap, linkButton(t("ui.backToSignIn"),
     `/login?${new URLSearchParams({ returnTo: pendingReturnPath })}`));
   form.append(switcher);
   if (deliveryPending) {
-    setFormError(form, isEn ? "Account created, but verification email could not be sent. Please click Resend Code." : "Hesab yaradıldı, amma kod göndərilmədi. Aşağıdakı düymə ilə yenidən göndər.");
+    setFormError(form, t("ui.accountCreatedButVerificationEmailCouldNotBe"));
   }
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     setFormError(form, "");
-    if (!/^\d{6}$/.test(form.code.value.trim())) return setFormError(form, isEn ? "Enter the 6-digit verification code." : "6 rəqəmli təsdiq kodunu daxil et.", "code");
+    if (!/^\d{6}$/.test(form.code.value.trim())) return setFormError(form, t("ui.enterThe6digitVerificationCode"), "code");
     submitState(submit, true, t("auth.verifyEmail.submitting"));
     try {
       const data = await request(googleEnrollment ? `${enrollmentPath}/confirm` : "/api/auth/email-verification/confirm", {
@@ -1231,13 +1217,12 @@ function renderEmailVerification() {
 
 function renderForgot() {
   document.title = `${t("auth.forgotPassword.title")} — Helmer Workspace`;
-  const isEn = getLanguage() === "en";
   const content = shell(t("auth.forgotPassword.title"), t("auth.forgotPassword.subtitle"));
   const { form, submit } = formBase(t("auth.forgotPassword.submitBtn"));
-  form.append(field({ label: t("auth.forgotPassword.emailLabel"), name: "email", type: "email", autocomplete: "email", placeholder: isEn ? "name@company.com" : "ad@sirket.az" }), submit);
+  form.append(field({ label: t("auth.forgotPassword.emailLabel"), name: "email", type: "email", autocomplete: "email", placeholder: t("ui.namecompanycom") }), submit);
   const back = document.createElement("p");
   back.className = "auth-switch";
-  back.append(linkButton(isEn ? "← Back to sign in" : "← Daxil olmağa qayıt", "/login"));
+  back.append(linkButton(t("ui.backToSignInVariant"), "/login"));
   form.append(back);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1250,10 +1235,10 @@ function renderForgot() {
       const checkIcon = document.createElement("span");
       checkIcon.textContent = "✓";
       const heading = document.createElement("h3");
-      heading.textContent = isEn ? "Check your email" : "E-poçtunu yoxla";
+      heading.textContent = t("ui.checkYourEmail");
       const notice = document.createElement("p");
       notice.textContent = data.message || t("auth.forgotPassword.sentNotice");
-      done.append(checkIcon, heading, notice, linkButton(isEn ? "Back to sign in" : "Daxil olmağa qayıt", "/login"));
+      done.append(checkIcon, heading, notice, linkButton(t("ui.backToSignIn"), "/login"));
       form.appendChild(done);
     } catch (error) {
       setFormError(form, error.message);
@@ -1265,24 +1250,23 @@ function renderForgot() {
 
 function renderReset() {
   document.title = `${t("auth.resetPassword.title")} — Helmer Workspace`;
-  const isEn = getLanguage() === "en";
   const content = shell(t("auth.resetPassword.title"), t("auth.resetPassword.subtitle"));
   const token = new URLSearchParams(location.search).get("token") || "";
   const { form, submit } = formBase(t("auth.resetPassword.submitBtn"));
   form.append(
-    field({ label: t("auth.resetPassword.newPasswordLabel"), name: "password", type: "password", autocomplete: "new-password", placeholder: isEn ? "At least 10 characters" : "Ən azı 10 simvol", hint: isEn ? "At least 10 characters with letters and numbers" : "Ən azı 10 simvol, bir hərf və bir rəqəm" }),
-    field({ label: t("auth.resetPassword.confirmPasswordLabel"), name: "confirmPassword", type: "password", autocomplete: "new-password", placeholder: isEn ? "Re-enter new password" : "Yeni şifrəni təkrar yaz" }),
+    field({ label: t("auth.resetPassword.newPasswordLabel"), name: "password", type: "password", autocomplete: "new-password", placeholder: t("ui.atLeast10Characters"), hint: t("ui.atLeast10CharactersWithLettersAndNumbers") }),
+    field({ label: t("auth.resetPassword.confirmPasswordLabel"), name: "confirmPassword", type: "password", autocomplete: "new-password", placeholder: t("ui.reenterNewPassword") }),
     submit,
   );
   const newLink = document.createElement("p");
   newLink.className = "auth-switch";
-  newLink.append(linkButton(isEn ? "Request new reset link" : "Yeni bərpa keçidi istə", "/forgot-password"));
+  newLink.append(linkButton(t("ui.requestNewResetLink"), "/forgot-password"));
   form.appendChild(newLink);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     setFormError(form, "");
     if (form.password.value !== form.confirmPassword.value) {
-      return setFormError(form, isEn ? "Passwords do not match." : "Yeni şifrələr eyni deyil.", "confirmPassword");
+      return setFormError(form, t("ui.passwordsDoNotMatch"), "confirmPassword");
     }
     submitState(submit, true, t("auth.resetPassword.submitting"));
     try {
@@ -1293,7 +1277,7 @@ function renderReset() {
       const checkIcon = document.createElement("span");
       checkIcon.textContent = "✓";
       const heading = document.createElement("h3");
-      heading.textContent = isEn ? "Password Updated" : "Şifrə yeniləndi";
+      heading.textContent = t("ui.passwordUpdated");
       const notice = document.createElement("p");
       notice.textContent = t("auth.resetPassword.successNotice");
       done.append(checkIcon, heading, notice, linkButton(t("auth.login.title"), "/login"));
@@ -1307,16 +1291,15 @@ function renderReset() {
 }
 
 function renderOnboarding(user, choices = {}) {
-  const isEn = getLanguage() === "en";
-  document.title = `${isEn ? "Personalization" : "Fərdiləşdirmə"} — Helmer Workspace`;
+  document.title = `${t("ui.personalization")} — Helmer Workspace`;
   appShell.hidden = true;
   authRoot.hidden = false;
   document.body.classList.remove("auth-loading");
   document.body.classList.add("auth-active");
 
-  const firstName = (user?.fullName || "").trim().split(/\s+/)[0] || (isEn ? "Leader" : "Lider");
-  const welcomeTitle = isEn ? `Welcome, ${firstName}` : `Salam, ${firstName}`;
-  const subtitle = t("auth.onboarding.subtitle") || (isEn ? "Briefly tailor Helmer to your workflow." : "Helmer-i iş axınınıza uyğunlaşdırmaq üçün qısa məlumat verin.");
+  const firstName = (user?.fullName || "").trim().split(/\s+/)[0] || (t("ui.leader"));
+  const welcomeTitle = t("ui.welcomeName", { name: firstName });
+  const subtitle = t("auth.onboarding.subtitle");
 
   const content = shell(
     welcomeTitle,
@@ -1327,8 +1310,8 @@ function renderOnboarding(user, choices = {}) {
       onLanguageChange: () => {
         if (submit.disabled) return;
         renderOnboarding(user, {
-          role: Array.from(form.elements.role).findIndex(input => input.checked),
-          goal: Array.from(form.elements.goal).findIndex(input => input.checked),
+          role: Array.from(/** @type {NodeListOf<HTMLInputElement>} */ (form.querySelectorAll('input[name="role"]'))).findIndex(input => input.checked),
+          goal: Array.from(/** @type {NodeListOf<HTMLInputElement>} */ (form.querySelectorAll('input[name="goal"]'))).findIndex(input => input.checked),
           personalization: personalizationCheckbox.checked,
         });
       },
@@ -1350,7 +1333,7 @@ function renderOnboarding(user, choices = {}) {
 
   const roleLabel = document.createElement("div");
   roleLabel.className = "onboarding-label";
-  roleLabel.textContent = t("auth.onboarding.roleLabel") || (isEn ? "1. Your role or field:" : "1. Rol və ya fəaliyyət sahəniz:");
+  roleLabel.textContent = t("auth.onboarding.roleLabel");
   roleGroup.appendChild(roleLabel);
 
   const roleGrid = document.createElement("div");
@@ -1359,33 +1342,33 @@ function renderOnboarding(user, choices = {}) {
   const roleOptions = [
     {
       key: "marketing",
-      title: t("auth.onboarding.roles.marketing.title") || (isEn ? "Marketing" : "Marketinq"),
-      desc: t("auth.onboarding.roles.marketing.desc") || (isEn ? "Digital marketing, brand & growth" : "Rəqəmsal marketinq, brend və böyümə"),
+      title: t("auth.onboarding.roles.marketing.title"),
+      desc: t("auth.onboarding.roles.marketing.desc"),
     },
     {
       key: "startup",
-      title: t("auth.onboarding.roles.startup.title") || (isEn ? "Startup / Founder" : "Startap / Təsisçi"),
-      desc: t("auth.onboarding.roles.startup.desc") || (isEn ? "Product development & go-to-market" : "Məhsul inkişafı və bazar açılışı"),
+      title: t("auth.onboarding.roles.startup.title"),
+      desc: t("auth.onboarding.roles.startup.desc"),
     },
     {
       key: "business",
-      title: t("auth.onboarding.roles.business.title") || (isEn ? "Business Management" : "Biznes İdarəetmə"),
-      desc: t("auth.onboarding.roles.business.desc") || (isEn ? "Leadership, operations & strategy" : "Rəhbərlik, əməliyyatlar və strategiya"),
+      title: t("auth.onboarding.roles.business.title"),
+      desc: t("auth.onboarding.roles.business.desc"),
     },
     {
       key: "ecommerce",
-      title: t("auth.onboarding.roles.ecommerce.title") || (isEn ? "E-Commerce" : "E-ticarət"),
-      desc: t("auth.onboarding.roles.ecommerce.desc") || (isEn ? "Online store, retail & direct sales" : "Onlayn mağaza, satış və pərakəndə"),
+      title: t("auth.onboarding.roles.ecommerce.title"),
+      desc: t("auth.onboarding.roles.ecommerce.desc"),
     },
     {
       key: "freelance",
-      title: t("auth.onboarding.roles.freelance.title") || (isEn ? "Freelance" : "Freelance"),
-      desc: t("auth.onboarding.roles.freelance.desc") || (isEn ? "Independent consultant or agency" : "Müstəqil mütəxəssis və ya agentlik"),
+      title: t("auth.onboarding.roles.freelance.title"),
+      desc: t("auth.onboarding.roles.freelance.desc"),
     },
     {
       key: "other",
-      title: t("auth.onboarding.roles.other.title") || (isEn ? "Other" : "Digər"),
-      desc: t("auth.onboarding.roles.other.desc") || (isEn ? "Other custom domain or project" : "Fərqli fəaliyyət sahəsi və ya layihə"),
+      title: t("auth.onboarding.roles.other.title"),
+      desc: t("auth.onboarding.roles.other.desc"),
     },
   ];
 
@@ -1431,7 +1414,7 @@ function renderOnboarding(user, choices = {}) {
 
   const goalLabel = document.createElement("div");
   goalLabel.className = "onboarding-label";
-  goalLabel.textContent = t("auth.onboarding.goalLabel") || (isEn ? "2. Primary purpose / goal:" : "2. Əsas istifadə məqsədiniz:");
+  goalLabel.textContent = t("auth.onboarding.goalLabel");
   goalGroup.appendChild(goalLabel);
 
   const goalGrid = document.createElement("div");
@@ -1440,18 +1423,18 @@ function renderOnboarding(user, choices = {}) {
   const goalOptions = [
     {
       key: "strategy",
-      title: t("auth.onboarding.goals.strategy.title") || (isEn ? "Build Strategy" : "Strategiya qurmaq"),
-      desc: t("auth.onboarding.goals.strategy.desc") || (isEn ? "Market analysis, positioning & roadmap" : "Bazar analizi, mövqelənmə və yol xəritəsi"),
+      title: t("auth.onboarding.goals.strategy.title"),
+      desc: t("auth.onboarding.goals.strategy.desc"),
     },
     {
       key: "content",
-      title: t("auth.onboarding.goals.content.title") || (isEn ? "Create Content" : "Məzmun yaratmaq"),
-      desc: t("auth.onboarding.goals.content.desc") || (isEn ? "Campaign concepts & creative messaging" : "Kampaniya konsepsiyaları və kreativ mesajlar"),
+      title: t("auth.onboarding.goals.content.title"),
+      desc: t("auth.onboarding.goals.content.desc"),
     },
     {
       key: "execution",
-      title: t("auth.onboarding.goals.execution.title") || (isEn ? "Execution & Analytics" : "İcra və analiz"),
-      desc: t("auth.onboarding.goals.execution.desc") || (isEn ? "Task execution, KPIs & performance tracking" : "Tapşırıqların icrası, KPI və nəticələrin analizi"),
+      title: t("auth.onboarding.goals.execution.title"),
+      desc: t("auth.onboarding.goals.execution.desc"),
     },
   ];
 
@@ -1499,7 +1482,7 @@ function renderOnboarding(user, choices = {}) {
   personalizationCheckbox.checked = choices.personalization ?? false;
   personalizationChoice.append(
     personalizationCheckbox,
-    isEn ? " Enable personalization using my role and goal." : " Roluma və məqsədimə uyğun fərdiləşdirməni aktivləşdir.",
+    t("ui.enablePersonalizationUsingMyRoleAndGoal"),
   );
   form.appendChild(personalizationChoice);
 
@@ -1510,12 +1493,12 @@ function renderOnboarding(user, choices = {}) {
   const submit = document.createElement("button");
   submit.type = "submit";
   submit.className = "auth-submit";
-  submit.textContent = t("auth.onboarding.continueBtn") || (isEn ? "Continue to Workspace" : "Davam et");
+  submit.textContent = t("auth.onboarding.continueBtn");
 
   const skipBtn = document.createElement("button");
   skipBtn.type = "button";
   skipBtn.className = "auth-skip-btn";
-  skipBtn.textContent = t("auth.onboarding.skipBtn") || (isEn ? "Skip for now" : "Keç");
+  skipBtn.textContent = t("auth.onboarding.skipBtn");
 
   actions.append(submit, skipBtn);
   form.appendChild(actions);
@@ -1523,7 +1506,7 @@ function renderOnboarding(user, choices = {}) {
   skipBtn.addEventListener("click", async () => {
     skipBtn.disabled = true;
     submit.disabled = true;
-    submitState(submit, true, isEn ? "Loading…" : "Keçid edilir…");
+    submitState(submit, true, t("ui.loading"));
     try {
       const data = await request("/api/auth/onboarding", {
         method: "POST",
@@ -1532,7 +1515,7 @@ function renderOnboarding(user, choices = {}) {
       renderWorkspaceOverview(data.user);
     } catch (error) {
       setFormError(form, error.message);
-      submitState(submit, false, t("auth.onboarding.continueBtn") || (isEn ? "Continue to Workspace" : "Davam et"));
+      submitState(submit, false, t("auth.onboarding.continueBtn"));
       skipBtn.disabled = false;
     }
   });
@@ -1540,12 +1523,12 @@ function renderOnboarding(user, choices = {}) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     setFormError(form, "");
-    submitState(submit, true, t("auth.onboarding.submitting") || (isEn ? "Saving…" : "Yadda saxlanılır…"));
+    submitState(submit, true, t("auth.onboarding.submitting"));
     skipBtn.disabled = true;
 
     try {
-      const selectedRole = form.role.value;
-      const selectedGoalInput = form.querySelector('input[name="goal"]:checked');
+      const selectedRole = /** @type {HTMLInputElement | null} */ (form.querySelector('input[name="role"]:checked'))?.value || "";
+      const selectedGoalInput = /** @type {HTMLInputElement | null} */ (form.querySelector('input[name="goal"]:checked'));
       const selectedGoal = selectedGoalInput ? selectedGoalInput.value : "";
       const selectedFocus = selectedGoalInput?.dataset?.focus || "business";
 
@@ -1561,7 +1544,7 @@ function renderOnboarding(user, choices = {}) {
       renderWorkspaceOverview(data.user);
     } catch (error) {
       setFormError(form, error.message);
-      submitState(submit, false, t("auth.onboarding.continueBtn") || (isEn ? "Continue to Workspace" : "Davam et"));
+      submitState(submit, false, t("auth.onboarding.continueBtn"));
       skipBtn.disabled = false;
     }
   });
@@ -1570,16 +1553,15 @@ function renderOnboarding(user, choices = {}) {
 }
 
 function renderWorkspaceOverview(user) {
-  const isEn = getLanguage() === "en";
-  document.title = `${t("auth.overview.title") || (isEn ? "Welcome to Helmer Workspace" : "Helmer Workspace-ə xoş gəldiniz")} — Helmer Workspace`;
+  document.title = `${t("auth.overview.title") || (t("ui.welcomeToHelmerWorkspace"))} — Helmer Workspace`;
   appShell.hidden = true;
   authRoot.hidden = false;
   document.body.classList.remove("auth-loading");
   document.body.classList.add("auth-active");
 
   const content = shell(
-    t("auth.overview.title") || (isEn ? "Welcome to Helmer Workspace" : "Helmer Workspace-ə xoş gəldiniz"),
-    t("auth.overview.subtitle") || (isEn ? "Strategic management, AI execution, and unified workflows in one place." : "Strateji idarəetmə, süni intellektlə icra və güclü iş axını bir məkanda."),
+    t("auth.overview.title") || (t("ui.welcomeToHelmerWorkspace")),
+    t("auth.overview.subtitle") || (t("ui.strategicManagementAIExecutionAndUnifiedWorkflowsIn")),
     {
       pure: true,
       step: 3,
@@ -1597,20 +1579,20 @@ function renderWorkspaceOverview(user) {
     {
       key: "strategy",
       svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`,
-      title: t("auth.overview.cards.strategy.title") || (isEn ? "Strategic Management" : "Strateji İdarəetmə"),
-      desc: t("auth.overview.cards.strategy.desc") || (isEn ? "Clear business objectives, market research, competitive insights, and step-by-step growth roadmaps." : "Dəqiq biznes hədəfləri, bazar analizi, rəqib araşdırması və addım-addım böyümə yol xəritələri."),
+      title: t("auth.overview.cards.strategy.title") || (t("ui.strategicManagement")),
+      desc: t("auth.overview.cards.strategy.desc") || (t("ui.clearBusinessObjectivesMarketResearchCompetitiveInsightsAnd")),
     },
     {
       key: "execution",
       svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>`,
-      title: t("auth.overview.cards.execution.title") || (isEn ? "AI-Powered Execution" : "Süni İntellektlə İcra"),
-      desc: t("auth.overview.cards.execution.desc") || (isEn ? "AI-powered deep copilot for rapid campaign concepts, creative copy, and execution." : "Dərin süni intellekt kopiloti, avtomatlaşdırılmış kampaniyalar və sürətli kreativ məzmun."),
+      title: t("auth.overview.cards.execution.title") || (t("ui.aipoweredExecution")),
+      desc: t("auth.overview.cards.execution.desc") || (t("ui.aipoweredDeepCopilotForRapidCampaignConceptsCreative")),
     },
     {
       key: "workflow",
       svg: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>`,
-      title: t("auth.overview.cards.workflow.title") || (isEn ? "Unified Workflows" : "Vahid İş Axını"),
-      desc: t("auth.overview.cards.workflow.desc") || (isEn ? "Built-in task planner, instant PDF/DOCX exports, and real-time performance tracking." : "Tapşırıq planlayıcısı, PDF/DOCX sənəd ixracı və real-vaxt performans nəticələri."),
+      title: t("auth.overview.cards.workflow.title") || (t("ui.unifiedWorkflows")),
+      desc: t("auth.overview.cards.workflow.desc") || (t("ui.builtinTaskPlannerInstantPDFDOCXExportsAndRealtime")),
     },
   ];
 
@@ -1641,11 +1623,11 @@ function renderWorkspaceOverview(user) {
   const enterBtn = document.createElement("button");
   enterBtn.type = "button";
   enterBtn.className = "auth-submit onboarding-enter-btn";
-  enterBtn.textContent = t("auth.overview.enterBtn") || (isEn ? "Enter Workspace" : "Workspace-ə daxil ol");
+  enterBtn.textContent = t("auth.overview.enterBtn") || (t("ui.enterWorkspace"));
 
   enterBtn.addEventListener("click", async () => {
     enterBtn.disabled = true;
-    submitState(enterBtn, true, isEn ? "Entering…" : "Daxil olunur…");
+    submitState(enterBtn, true, t("ui.entering"));
     authRoot.hidden = true;
     appShell.hidden = false;
     document.body.classList.remove("auth-loading", "auth-active");
@@ -1898,7 +1880,7 @@ export async function initializeAuthentication(onAuthenticated) {
   });
   window.addEventListener("pagehide", cancelGoogleOneTap);
   window.addEventListener("helmer:user-changed", (event) => {
-    currentAuthenticatedUser = event?.detail?.user || null;
+    currentAuthenticatedUser = /** @type {CustomEvent<{user?: {id: string}}>} */ (event)?.detail?.user || null;
     if (currentAuthenticatedUser) {
       cancelGoogleOneTap();
     }

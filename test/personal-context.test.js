@@ -7,7 +7,6 @@ import {
   invalidateUserContextCache,
   tokens,
   relevance,
-  TONE_DIRECTIVES,
 } from "../src/services/ai/personal-context.js";
 import {
   UserSettingsSchema,
@@ -324,19 +323,19 @@ test("detectSensitiveInformation catches phone numbers, residential addresses, p
 test("AddMemoryItemSchema and UserSettingsSchema reject sensitive personal info", () => {
   assert.throws(
     () => AddMemoryItemSchema.parse({ text: "Mənim nömrəm 050-123-45-67" }),
-    (err) => err.issues[0].message.includes("telefon"),
+    (/** @type {import("zod").ZodError} */ err) => err.issues[0].message.includes("telefon"),
   );
 
   assert.throws(
     () => AddMemoryItemSchema.parse({ text: "Yaşayış ünvanı: Nərimanov r., Təbriz küç. ev 5, mənzil 20" }),
-    (err) => err.issues[0].message.includes("yaşayış"),
+    (/** @type {import("zod").ZodError} */ err) => err.issues[0].message.includes("yaşayış"),
   );
 
   assert.throws(
     () => UserSettingsSchema.parse({
       memories: [{ id: "m1", text: "Şifrə: AdminPass2026!", category: "general", createdAt: "2026-08-20" }],
     }),
-    (err) => err.issues[0].message.includes("şifrə"),
+    (/** @type {import("zod").ZodError} */ err) => err.issues[0].message.includes("şifrə"),
   );
 });
 
@@ -367,7 +366,7 @@ test("ImportMemoryPayloadSchema validates correctly with merge and replace modes
 test("ImportedMemoryItemSchema rejects sensitive personal info during import", () => {
   assert.throws(
     () => ImportedMemoryItemSchema.parse({ text: "Əlaqə nömrəsi: +994 50 123 45 67" }),
-    (err) => err.issues[0].message.includes("telefon"),
+    (/** @type {import("zod").ZodError} */ err) => err.issues[0].message.includes("telefon"),
   );
 
   assert.throws(
@@ -375,7 +374,7 @@ test("ImportedMemoryItemSchema rejects sensitive personal info during import", (
       brandName: "Test Brand",
       memories: [{ text: "Kart nömrəsi 4169 7388 1234 5678", category: "business" }],
     }),
-    (err) => err.issues[0].message.includes("bank kartı"),
+    (/** @type {import("zod").ZodError} */ err) => err.issues[0].message.includes("bank kartı"),
   );
 });
 

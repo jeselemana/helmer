@@ -67,7 +67,10 @@ test("soft latency is observational, while a calibrated confidence override pres
 });
 
 test("hard deadline commits fallback before a late API response or cancellation acknowledgement", async () => {
-  let release, providerSignal;
+  /** @type {(value?: unknown) => void} */
+  let release;
+  /** @type {AbortSignal} */
+  let providerSignal;
   const events = [];
   const route = createBuildDecisionRouter({
     hardMs: 25, softMs: 10,
@@ -85,13 +88,13 @@ test("hard deadline commits fallback before a late API response or cancellation 
 });
 
 test("provider failures and invalid decisions fall back without a second external call", async t => {
-  for (const [reason, provider] of [
+  for (const [reason, provider] of /** @type {const} */ ([
     ["invalid_decision", async () => ({ answers: [] })],
     ["invalid_decision", async () => decision("TERRA_HIGH")],
     ["rate_limited", async () => { throw Object.assign(new Error(), { status: 429 }); }],
     ["network_error", async () => { throw Object.assign(new Error(), { name: "APIConnectionError" }); }],
     ["provider_unavailable", async () => { throw Object.assign(new Error(), { status: 503 }); }],
-  ]) {
+  ])) {
     await t.test(reason, async () => {
       let calls = 0;
       const events = [];
@@ -105,7 +108,10 @@ test("provider failures and invalid decisions fall back without a second externa
 });
 
 test("circuit opens after repeated failures, allows one recovery probe and resumes Luna", async () => {
-  let now = 100, calls = 0, releaseProbe;
+  let now = 100;
+  let calls = 0;
+  /** @type {(value?: unknown) => void} */
+  let releaseProbe;
   const route = createBuildDecisionRouter({
     now: () => now, failureThreshold: 2, cooldownMs: 25,
     decide: async () => {
@@ -128,6 +134,7 @@ test("circuit opens after repeated failures, allows one recovery probe and resum
 
 test("cancellation, provider safety and revoked budgets never fall through to execution", async () => {
   const controller = new AbortController();
+  /** @type {(value?: unknown) => void} */
   let release;
   const route = createBuildDecisionRouter({
     decide: () => new Promise(resolve => { release = resolve; }), internal: () => assert.fail(),
@@ -150,7 +157,7 @@ test("internal router failure uses prevalidated Sol Medium and honors the reques
   assert.equal((await route({ ...context, searchAllowed: false, explicitSearch: true })).search, "off");
 });
 
-function fixture({ profile = "TERRA_NONE", search = "SEARCH_NOT_REQUIRED", brokenSearch = false, flag = true, providerError, hardMs, retryOnce = false } = {}) {
+function fixture({ profile = "TERRA_NONE", search = "SEARCH_NOT_REQUIRED", brokenSearch = false, flag = true, providerError = undefined, hardMs = undefined, retryOnce = false } = {}) {
   const seen = { decisions: [], execution: [], chunks: [], events: [] };
   const adaptiveRouter = createBuildDecisionRouter({
     ...(hardMs === undefined ? {} : { hardMs }),
@@ -253,6 +260,7 @@ test("search permission and prohibitions override Luna, and assessment, estimate
 });
 
 test("timeout starts only one Build execution even if Luna returns late; execution retry keeps the decision", async () => {
+  /** @type {(value?: unknown) => void} */
   let completeDecision;
   const timed = fixture({ hardMs: 20, providerError: () => new Promise(resolve => { completeDecision = resolve; }) });
   await timed.run();

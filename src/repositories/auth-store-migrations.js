@@ -1,3 +1,4 @@
+import { normalizeLanguage } from "../../public/languages.js";
 export const AUTH_USER_SCHEMA_VERSION = 3;
 
 export function migrateUser(user) {
@@ -23,7 +24,7 @@ export function migrateUser(user) {
       ...(currentSettings.autoSaveStrategies !== undefined ? { autoSaveStrategies: currentSettings.autoSaveStrategies !== false } : {}),
       ...(currentSettings.modelImprovement !== undefined ? { modelImprovement: currentSettings.modelImprovement !== false } : {}),
       defaultMode: currentSettings.defaultMode === "ask" ? "ask" : "build",
-      language: currentSettings.language === "en" ? "en" : "az",
+      language: normalizeLanguage(currentSettings.language),
       ...(Array.isArray(currentSettings.dismissedReleases)
         ? {
             dismissedReleases: [

@@ -1,3 +1,4 @@
+import { isLanguage } from "../../public/languages.js";
 import { ASTRA_ACTIVE_MESSAGE, astraDispatchContext, createAstraBuildAdmission } from "../services/security/astra-build-admission.js";
 import { createBackgroundExecutionLimiter } from "../services/security/background-execution-limits.js";
 import { markProviderCostMilestone } from "../services/telemetry/provider-cost.js";
@@ -9,7 +10,8 @@ import express from "express";
 import { z } from "zod";
 import { createAskExecutionGuard } from "./ask-execution-guard.js";
 import { acquireIdempotencyLock, readExecutionStatus } from "./execution-lock.js";
-import { httpStatusOf, publicErrorMessage } from "./error-response.js";
+import { httpStatusOf, publicErrorCode, publicErrorMessage } from "./error-response.js";
+import { normalizeClientIpToSubnet } from "../services/security/ai-policy.js";
 import {
   AssessRequestSchema,
   EmptyBodySchema,
@@ -40,7 +42,7 @@ import {
   applyGroundedProvenanceToStrategy,
   rememberGroundedStrategyProvenance,
 } from "../services/ai/grounded-chat-retention.js";
-import { aiConfig, hasOpenAIConfiguration } from "../services/ai/config.js";
+import { hasOpenAIConfiguration } from "../services/ai/config.js";
 import { resolveBuildVertexClientOptions } from "../services/ai/client.js";
 import { logWithoutBlocking } from "../services/learning/learning-loop-service.js";
 import { isModelImprovementEnabled } from "./auth-middleware.js";
@@ -185,7 +187,7 @@ setInterval(() => {
 }, 5 * 60 * 1000).unref();
 
 function getClientIp(req) {
-  return req.ip || req.socket?.remoteAddress || "127.0.0.1";
+  return normalizeClientIpToSubnet(req.ip || req.socket?.remoteAddress || "127.0.0.1");
 }
 
 function rateLimit(limit, windowMs = 10 * 60 * 1000, scope = "generation", redis = null) {
@@ -284,16 +286,15 @@ function hasOversizedCollection(value, depth = 0) {
 
 function parse(schema, body) {
   if (body && typeof body === "object" && hasOversizedCollection(body)) {
-    const error = new Error("Invalid request: collection size limit exceeded.");
-    error.code = "VALIDATION_ERROR";
-    error.details = [{ field: "body", message: "Collection size limit exceeded." }];
+    const error = Object.assign(new Error("Invalid request: collection size limit exceeded."), {
+      code: "VALIDATION_ERROR",
+      details: [{ field: "body", message: "Collection size limit exceeded." }],
+    });
     throw error;
   }
   const result = schema.safeParse(body);
   if (!result.success) {
-    const error = new Error("Invalid request");
-    error.code = "VALIDATION_ERROR";
-    error.details = formatValidationError(result.error);
+    const error = Object.assign(new Error("Invalid request"), { code: "VALIDATION_ERROR", details: formatValidationError(result.error) });
     throw error;
   }
   return result.data;
@@ -309,13 +310,15 @@ function publicRecord(record) {
 }
 
 function resolveLanguage(req, payloadLang) {
-  if (payloadLang === "en" || payloadLang === "az") return payloadLang;
+  if (isLanguage(payloadLang)) return payloadLang;
   const headerLang = req?.headers?.["x-helmer-language"] || req?.headers?.["x-language"];
-  if (headerLang === "en" || headerLang === "az") return headerLang;
-  if (req?.user?.settings?.language === "en" || req?.user?.settings?.language === "az") {
+  if (isLanguage(headerLang)) return headerLang;
+  if (isLanguage(req?.user?.settings?.language)) {
     return req.user.settings.language;
   }
   const accept = String(req?.headers?.["accept-language"] || "").toLowerCase();
+  const primary = accept.split(/[-,;]/, 1)[0];
+  if (isLanguage(primary)) return primary;
   if (accept.startsWith("en") || accept.includes("en-") || accept.includes("en,")) return "en";
   return "az";
 }
@@ -478,7 +481,7 @@ async function runTrackedBuild({
   }
 }
 
-export function readBuildGenerationExecution(repository, { ownerId, idempotencyKey, redis, storage } = {}) {
+export function readBuildGenerationExecution(repository, { ownerId = undefined, idempotencyKey = undefined, redis = undefined, storage = undefined } = {}) {
   return readExecutionStatus({
     ownerId, idempotencyKey, operation: "generate", redis: redis || repository.redis,
     locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
@@ -996,7 +999,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     } catch (error) {
       assertExecutionActive(error, signal);
       if (error?.isSafetyBlock || ["AI_SAFETY_BLOCKED", "AI_CONTENT_BLOCKED"].includes(error?.code)) throw error;
-      console.warn("[Build decision] Pre-flight routing failed; using deterministic Hydrogen fallback", {
+      console.warn("[Build decision] Pre-flight routing failed; using deterministic local fallback", {
         code: error?.code || "DECISION_ERROR",
       });
       return {
@@ -1024,9 +1027,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     const rawBodyKey = payload?.idempotencyKey ?? req.body?.idempotencyKey;
     const bodyKey = typeof rawBodyKey === "string" ? rawBodyKey.trim() : "";
     if (bodyKey && headerKey && bodyKey !== headerKey) {
-      const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
-      conflictErr.code = "IDEMPOTENCY_CONFLICT";
-      conflictErr.status = 409;
+      const conflictErr = Object.assign(new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib."), {
+        code: "IDEMPOTENCY_CONFLICT",
+        status: 409,
+      });
       throw conflictErr;
     }
     return bodyKey || headerKey || null;
@@ -1099,9 +1103,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     if (refineKey && activeRefinements.has(refineKey)) {
       const entry = activeRefinements.get(refineKey);
       if (entry.fingerprint && entry.fingerprint !== fingerprint) {
-        const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
-        conflictErr.code = "IDEMPOTENCY_CONFLICT";
-        conflictErr.status = 409;
+        const conflictErr = Object.assign(new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib."), {
+          code: "IDEMPOTENCY_CONFLICT",
+          status: 409,
+        });
         throw conflictErr;
       }
       if (entry.settled && entry.result) {
@@ -1116,19 +1121,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }
 
     const baseContext = req?.securityContext || null;
-    const refineDetached = Boolean(
-      options.detachBuildOnDisconnect &&
-      req?.user &&
-      refineKey &&
-      baseContext?.transferToBackground &&
-      req.complete &&
-      !req.aborted &&
-      !res?.destroyed
-    );
     const lease = refineKey && baseContext?.transferToBackground
-      ? baseContext.transferToBackground({ detachedBackground: refineDetached })
+      ? baseContext.transferToBackground({ detachedBackground: false })
       : null;
-    const releaseRefineGuard = refineDetached ? req.detachAskExecutionGuard?.() : null;
+    const releaseRefineGuard = lease ? req.detachAskExecutionGuard?.() : null;
     const abortController = baseContext ? new AbortController() : createExecutionController();
     let leaseReleased = false;
     const entry = {
@@ -1139,7 +1135,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       subscribers: new Set(),
       subscriberContexts: new Map(),
       settled: false,
-      detached: refineDetached,
+      detached: false,
       result: null,
       lease,
       baseContext,
@@ -1274,9 +1270,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     for (const [key, entry] of routeIdempotencyState) if (entry.expiresAt <= now) routeIdempotencyState.delete(key);
     const previous = routeIdempotencyState.get(requestKey);
     if (previous && previous.fingerprint !== fingerprint) {
-      const conflictErr = new Error("Eyni sorğu açarı fərqli parametrlərlə istifadə edilib.");
-      conflictErr.code = "IDEMPOTENCY_CONFLICT";
-      conflictErr.status = 409;
+      const conflictErr = Object.assign(new Error("Eyni sorğu açarı fərqli parametrlərlə istifadə edilib."), {
+        code: "IDEMPOTENCY_CONFLICT",
+        status: 409,
+      });
       throw conflictErr;
     }
     if (previous?.status === "completed" && previous.response) {
@@ -1310,18 +1307,20 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           let existing = null;
           try { existing = JSON.parse(rawExisting); } catch { existing = null; }
           if (!existing || existing.fingerprint !== fingerprint) {
-            const conflictErr = new Error("Eyni sorğu açarı fərqli parametrlərlə istifadə edilib.");
-            conflictErr.code = "IDEMPOTENCY_CONFLICT";
-            conflictErr.status = 409;
+            const conflictErr = Object.assign(new Error("Eyni sorğu açarı fərqli parametrlərlə istifadə edilib."), {
+              code: "IDEMPOTENCY_CONFLICT",
+              status: 409,
+            });
             throw conflictErr;
           }
           if (existing.state === "completed" && existing.response !== undefined) {
             return existing.response;
           }
           if (existing.state === "pending") {
-            const pendingErr = new Error("Eyni sorğu artıq icra olunur.");
-            pendingErr.code = "REQUEST_ALREADY_SUBMITTED";
-            pendingErr.status = 409;
+            const pendingErr = Object.assign(new Error("Eyni sorğu artıq icra olunur."), {
+              code: "REQUEST_ALREADY_SUBMITTED",
+              status: 409,
+            });
             throw pendingErr;
           }
         } else {
@@ -1653,9 +1652,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
           const matchesLegacy = !["astra", "neon"].includes(payload.buildMode) && payload.webSearch === undefined &&
             existingSaved.payloadFingerprint === computeLegacyPayloadFingerprint("generate", payload);
           if (!matchesCanonical && !matchesLegacy) {
-            const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
-            conflictErr.code = "IDEMPOTENCY_CONFLICT";
-            conflictErr.status = 409;
+            const conflictErr = Object.assign(new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib."), {
+              code: "IDEMPOTENCY_CONFLICT",
+              status: 409,
+            });
             throw conflictErr;
           }
         } else {
@@ -1671,9 +1671,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             payload.webSearch !== undefined ||
             ((savedBuildMode || ["astra", "neon"].includes(reqBuildMode)) && reqBuildMode && savedBuildMode !== reqBuildMode)
           ) {
-            const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
-            conflictErr.code = "IDEMPOTENCY_CONFLICT";
-            conflictErr.status = 409;
+            const conflictErr = Object.assign(new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib."), {
+              code: "IDEMPOTENCY_CONFLICT",
+              status: 409,
+            });
             throw conflictErr;
           }
         }
@@ -1692,6 +1693,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     let backgroundLease = null;
     let releaseBackgroundGuard = null;
     let stopGenCancelWatch = null;
+    /** @type {{settled?: boolean, backgroundPromoted?: boolean, promotePromise?: Promise<unknown>, backgroundReservation?: {commit(outcome: string): Promise<unknown>, release(): Promise<unknown>}} | null} */
     let entryRef = null;
     try {
       const saved = await findSaved();
@@ -1701,9 +1703,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       let activeEntry = activeGenerations.get(requestKey);
       if (activeEntry) {
         if (activeEntry.fingerprint !== fingerprint) {
-          const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə icra edilir.");
-          conflictErr.code = "IDEMPOTENCY_CONFLICT";
-          conflictErr.status = 409;
+          const conflictErr = Object.assign(new Error("Eyni idempotency açarı fərqli parametrlərlə icra edilir."), {
+            code: "IDEMPOTENCY_CONFLICT",
+            status: 409,
+          });
           throw conflictErr;
         }
         activeEntry.subscribers.add(subscriberId);
@@ -1764,9 +1767,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         }
 
         if (!distLock) {
-          const timeoutErr = new Error("Strategiya generasiyası başqa proses tərəfindən icra olunur.");
-          timeoutErr.code = "EXECUTION_BUSY";
-          timeoutErr.status = 429;
+          const timeoutErr = Object.assign(new Error("Strategiya generasiyası başqa proses tərəfindən icra olunur."), {
+            code: "EXECUTION_BUSY",
+            status: 429,
+          });
           throw timeoutErr;
         }
       }
@@ -1777,7 +1781,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       const detached = Boolean(options.detachBuildOnDisconnect && user &&
         req.securityContext?.transferToBackground && req.detachAskExecutionGuard &&
         req.complete && !req.aborted && !req.res?.destroyed);
-      backgroundLease = detached ? req.securityContext.transferToBackground({ detachedBackground: true }) : null;
+      backgroundLease = detached ? req.securityContext.transferToBackground({ detachedBackground: false }) : null;
       releaseBackgroundGuard = detached ? req.detachAskExecutionGuard() : null;
 
       // 4. Create in-flight generation with subscriber tracking
@@ -1801,6 +1805,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
       const generationPromise = (async () => {
       let permit, success = false, isExplicitCancel = false;
       let jobStarted = false;
+      /** @type {{key: string, token: string} | null} */
       let commitMarker = null;
       try {
         if (await isBuildCancelled(ownerId, payload.idempotencyKey)) {
@@ -1818,9 +1823,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         const cached = await distLock.readResult();
         if (cached) {
           if (cached.fingerprint !== fingerprint) {
-            const error = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
-            error.code = "IDEMPOTENCY_CONFLICT";
-            error.status = 409;
+            const error = Object.assign(new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib."), {
+              code: "IDEMPOTENCY_CONFLICT",
+              status: 409,
+            });
             throw error;
           }
           const replayRecord = cached.tracked?.savedRecord || cached.tracked?.result || null;
@@ -2048,9 +2054,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
               ownerId,
             );
             if (!savedRecord) {
-              const error = new Error("Tenant was deleted during generation.");
-              error.code = "TENANT_DELETED";
-              error.status = 404;
+              const error = Object.assign(new Error("Tenant was deleted during generation."), {
+                code: "TENANT_DELETED",
+                status: 404,
+              });
               throw error;
             }
           }
@@ -2340,6 +2347,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     asyncRoute(async (req, res) => {
       const payload = parse(GenerateRequestSchema, req.body);
       const subscriberId = randomUUID();
+      /** @type {{masterAbortController?: AbortController, settled?: boolean, detached?: boolean, subscribers?: Set<string>, onChunkListeners?: Map<string, Function>} | null} */
       let generationEntry = null;
       let disconnected = false;
       let drainDeadline;
@@ -2603,8 +2611,9 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             ownerId: req.ownerId,
             modificationRequest: latestVersion.changeRequest,
             response: latestVersion.data,
-            modelProvider: "google",
-            modelName: latestVersion?.data?.orchestration?.generatorModel || buildConfig.strategistModel,
+            modelProvider: latestVersion?.data?.orchestration?.generatorModel?.startsWith("gemini-") ? "google"
+              : latestVersion?.data?.orchestration?.generatorModel?.startsWith("gpt-") ? "openai" : null,
+            modelName: latestVersion?.data?.orchestration?.generatorModel || null,
             finalAccepted: true,
           }) : null);
         logWithoutBlocking(learningUpdate, "Build acceptance logging");
@@ -2689,9 +2698,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     "/:id/refine",
     asyncRoute(async (req, res) => {
       if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) {
-        const error = new Error("Invalid strategy id");
-        error.code = "VALIDATION_ERROR";
-        error.details = [{ field: "id", message: "Strategiya ID-si düzgün deyil." }];
+        const error = Object.assign(new Error("Invalid strategy id"), {
+          code: "VALIDATION_ERROR",
+          details: [{ field: "id", message: "Strategiya ID-si düzgün deyil." }],
+        });
         throw error;
       }
 
@@ -2735,9 +2745,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
             const matchesLegacy = !["astra", "neon"].includes(clientPayload.buildMode) && clientPayload.webSearch === undefined && clientPayload.scope === undefined &&
               completedVersion.payloadFingerprint === computeLegacyPayloadFingerprint("refine_id", clientPayload, req.params.id);
             if (!matchesCanonical && !matchesLegacy) {
-              const conflictErr = new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib.");
-              conflictErr.code = "IDEMPOTENCY_CONFLICT";
-              conflictErr.status = 409;
+              const conflictErr = Object.assign(new Error("Eyni idempotency açarı fərqli parametrlərlə istifadə edilib."), {
+                code: "IDEMPOTENCY_CONFLICT",
+                status: 409,
+              });
               throw conflictErr;
             }
           } else if (["astra", "neon"].includes(clientPayload.buildMode) || clientPayload.webSearch !== undefined || clientPayload.scope !== undefined) {
@@ -3214,7 +3225,7 @@ export function strategyErrorHandler(error, req, res, next) {
     return res.status(error.code === "REFINEMENT_BASE_CHANGED" ? 409 : 422).json({ error: messages[error.code], code: error.code });
   }
 
-  if (typeof error.code === "string" && error.code.startsWith("ASTRA_")) return res.status(httpStatusOf(error)).json(publicBuildFailure(error));
+  if (typeof error.code === "string" && (error.code.startsWith("ASTRA_") || error.code === "NEON_AUTH_REQUIRED")) return res.status(httpStatusOf(error)).json(publicBuildFailure(error));
 
   if (error.code === "IDEMPOTENCY_CONFLICT" || error.status === 409) {
     return res.status(409).json({
@@ -3278,6 +3289,6 @@ export function strategyErrorHandler(error, req, res, next) {
   });
   return res.status(httpStatusOf(error)).json({
     error: publicErrorMessage(error, "Helmer hazırda sorğunu tamamlaya bilmədi. Məlumatların qorunub — yenidən cəhd et."),
-    code: error.code || "STRATEGY_ERROR",
+    code: publicErrorCode(error, "STRATEGY_ERROR"),
   });
 }

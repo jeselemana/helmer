@@ -9,3 +9,7 @@ If you discover a security vulnerability within Helmer / Marketify.ai, please se
 ## Operational Security & Architecture Rules
 
 All mandatory security, validation, multi-tenancy, AI execution, artifact sandboxing, grounding, authentication, and verification rules are maintained in a single canonical file: [AGENTS.md](./AGENTS.md).
+
+## Localization release gate
+
+All developers and coding agents must follow the [five-language policy](docs/localization.md). New and modified user-facing content ships together in `az`, `en`, `tr`, `es` and `ru`. Translation parity, safe interpolation, plural rules, browser checks and offline email rendering are required for completion and release.

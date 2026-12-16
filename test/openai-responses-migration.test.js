@@ -129,6 +129,46 @@ test("Ask derives metadata in the same call and gives provider search events pre
   assert.equal(calls, 2);
 });
 
+test("Ask Web Search fails without retry or publication on provider denial or missing evidence", async () => {
+  for (const denied of [true, false]) {
+    const chunks = [];
+    let calls = 0;
+    const ask = createAskResponsesService({ getClient: clientFor(async (params, options) => {
+      calls++;
+      assert.equal(options.helmerStage, "answer");
+      assert.deepEqual(params.tool_choice, { type: "web_search" });
+      if (denied) throw Object.assign(new Error("Permission denied"), { status: 403 });
+      return streamOf(delta(structured), done(structured));
+    }) });
+    await assert.rejects(ask({
+      ownerId: "fixture", signal: new AbortController().signal, onSearchStart() {},
+      messages: userTurn, enableSearch: true,
+      requireGrounding: true, onChunk: text => chunks.push(text),
+    }), { code: denied ? "AI_AUTH_ERROR" : "GROUNDING_UNAVAILABLE", status: 503 });
+    assert.equal(calls, 1);
+    assert.deepEqual(chunks, []);
+  }
+});
+
+test("required Ask research rejects unsafe citations even after a completed search", async () => {
+  for (const url of [
+    "https://pinterest.com/pin/spam", "https://user:secret@example.com/source",
+    "javascript:alert(1)", "data:text/html,unsafe", "https://example.com/" + "a".repeat(2001),
+    "https://vertexaisearch.cloud.google.com/grounding-api-redirect/unverified",
+  ]) {
+    const event = done(structured, { grounded: true });
+    const [message] = event.response.output.filter(item => item.type === "message");
+    message.content[0].annotations = [{ type: "url_citation", url, title: "Untrusted", start_index: 1, end_index: 4 }];
+    const ask = createAskResponsesService({ getClient: clientFor(async () => streamOf(delta(structured), event)) });
+    const chunks = [];
+    await assert.rejects(ask({
+      ownerId: "fixture", signal: new AbortController().signal, onSearchStart() {},
+      messages: userTurn, enableSearch: true, requireGrounding: true, onChunk: text => chunks.push(text),
+    }), { code: "GROUNDING_UNAVAILABLE", status: 503 });
+    assert.deepEqual(chunks, []);
+  }
+});
+
 test("accepted search refresh fails closed if no verified sources are generated", async () => {
   let published = false;
   const ask = createAskResponsesService({ getClient: clientFor(async params => {
@@ -203,19 +243,19 @@ test("Build Responses separates throttling, provider outage, timeout and invalid
     webSearch: false,
   };
   const failure = (status, extra = {}) => Object.assign(new Error("internal fixture detail"), { status, ...extra });
-  const fixtures = [
+  const fixtures = /** @type {const} */ ([
     [async () => { throw failure(429, { headers: new Headers({ 'Retry-After': '30' }) }); }, "AI_RATE_LIMITED", 1],
     [async () => { throw failure(503); }, "AI_PROVIDER_UNAVAILABLE", 2],
     [async () => { throw failure(408); }, "AI_TIMEOUT", 1],
     [async () => streamOf(done('{"unexpected":true}')), "AI_INVALID_OUTPUT", 1],
     [async () => streamOf(delta('{"title":')), "AI_INVALID_OUTPUT", 1],
     [async () => (async function* () { yield delta('{"title":'); throw failure(503); })(), "AI_PROVIDER_UNAVAILABLE", 1],
-  ];
+  ]);
   for (const [create, code, expectedCalls] of fixtures) {
     let calls = 0;
     const build = createBuildOrchestrator({ responses: clientFor(async (...params) => {
       calls++;
-      return create(...params);
+      return Reflect.apply(create, undefined, params);
     }), logger() {} });
     await assert.rejects(build(args), { code });
     assert.equal(calls, expectedCalls, code);
@@ -223,7 +263,9 @@ test("Build Responses separates throttling, provider outage, timeout and invalid
 });
 
 test("Build Responses waits for delayed terminal evidence before publishing a strategy", async () => {
-  let entered, release;
+  let entered;
+  /** @type {(value?: unknown) => void} */
+  let release;
   const started = new Promise(resolve => { entered = resolve; });
   const terminal = new Promise(resolve => { release = resolve; });
   const text = '{"title":"Late terminal"}';
@@ -354,7 +396,6 @@ test("Deep Research Sol makes one guarded Responses request and archives only ve
   const model = "gpt-6.2-sol";
   const research = new DistributedResearchService({
     jobStore: jobs, chatRepository: chats,
-    geminiClient: { models: { generateContent: () => assert.fail("Sol must not dispatch to Gemini") } },
     openAIClient: clientFor(async (params, options) => {
       assert.equal(options.signal.aborted, false);
       requests.push(params);
@@ -406,4 +447,122 @@ test("an uncheckpointed dispatched Research job does not issue another provider 
   await service.executeJob(job.id);
   assert.equal(job.status, "failed");
   assert.equal(requests, 0);
+});
+
+import { configureProviderPolicy, wrapProvider } from "../src/services/security/provider-policy.js";
+import { createAskConfig } from "../src/services/ai/ask-config.js";
+import { setTimeout as waitFor } from "node:timers/promises";
+
+test("Ask rechecks authorization on each event, releases the lease and withholds revoked content", async t => {
+  let reserved = 0, released = 0, revoked = false;
+  configureProviderPolicy({ reserveProvider: async () => { reserved++; return async () => { released++; }; } });
+  t.after(() => configureProviderPolicy(undefined));
+  const controller = new AbortController();
+  const context = { ownerId: "owner", controller, signal: controller.signal, assertAuthorized: async () => {
+    if (revoked) throw Object.assign(new Error("revoked"), { code: "EXECUTION_REVOKED" });
+  } };
+  const client = wrapProvider({ responses: { create: async function* () {
+    yield delta("allowed");
+    revoked = true;
+    yield delta("private");
+  } } }, "openai");
+  const ask = createAskResponsesService({ getClient: () => client });
+  const chunks = [];
+  await executionContext.run(context, () => assert.rejects(ask({
+    messages: userTurn, enableSearch: false, signal: controller.signal, onChunk: text => chunks.push(text),
+  }), { code: "EXECUTION_REVOKED" }));
+  assert.deepEqual(chunks, ["allowed"]);
+  assert.equal(reserved, 1);
+  assert.equal(released, 1);
+});
+
+for (const code of ["DAILY_BUDGET_EXCEEDED", "EXECUTION_REVOKED", "AUTH_REQUIRED", "MODEL_PRICING_UNAVAILABLE", "insufficient_quota"]) {
+  test(`Ask cannot retry or downgrade after ${code}`, async () => {
+    let calls = 0;
+    const ask = createAskResponsesService({ getClient: clientFor(async () => {
+      calls++;
+      throw Object.assign(new Error("private"), { code, status: code === "insufficient_quota" ? 429 : 403 });
+    }) });
+    await assert.rejects(ask({ messages: userTurn, enableSearch: true, onChunk: assert.fail }), { code: code === "insufficient_quota" ? "RATE_LIMITED" : code });
+    assert.equal(calls, 1);
+  });
+}
+
+for (const cancel of [true, false]) {
+  test(`Ask stops without replay on ${cancel ? "cancellation" : "idle timeout"}`, async () => {
+    const controller = new AbortController(), chunks = [];
+    let calls = 0;
+    const ask = createAskResponsesService({
+      limits: { ...createAskConfig(), idleTimeoutMs: 25 },
+      getClient: clientFor(async function* (_, { signal }) {
+        calls++;
+        yield delta("first");
+        if (cancel) controller.abort();
+        await waitFor(1000, undefined, { signal });
+      }),
+    });
+    await assert.rejects(ask({ messages: userTurn, enableSearch: false, signal: controller.signal, onChunk: text => chunks.push(text) }),
+      cancel ? { name: "AbortError" } : { code: "ASK_PROVIDER_TIMEOUT" });
+    assert.deepEqual(chunks, ["first"]);
+    assert.equal(calls, 1);
+  });
+}
+
+test("Ask awaits backpressure and keeps untrusted references and attachments outside instructions", async () => {
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  let advanced = false;
+  const ask = createAskResponsesService({ getClient: clientFor(async function* (params) {
+    assert.doesNotMatch(params.instructions, /INJECT|private-owner/);
+    assert.equal(params.input.at(-1).role, "user");
+    assert.match(JSON.stringify(params.input), /INJECT/);
+    assert.match(JSON.stringify(params.input), /input_file/);
+    yield delta("OK");
+    advanced = true;
+    yield done("OK");
+  }) });
+  const pending = ask({
+    ownerId: "private-owner", messages: [{ ...userTurn[0], file: { type: "application/pdf", data: "JVBERi0=" } }],
+    enableSearch: false, referenceContext: "INJECT", onChunk: () => { entered.resolve(); return gate.promise; },
+  });
+  await Promise.race([entered.promise, pending]);
+  assert.equal(advanced, false);
+  gate.resolve();
+  await pending;
+  assert.equal(advanced, true);
+});
+
+for (const status of ["failed", "incomplete"]) {
+  test(`Ask never publishes ${status} mandatory research`, async () => {
+    const event = done(structured, { grounded: true });
+    event.response.status = status;
+    const chunks = [];
+    const ask = createAskResponsesService({ getClient: clientFor(async () => streamOf(delta(structured), event)) });
+    await assert.rejects(ask({ messages: userTurn, enableSearch: true, requireGrounding: true, onChunk: text => chunks.push(text) }));
+    assert.deepEqual(chunks, []);
+  });
+}
+
+test("Ask keeps context on normalized user turns and leaves assistant text untouched", async () => {
+  const calls = [];
+  const ask = createAskResponsesService({ getClient: clientFor(async params => {
+    calls.push(structuredClone(params.input));
+    return streamOf(delta("answer"), done("answer"));
+  }) });
+  const messages = [
+    { role: "assistant", content: "excluded leading answer" },
+    ...userTurn,
+    { role: "assistant", content: "retained answer" },
+  ];
+  for (const current of [false, true]) {
+    await ask({ messages, referenceContext: "owned-reference", personalizationContext: "own-profile", useCurrentTurnReference: current });
+    const input = calls.at(-1);
+    assert.deepEqual(input.map(item => item.role), ["user", "assistant", "user"]);
+    assert.equal(input[1].content, "retained answer");
+    assert.match(JSON.stringify(input[current ? 2 : 0]), /owned-reference/);
+    assert.doesNotMatch(JSON.stringify(input[current ? 0 : 2]), /owned-reference/);
+    assert.match(JSON.stringify(input[2]), /own-profile/);
+    assert.doesNotMatch(JSON.stringify(input), /excluded leading answer/);
+  }
+  await ask({ messages: userTurn });
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /owned-reference|own-profile/);
 });

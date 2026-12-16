@@ -303,7 +303,7 @@ export async function getRelevantUserContext({
   userMessage,
   currentChatId = "",
   chatRepository,
-  strategyRepository,
+  strategyRepository = undefined,
   userProfile = null,
   maxItems = 4,
 }) {

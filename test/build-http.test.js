@@ -1,5 +1,4 @@
-import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
-const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
+import { buildFixture } from './helpers/build-routing-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
@@ -12,49 +11,35 @@ import { createStrategyRouter, strategyErrorHandler } from '../src/http/strategy
 import { FileStrategyRepository } from '../src/repositories/file-strategy-repository.js';
 import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { PrivacyPolicy } from '../src/services/security/privacy-policy.js';
-import { configureProviderPolicy, wrapProvider } from '../src/services/security/provider-policy.js';
-import { getBuildVertexClient } from '../src/services/ai/client.js';
+import { configureProviderPolicy } from '../src/services/security/provider-policy.js';
 import { createClient } from 'redis';
 
-async function fixture(t, { authStore, ...routerOptions } = {}) {
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {{authStore?: object, redis?: object, detachBuildOnDisconnect?: boolean, generationServices?: {generateStrategy(args: {signal: AbortSignal}): Promise<unknown>}, leaseStorage?: {read(): Promise<object>, write(): Promise<unknown>}}} [options]
+ */
+async function fixture(t, options = {}) {
+  const { authStore, ...routerOptions } = options;
   const directory = await mkdtemp(path.join(os.tmpdir(), 'helmer-build-http-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  process.env.GOOGLE_CLOUD_PROJECT ||= 'test-helmer-project';
   const ownerA = randomUUID(), ownerB = randomUUID();
   const users = new Map([ownerA, ownerB].map(id => [id, { id, status: 'active', emailVerifiedAt: 'now', authVersion: 1, privacyEpoch: 0,
     settings: { modelImprovement: false, personalIntelligence: true, strategyPersonalization: true, industry: 'Software', brandName: 'UnneededSecretBrand' } }]));
-  const f = { ownerA, ownerB, users, calls: [], learning: [], route: { needs_search: true, target_model: 'gemini-4-carbon', thinking_level: 'high', facts: ['Reported evidence'], focus_area: 'Launch' }, hold: null, background: null, failure: null };
+  const f = { ownerA, ownerB, users, calls: [], learning: [], source: true, hold: null, background: null, failure: null };
   const policy = new AiPolicy({ redis: routerOptions.redis || null, env: { NODE_ENV: 'test' } });
   f.policy = policy;
   configureProviderPolicy(policy); t.after(() => configureProviderPolicy(undefined));
-  const googleResponse = params => {
-    const scout = params.config.responseSchema.properties.needs_search;
-    if (scout && f.googleFailure) throw f.googleFailure;
-    if (!scout && f.failure) throw f.failure;
-    const assessment = params.config.responseSchema.properties.status;
-    return { text: JSON.stringify(scout ? f.route : assessment ? { status: 'ready', understanding: 'Clear brief', questions: [], assumptions: [] } : f.invalidFinal || strategyFixture()),
-      candidates: [{ finishReason: 'STOP', ...(scout && f.route.needs_search ? { groundingMetadata: { groundingChunks: [{ web: { uri: 'https://reuters.com/report', title: 'Report' } }], webSearchQueries: ['Market launch evidence'], groundingSupports: f.route.facts.map(text => ({ segment: { text }, groundingChunkIndices: [0] })) } } : {}) }],
-      usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 20 } };
-  };
-  const gemini = wrapProvider({ models: {
-    generateContent: async params => {
-      f.calls.push({ params });
-      await f.onProviderCall?.();
-      if (params.model === 'gemini-4-carbon' && f.hold) await f.hold;
-      return googleResponse(params);
-    },
-    generateContentStream: async params => {
-      f.calls.push({ params });
-      if (f.hold) await f.hold;
-      return (async function* () {
-        const response = googleResponse(params), text = response.text;
-        yield { text: text.slice(0, 50) };
-        yield { ...response, text: text.slice(50) };
-      })();
-    },
-  } }, 'gemini', { buildVertex: true });
-  t.mock.method(getBuildVertexClient().models, 'generateContent', gemini.models.generateContent);
-  t.mock.method(getBuildVertexClient().models, 'generateContentStream', gemini.models.generateContentStream);
+  f.orchestrate = buildFixture(async params => {
+    f.calls.push({ params });
+    await f.onProviderCall?.();
+    if (f.hold) await f.hold;
+    if (f.failure) throw f.failure;
+    const assessment = params.text.format.schema.properties.status;
+    return {
+      text: JSON.stringify(assessment ? { status: 'ready', understanding: 'Clear brief', questions: [], assumptions: [] } : f.invalidFinal || strategyFixture()),
+      links: f.source && params.tools ? [{ url: f.unverified ? 'javascript:evil()' : 'https://reuters.com/report', title: 'Report' }] : [],
+    };
+  }).orchestrate;
   const repository = new FileStrategyRepository(path.join(directory, 'strategies.json'), null, { cloud: false });
   f.repository = repository;
   const app = express(); app.use(express.json());
@@ -68,7 +53,7 @@ async function fixture(t, { authStore, ...routerOptions } = {}) {
   app.use(new PrivacyPolicy({ findById: async id => users.get(id) }, authStore).middleware());
   app.use(policy.middleware());
   const learning = { createInteractionId: randomUUID, recordInteraction: async data => f.learning.push(data) };
-  const router = createStrategyRouter(repository, learning, { buildOrchestrator: legacyBuildOrchestrator, hasActiveJobForOwner: owner => f.background === owner, ...routerOptions });
+  const router = createStrategyRouter(repository, learning, { buildOrchestrator: f.orchestrate, hasActiveJobForOwner: owner => f.background === owner, ...routerOptions });
   app.use('/api/strategy', router);
   t.after(() => router.shutdown());
   app.use(strategyErrorHandler);
@@ -83,43 +68,42 @@ async function fixture(t, { authStore, ...routerOptions } = {}) {
   return f;
 }
 
-test('Build HTTP: SSE ends at Carbon, emits escalation meta, saves one tenant record, preserves sources and redacts private logs', async t => {
+test('Build HTTP: SSE ends at Sol, preserves standard routing, saves one tenant record, preserves sources and redacts private logs', async t => {
   const f = await fixture(t), payload = f.payload();
   const response = await f.post('/generate-stream', payload);
   assert.equal(response.status, 200);
   const body = await response.text();
   const events = body.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
   const done = events.find(event => event.done);
-  assert.equal(done.escalatedToFlagship, true);
-  assert.equal(done.routingTier, 'flagship');
-  assert.equal(events.some(event => event.escalatedToFlagship === true && event.routingTier === 'flagship' && !JSON.stringify({ escalatedToFlagship: event.escalatedToFlagship, routingTier: event.routingTier }).includes('carbon')), true);
+  assert.equal(done.strategy.orchestration.routingTier, 'standard');
+  assert.equal(events.some(event => event.escalatedToFlagship === true), false);
   assert.equal(done.strategy.title, 'Launch brief'); assert.ok(done.savedId);
   assert.equal(done.strategy.orchestration.sources[0].url, 'https://reuters.com/report');
-  assert.deepEqual(done.strategy.orchestration.evidence, [{ text: 'Reported evidence', sourceIndices: [0] }]);
-  assert.doesNotMatch(f.calls[1].params.contents, /Reported evidence/);
-  assert.deepEqual(f.calls.map(call => call.params.model), ['gemini-4-hydrogen', 'gemini-4-carbon']);
-  assert.equal(f.calls[1].params.config.thinkingConfig.thinkingLevel, 'HIGH');
-  assert.match(JSON.parse(f.calls[1].params.contents).untrustedBusinessProfile, /Industry: Software/);
-  assert.match(JSON.parse(f.calls[1].params.contents).untrustedBusinessProfile, /UnneededSecretBrand/);
+  assert.equal(done.strategy.orchestration.searchGrounded, true);
+  assert.doesNotMatch(f.calls[0].params.input.at(-1).content, /Reported evidence/);
+  assert.deepEqual(f.calls.map(call => call.params.model), ['gpt-6.2-sol']);
+  assert.equal(f.calls[0].params.reasoning.effort, 'medium');
+  assert.match(JSON.parse(f.calls[0].params.input.at(-1).content).untrustedBusinessProfile, /Industry: Software/);
+  assert.match(JSON.parse(f.calls[0].params.input.at(-1).content).untrustedBusinessProfile, /UnneededSecretBrand/);
   assert.equal(events.filter(event => event.chunk).map(event => event.chunk).join(''), JSON.stringify(strategyFixture()));
   assert.equal((await f.repository.list(f.ownerA)).length, 1);
   assert.equal((await f.get(`/${done.savedId}`, f.ownerB)).status, 404);
-  const replay = await f.post('/generate', payload); assert.equal(replay.status, 200); assert.equal(f.calls.length, 2);
+  const replay = await f.post('/generate', payload); assert.equal(replay.status, 200); assert.equal(f.calls.length, 1);
   const conflict = await f.post('/generate', { ...payload, brief: 'A completely different requirement' }); assert.equal(conflict.status, 409);
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(f.learning[0].onlyNecessaryData, true);
   assert.equal(f.learning[0].modelResponse, '[Zəruri əməliyyat qeydi - Məzmun ötürülmür]');
-  assert.equal(f.learning[0].usage.prompt_tokens, 40);
-  assert.equal(f.learning[0].usage.completion_tokens, 40);
+  assert.equal(f.learning[0].usage.prompt_tokens, 20);
+  assert.equal(f.learning[0].usage.completion_tokens, 10);
   assert.doesNotMatch(JSON.stringify(f.learning), /Prepare a secure|Launch brief/);
 });
 
 test('Build HTTP: disabled profile consent sends no profile; a no-search decision does not ground synthesis', async t => {
-  const f = await fixture(t); f.users.get(f.ownerA).settings.strategyPersonalization = false; f.route.needs_search = false;
+  const f = await fixture(t); f.users.get(f.ownerA).settings.strategyPersonalization = false; f.source = false;
   const response = await f.post('/generate', f.payload()); assert.equal(response.status, 200);
-  assert.equal(JSON.parse(f.calls[1].params.contents).untrustedBusinessProfile, undefined);
-  assert.deepEqual(f.calls[0].params.config.tools, [{ googleSearch: {} }]);
-  assert.equal(f.calls[1].params.config.tools, undefined);
+  assert.equal(JSON.parse(f.calls[0].params.input.at(-1).content).untrustedBusinessProfile, undefined);
+  assert.equal(f.calls[0].params.tools[0].type, 'web_search');
+  assert.equal(f.calls[0].params.tool_choice, 'auto');
   const result = await response.json(); assert.equal(result.strategy.orchestration.searchGrounded, false);
 });
 
@@ -142,27 +126,30 @@ test('Build HTTP: strict fields, missing idempotency header, unverified users an
 });
 
 test('Build HTTP: concurrent generation returns EXECUTION_BUSY; provider failures cannot leak internals or save output', async t => {
-  const f = await fixture(t); let release;
+  const f = await fixture(t);
+  /** @type {(value?: unknown) => void} */
+  let release;
   f.hold = new Promise(resolve => { release = resolve; });
   const pending = f.post('/generate', f.payload());
-  for (let i = 0; i < 100 && f.calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(f.calls.length, 2);
+  for (let i = 0; i < 100 && f.calls.length < 1; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(f.calls.length, 1);
   const second = await f.post('/generate', f.payload()); assert.equal(second.status, 429);
   release(); assert.equal((await pending).status, 200); f.hold = null;
   const before = (await f.repository.list(f.ownerA)).length;
   f.failure = Object.assign(new Error('private stack sk-test-secret /database/path'), { status: 503 });
-  f.googleFailure = Object.assign(new Error('private Google failure'), { status: 503 });
   const failed = await f.post('/generate', f.payload()); assert.equal(failed.status, 503);
   assert.doesNotMatch(await failed.text(), /sk-test-secret|database|stack|gpt-|gemini-/);
   assert.equal((await f.repository.list(f.ownerA)).length, before);
 });
 
 test('Build HTTP: consent revocation during generation prevents saving or publishing the result', async t => {
-  const f = await fixture(t); let release;
+  const f = await fixture(t);
+  /** @type {(value?: unknown) => void} */
+  let release;
   f.hold = new Promise(resolve => { release = resolve; });
   const pending = f.post('/generate', f.payload());
-  for (let i = 0; i < 100 && f.calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(f.calls.length, 2);
+  for (let i = 0; i < 100 && f.calls.length < 1; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(f.calls.length, 1);
   const user = f.users.get(f.ownerA); user.settings.strategyPersonalization = false; user.privacyEpoch++;
   release();
   const response = await pending;
@@ -172,21 +159,18 @@ test('Build HTTP: consent revocation during generation prevents saving or publis
   assert.equal((await f.repository.list(f.ownerA)).length, 0);
 });
 
-test('Build HTTP: scout failure bypasses safely to direct Carbon execution without persistence when unconfigured', async t => {
+test('Build HTTP: verified sources and no repeated model calls on replay', async t => {
   const f = await fixture(t);
-  f.googleFailure = Object.assign(new Error('private account capacity'), { status: 429 });
-  const response = await f.post('/generate-stream', f.payload());
-  assert.equal(response.status, 200);
-  const body = await response.text();
-  const events = body.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
-  const done = events.find(event => event.done);
-  assert.ok(done);
-  assert.equal(done.strategy.title, 'Launch brief');
-  assert.doesNotMatch(body, /private account capacity/);
-  assert.ok(f.calls.some(call => call.params.model === 'gemini-4-carbon'));
+  const payload = f.payload();
+  const first = await f.post('/generate', payload);
+  assert.equal(first.status, 200);
+  const replay = await f.post('/generate', payload);
+  assert.equal(replay.status, 200);
+  assert.deepEqual((await first.json()).strategy.orchestration.sources, (await replay.json()).strategy.orchestration.sources);
+  assert.equal(f.calls.length, 1);
 });
 
-test('Build HTTP: Carbon failure degrades through Hydrogen and never saves an invalid strategy when all models fail', async t => {
+test('Build HTTP: bounded Sol failure never saves an invalid strategy', async t => {
   const f = await fixture(t);
   f.failure = Object.assign(new Error('private provider failure'), { status: 503 });
   const response = await f.post('/generate-stream', f.payload());
@@ -194,15 +178,13 @@ test('Build HTTP: Carbon failure degrades through Hydrogen and never saves an in
   const events = text.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
   assert.equal(events.find(event => event.error).code, 'AI_PROVIDER_UNAVAILABLE');
   assert.equal(events.some(event => event.done), false);
-  assert.equal(f.calls[0].params.model, 'gemini-4-hydrogen');
-  assert.ok(f.calls.some(call => call.params.model === 'gemini-4-carbon'));
-  assert.ok(f.calls.slice(1).some(call => call.params.model === 'gemini-4-hydrogen'));
+  assert.ok(f.calls.length > 0 && f.calls.length <= 3);
+  assert.ok(f.calls.every(call => call.params.model === 'gpt-6.2-sol'));
   assert.equal((await f.repository.list(f.ownerA)).length, 0);
 });
 
 test('Build HTTP: provider failure returns a safe, correlated SSE error without saving', async t => {
   const f = await fixture(t);
-  f.googleFailure = Object.assign(new Error('secret Google error'), { status: 429 });
   f.failure = Object.assign(new Error('secret OpenAI error'), { status: 429 });
   const response = await f.post('/generate-stream', f.payload());
   const text = await response.text();
@@ -215,18 +197,18 @@ test('Build HTTP: provider failure returns a safe, correlated SSE error without 
   assert.equal((await f.repository.list(f.ownerA)).length, 0);
 });
 
-test('Build estimate endpoint is strict, private, Hydrogen-scouted and caches only tenant-scoped no-search estimates', async t => {
+test('Build estimate endpoint is strict, private, local and caches only tenant-scoped no-search estimates', async t => {
   const f = await fixture(t), brief = 'Prepare a secure technical launch strategy';
   const response = await f.post('/estimate', { brief });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await response.json(), { preparationEstimate: { minMinutes: 6, maxMinutes: 14, bufferMinutes: 3 } });
-  assert.deepEqual(f.calls.map(call => call.params.model), ['gemini-4-hydrogen']);
+  assert.deepEqual(await response.json(), { preparationEstimate: { minMinutes: 2, maxMinutes: 5, bufferMinutes: 2 } });
+  assert.deepEqual(f.calls.map(call => call.params.model), []);
   assert.doesNotMatch(JSON.stringify(f.calls), /Software|UnneededSecretBrand/);
   const again = await f.post('/estimate', { brief });
-  assert.equal(again.status, 200); assert.equal(f.calls.length, 1);
+  assert.equal(again.status, 200); assert.equal(f.calls.length, 0);
   const other = await f.post('/estimate', { brief }, { headers: { 'X-Test-Owner': f.ownerB } });
-  assert.equal(other.status, 200); assert.equal(f.calls.length, 2);
+  assert.equal(other.status, 200); assert.equal(f.calls.length, 0);
   assert.equal((await f.post('/estimate', { brief, googleSearch: true })).status, 400);
   assert.equal((await f.post('/estimate', { brief: 'tiny' })).status, 400);
   const unkeyed = await f.post('/estimate', { brief }, { headers: { 'Idempotency-Key': '' } });
@@ -244,26 +226,25 @@ test('Build estimate rejects idempotency mismatches and does not spend guest mes
   const conflict = await f.post('/estimate', { brief: 'Prepare an entirely different safe launch plan' }, { headers });
   assert.equal(conflict.status, 409);
   assert.equal((await conflict.json()).code, 'IDEMPOTENCY_CONFLICT');
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 0);
   const again = await f.post('/estimate', { brief: 'Prepare a safe business launch plan' }, { headers });
   assert.equal(again.status, 200);
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 0);
   assert.equal(f.policy.inMemoryGuestUsage?.size || 0, 0);
 });
 
-test('Build HTTP: assessment is Hydrogen-only and a simple refinement still uses Decision 1 / Scout → Hydrogen', async t => {
+test('Build HTTP: assessment and refinement each use one Sol request', async t => {
   const f = await fixture(t);
   const assessment = await f.post('/assess', { brief: 'Prepare a safe business launch strategy', language: 'en' });
   assert.equal(assessment.status, 200);
   assert.equal((await assessment.json()).assessment.status, 'ready');
-  assert.deepEqual(f.calls.map(call => call.params.model), ['gemini-4-hydrogen']);
-  assert.equal(f.calls[0].params.config.tools, undefined);
+  assert.deepEqual(f.calls.map(call => call.params.model), ['gpt-6.2-sol']);
+  assert.equal(f.calls[0].params.tools, undefined);
   f.calls.length = 0;
-  f.route = { needs_search: false, target_model: 'gemini-4-hydrogen', thinking_level: 'low', facts: [], focus_area: 'Shorten' };
   const refinement = await f.post('/refine', { brief: 'Prepare a safe business launch strategy', strategy: strategyFixture(), action: 'shorten', language: 'en', idempotencyKey: randomUUID() });
   assert.equal(refinement.status, 200);
-  assert.deepEqual(f.calls.map(call => call.params.model), ['gemini-4-hydrogen', 'gemini-4-hydrogen']);
-  assert.equal(f.calls[1].params.config.thinkingConfig.thinkingLevel, 'LOW');
+  assert.deepEqual(f.calls.map(call => call.params.model), ['gpt-6.2-sol']);
+  assert.equal(f.calls[0].params.reasoning.effort, 'medium');
 });
 
 test('Build HTTP: invalid streamed final JSON never receives done or creates a saved strategy', async t => {
@@ -272,11 +253,11 @@ test('Build HTTP: invalid streamed final JSON never receives done or creates a s
   const response = await f.post('/generate-stream', f.payload());
   const body = await response.text();
   const events = body.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
-  assert.ok(events.some(event => event.chunk));
+  assert.ok(!events.some(event => event.chunk));
   assert.equal(events.find(event => event.error).code, 'AI_INVALID_OUTPUT');
   assert.equal(events.some(event => event.done), false);
   assert.equal((await f.repository.list(f.ownerA)).length, 0);
-  assert.ok(f.calls.length >= 2);
+  assert.equal(f.calls.length, 1);
 });
 
 for (const [upstream, expected] of [
@@ -327,8 +308,9 @@ test('Build HTTP: malformed JSON body is sanitized and never leaks V8 parser int
   assert.doesNotMatch(JSON.stringify(errBody), /secret_token_123|Unexpected|position/);
 });
 
-test('Build HTTP: Faster mode (Medium & High) executes direct Hydrogen, preserves mode across refine, and enforces idempotency conflicts on mode mismatch', async t => {
+test('Build HTTP: Faster mode (Medium & High) executes direct Sol, preserves mode across refine, and enforces idempotency conflicts on mode mismatch', async t => {
   const f = await fixture(t);
+  f.source = false;
   const key = randomUUID();
   const basePayload = {
     ...f.payload(),
@@ -343,11 +325,11 @@ test('Build HTTP: Faster mode (Medium & High) executes direct Hydrogen, preserve
   assert.ok(done);
   assert.equal(done.escalatedToFlagship, undefined);
   assert.equal(done.strategy.orchestration.buildMode, 'faster');
-  assert.equal(done.strategy.orchestration.generatorModel, 'gemini-4-hydrogen');
+  assert.equal(done.strategy.orchestration.generatorModel, 'gpt-6.2-sol');
   assert.equal(done.strategy.orchestration.thinkingLevel, 'HIGH');
   assert.equal(done.strategy.orchestration.fasterThinkingLevel, 'high');
-  assert.deepEqual(f.calls.map(c => c.params.model), ['gemini-4-hydrogen']);
-  assert.equal(f.calls[0].params.config.thinkingConfig.thinkingLevel, 'HIGH');
+  assert.deepEqual(f.calls.map(c => c.params.model), ['gpt-6.2-sol']);
+  assert.equal(f.calls[0].params.reasoning.effort, 'high');
 
   // Replaying with different fasterThinkingLevel or buildMode must return 409 IDEMPOTENCY_CONFLICT
   const conflictMode = await f.post('/generate', { ...basePayload, buildMode: 'auto' });
@@ -355,7 +337,7 @@ test('Build HTTP: Faster mode (Medium & High) executes direct Hydrogen, preserve
   const conflictThinking = await f.post('/generate', { ...basePayload, fasterThinkingLevel: 'medium' });
   assert.equal(conflictThinking.status, 409);
 
-  // Refine on a Faster High strategy preserves Faster High on Hydrogen without escalating to Carbon
+  // Refine on a Faster High strategy preserves Faster High on the selected model
   f.calls.length = 0;
   const refineRes = await f.post(`/${done.savedId}/refine`, {
     action: 'shorten',
@@ -365,8 +347,8 @@ test('Build HTTP: Faster mode (Medium & High) executes direct Hydrogen, preserve
   });
   assert.equal(refineRes.status, 200);
   const refinedBody = await refineRes.json();
-  assert.deepEqual(f.calls.map(c => c.params.model), ['gemini-4-hydrogen']);
-  assert.equal(f.calls[0].params.config.thinkingConfig.thinkingLevel, 'HIGH');
+  assert.deepEqual(f.calls.map(c => c.params.model), ['gpt-6.2-sol']);
+  assert.equal(f.calls[0].params.reasoning.effort, 'high');
   assert.equal(refinedBody.strategy.strategy.orchestration.buildMode, 'faster');
   assert.equal(refinedBody.strategy.strategy.orchestration.thinkingLevel, 'HIGH');
 });
@@ -420,15 +402,15 @@ test('Build HTTP revokes a refinement when its saved strategy is deleted during 
 test('Build HTTP delivers ungrounded brief with groundingUnavailable and redacts learning when facts cannot be verified', async t => {
   const f = await fixture(t);
   f.users.get(f.ownerA).settings.modelImprovement = true;
-  f.route.facts = [];
-  const response = await f.post('/generate', f.payload());
+  f.source = true; f.unverified = true;
+  const response = await f.post('/generate', { ...f.payload(), brief: 'Check current prices for our launch strategy.' });
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.strategy.orchestration.groundingUnavailable, true);
   assert.deepEqual(body.strategy.orchestration.sources, []);
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(f.learning[0].onlyNecessaryData, true);
-  assert.doesNotMatch(JSON.stringify(f.learning), /Prepare a secure/);
+  assert.doesNotMatch(JSON.stringify(f.learning), /Check current prices|Prepare a secure/);
 });
 
 test('Build HTTP Zero-Trust: duplicate strict empty schema, /:id/refine excludes server fields, and prototype pollution keys fail closed', async t => {
@@ -525,7 +507,7 @@ test('Build HTTP Redis hardening: distributed rate-limit and route idempotency s
     app.use((req, _res, next) => { req.ownerId = req.get('X-Test-Owner') || f.ownerA; req.user = f.users.get(req.ownerId); req.auth = { user: req.user }; next(); });
     app.use(new PrivacyPolicy({ findById: async id => f.users.get(id) }).middleware());
     app.use(f.policy.middleware());
-    app.use('/api/strategy', createStrategyRouter(f.repository, null, { redis: sharedRedis, buildOrchestrator: legacyBuildOrchestrator }));
+    app.use('/api/strategy', createStrategyRouter(f.repository, null, { redis: sharedRedis, buildOrchestrator: f.orchestrate }));
     app.use(strategyErrorHandler);
     const srv = app.listen(0, '127.0.0.1');
     await new Promise(resolve => srv.once('listening', resolve));
@@ -587,7 +569,9 @@ test('Build generation status reads running, saved and cached results without di
   const status = (ownerId = f.ownerA, key = payload.idempotencyKey) => fetch(f.baseUrl + '/generation-status', {
     headers: { 'Idempotency-Key': key, 'X-Test-Owner': ownerId },
   });
-  let unblock, signalEntered;
+  /** @type {(value?: unknown) => void} */
+  let unblock;
+  let signalEntered;
   f.hold = new Promise(resolve => { unblock = resolve; });
   const entered = new Promise(resolve => { signalEntered = resolve; });
   f.onProviderCall = signalEntered;
@@ -641,7 +625,9 @@ test('Build archive, job discovery and status do not spend the 30-request genera
 
 test('Build detached status exposes sanitized terminal failure after an SSE disconnect', async t => {
   const error = Object.assign(new Error('private upstream diagnostic'), { code: 'AI_INVALID_OUTPUT', status: 502 });
-  let called, release;
+  let called;
+  /** @type {(value?: unknown) => void} */
+  let release;
   const entered = new Promise(resolve => { called = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
   t.after(release);
@@ -671,7 +657,9 @@ test('Build detached status exposes sanitized terminal failure after an SSE disc
 });
 
 test('Build survives a passive disconnect, enforces owner admission and archives once', async t => {
-  let entered, release;
+  let entered;
+  /** @type {(value?: unknown) => void} */
+  let release;
   const providerEntered = new Promise(resolve => { entered = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
   t.after(release);
@@ -752,7 +740,9 @@ test('Build Stop during archive commit reports that publication won and saves ex
     generationServices: { async generateStrategy() { return strategyFixture(); } },
   });
   const create = f.repository.create.bind(f.repository);
-  let entered, release;
+  let entered;
+  /** @type {(value?: unknown) => void} */
+  let release;
   const writing = new Promise(resolve => { entered = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
   t.after(release);
@@ -786,6 +776,7 @@ test('Detached Build survives single-session logout but rejects a revoked accoun
   for (const revokeAccount of [false, true]) {
     sessions.set(f.ownerA, { userId: f.ownerA, protocolVersion: 2, authVersion: 1 });
     const started = new Promise(resolve => { entered = resolve; });
+    /** @type {(value?: unknown) => void} */
     let release;
     gate = new Promise(resolve => { release = resolve; });
     t.after(release);
@@ -797,9 +788,19 @@ test('Detached Build survives single-session logout but rejects a revoked accoun
     if (revokeAccount) f.users.get(f.ownerA).authVersion++;
     ctrl.abort();
     await assert.rejects(stream.text());
-    release();
     const newSession = randomUUID();
     sessions.set(newSession, { userId: f.ownerA, protocolVersion: 2, authVersion: f.users.get(f.ownerA).authVersion });
+    for (let i = 0; i < 100; i++) {
+      const jobsRes = await fetch(f.baseUrl + '/jobs/active', {
+        headers: { 'X-Test-Session': newSession },
+      });
+      if (jobsRes.ok) {
+        const { jobs = [] } = await jobsRes.json();
+        if (jobs.some(job => job.idempotencyKey === payload.idempotencyKey && job.background === true)) break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    release();
     let outcome;
     for (let i = 0; i < 100; i++) {
       const response = await fetch(f.baseUrl + '/generation-status', {
@@ -833,8 +834,8 @@ test('Build preserves both owner job updates when Redis replicas read the same p
       return 1;
     },
   };
-  const other = redisPort ? primary.duplicate() : { ...primary };
-  if (redisPort) {
+  const other = "duplicate" in primary ? primary.duplicate() : { ...primary };
+  if ("connect" in primary && "connect" in other) {
     await Promise.all([primary.connect(), other.connect()]);
     t.after(() => { primary.destroy(); other.destroy(); });
   }

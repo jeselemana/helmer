@@ -19,9 +19,9 @@ const user = {
   status: "active",
 };
 
-function profileMenu(tester, { mobile = false, language = "en", currentUser = user, authRequest = async () => {
+function profileMenu(tester, { mobile = false, language = "en", currentUser = user, authRequest = /** @type {(url: string, options: {signal: AbortSignal}) => Promise<unknown>} */ (async () => {
   throw new Error("NOT_FOUND");
-} } = {}) {
+}) } = {}) {
   const dom = new JSDOM(html, { url: "https://helmer.test/workspace", runScripts: "outside-only" });
   const { window } = dom;
   const { document } = window;

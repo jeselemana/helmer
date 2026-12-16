@@ -21,15 +21,13 @@ import {
 import {
   GenerateRequestSchema,
   AssessRequestSchema,
-  RefineRequestSchema,
   SaveStrategyRequestSchema,
 } from "../src/domain/strategy.js";
 
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
-import { FilePlannerRepository } from "../src/repositories/file-planner-repository.js";
-import { FileAuthStore, RedisAuthStore } from "../src/auth/auth-store.js";
+import { FileAuthStore } from "../src/auth/auth-store.js";
 import { signGuestId, verifyGuestCookie, isValidGuestId, guestSession } from "../src/http/session.js";
 
 test("Tier 1 - Feature 1: Zod .strict() rejection on mutation endpoints", () => {
@@ -172,6 +170,7 @@ test("Tier 1 - Feature 3: Guest HMAC signing and rejection of forged cookies", (
   assert.equal(verifyGuestCookie(null), null);
 
   // 5. Middleware assigns fresh cookie on missing or invalid cookie
+  /** @type {string | null} */
   let setHeader = null;
   const req = { headers: {} };
   const res = {

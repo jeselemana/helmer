@@ -42,6 +42,8 @@ const PENDING_GATE_EXEMPT_PAGE_PATHS = new Set([
   "/terms-of-service",
   "/privacy",
   "/privacy-policy",
+  "/faq",
+  "/suallar",
   "/about",
   "/haqqimizda",
   "/login",

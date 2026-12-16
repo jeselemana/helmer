@@ -9,9 +9,13 @@ const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', '
 const revoked = () => Object.assign(new Error('Execution authorization revoked'), { code: 'EXECUTION_REVOKED', status: 403 });
 
 export class DistributedResearchService extends ResearchService {
-  constructor({ jobStore, redis, pubsubHub = null, userRepository, authStore, recoveryIntervalMs = 60000, acceptNewJobs = true, ...options }) {
+  constructor({ jobStore, redis = null, pubsubHub = null, userRepository = undefined, authStore = undefined, recoveryIntervalMs = 60000, acceptNewJobs = true, ...options }) {
     super(options);
-    Object.assign(this, { jobStore, redis, pubsubHub, userRepository, acceptNewJobs });
+    this.jobStore = jobStore;
+    this.redis = redis;
+    this.pubsubHub = pubsubHub;
+    this.userRepository = userRepository;
+    this.acceptNewJobs = acceptNewJobs;
     this.privacyPolicy = userRepository ? new PrivacyPolicy(userRepository, authStore) : null;
     this.pendingOwners = new Set();
     this.subClients = new Set();
@@ -193,7 +197,9 @@ export class DistributedResearchService extends ResearchService {
     this.pendingOwners.add(args.ownerId);
     const controller = new AbortController();
     const request = executionContext.getStore();
-    let lease, admission;
+    let lease;
+    /** @type {{lease: object, controller: AbortController, intent?: {id: string}, backgroundReservation?: {release(): Promise<unknown>}}} */
+    let admission;
     try {
       await request?.assertAuthorized?.();
       lease = request?.transferToBackground ? request.transferToBackground() : await acquireOwnerExecutionLease(this.redis, args.ownerId, controller, { lane: 'research' });
@@ -396,7 +402,7 @@ export class DistributedResearchService extends ResearchService {
       return null;
     }
     const verified = remote.verifiedResearchSources === true;
-    return { id: remote.id || jobId, chatId: remote.chatId, status: remote.status, backgroundPromoted: Boolean(remote.backgroundPromoted), steps: remote.steps || [], sources: verified ? remote.sources || [] : [], artifacts: remote.completionPending ? [] : remote.artifacts || [], groundingMetadata: verified && !remote.completionPending ? remote.groundingMetadata || null : null, content: remote.completionPending ? '' : remote.content || '', error: remote.error || null, createdAt: remote.createdAt, updatedAt: remote.updatedAt };
+    return { id: remote.id || jobId, chatId: remote.chatId, status: remote.status, backgroundPromoted: Boolean(remote.backgroundPromoted), steps: remote.steps || [], sources: verified ? remote.sources || [] : [], groundingMetadata: verified && !remote.completionPending ? remote.groundingMetadata || null : null, content: remote.completionPending ? '' : remote.content || '', error: remote.error || null, createdAt: remote.createdAt, updatedAt: remote.updatedAt };
   }
 
   subscribe(jobId, ownerId, listener) {

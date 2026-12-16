@@ -1,5 +1,6 @@
 import "./legal-navigation.js";
-import { LEGAL_DOCUMENTS } from "./legal-documents.js";
+import { isLanguage, localeFor } from "./languages.js";
+import { LEGAL_DOCUMENTS, LEGAL_CONTROLS } from "./legal-documents.js";
 import { LEGAL_REVISION } from "./legal-revision.js";
 
 const docType = document.body?.dataset?.legalDoc === "privacy" ? "privacy" : "terms";
@@ -8,9 +9,9 @@ function resolveInitialLang() {
   try {
     const params = new URLSearchParams(window.location.search);
     const paramLang = params.get("lang");
-    if (paramLang === "en" || paramLang === "az") return paramLang;
+    if (isLanguage(paramLang)) return paramLang;
     const stored = localStorage.getItem("helmer_language") || localStorage.getItem("marketify_language");
-    if (stored === "en" || stored === "az") return stored;
+    if (isLanguage(stored)) return stored;
   } catch {}
   return "az";
 }
@@ -39,7 +40,7 @@ function releaseTimeElement() {
   // Some browser ICU builds return numeric month placeholders for Azerbaijani.
   const label = currentLang === "az"
     ? `${releaseDate.getUTCDate()} ${azerbaijaniMonths[releaseDate.getUTCMonth()]} ${releaseDate.getUTCFullYear()}`
-    : new Intl.DateTimeFormat("en", { dateStyle: "long", timeZone: "UTC" }).format(releaseDate);
+    : new Intl.DateTimeFormat(localeFor(currentLang), { dateStyle: "long", timeZone: "UTC" }).format(releaseDate);
   const time = el("time", null, label);
   time.dateTime = releaseDate.toISOString().slice(0, 10);
   return time;
@@ -57,7 +58,7 @@ function renderMetadata(items, className) {
       value.dataset.legalReleaseDate = "";
       value.append(releaseDate
         ? releaseTimeElement()
-        : currentLang === "en" ? "Pending publication" : "Dərc tarixi gözlənilir");
+        : LEGAL_CONTROLS[currentLang].pending);
     } else if (/^(https:\/\/|mailto:)/.test(item.href ?? "")) {
       const link = el("a", "legal-inline-link", item.value);
       link.href = item.href;
@@ -98,17 +99,17 @@ function renderPreamble(preamble) {
 }
 
 function appendLegalText(parent, text) {
-  const references = /https:\/\/developers\.google\.com\/terms\/api-services-user-data-policy|support@helmeros\.com|helmeros\.com|\bArticle [68]\b|\b[68]-c[ıi] maddə(?:sində)?/g;
+  const references = /https:\/\/developers\.google\.com\/terms\/api-services-user-data-policy|support@helmeros\.com|helmeros\.com|\bArticle [68]\b|Madde [68]\b|artículo [68]\b|стать[яеи] [68]\b|\b[68]-c[ıi] maddə(?:sində)?/g;
   let offset = 0;
   for (const match of text.matchAll(references)) {
     const label = match[0];
-    const secondArticleReference = /^(Article |[68]-c)/.test(label);
+    const secondArticleReference = /^(Article |Madde |artículo |стать[яеи] |[68]-c)/.test(label);
     if (secondArticleReference && docType !== "privacy") continue;
     parent.append(document.createTextNode(text.slice(offset, match.index)));
     const link = el("a", "legal-inline-link", label);
     if (secondArticleReference) {
       const number = label.match(/[68]/)[0];
-      link.href = `#${currentLang === "en" ? "article" : "madde"}-${number}`;
+      link.href = `#${currentLang === "az" ? "madde" : "article"}-${number}`;
     } else if (label.includes("@")) {
       link.href = `mailto:${label}`;
     } else {
@@ -139,7 +140,7 @@ function renderArticle(article) {
   const section = el("section", "legal-article");
   section.id = article.id;
   section.tabIndex = -1;
-  addAnchorAlias(section, article.id.replace(/^(madde|article)/, currentLang === "en" ? "madde" : "article"));
+  addAnchorAlias(section, article.id.replace(/^(madde|article)/, currentLang === "az" ? "article" : "madde"));
   section.appendChild(el("h2", "legal-article-title", article.title));
 
   let container = section;
@@ -195,7 +196,7 @@ function renderToc(doc, items) {
     const item = el("li", "legal-toc-item");
     const link = el("a", "legal-toc-link");
     link.href = `#${section.id}`;
-    const numbered = title.match(/^(?:Maddə|Article) (\d+)\. (.+)$/);
+    const numbered = title.match(/^(?:Maddə|Article|Madde|Artículo|Статья) (\d+)\. (.+)$/);
     if (numbered) {
       link.setAttribute("aria-label", title);
       link.append(el("span", "legal-toc-number", numbered[1]), el("span", null, numbered[2]));
@@ -286,42 +287,33 @@ function setupScrollSpy(items, nav) {
 }
 
 function syncHeaderControls(lang) {
-  const isEn = lang === "en";
+  const labels = LEGAL_CONTROLS[lang];
   document.documentElement.lang = lang;
 
-  const navTerms = document.getElementById("navTerms");
-  const navPrivacy = document.getElementById("navPrivacy");
-  const btnAz = document.getElementById("btnAz");
-  const btnEn = document.getElementById("btnEn");
-
-  navTerms.textContent = isEn ? "Terms of Service" : "İstifadə Şərtləri";
-  navPrivacy.textContent = isEn ? "Privacy Policy" : "Məxfilik Siyasəti";
-  document.querySelector(".legal-header-tabs").setAttribute("aria-label", isEn ? "Legal documents" : "Hüquqi sənədlər");
-  document.querySelector(".lang-switch").setAttribute("aria-label", isEn ? "Language selection" : "Dil seçimi");
-  document.getElementById("legalSkipLink").textContent = isEn ? "Skip to document" : "Sənədə keç";
+  const navTerms = /** @type {HTMLAnchorElement | null} */ (document.getElementById("navTerms"));
+  const navPrivacy = /** @type {HTMLAnchorElement | null} */ (document.getElementById("navPrivacy"));
+  navTerms.textContent = labels.terms;
+  navPrivacy.textContent = labels.privacy;
+  document.querySelector(".legal-header-tabs").setAttribute("aria-label", labels.documents);
+  document.querySelector(".lang-switch").setAttribute("aria-label", labels.language);
+  document.getElementById("legalSkipLink").textContent = labels.skip;
 
   // Carry explicit language selections across legal pages, including when storage is unavailable.
   const queryLang = new URLSearchParams(window.location.search).get("lang");
   navTerms.href = legalPageHref("/terms", queryLang);
   navPrivacy.href = legalPageHref("/privacy", queryLang);
 
-  if (btnAz) {
-    btnAz.classList.toggle("active", !isEn);
-    btnAz.setAttribute("aria-pressed", String(!isEn));
+  for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll(".lang-switch button[lang]"))) {
+    button.classList.toggle("active", button.lang === lang);
+    button.setAttribute("aria-pressed", String(button.lang === lang));
   }
-  if (btnEn) {
-    btnEn.classList.toggle("active", isEn);
-    btnEn.setAttribute("aria-pressed", String(isEn));
+  const doc = LEGAL_DOCUMENTS[docType][lang];
+  document.title = `${labels[docType]} | Helmer Strategy OS`;
+  for (const meta of /** @type {NodeListOf<HTMLMetaElement>} */ (document.querySelectorAll('meta[property="og:title"], meta[name="twitter:title"]'))) {
+    meta.content = document.title;
   }
-
-  if (docType === "terms") {
-    document.title = isEn
-      ? "Terms of Service | Helmer Strategy OS"
-      : "İstifadə Şərtləri | Helmer Strategy OS";
-  } else {
-    document.title = isEn
-      ? "Privacy Policy | Helmer Strategy OS"
-      : "Məxfilik Siyasəti | Helmer Strategy OS";
+  for (const meta of /** @type {NodeListOf<HTMLMetaElement>} */ (document.querySelectorAll('meta[name="description"], meta[property="og:description"], meta[name="twitter:description"]'))) {
+    meta.content = doc.subtitle;
   }
 
   window.dispatchEvent(new CustomEvent("helmer:language-change", { detail: { lang } }));
@@ -329,17 +321,15 @@ function syncHeaderControls(lang) {
 }
 
 function syncThemeLabel() {
-  const control = document.querySelector("[data-theme-toggle]");
+  const control = /** @type {HTMLElement | null} */ (document.querySelector("[data-theme-toggle]"));
   const dark = document.documentElement.dataset.theme === "dark";
-  const label = currentLang === "en"
-    ? dark ? "Switch to light mode" : "Switch to dark mode"
-    : dark ? "Açıq rejimə keç" : "Qaranlıq rejimə keç";
+  const label = dark ? LEGAL_CONTROLS[currentLang].light : LEGAL_CONTROLS[currentLang].dark;
   control.setAttribute("aria-label", label);
   control.title = label;
 }
 
 function legalPageHref(path, lang) {
-  return lang === "en" || lang === "az" ? `${path}?lang=${lang}` : path;
+  return isLanguage(lang) ? `${path}?lang=${lang}` : path;
 }
 
 function renderDocument(lang) {
@@ -390,8 +380,8 @@ function renderDocument(lang) {
   setupScrollSpy(items, nav);
 }
 
-function setLang(lang) {
-  if (lang === currentLang) return;
+function setLang(lang, persist = true) {
+  if (!isLanguage(lang) || lang === currentLang) return;
 
   updateReadingPosition();
   const inDocument = root.querySelector(".legal-layout").getBoundingClientRect().top <= 0;
@@ -402,7 +392,7 @@ function setLang(lang) {
 
   currentLang = lang;
   try {
-    localStorage.setItem("helmer_language", lang);
+    if (persist) localStorage.setItem("helmer_language", lang);
   } catch {}
   const url = new URL(window.location.href);
   url.searchParams.set("lang", lang);
@@ -419,13 +409,17 @@ function setLang(lang) {
   scheduleReadingPositionUpdate();
 }
 
-document.getElementById("btnAz")?.addEventListener("click", () => setLang("az"));
-document.getElementById("btnEn")?.addEventListener("click", () => setLang("en"));
+for (const button of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll(".lang-switch button[lang]"))) {
+  button.addEventListener("click", () => setLang(button.lang));
+}
 
 renderDocument(currentLang);
 document.addEventListener("DOMContentLoaded", syncThemeLabel, { once: true });
 window.addEventListener("helmer:theme-change", syncThemeLabel);
-window.addEventListener("storage", syncThemeLabel);
+window.addEventListener("storage", event => {
+  if (event.key === "helmer_language") setLang(event.newValue, false);
+  syncThemeLabel();
+});
 window.addEventListener("scroll", scheduleReadingPositionUpdate, { passive: true });
 window.addEventListener("resize", scheduleReadingPositionUpdate);
 if (root && typeof ResizeObserver !== "undefined") {

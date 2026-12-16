@@ -1,9 +1,11 @@
 import { TRANSLATIONS } from "../../public/i18n.js";
+import { localeFor, normalizeLanguage } from "../../public/languages.js";
 import { escapeHtml } from "./email-service.js";
 import { detectSensitiveInformation } from "./validation.js";
 
-const copy = {
+export const buildEmailCopy = {
   en: {
+    units: ["h", "m", "s"],
     jobs: "BACKGROUND JOBS", status: "Successfully completed", heading: "Your Build is ready.",
     body: "Helmer has completed your background task. Your result is saved and ready to access.",
     task: "BUILD RESULT", fallback: "Background Build", duration: "Execution time", end: "Completed at",
@@ -15,6 +17,7 @@ const copy = {
     preview: duration => (duration ? `Completed in ${duration}. ` : "") + "Your result is ready to view.",
   },
   az: {
+    units: [" saat", " dəq", " san"],
     jobs: "ARXA PLAN TAPŞIRIQLARI", status: "Uğurla tamamlandı", heading: "Build nəticəniz hazırdır.",
     body: "Helmer arxa plandakı tapşırığınızı tamamladı. Nəticəniz saxlanılıb və baxış üçün hazırdır.",
     task: "BUILD NƏTİCƏSİ", fallback: "Arxa plan Build tapşırığı", duration: "İcra müddəti", end: "Tamamlanma vaxtı",
@@ -25,14 +28,50 @@ const copy = {
     manage: "Bildirişləri idarə edin", rights: "Bütün hüquqlar qorunur.", unknown: "Məlumat yoxdur",
     preview: duration => (duration ? `İcra müddəti ${duration}. ` : "") + "Nəticənizə baxa bilərsiniz.",
   },
+  tr: {
+    units: [" sa", " dk", " sn"],
+    jobs: "ARKA PLAN GÖREVLERİ", status: "Başarıyla tamamlandı", heading: "Build sonucunuz hazır.",
+    body: "Helmer arka plandaki görevinizi tamamladı. Sonucunuz kaydedildi ve görüntülenmeye hazır.",
+    task: "BUILD SONUCU", fallback: "Arka plan Build görevi", duration: "İşlem süresi", end: "Bitiş zamanı",
+    details: "İşlem ayrıntıları", model: "Model", effort: "Akıl yürütme düzeyi", mode: "Çalışma modu",
+    background: "Arka plan", start: "Başlangıç zamanı", result: "Sonuç", saved: "Arşive kaydedildi",
+    action: "Build sonucunu gör", hint: "Sonucunuza Helmer çalışma alanınızdan erişebilirsiniz.",
+    reason: "Bu bildirim, arka plandaki Build göreviniz tamamlandığı için otomatik olarak gönderildi. Bildirimleri hesap ayarlarınızdan yönetebilirsiniz.",
+    manage: "Bildirimleri yönet", rights: "Tüm hakları saklıdır.", unknown: "Bilgi yok",
+    preview: duration => (duration ? `${duration} içinde tamamlandı. ` : "") + "Sonucunuzu görüntüleyebilirsiniz.",
+  },
+  es: {
+    units: [" h", " min", " s"],
+    jobs: "TAREAS EN SEGUNDO PLANO", status: "Tarea completada", heading: "Tu resultado de Build está listo.",
+    body: "Helmer completó tu tarea en segundo plano. El resultado se guardó y ya puedes consultarlo.",
+    task: "RESULTADO DE BUILD", fallback: "Build en segundo plano", duration: "Duración", end: "Finalización",
+    details: "Detalles de la ejecución", model: "Modelo", effort: "Nivel de razonamiento", mode: "Modo de ejecución",
+    background: "En segundo plano", start: "Inicio", result: "Resultado", saved: "Guardado en el archivo",
+    action: "Ver resultado de Build", hint: "El resultado está disponible en tu espacio de trabajo de Helmer.",
+    reason: "Recibiste esta notificación automática porque se completó tu tarea de Build en segundo plano. Puedes administrar estas notificaciones en la configuración de tu cuenta.",
+    manage: "Administrar notificaciones", rights: "Todos los derechos reservados.", unknown: "No disponible",
+    preview: duration => (duration ? `Tarea completada en ${duration}. ` : "") + "Ya puedes ver el resultado.",
+  },
+  ru: {
+    units: [" ч", " мин", " с"],
+    jobs: "ФОНОВЫЕ ЗАДАЧИ", status: "Успешно завершено", heading: "Результат Build готов.",
+    body: "Helmer завершил фоновую задачу. Результат сохранён и доступен для просмотра.",
+    task: "РЕЗУЛЬТАТ BUILD", fallback: "Фоновая задача Build", duration: "Длительность", end: "Завершение",
+    details: "Подробности выполнения", model: "Модель", effort: "Глубина рассуждения", mode: "Режим работы",
+    background: "В фоне", start: "Начало", result: "Результат", saved: "Сохранён в архиве",
+    action: "Открыть результат Build", hint: "Результат доступен в вашей рабочей области Helmer.",
+    reason: "Это автоматическое уведомление о завершении фоновой задачи Build. Управлять такими уведомлениями можно в настройках аккаунта.",
+    manage: "Управлять уведомлениями", rights: "Все права защищены.", unknown: "Нет данных",
+    preview: duration => (duration ? `Время выполнения — ${duration}. ` : "") + "Результат можно посмотреть.",
+  },
 };
 
 function summary(lang, execution, timeZone) {
-  const c = copy[lang];
+  const c = buildEmailCopy[lang];
   const { buildModels, buildEfforts } = TRANSLATIONS[lang];
   const { startedAt, completedAt, mode, effort } = execution;
   const label = (dict, key) => typeof key === "string" && Object.hasOwn(dict, key) ? dict[key] : c.unknown;
-  const locale = lang === "en" ? "en-US" : "az-AZ";
+  const locale = localeFor(lang);
   const valid = ms => Number.isSafeInteger(ms) && ms > 0 && ms <= 8.64e15;
   const start = valid(startedAt) && (!valid(completedAt) || startedAt <= completedAt) ? startedAt : null;
   const end = valid(completedAt) ? completedAt : null;
@@ -49,7 +88,7 @@ function summary(lang, execution, timeZone) {
   let duration;
   if (start && end) {
     const s = Math.floor((end - start) / 1000);
-    const units = lang === "en" ? ["h", "m", "s"] : [" saat", " dəq", " san"];
+    const units = c.units;
     duration = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60]
       .map((n, i) => n || i === 2 ? n + units[i] : "").filter(Boolean).join(" ");
   }
@@ -80,7 +119,7 @@ function safeTitle(title, fallback) {
   return name;
 }
 
-export function buildCompletionEmail({ language, title, savedId, appUrl, execution = {}, timeZone }) {
+export function buildCompletionEmail({ language, title, savedId, appUrl, execution = {}, timeZone = undefined }) {
   const origin = new URL(appUrl);
   if (!/^[0-9a-f-]{36}$/i.test(savedId) || origin.username || origin.password ||
       !(origin.protocol === "https:" || (origin.protocol === "http:" &&
@@ -89,8 +128,8 @@ export function buildCompletionEmail({ language, title, savedId, appUrl, executi
   }
   const url = new URL("/login", origin);
   url.searchParams.set("returnTo", `/workspace?buildResult=${savedId}`);
-  const lang = language === "en" ? "en" : "az";
-  const c = copy[lang];
+  const lang = normalizeLanguage(language);
+  const c = buildEmailCopy[lang];
   const { duration, clock, date, rows } = summary(lang, execution, timeZone);
   const name = safeTitle(title, c.fallback);
   const subject = `${c.heading.slice(0, -1)} — ${name}`;

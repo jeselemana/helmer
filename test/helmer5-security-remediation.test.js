@@ -141,6 +141,7 @@ test("H-3 & M-6: Cross-replica Build cancel aborts active generation & detached 
     let refineStartedResolve;
     const refineStarted = new Promise((r) => { refineStartedResolve = r; });
 
+    /** @type {{status: number, body: {code?: string, strategy?: object}} | null} */
     let recordedIdempotent = null;
     const makeApp = (repo, redis, services) => {
       const app = express();
@@ -260,11 +261,11 @@ test("M-2: wrapProvider enforces store: false on OpenAI Responses API calls and 
   }, "openai");
 
   const ctx = { ownerId: "user-1", route: "/api/ask" };
-  await executionContext.run(ctx, () => client.responses.create({ model: "gpt-6.1-sol", input: "hi" }));
+  await executionContext.run(ctx, () => client.responses.create({ model: "gpt-6.2-sol", input: "hi" }));
   assert.equal(seenParams[0].store, false, "Missing store parameter must default to false");
 
   await assert.rejects(
-    executionContext.run(ctx, () => client.responses.create({ model: "gpt-6.1-sol", input: "hi", store: true })),
+    executionContext.run(ctx, () => client.responses.create({ model: "gpt-6.2-sol", input: "hi", store: true })),
     { code: "PROVIDER_STORE_FORBIDDEN" },
   );
 });
@@ -341,7 +342,7 @@ test("M-5: AiPolicy enforces IP-scoped guest execution lock even when guest cook
     },
   };
 
-  const policy = new AiPolicy({ redis: fakeRedis, allowParallelAskChats: false, guestAskQuotaEnabled: false });
+  const policy = new AiPolicy({ redis: fakeRedis, allowParallelAskChats: false });
   const mw = policy.middleware();
   const makeReqRes = (ownerId, idemKey) => {
     const req = {
@@ -389,7 +390,7 @@ test("M-5: AiPolicy enforces IP-scoped guest execution lock even when guest cook
   await new Promise((r) => setTimeout(r, 20));
 });
 
-test("L-4, L-6, L-7, L-8 & L-11: Onboarding sensitive guard, Split View DELETE empty body, Research artifact provenance, log hygiene, and URL credentials", async () => {
+test("L-4, L-6, L-7, L-8 & L-11: Onboarding sensitive guard, Split View DELETE empty body, log hygiene, and URL credentials", async () => {
   // L-4: OnboardingSchema blocks phone numbers / passwords
   const sensitiveOnboarding = OnboardingSchema.safeParse({ role: "Founder", goal: "Call me at +994 50 123 45 67" });
   assert.equal(sensitiveOnboarding.success, false);
@@ -416,12 +417,6 @@ test("L-4, L-6, L-7, L-8 & L-11: Onboarding sensitive guard, Split View DELETE e
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
   }
-
-  // L-7: research-artifact-builder persists grounded provenance flags
-  const builderSrc = await fs.readFile(path.join(process.cwd(), "src/services/artifacts/research-artifact-builder.js"), "utf8");
-  assert.match(builderSrc, /groundingActive:\s*true/);
-  assert.match(builderSrc, /searchGrounded:\s*true/);
-  assert.match(builderSrc, /intent:\s*"web_research"/);
 
   // L-8: Repository logs use tenantKey instead of raw ownerId
   for (const rel of [

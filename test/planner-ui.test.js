@@ -1,3 +1,4 @@
+import { LANGUAGES } from "../public/i18n.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -14,6 +15,7 @@ function setup(t, tasks = [], { user = { id: 'fixture-owner', fullName: 'Aylin M
   const dom = new JSDOM('<main id="workspace"></main>', { runScripts: 'outside-only', url: 'http://localhost' });
   t.after(() => dom.window.close());
   const w = dom.window;
+  w.LANGUAGES = LANGUAGES;
   w.Date.now = () => now;
   w.fixtureFilter = filter;
   w.fixtureTasks = tasks;
@@ -37,7 +39,7 @@ function setup(t, tasks = [], { user = { id: 'fixture-owner', fullName: 'Aylin M
     const executePlannerTask = task => { window.executed = task.id; };
     const generateExecutionRoadmapForTasks = tasks => { window.roadmap = tasks.map(task => task.id); };
     const prioritizePlannerTasksWithLuna = async () => {};
-    ${source.slice(source.indexOf('function getUserFirstName()'), source.indexOf('const BUILD_CTA_LIST_AZ'))}
+    ${source.slice(source.indexOf('function getUserFirstName()'), source.indexOf('function getHeroGreeting()'))}
     ${loader}
     ${renderer}
     window.planner = { state, render: renderPlannerView, load: loadPlannerTasks };

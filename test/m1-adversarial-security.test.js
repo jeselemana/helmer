@@ -10,9 +10,6 @@ import {
   signGuestId,
   verifyGuestCookie,
   resolveGuestSecret,
-  isValidGuestId,
-  parseCookies,
-  guestSession,
 } from "../src/http/session.js";
 import { FileAuthStore } from "../src/auth/auth-store.js";
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";

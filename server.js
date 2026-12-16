@@ -11,7 +11,7 @@ import { createAskRunManager } from './src/services/ai/ask-run-manager.js';
 import { readTenantObject } from "./src/http/r2-storage.js";
 import { z } from "zod";
 import { EmptyBodySchema } from "./src/domain/strategy.js";
-import { isR2Configured, loadJSONFromR2, saveJSONToR2, testR2Connection } from "./src/http/r2-storage.js";
+import { isR2Configured, testR2Connection } from "./src/http/r2-storage.js";
 import express from "express";
 import { createHash } from "node:crypto";
 import { maintenanceMiddleware } from "./src/http/maintenance.js";
@@ -38,9 +38,8 @@ import { FilePlannerRepository } from "./src/repositories/file-planner-repositor
 import { createPlannerRouter } from "./src/http/planner-router.js";
 import { getOpenAIClient } from "./src/services/ai/client.js";
 import { buildAdaptiveRoutingEnabled } from "./src/services/ai/build-decision-router.js";
-import { httpStatusOf, publicErrorMessage } from "./src/http/error-response.js";
+import { httpStatusOf, publicErrorCode, publicErrorMessage } from "./src/http/error-response.js";
 import { geminiFileCache } from "./src/services/ai/gemini-file-cache.js";
-import { ASK_INSTRUCTIONS, GUEST_RESTRICTION_NOTICES } from "./src/services/ai/prompts.js";
 import { FileAiLearningRepository } from "./src/repositories/file-ai-learning-repository.js";
 import { LearningLoopService } from "./src/services/learning/learning-loop-service.js";
 import { createAiLearningAdminRouter, createAiLearningSignalRouter } from "./src/http/ai-learning-router.js";
@@ -55,7 +54,7 @@ import {
   guestAskIpPerMinuteLimit,
   guestBuildPerMinuteLimit,
 } from "./src/services/security/config.js";
-import { AiPolicy, ASK_REQUESTS_PER_MINUTE, createReplayResourceCheck } from "./src/services/security/ai-policy.js";
+import { AiPolicy, ASK_REQUESTS_PER_MINUTE, createReplayResourceCheck, normalizeClientIpToSubnet } from "./src/services/security/ai-policy.js";
 import {
   createBackgroundExecutionLimiter,
   createBackgroundLimitStatusHandler,
@@ -65,14 +64,11 @@ import { CleanupQueue } from "./src/services/security/cleanup-queue.js";
 import { DurableStore } from "./src/services/security/durable-store.js";
 import { createRedisPubSubHub } from "./src/services/security/redis-pubsub-hub.js";
 import { runWithLeaderLock } from "./src/services/security/leader-lock.js";
-import { PrivacyPolicy, executionContext } from "./src/services/security/privacy-policy.js";
+import { PrivacyPolicy } from "./src/services/security/privacy-policy.js";
 import { ResearchJobStore } from "./src/services/security/research-job-store.js";
 import { createRequireAdmin } from "./src/http/admin-authorization.js";
 import { createClient } from "redis";
 import { ArtifactRepository } from "./src/repositories/artifact-repository.js";
-import { createPluginRegistry } from "./src/services/plugins/registry.js";
-import { CapabilityWorkflow } from "./src/services/plugins/workflow.js";
-import { createCapabilityRouter, createArtifactRouter } from "./src/http/capability-router.js";
 import { createAskExecutionGuard } from "./src/http/ask-execution-guard.js";
 import { DistributedResearchService as ResearchService } from "./src/services/ai/distributed-research.js";
 import { createResearchRouter } from "./src/http/research-router.js";
@@ -288,7 +284,7 @@ app.get(["/favicon.ico", "/favicon.png", "/MarketifyAINewFavicon.png", "/Marketi
 });
 
 // Protect direct static access to admin template and assets
-const PROTECTED_ADMIN_ASSETS = new Set(["/index_admin.html", "/admin.js", "/admin.css"]);
+const PROTECTED_ADMIN_ASSETS = new Set(["/index_admin.html", "/admin.js", "/admin.css", "/admin-mfa.html", "/admin-mfa.js"]);
 const publicStaticHandler = express.static("public", {
   index: false,
   setHeaders: (res, filePath) => {
@@ -337,7 +333,6 @@ chatRepository.artifactRepository = artifactRepository;
 geminiFileCache.redis = redis;
 const cleanupQueue = new CleanupQueue(durableStore, artifactRepository, geminiFileCache, researchJobStore, redis);
 chatRepository.cleanupQueue = cleanupQueue;
-const pluginRegistry = createPluginRegistry();
 const plannerRepository = new FilePlannerRepository(PLANNER_PATH, redis);
 const legacyAccountData = new LegacyAccountData(DATA_DIR);
 const guestRetention = new GuestRetention([
@@ -346,6 +341,7 @@ const guestRetention = new GuestRetention([
   { repo: plannerRepository, prefix: 'planner-v1', directory: path.join(DATA_DIR, 'planner') },
 ]);
 const userRepository = new FileUserRepository(USERS_PATH, redis);
+/** @type {FileAuthStore | (RedisAuthStore & Partial<Pick<FileAuthStore, "read" | "syncFromR2">>)} */
 const authStore = redis?.isReady ? new RedisAuthStore(redis) : new FileAuthStore(AUTH_STORE_PATH);
 const aiLearningRepository = new FileAiLearningRepository(AI_LEARNING_PATH, redis);
 const privacyPolicy = new PrivacyPolicy(userRepository, authStore);
@@ -649,7 +645,7 @@ const crudRateWindows = new Map();
 function createCrudRateLimit(scope, maxRequests, windowSeconds) {
   const windowMs = windowSeconds * 1000;
   return async (req, res, next) => {
-    const actor = req.ownerId || req.ip || req.socket?.remoteAddress || "127.0.0.1";
+    const actor = req.ownerId || normalizeClientIpToSubnet(req.ip || req.socket?.remoteAddress || "127.0.0.1");
     const key = `${scope}:${actor}`;
     if (redis?.isReady) {
       try {
@@ -690,7 +686,7 @@ function createCrudRateLimit(scope, maxRequests, windowSeconds) {
 
 app.use("/api/planner", createCrudRateLimit("planner-crud", 120, 60), createPlannerRouter(plannerRepository, { strategyRepository, telemetryService }));
 app.use("/api/learning/signals", createAiLearningSignalRouter(learningLoop));
-app.use("/api/telemetry", createTelemetryClientRouter(telemetryService));
+app.use("/api/telemetry", createTelemetryClientRouter(telemetryService, { redis }));
 app.use("/admin/api/telemetry", requireAuth, requireAdmin, createTelemetryAdminRouter(telemetryService));
 app.use("/admin/api/ai-learning", requireAuth, requireAdmin, createAiLearningAdminRouter(learningLoop));
 app.get("/admin/api/storage-status", requireAuth, requireAdmin, async (req, res) => {
@@ -773,7 +769,7 @@ const LegalReportSchema = z.object({ issueType: z.string().trim().min(1).max(150
 app.post("/api/legal-report", async (req, res) => {
   try {
     const ip = req.ip || req.socket?.remoteAddress || "127.0.0.1";
-    const rateKey = `legal-report:${ip}`;
+    const rateKey = `legal-report:${normalizeClientIpToSubnet(ip)}`;
     if (await isLegalReportRateLimited(rateKey)) {
       return res.status(429).json({
         error: "Çox sayda bildiriş göndərildi. Zəhmət olmasa bir az sonra yenidən cəhd edin.",
@@ -829,11 +825,12 @@ app.post("/api/legal-report", async (req, res) => {
     // 1. Notify the configured legal-report recipient.
     try {
       await emailService.sendLegalReportEmail({
+        language: req.user?.settings?.language || req.get("x-helmer-language"),
         issueType: cleanIssueType,
         description: cleanDescription,
         userEmail: cleanEmail,
-        userName,
-        userId,
+        userName: req.user?.fullName || req.user?.username || (cleanEmail ? cleanEmail.split("@")[0] : undefined),
+        userId: req.user?.id || req.ownerId,
         model: cleanModel,
         messageContent: cleanMessageContent,
         timestamp,
@@ -1086,7 +1083,7 @@ app.delete("/api/ask/chats/:id", async (req, res) => {
 });
 
 function getClientIp(req) {
-  return req.ip || req.socket?.remoteAddress || "127.0.0.1";
+  return normalizeClientIpToSubnet(req.ip || req.socket?.remoteAddress || "127.0.0.1");
 }
 
 const askRequestWindows = new Map();
@@ -1188,16 +1185,6 @@ function foregroundAskRateLimit(req, res, next) {
 
 const generateAsk = createAskResponsesService();
 
-const capabilityWorkflow = new CapabilityWorkflow({
-  registry: pluginRegistry, artifacts: artifactRepository,
-  research: async ({ messages, instructions, signal, onChunk, onSearchStart }) => {
-    const researchInstructions = `${ASK_INSTRUCTIONS}\nResearch the user's request with hosted web search. Cite verified sources.`;
-    return generateAsk({ messages, instructions: researchInstructions, referenceContext: instructions,
-      enableSearch: true, requireGrounding: true, onChunk, onSearchStart, signal, providerStage: "capability_research",
-      ownerId: executionContext.getStore()?.ownerId,
-    });
-  },
-});
 const researchService = new ResearchService({
   jobStore: researchJobStore, redis, pubsubHub, userRepository, authStore,
   backgroundExecutionLimiter,
@@ -1231,17 +1218,10 @@ app.get("/api/ask/runs/:runId/stream", askRateLimit(120, 60000, "ask-runs-stream
 
 app.post("/api/ask/cancel", askRateLimit(60, 60000, "ask-cancel"), createAskCancelHandler({ askRunManager }));
 
-app.use("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowParallelChats: allowParallelAskChats, hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId) }), createCapabilityRouter({ allowGuestChat: true, registry: pluginRegistry, workflow: capabilityWorkflow, artifacts: artifactRepository, chats: chatRepository, strategies: strategyRepository, planner: plannerRepository, rateLimit: foregroundAskRateLimit, cleanupQueue, askRunManager,
-  hydrateFile: (file, ownerId) => geminiFileCache.resolveFileAsync(file, ownerId),
-  onComplete: ({ req, result }) => telemetryService.trackAskQuery({ ownerId: req.ownerId, sessionId: req.guestOwnerId, model: result.model, latencyMs: Date.parse(result.execution.completedAt) - Date.parse(result.execution.startedAt), usage: result.usage, groundingActive: Boolean(result.groundingMetadata), status: "success", querySnippet: "", onlyNecessaryData: true, modelImprovement: false }).catch(() => {}),
-}));
-app.use("/api/artifacts", askRateLimit(60, 60000, "artifact-read"), createArtifactRouter({ artifacts: artifactRepository, chats: chatRepository }));
-
-app.post("/api/ask", foregroundAskRateLimit, createAskHandler({
+app.post("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowParallelChats: allowParallelAskChats, hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId) }), foregroundAskRateLimit, createAskHandler({
   chatRepository, strategyRepository, plannerRepository, researchService, learningLoop, telemetryService,
   sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
   generateAsk,
-  nativeResponses: true,
   cleanupQueue,
   askRunManager,
 }));
@@ -1321,6 +1301,16 @@ app.get("/admin-mfa", requireAuth, (req, res) => {
   res.set("Cache-Control", "no-store");
   return res.sendFile(path.join(__dirname, "public", "admin-mfa.html"));
 });
+app.get("/admin-mfa.html", requireAuth, (req, res) => {
+  if (!adminUsernames.has(req.user.id)) return res.status(404).end();
+  res.set("Cache-Control", "no-store");
+  return res.redirect(301, "/admin-mfa");
+});
+app.get("/admin-mfa.js", requireAuth, (req, res) => {
+  if (!adminUsernames.has(req.user.id)) return res.status(404).end();
+  res.set("Cache-Control", "private, no-store");
+  return res.sendFile(path.join(__dirname, "public", "admin-mfa.js"));
+});
 app.get("/admin.js", requireAdmin, (req, res) => { res.set("Cache-Control", "private, no-store"); res.sendFile(path.join(__dirname, "public", "admin.js")); });
 app.get("/admin.css", requireAdmin, (req, res) => { res.set("Cache-Control", "private, no-store"); res.sendFile(path.join(__dirname, "public", "admin.css")); });
 app.get("/index_admin.html", requireAdmin, (req, res) => res.redirect(301, "/admin"));
@@ -1357,6 +1347,11 @@ app.get(["/terms", "/terms-of-service"], (req, res) => {
   return res.sendFile(path.join(__dirname, "public", "terms.html"));
 });
 
+app.get(["/faq", "/suallar"], (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  return res.sendFile(path.join(__dirname, "public", "faq.html"));
+});
+
 // 🌐 Frontend üçün fallback
 app.get("*", (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -1371,10 +1366,9 @@ app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
   const status = httpStatusOf(error);
   if (status >= 500) console.error("Unhandled request error", { method: req.method, path: req.path, name: error?.name, code: error?.code });
-  const isSyntaxErr = error instanceof SyntaxError || error?.type === "entity.parse.failed" || error?.name === "SyntaxError";
   return res.status(status).json({
     error: publicErrorMessage(error, "Sorğunu tamamlamaq mümkün olmadı."),
-    code: isSyntaxErr ? "INVALID_JSON" : (error?.code && typeof error.code === "string" ? error.code : "INTERNAL_ERROR"),
+    code: publicErrorCode(error, "INTERNAL_ERROR"),
   });
 });
 
@@ -1446,7 +1440,7 @@ async function startServer() {
   process.once("SIGINT", () => shutdown("SIGINT"));
 }
 
-process.on("unhandledRejection", (reason) => {
+process.on("unhandledRejection", (/** @type {NodeJS.ErrnoException} */ reason) => {
   console.error("Unhandled promise rejection:", reason?.name || "Error", reason?.code || "", "Unhandled operation failure");
 });
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { t as translate } from '../public/i18n.js';
-import { preparationEstimateForRoute, preparationEstimateForFaster, BuildEstimateRequestSchema, buildRoutingInput } from '../src/services/ai/build-estimate.js';
+import { preparationEstimateForRoute, BuildEstimateRequestSchema, buildRoutingInput } from '../src/services/ai/build-estimate.js';
 const source = await readFile(new URL('../public/script.js', import.meta.url), 'utf8');
 const helpers = source.slice(source.indexOf('let buildEstimateTimer ='), source.indexOf('function renderIntake('));
 const modelLogoHelpers = source.slice(source.indexOf('function createModelProviderLogo('), source.indexOf('function createAskModelSelector('));
@@ -31,26 +31,26 @@ function harness(t) {
   `);
   return dom.window;
 }
-test('range uses Decision 1 Hydrogen/Carbon routing and adds calibrated conservative buffer minutes', () => {
-  assert.deepEqual(preparationEstimateForRoute({target_model:'gemini-4-hydrogen',thinking_level:'Low'}), {minMinutes:1,maxMinutes:3,bufferMinutes:1});
-  assert.deepEqual(preparationEstimateForRoute({target_model:'gemini-4-hydrogen',thinking_level:'Medium'}), {minMinutes:2,maxMinutes:5,bufferMinutes:2});
-  assert.deepEqual(preparationEstimateForRoute({target_model:'gemini-4-hydrogen',thinking_level:'High'}), {minMinutes:3,maxMinutes:7,bufferMinutes:2});
-  assert.deepEqual(preparationEstimateForRoute({target_model:'gemini-4-hydrogen',thinking_level:'XHigh'}), {minMinutes:4,maxMinutes:10,bufferMinutes:3});
-  assert.deepEqual(preparationEstimateForRoute({target_model:'gemini-4-carbon',thinking_level:'Low'}), {minMinutes:3,maxMinutes:7,bufferMinutes:2});
-  assert.deepEqual(preparationEstimateForRoute({target_model:'gemini-4-carbon',thinking_level:'Medium'}), {minMinutes:4,maxMinutes:11,bufferMinutes:3});
-  assert.deepEqual(preparationEstimateForRoute({target_model:'gemini-4-carbon',thinking_level:'High',needs_search:true}), {minMinutes:7,maxMinutes:16,bufferMinutes:3});
+test('range uses active model effort and adds calibrated conservative buffer minutes', () => {
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.2-sol',thinking_level:'Low'}), {minMinutes:1,maxMinutes:3,bufferMinutes:1});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.2-sol',thinking_level:'Medium'}), {minMinutes:2,maxMinutes:5,bufferMinutes:2});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.2-sol',thinking_level:'High'}), {minMinutes:3,maxMinutes:7,bufferMinutes:2});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.2-sol',thinking_level:'XHigh'}), {minMinutes:4,maxMinutes:10,bufferMinutes:3});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.3-astra',thinking_level:'Low'}), {minMinutes:1,maxMinutes:3,bufferMinutes:1});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.3-astra',thinking_level:'Medium'}), {minMinutes:2,maxMinutes:5,bufferMinutes:2});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.3-astra',thinking_level:'High',needs_search:true}), {minMinutes:4,maxMinutes:9,bufferMinutes:2});
   assert.equal(BuildEstimateRequestSchema.safeParse({brief:'Valid brief',model:'other'}).success,false);
   assert.equal(BuildEstimateRequestSchema.safeParse({brief:'Valid brief',buildMode:'faster',fasterThinkingLevel:'high'}).success,true);
-  assert.deepEqual(preparationEstimateForFaster({fasterThinkingLevel:'medium',needs_search:false}), {minMinutes:1,maxMinutes:3,bufferMinutes:1});
-  assert.deepEqual(preparationEstimateForFaster({fasterThinkingLevel:'high',needs_search:true}), {minMinutes:3,maxMinutes:7,bufferMinutes:2});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.1-terra',thinking_level:'low'}), {minMinutes:1,maxMinutes:3,bufferMinutes:1});
+  assert.deepEqual(preparationEstimateForRoute({target_model:'gpt-6.1-terra',thinking_level:'medium',needs_search:true}), {minMinutes:3,maxMinutes:7,bufferMinutes:2});
   assert.equal(buildRoutingInput({brief:' A prompt '}),buildRoutingInput({brief:'A prompt',answers:[],assumptions:[]}));
 });
 test('card renders safe validated numeric data and never renders supplied markup', t => {
   const w=harness(t),h=w.h,card=h.createBuildEstimateCard();w.document.body.append(card);
-  h.updateBuildEstimate({minMinutes:4,maxMinutes:11,bufferMinutes:3});
-  assert.match(card.textContent,/Təxmini hazırlanma vaxtı:4–11 dəqiqə/);
+  h.updateBuildEstimate({minMinutes:2,maxMinutes:5,bufferMinutes:2});
+  assert.match(card.textContent,/Təxmini hazırlanma vaxtı:2–5 dəqiqə/);
   h.updateBuildEstimate({minMinutes:'<img src=x onerror=alert(1)>',maxMinutes:11,bufferMinutes:3});
-  assert.equal(card.querySelector('img'),null);assert.match(card.textContent,/4–11/);
+  assert.equal(card.querySelector('img'),null);assert.match(card.textContent,/2–5/);
   h.state.brief='';h.refreshBuildEstimateCards();assert.equal(card.hidden,true);
 });
 test('typing debounce cancels stale requests and editing prevents obsolete estimates overwriting the card', async t => {
@@ -58,7 +58,7 @@ test('typing debounce cancels stale requests and editing prevents obsolete estim
   h.scheduleBuildEstimate();w.timers.at(-1)();assert.equal(w.requests.length,1);
   const old=w.requests[0];h.state.brief='An entirely different application';h.scheduleBuildEstimate();
   assert.equal(old.opts.signal.aborted,true);
-  old.resolve({preparationEstimate:{minMinutes:4,maxMinutes:11,bufferMinutes:3}});
+  old.resolve({preparationEstimate:{minMinutes:2,maxMinutes:5,bufferMinutes:2}});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(h.state.buildPreparationEstimate,undefined);
   w.timers.at(-1)();w.requests[1].resolve({preparationEstimate:{minMinutes:1,maxMinutes:4,bufferMinutes:2}});
@@ -138,14 +138,14 @@ test('Build picker sends the selected Astra effort and restores the existing Aut
   assert.equal(body.fasterThinkingLevel, undefined);
 });
 
-test('Build UI Carbon escalation banner renders via textContent only in Auto generating mode without leaking model names', () => {
+test('Build UI flagship escalation banner renders via textContent only in Auto generating mode without leaking model names', () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="stage"></div></body></html>');
   const { document } = dom.window;
   const escalationSource = source.slice(
-    source.indexOf('const BUILD_CARBON_ESCALATION_MESSAGE ='),
+    source.indexOf('function syncBuildEscalationBanner('),
     source.indexOf('function renderLoading('),
   );
-  const state = { status: 'idle', buildModel: 'auto', buildCarbonEscalated: false };
+  const state = { status: 'idle', buildModel: 'auto', buildFlagshipEscalated: false };
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -156,14 +156,12 @@ test('Build UI Carbon escalation banner renders via textContent only in Auto gen
     'document',
     'state',
     'element',
-    `${escalationSource}\nreturn { BUILD_CARBON_ESCALATION_MESSAGE, syncBuildEscalationBanner, createBuildEscalationBanner };`,
+    't',
+    `${escalationSource}\nreturn { syncBuildEscalationBanner, createBuildEscalationBanner };`,
   );
-  const { BUILD_CARBON_ESCALATION_MESSAGE, syncBuildEscalationBanner, createBuildEscalationBanner } = fn(document, state, element);
+  const { syncBuildEscalationBanner, createBuildEscalationBanner } = fn(document, state, element, key => translate(key, {}, language));
 
-  assert.equal(
-    BUILD_CARBON_ESCALATION_MESSAGE,
-    'Briefin keyfiyyət gözləntilərinizə uyğun olmasını təmin etmək məqsədilə o, flaqman modelə ötürüldü. Gözləmə vaxtı arta bilər.',
-  );
+  let language = 'az';
   const stage = document.getElementById('stage');
   const banner = createBuildEscalationBanner();
   stage.appendChild(banner);
@@ -173,14 +171,22 @@ test('Build UI Carbon escalation banner renders via textContent only in Auto gen
   // Auto generating + escalated -> visible with safe textContent
   state.status = 'generating';
   state.buildModel = 'auto';
-  state.buildCarbonEscalated = true;
+  state.buildFlagshipEscalated = true;
   syncBuildEscalationBanner();
   assert.equal(banner.hidden, false);
-  assert.equal(banner.querySelector('.intelligence-escalation-text').textContent, BUILD_CARBON_ESCALATION_MESSAGE);
+  const labels = new Set();
+  for (language of ['az', 'en', 'tr', 'es', 'ru']) {
+    syncBuildEscalationBanner();
+    const label = banner.querySelector('.intelligence-escalation-text').textContent;
+    assert.equal(label, translate('ui.buildEscalation', {}, language));
+    assert.doesNotMatch(label, /carbon|hydrogen|decision|gemini|ui\.buildEscalation/i);
+    labels.add(label);
+  }
+  assert.equal(labels.size, 5);
   assert.doesNotMatch(banner.textContent, /carbon|hydrogen|decision|gemini/i);
   assert.equal(banner.querySelectorAll('script, img, a').length, 0);
 
-  // Faster mode never shows Carbon escalation banner
+  // Faster mode never shows flagship escalation banner
   state.buildModel = 'faster';
   syncBuildEscalationBanner();
   assert.equal(banner.hidden, true);

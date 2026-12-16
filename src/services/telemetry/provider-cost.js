@@ -6,7 +6,6 @@ const started = new WeakMap();
 function operation(context, type, stage) {
   if (context.isBackgroundJob || stage === "research_synthesis") return ["research", "run"];
   const route = context.route || "";
-  if (stage === "capability_research" || stage === "artifact_specification") return ["capability", stage];
   if (route.startsWith("/api/strategy/")) return ["build", route.endsWith("/refine") ? "refine" :
     route.endsWith("/assess") ? "assess" : "generate"];
   if (route === "/api/planner/summarize" || route === "/api/planner/prioritize") return ["planner", route.split("/").at(-1)];

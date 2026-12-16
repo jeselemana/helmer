@@ -1,4 +1,5 @@
 // Fixed families and labels. Each family contributes four equivalent requests.
+/** @type {Array<[string, string, string, boolean?]>} */
 const families = [
   ["rename-node", "N", "Replace the diagram caption 'Queue A' with 'Intake queue'. Preserve the other captions."],
   ["date-format", "N", "Render 18 February 2028 as 2028-02-18 in this heading."],

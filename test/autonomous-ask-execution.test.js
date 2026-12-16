@@ -1,3 +1,4 @@
+import { t as translate } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -11,18 +12,19 @@ import { createClient } from "redis";
 import { createAskHandler, createAskCancelHandler } from "../src/http/ask-handler.js";
 import { createAskRunStreamHandler } from "../src/http/ask-run-stream.js";
 import { createAskExecutionGuard } from "../src/http/ask-execution-guard.js";
-import { createCapabilityRouter } from "../src/http/capability-router.js";
 import { createAskRunManager } from "../src/services/ai/ask-run-manager.js";
 import { createRedisPubSubHub } from "../src/services/security/redis-pubsub-hub.js";
 import { AiPolicy, createReplayResourceCheck } from "../src/services/security/ai-policy.js";
 import { PrivacyPolicy } from "../src/services/security/privacy-policy.js";
 import { configureProviderPolicy } from "../src/services/security/provider-policy.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
-import { createPluginRegistry } from "../src/services/plugins/registry.js";
 
 const TEST_REDIS_PORT = Number(process.env.HELMER_ASTRA_TEST_REDIS_PORT || 0);
 const sse = (text) => text.split(/\r?\n\r?\n/).filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)));
-const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+/** @returns {PromiseWithResolvers<void>} */
+function deferred() {
+  return Promise.withResolvers();
+}
 
 async function connectTestRedis(t, prefix) {
   if (TEST_REDIS_PORT > 0) {
@@ -114,7 +116,7 @@ async function connectTestRedis(t, prefix) {
   return { redis: makeClient(), isReal: false };
 }
 
-async function buildAskApp(t, { redis, pubsubHub, chatRepository, generateAsk, capabilityWorkflow = null }) {
+async function buildAskApp(t, { redis, pubsubHub, chatRepository, generateAsk }) {
   const ownerA = randomUUID();
   const ownerB = randomUUID();
   const users = new Map([
@@ -158,18 +160,11 @@ async function buildAskApp(t, { redis, pubsubHub, chatRepository, generateAsk, c
   app.get("/api/ask/runs/active", async (req, res) => res.json({ runs: await askRunManager.listActiveRuns(req.ownerId) }));
   app.get("/api/ask/runs/:runId/stream", createAskRunStreamHandler({ askRunManager, chatRepository, authStore, userRepository }));
   app.post("/api/ask/cancel", createAskCancelHandler({ askRunManager }));
-  if (capabilityWorkflow) {
-    app.use("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowParallelChats: true }), createCapabilityRouter({
-      allowGuestChat: true, registry: createPluginRegistry(), workflow: capabilityWorkflow,
-      artifacts: { get: async () => null, rollback: async () => {} }, chats: chatRepository,
-      strategies: { getById: async () => null, readAll: async () => [] }, planner: { list: async () => [] },
-      askRunManager,
-    }));
-  } else {
+  {
     app.use("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowParallelChats: true }));
   }
   app.post("/api/ask", createAskHandler({
-    configured: () => true, nativeResponses: true, chatRepository, strategyRepository: null, plannerRepository: null,
+    configured: () => true, chatRepository, strategyRepository: null, plannerRepository: null,
     researchService: {}, learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService: { trackAskQuery: async () => {} }, sanitizeGroundingMetadata: (x) => x, generateAsk, askRunManager,
   }));
@@ -274,7 +269,7 @@ test("Autonomous Ask (nativeResponses: true): passive disconnect finishes in bac
   assert.fail("Expected activeRun to clear to null and persisted chat to be readable");
 });
 
-test("Autonomous Ask: shutdown interruption, terminal failure state, cross-replica pubsub Stop, session revocation, and Capability detachment", async (t) => {
+test("Autonomous Ask: shutdown interruption, terminal failure state, cross-replica pubsub Stop, session revocation and session revocation", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ask-sec-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const { redis } = await connectTestRedis(t, "helmer:asksec:");
@@ -354,46 +349,6 @@ test("Autonomous Ask: shutdown interruption, terminal failure state, cross-repli
   assert.equal(afterShut.latestRun?.dispatchUncertain, true);
 
   // C. Capability workflow registers with askRunManager and survives passive disconnect
-  const capStarted = deferred();
-  const capFinish = deferred();
-  t.after(() => capFinish.resolve());
-  const hCap = await buildAskApp(t, {
-    redis, pubsubHub, chatRepository,
-    capabilityWorkflow: {
-      async execute({ prompt }) {
-        capStarted.resolve();
-        await capFinish.promise;
-        return {
-          reply: `Sənəd hazırdır: ${prompt}`,
-          artifacts: [],
-          execution: { id: randomUUID(), intent: "word", status: "completed", startedAt: new Date().toISOString(), completedAt: new Date().toISOString(), steps: [] },
-          model: "gpt-6.1-terra",
-        };
-      },
-    },
-  });
-  const c3 = new AbortController();
-  const r3 = await fetch(`${hCap.baseUrl}/api/ask`, {
-    method: "POST", signal: c3.signal,
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream", "Idempotency-Key": `cap-${randomUUID()}` },
-    body: JSON.stringify({ stream: true, pluginIds: ["word"], messages: [{ role: "user", content: "Hesabat hazırla" }] }),
-  });
-  const capRunId = r3.headers.get("X-Helmer-Ask-Run-Id");
-  const capChatId = r3.headers.get("X-Helmer-Ask-Chat-Id");
-  assert.ok(capRunId && capChatId);
-  await r3.body.getReader().read();
-  await capStarted.promise;
-  c3.abort();
-  await new Promise((r) => setTimeout(r, 30));
-  capFinish.resolve();
-  for (let i = 0; i < 40; i++) {
-    const check = await (await fetch(`${hCap.baseUrl}/api/ask/chats/${capChatId}`)).json();
-    if (check.chat?.messages?.some((m) => m.role === "assistant" && m.content.includes("Sənəd hazırdır"))) {
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  assert.fail("Expected detached capability workflow to finish and persist chat");
 });
 
 test("Autonomous Ask UI (JSDOM/VM): passive navigation preserves server run, explicit Stop posts cancel, and openSavedChat restores partialContent", async () => {
@@ -438,7 +393,7 @@ test("Autonomous Ask UI (JSDOM/VM): passive navigation preserves server run, exp
       closeSidebar() {},
       showToast() {},
       isIdentityStale: (e, id) => e !== ctx.state.identityEpoch || id !== ctx.state.currentUser?.id,
-      getLanguage: () => "en",
+      t: (key, params) => translate(key, params, "en"), getLanguage: () => "en",
       render() {},
       api: async (url) => {
         if (String(url).includes("partial-chat")) {

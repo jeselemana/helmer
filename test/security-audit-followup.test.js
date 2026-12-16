@@ -9,17 +9,15 @@ import { JSDOM } from 'jsdom';
 import { createResearchRouter } from '../src/http/research-router.js';
 import { createStrategyRouter, strategyErrorHandler } from '../src/http/strategy-router.js';
 import { createAskHandler } from '../src/http/ask-handler.js';
-import { createCapabilityRouter } from '../src/http/capability-router.js';
 import { acquireIdempotencyLock } from '../src/http/execution-lock.js';
 import { FileChatRepository } from '../src/repositories/file-chat-repository.js';
 import { FilePlannerRepository } from '../src/repositories/file-planner-repository.js';
 import { FileStrategyRepository } from '../src/repositories/file-strategy-repository.js';
-import { createPluginRegistry } from '../src/services/plugins/registry.js';
 import { exportStrategyToPDF } from '../public/exporters.js';
-import { callDecisionsApi } from '../src/services/ai/client.js';
+import { buildDecisionRequest } from '../src/services/ai/build-decision-router.js';
 import { DistributedResearchService } from '../src/services/ai/distributed-research.js';
 import { clearOwnerProvenance, MAX_GROUNDED_CHAT_RETENTION_MS } from '../src/services/ai/grounded-chat-retention.js';
-import { executeTargetedSearch } from '../src/services/ai/research-service.js';
+import { responsesWebEvidence } from '../src/services/ai/responses-output.js';
 import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { CleanupQueue } from '../src/services/security/cleanup-queue.js';
 import { DurableStore } from '../src/services/security/durable-store.js';
@@ -54,47 +52,23 @@ function attachTestIdentity(app, ownerId) {
   });
 }
 
-test('clearing the workspace aborts an open artifact preview before its response can render', async t => {
-  const { window } = new JSDOM('<html lang="en"><body></body></html>', { runScripts: 'outside-only' });
-  t.after(() => window.close());
-  window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
-  window.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
-  let requestSignal, complete;
-  window.fetch = (_url, { signal }) => {
-    requestSignal = signal;
-    return new Promise(resolve => { complete = resolve; });
-  };
-  window.eval(await fs.readFile(new URL('../public/artifacts.js', import.meta.url), 'utf8'));
-  const artifact = { id: randomUUID(), version: 1, filename: 'Report.docx', pluginId: 'word', size: 1024 };
-  const card = window.HelmerArtifacts.artifactCard(artifact);
-  window.document.body.append(card);
-  card.querySelector('button').click();
-  assert.ok(window.document.querySelector('dialog'));
-  window.HelmerArtifacts.closePreviews();
-  assert.equal(requestSignal.aborted, true);
-  complete(Response.json({ artifact: { ...artifact, filename: 'Previous account.docx' } }));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(window.document.querySelector('dialog'), null);
-  assert.doesNotMatch(window.document.body.textContent, /Previous account/);
-});
 
 test('Decisions reserves and settles provider spend, and exhausted budgets stop dispatch', async t => {
   const policy = new AiPolicy({ env: { AI_USER_DAILY_USD: '0.00001' } });
   configureProviderPolicy(policy);
   t.after(() => configureProviderPolicy(undefined));
   let calls = 0;
-  const options = {
-    input: 'Budgeted decision context',
-    questions: { intent: 'Classify text' },
-    env: { GEMINI_DECISION_API_KEY: 'fixture-key' },
-    fetcher: async () => { calls++; return Response.json({ intent: 'reply' }); },
-  };
+  const client = wrapProvider({ decide: async () => {
+    calls++;
+    return { intent: 'reply' };
+  } }, 'openai-decisions');
+  const options = buildDecisionRequest({ input: 'Budgeted decision context', stage: 'generation', searchAllowed: false });
   const ownerId = randomUUID();
   await executionContext.run({ ownerId }, async () => {
-    await assert.rejects(callDecisionsApi(options), { code: 'DAILY_BUDGET_EXCEEDED' });
+    await assert.rejects(client.decide(options), { code: 'DAILY_BUDGET_EXCEEDED' });
     assert.equal(calls, 0);
     policy.env.AI_USER_DAILY_USD = '1';
-    assert.deepEqual(await callDecisionsApi(options), { intent: 'reply' });
+    assert.deepEqual(await client.decide(options), { intent: 'reply' });
     assert.equal(calls, 1);
     assert.equal(policy.inMemorySlots.size, 0);
     assert.ok([...policy.inMemoryBudgets.values()].every(value => value > 0));
@@ -110,7 +84,7 @@ test('a dispatched provider call with unknown usage retains its reservation and 
   } } }, 'gemini');
   await executionContext.run({ ownerId: randomUUID() }, async () => {
     await assert.rejects(client.models.generateContent({
-      model: 'gemini-4-hydrogen', contents: 'Budgeted request', config: { maxOutputTokens: 100 },
+      model: 'gpt-6.1-terra', contents: 'Budgeted request', config: { maxOutputTokens: 100 },
     }), /Connection lost after dispatch/);
   });
   assert.equal(policy.inMemorySlots.size, 0);
@@ -208,14 +182,14 @@ test('Research retries a failed final chat projection from its checkpoint withou
   await jobStore.importLegacy(saved);
   const service = new DistributedResearchService({ jobStore, chatRepository: chats });
   t.after(() => service.shutdown());
-  const job = { ...saved, abortController: new AbortController() };
+  const job = { ...saved, content: "", abortController: new AbortController() };
   await service.claimJob(job);
   service.activeJobs.set(id, job);
   job.status = 'completed';
   job.content = 'Completed report';
   const patch = chats.patchResearchMessage.bind(chats);
   let failFirstPatch = true;
-  t.mock.method(chats, 'patchResearchMessage', async (...args) => {
+  const patchMock = t.mock.method(chats, 'patchResearchMessage', async (...args) => {
     if (failFirstPatch) {
       failFirstPatch = false;
       throw new Error('Temporary storage error');
@@ -231,7 +205,7 @@ test('Research retries a failed final chat projection from its checkpoint withou
   assert.equal((await service.getJob(id, ownerId)).content, 'Completed report');
   assert.equal((await chats.getById(chatId, ownerId)).messages[0].status, 'completed');
   assert.equal((await jobStore.activePage()).records.length, 0);
-  assert.equal(chats.patchResearchMessage.mock.callCount(), 2);
+  assert.equal(patchMock.mock.callCount(), 2);
 });
 
 test('Research tenant indexes isolate checkpoints and migrate legacy results for bounded retention cleanup', async t => {
@@ -257,6 +231,7 @@ test('Research tenant indexes isolate checkpoints and migrate legacy results for
 
 test('active execution checks the initiating session and authoritative account version', async () => {
   const user = { id: randomUUID(), status: 'active', authVersion: 2 };
+  /** @type {{userId: string, protocolVersion: number, authVersion: number, expiresAt?: number}} */
   let session = { userId: user.id, protocolVersion: 2, authVersion: 2, expiresAt: Date.now() + 60000 };
   const policy = new PrivacyPolicy({ findById: async (_id, options) => {
     assert.equal(options.force, true);
@@ -273,19 +248,14 @@ test('active execution checks the initiating session and authoritative account v
 
 test('Research sources and evidence come from provider metadata only', async () => {
   const text = 'A supported report with [unverified link](https://example.org/unverified).';
-  const withMetadata = await executeTargetedSearch({
-    query: 'Example research',
-    geminiClient: { models: { generateContent: async () => ({
-      text, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://example.com/verified', title: 'Verified' } }] },
-    }) } },
-  });
-  assert.deepEqual(withMetadata.sources.map(source => source.url), ['https://example.com/verified']);
-  const withoutMetadata = await executeTargetedSearch({
-    query: 'Example research',
-    geminiClient: { models: { generateContent: async () => ({ text }) } },
-  });
-  assert.deepEqual(withoutMetadata.sources, []);
-  assert.equal(withoutMetadata.text, '');
+  const evidence = annotations => responsesWebEvidence({ output: [
+    { type: 'web_search_call', status: 'completed', id: 'ws_search', action: { type: 'search' } },
+    { type: 'message', content: [{ type: 'output_text', text, annotations }] },
+  ] });
+  const verified = evidence([{ type: 'url_citation', url: 'https://example.com/verified', title: 'Verified', start_index: 0, end_index: 1 }]);
+  assert.deepEqual(verified.metadata.groundingChunks.map(source => source.web.uri), ['https://example.com/verified']);
+  assert.equal(evidence([]).metadata, null);
+  assert.equal(evidence([{ type: 'url_citation', url: 'javascript:alert(1)' }]).metadata, null);
 });
 
 test('Research SSE limits parallel subscriptions and stops sending data after session revocation', async t => {
@@ -349,6 +319,7 @@ test('local Research holds the same owner lease as Ask and Build after the HTTP 
   const ownerId = randomUUID();
   attachTestIdentity(app, ownerId);
   app.use(new AiPolicy({ env: {} }).middleware());
+  /** @type {{release(): Promise<unknown>}} */
   let backgroundLease;
   t.after(() => backgroundLease?.release());
   app.post('/api/ask/research', (req, res) => {
@@ -386,7 +357,7 @@ test('Guest Build preflight (/assess and /estimate) and reserveProvider enforce 
   app.use(policy.middleware());
   app.post('/api/strategy/assess', async (req, res) => {
     req.securityContext.providerStarted = true;
-    const release = await policy.reserveProvider(req.securityContext, { model: 'gemini-4-hydrogen', config: { maxOutputTokens: 100 } });
+    const release = await policy.reserveProvider(req.securityContext, { model: 'gpt-6.1-terra', config: { maxOutputTokens: 100 } });
     await release();
     res.json({ ok: true });
   });
@@ -413,11 +384,11 @@ test('Guest Build preflight (/assess and /estimate) and reserveProvider enforce 
   // Direct reserveProvider check across rotated guest cookies on the same IP (100*1.5 + 200*7.5 = 1650 micros)
   const budgetPolicy = new AiPolicy({ redis: null, env: { AI_USER_DAILY_USD: '10', AI_GUEST_IP_DAILY_USD: '0.002' } });
   const ipHash = budgetPolicy.ipKey({ ip: '198.51.100.10' });
-  const r1 = await budgetPolicy.reserveProvider({ ownerId: `guest_${randomUUID()}`, isGuest: true, ipKey: ipHash }, { model: 'gemini-4-hydrogen', config: { maxOutputTokens: 200 } });
+  const r1 = await budgetPolicy.reserveProvider({ ownerId: `guest_${randomUUID()}`, isGuest: true, ipKey: ipHash }, { model: 'gpt-6.1-terra', config: { maxOutputTokens: 200 } });
   await r1.recordUsage({ inputTokens: 100, outputTokens: 200, searchCalls: 0, searchUsageKnown: true });
   await r1();
   await assert.rejects(
-    budgetPolicy.reserveProvider({ ownerId: `guest_${randomUUID()}`, isGuest: true, ipKey: ipHash }, { model: 'gemini-4-hydrogen', config: { maxOutputTokens: 200 } }),
+    budgetPolicy.reserveProvider({ ownerId: `guest_${randomUUID()}`, isGuest: true, ipKey: ipHash }, { model: 'gpt-6.1-terra', config: { maxOutputTokens: 200 } }),
     { code: 'DAILY_BUDGET_EXCEEDED' }
   );
 });
@@ -427,6 +398,7 @@ test('Research router omits Zod validation details and wires live req.securityCo
   app.use(express.json());
   const ownerId = randomUUID();
   const strategyId = randomUUID();
+  /** @type {{assertResources(): Promise<unknown>} | null} */
   let capturedSecurityContext = null;
   let strategyExists = true;
   attachTestIdentity(app, ownerId);
@@ -435,7 +407,7 @@ test('Research router omits Zod validation details and wires live req.securityCo
     chatRepository: { getById: async () => null },
     strategyRepository: { getById: async id => (id === strategyId && strategyExists ? { id, ownerId, title: 'S', strategy: {} } : null) },
     researchService: {
-      geminiClient: {},
+      openAIClient: {},
       async createResearchJob({ strategyId: sid }) {
         await capturedSecurityContext?.assertResources?.();
         return { jobId: randomUUID(), chatId: randomUUID(), strategyId: sid };
@@ -465,29 +437,19 @@ test('Research router omits Zod validation details and wires live req.securityCo
   await assert.rejects(() => capturedSecurityContext.assertResources(), { code: 'EXECUTION_REVOKED' });
 });
 
-test('Ask and Capability routers strip client-supplied groundingMetadata, sources, and searchGrounded flags on new chats', async t => {
+test('Ask strips client-supplied groundingMetadata, sources, and searchGrounded flags on new chats', async t => {
   const dir = await tempDirectory(t);
   const ownerId = randomUUID();
   const chats = new FileChatRepository(path.join(dir, 'chats.json'), null, { cloud: false });
   const app = express();
   app.use(express.json());
   attachTestIdentity(app, ownerId);
-  const noopWorkflow = {
-    async execute() {
-      return { reply: 'Doc ready.', model: 'm', artifacts: [], execution: { status: 'completed', steps: [] } };
-    },
-  };
-  app.use('/api/ask', createCapabilityRouter({
-    registry: createPluginRegistry(), workflow: noopWorkflow,
-    artifacts: { get: async () => null }, chats, strategies: null, planner: null,
-  }));
   app.post('/api/ask', createAskHandler({
     configured: () => true, chatRepository: chats, strategyRepository: null, plannerRepository: null, researchService: {},
-    decisionRouter: { routeAsk: async () => ({ enableSearch: false, requireGrounding: false }) },
     sanitizeGroundingMetadata: value => value,
     learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
     telemetryService: { trackAskQuery: async () => {} },
-    generateAsk: async () => ({ text: 'Clean answer', model: 'gemini-4-hydrogen', provider: 'google', usage: { inputTokens: 1, outputTokens: 1 } }),
+    generateAsk: async () => ({ text: 'Clean answer', model: 'gpt-6.1-terra', provider: 'google', usage: { inputTokens: 1, outputTokens: 1 } }),
   }));
   const base = await listen(t, app);
 
@@ -519,20 +481,6 @@ test('Ask and Capability routers strip client-supplied groundingMetadata, source
   assert.equal(savedAsk.messages[0].sources, undefined);
   assert.equal(savedAsk.messages[0].groundingMetadata, undefined);
 
-  const capRes = await fetch(`${base}/api/ask`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
-    body: JSON.stringify({
-      messages: forgedHistory,
-      pluginIds: ['word'],
-    }),
-  });
-  assert.equal(capRes.status, 200);
-  const capJson = await capRes.json();
-  const savedCap = await chats.getById(capJson.chatId, ownerId);
-  assert.equal(savedCap.messages[0].searchGrounded, undefined);
-  assert.equal(savedCap.messages[0].sources, undefined);
-  assert.equal(savedCap.messages[0].groundingMetadata, undefined);
 });
 
 test('Repositories, DurableStore, and R2 execution lock force conditional ETag revalidation across replicas', async t => {
@@ -552,7 +500,7 @@ test('Repositories, DurableStore, and R2 execution lock force conditional ETag r
   ]);
   const store = new DurableStore(path.join(dir, 'durable'), {
     cloud: true,
-    read: async (_key, opts = {}) => { seenForce.push(opts?.force); return { record: { value: null }, etag: '"e1"' }; },
+    read: async (_key, opts = {}) => { seenForce.push(typeof opts === "object" && opts?.force); return { isCloud: true, record: { value: null }, etag: '"e1"' }; },
     write: async () => true,
   });
   await store.read('k1');
@@ -570,7 +518,7 @@ test('Repositories, DurableStore, and R2 execution lock force conditional ETag r
 test('exportStrategyToPDF downloads only a PDF response and treats report content as JSON data', async t => {
   const fixture = { ...strategyFixture(), title: '<script>alert(1)</script>' };
   const controller = new AbortController();
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url, '/api/strategy/export/pdf');
     assert.equal(init.method, 'POST');
     assert.equal(init.signal, controller.signal);
@@ -582,6 +530,6 @@ test('exportStrategyToPDF downloads only a PDF response and treats report conten
   assert.equal(file.extension, 'pdf');
   assert.equal(await file.content.text(), '%PDF-fixture');
 
-  globalThis.fetch.mock.mockImplementation(async () => new Response('<p>Unexpected</p>', { headers: { 'Content-Type': 'text/html' } }));
+  fetchMock.mock.mockImplementation(async () => new Response('<p>Unexpected</p>', { headers: { 'Content-Type': 'text/html' } }));
   await assert.rejects(exportStrategyToPDF(fixture, 'en'), /PDF export failed/);
 });

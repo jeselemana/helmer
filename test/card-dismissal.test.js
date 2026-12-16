@@ -36,27 +36,17 @@ test("script.js: Ask & Build starter guide cards are permanently dismissed acros
   );
 });
 
-test("script.js: Archive background CTA permanently store dismissal in localStorage", async () => {
-  const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-
-  // Archive background CTA
-  assert.ok(
-    scriptContent.includes('localStorage.getItem("helmer_archive_bg_cta_dismissed") === "1"'),
-    "renderArchiveBackgroundCta checks localStorage for dismissal"
-  );
-  assert.ok(
-    scriptContent.includes('localStorage.setItem("helmer_archive_bg_cta_dismissed", "1")'),
-    "renderArchiveBackgroundCta persists dismissal in localStorage"
-  );
+test("The archive promotion is absent and the active intro persists dismissal per owner", async () => {
+  const script = await fs.readFile("public/script.js", "utf8");
+  assert.doesNotMatch(script, /helmer_archive_bg_cta_dismissed|archive-bg-cta/);
+  assert.ok(script.includes('localStorage.setItem(getReleaseIntroStorageKey(releaseId, userId), "1")'));
+  assert.ok(script.includes('localStorage.getItem(getReleaseIntroStorageKey(releaseId, userId)) === "1"'));
 });
 
-test("script.js: release toast close button triggers permanent dismissal", async () => {
-  const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-
-  assert.ok(
-    scriptContent.includes('button("✕", "v35-toast-close", dismissPermanently)'),
-    "v35 toast close button invokes dismissPermanently so it never respawns"
-  );
+test("Both the release close button and Explore action permanently dismiss the intro", async () => {
+  const script = await fs.readFile("public/script.js", "utf8");
+  assert.match(script, /releaseIntroCloseBtn[\s\S]*?closeBtn\.addEventListener\("click", \(\) => \{\s*closeReleaseIntro\(\{ persist: true, releaseId, user \}\)/);
+  assert.match(script, /releaseIntroCtaBtn[\s\S]*?ctaBtn\.addEventListener\("click", \(\) => \{\s*closeReleaseIntro\(\{ persist: true, releaseId, user, focusWorkspace: true \}\)/);
 });
 
 test("style.css: defines styles for guide modal dismiss button in light and dark mode", async () => {

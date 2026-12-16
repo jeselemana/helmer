@@ -61,7 +61,7 @@ test("Durable outbox survives restart and deduplicates concurrent workers and re
   assert.equal((await worker().store.entriesPage("active/build-email/")).records.length, 0);
 });
 
-for (const [scenario, change] of [
+for (const [scenario, change] of /** @type {const} */ ([
   ["disabled", f => { f.user.settings.buildCompletionEmails = false; }],
   ["unverified", f => { f.user.emailVerifiedAt = null; }],
   ["pending deletion", f => { f.user.status = "pending_deletion"; }],
@@ -70,7 +70,7 @@ for (const [scenario, change] of [
   ["other tenant's archive", f => { f.archive.ownerId = randomUUID(); }],
   ["manual save", f => { f.archive.saveOrigin = "manual"; }],
   ["different job", f => { f.archive.clientSaveId = randomUUID(); }],
-]) {
+])) {
   test(`Notification suppressed after authoritative check — ${scenario}`, async t => {
     const f = await fixture(t);
     await f.worker().enqueue(f.job);

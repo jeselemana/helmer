@@ -4,7 +4,41 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { JSDOM } from "jsdom";
 import { LEGAL_REVISION } from "../public/legal-revision.js";
-import { LEGAL_DOCUMENTS } from "../public/legal-documents.js";
+import { LEGAL_DOCUMENTS, LEGAL_CONTROLS } from "../public/legal-documents.js";
+import { LANGUAGES, localeFor } from "../public/languages.js";
+
+test("legal controls, clause numbers, lists and disclosure text cover all five languages", () => {
+  assert.deepEqual(LANGUAGES, ["az", "en", "tr", "es", "ru"]);
+  // Paragraph breaks may differ between translations. Clause and list structure must agree.
+  const structure = article => article.blocks.flatMap(block => {
+    if (block.type === "list") return [block.items.length];
+    return block.lead?.match(/^\d+\.\d+\./) ?? [];
+  });
+  for (const lang of LANGUAGES) {
+    assert.deepEqual(Object.keys(LEGAL_CONTROLS[lang]).sort(), Object.keys(LEGAL_CONTROLS.az).sort());
+    for (const value of Object.values(LEGAL_CONTROLS[lang])) assert.ok(value.trim());
+    for (const [type, translations] of Object.entries(LEGAL_DOCUMENTS)) {
+      const doc = translations[lang];
+      const original = translations.az;
+      assert.deepEqual(Object.keys(doc).sort(), Object.keys(original).sort());
+      assert.deepEqual(Object.keys(doc.footer).sort(), Object.keys(original.footer).sort());
+      assert.equal(doc.footer.companionHref, original.footer.companionHref);
+      assert.deepEqual(doc.metadata.map(m => m.href), original.metadata.map(m => m.href));
+      assert.equal(doc.articles.length, original.articles.length);
+      for (const [i, article] of doc.articles.entries()) {
+        assert.equal(article.id, `${lang === "az" ? "madde" : "article"}-${i + 1}`);
+        assert.deepEqual(structure(article), structure(original.articles[i]), `${type} ${lang} ${article.id}`);
+        for (const block of article.blocks) {
+          if (block.lead) assert.ok(block.text.startsWith(block.lead));
+          for (const value of block.items ?? [block.text]) assert.ok(value.trim());
+        }
+      }
+    }
+    const disclosure = LEGAL_DOCUMENTS.privacy[lang].articles[5].blocks;
+    assert.ok(disclosure.some(block => block.text?.includes("Limited Use requirements")));
+    assert.ok(disclosure.some(block => block.text === "https://developers.google.com/terms/api-services-user-data-policy"));
+  }
+});
 
 test("legal-documents.js contains complete AZ and EN Terms (12 articles) and Privacy (10 articles)", () => {
   for (const lang of ["az", "en"]) {
@@ -91,7 +125,7 @@ test("index.html, auth.js, and script.js use dedicated /terms and /privacy route
   assert.doesNotMatch(authJs, /helmer:open-legal/);
 });
 
-test("legal-page.js renders full semantic legal page in JSDOM and supports AZ/EN switching", async () => {
+test("legal-page.js renders complete, safe documents and switches all five languages", async () => {
   for (const type of ["terms", "privacy"]) {
     const html = await fs.readFile(path.join(process.cwd(), `public/${type}.html`), "utf8");
     await verifyLegalPage(type, html);
@@ -109,7 +143,7 @@ async function verifyLegalPage(type, html) {
   globalThis.CustomEvent = window.CustomEvent;
   globalThis.fetch = async url => url === "/api/legal/release"
     ? Response.json({ revision: LEGAL_REVISION, publishedOn: "2026-12-01" })
-    : { ok: false };
+    : new Response(null, { status: 404 });
 
   try {
     await import(`../public/legal-page.js?test=${type}`);
@@ -157,6 +191,37 @@ async function verifyLegalPage(type, html) {
     assert.equal(document.querySelector(".legal-dates time[datetime='2026-12-01']").textContent, "1 dekabr 2026");
     assert.ok(document.getElementById("article-6"));
     assert.ok(document.getElementById("madde-6"));
+
+    for (const lang of ["tr", "es", "ru"]) {
+      document.querySelector(`.lang-switch button[lang="${lang}"]`).click();
+      assert.equal(document.documentElement.lang, lang);
+      assert.equal(window.localStorage.getItem("helmer_language"), lang);
+      assert.equal(window.location.search, `?lang=${lang}`);
+      assert.equal(window.location.hash, "#article-6");
+      assert.equal(document.querySelector('.lang-switch [aria-pressed="true"]').lang, lang);
+      assert.equal(document.querySelector(".legal-doc-companion a").search, `?lang=${lang}`);
+      assert.equal(document.querySelector(".legal-dates time").textContent,
+        new Intl.DateTimeFormat(localeFor(lang), { dateStyle: "long", timeZone: "UTC" }).format(new Date("2026-12-01")));
+      verifyLegalText(document, type, lang);
+      for (const link of document.querySelectorAll("#legalPageRoot a")) {
+        assert.ok(["https:", "mailto:"].includes(link.protocol));
+        if (link.hash) assert.ok(document.getElementById(link.hash.slice(1)));
+        if (link.target === "_blank") assert.equal(link.rel, "noopener noreferrer");
+      }
+    }
+    const localized = LEGAL_DOCUMENTS[type].tr;
+    const originalSubtitle = localized.subtitle;
+    try {
+      localized.subtitle = '<img src=x onerror="alert(1)">';
+      window.dispatchEvent(new window.StorageEvent("storage", { key: "helmer_language", newValue: "tr" }));
+      const subtitle = document.querySelector(".legal-hero-subtitle");
+      assert.equal(subtitle.textContent, localized.subtitle);
+      assert.equal(subtitle.childElementCount, 0);
+      window.dispatchEvent(new window.StorageEvent("storage", { key: "helmer_language", newValue: "__proto__" }));
+      assert.equal(document.documentElement.lang, "tr");
+    } finally {
+      localized.subtitle = originalSubtitle;
+    }
 
     assert.equal(document.getElementById("supportChatBubble"), null);
     assert.equal(document.getElementById("supportChatWidget"), null);

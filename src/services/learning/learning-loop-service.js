@@ -1,7 +1,7 @@
 import { OPENAI_STANDARD_PRICING } from "../ai/responses-config.js";
 import { estimateProviderCostMicros } from "../telemetry/provider-cost.js";
 import { randomUUID } from "node:crypto";
-import { estimateCost, learningConfig } from "./config.js";
+import { learningConfig } from "./config.js";
 import { calculateQualityScore } from "./quality-score.js";
 import { sanitizeRelevantContext, sanitizeTrainingText } from "./sanitizer.js";
 import { isGroundedStrategyRecord, isGroundedAssistantMessage, hasGroundedContent } from "../ai/grounded-chat-retention.js";
@@ -110,7 +110,7 @@ export class LearningLoopService {
     const isRestricted = Boolean(groundingActive || input.onlyNecessaryData === true || input.modelImprovement === false || (this.privacyPolicy && !await this.privacyPolicy.allows(input.ownerId, input.privacySnapshot)));
     const now = input.createdAt || new Date().toISOString();
     const tokens = usageFields(input.usage);
-    const rates = OPENAI_STANDARD_PRICING[input.modelName];
+    const rates = Object.hasOwn(OPENAI_STANDARD_PRICING, input.modelName) ? OPENAI_STANDARD_PRICING[input.modelName] : null;
     const cost = rates ? {
       estimatedCost: Number.isSafeInteger(tokens.inputTokens) && Number.isSafeInteger(tokens.outputTokens) ? estimateProviderCostMicros(rates, {
         inputTokens: tokens.inputTokens, outputTokens: tokens.outputTokens,
@@ -119,7 +119,7 @@ export class LearningLoopService {
         searchCalls: input.usage?.searchCalls,
       }) / 1_000_000 : null,
       pricingSnapshot: { model: input.modelName, inputPerMillion: rates.input, outputPerMillion: rates.output },
-    } : estimateCost(input.modelName, tokens.inputTokens, tokens.outputTokens);
+    } : { estimatedCost: null, pricingSnapshot: null };
     const sanitizedPrompt = isRestricted
       ? null
       : sanitizeTrainingText(asText(input.userPrompt, this.config.maxPromptChars));

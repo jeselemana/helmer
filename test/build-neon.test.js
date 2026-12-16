@@ -1,3 +1,4 @@
+import { t as translate } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -205,7 +206,7 @@ test("Neon orchestrator uses Vertex global endpoint exclusively, streams SSE, ke
     personalizationContext: "Brand: AlphaBaku",
     ownerId: "user-123",
     buildMode: "neon",
-    webSearch: false, // Must be ignored for Neon: googleSearch is mandatory & automatic
+    webSearch: true,
     onChunk: (c) => chunks.push(c),
     onUsage: (u) => usages.push(u),
   });
@@ -218,7 +219,7 @@ test("Neon orchestrator uses Vertex global endpoint exclusively, streams SSE, ke
     personalizationContext: "Brand: BetaLondon",
     ownerId: "user-123",
     buildMode: "neon",
-    webSearch: false,
+    webSearch: true,
     onChunk: (c) => chunks.push(c),
     onUsage: (u) => usages.push(u),
   });
@@ -303,7 +304,7 @@ test("Neon retries stay strictly on global endpoint and handle ungrounded comple
       locations.push(loc);
       return wrapped;
     },
-    config: { ...buildConfig, retryBaseDelayMs: 1, searchEnabled: false }, // Server switch must NOT strip googleSearch for Neon
+    config: { ...buildConfig, retryBaseDelayMs: 1, searchEnabled: true },
   });
 
   const controller = new AbortController();
@@ -349,8 +350,8 @@ test("Neon UI buildOrchestrationMetaPanel renders verified sources and search su
     if (text !== undefined) n.textContent = text;
     return n;
   };
-  const fn = new Function("document", "element", `${extractFn}\n${metaPanelFn}\nreturn buildOrchestrationMetaPanel;`);
-  const buildOrchestrationMetaPanel = fn(document, element);
+  const fn = new Function("document", "element", "t", `${extractFn}\n${metaPanelFn}\nreturn buildOrchestrationMetaPanel;`);
+  const buildOrchestrationMetaPanel = fn(document, element, (key, params) => translate(key, params, "en"));
 
   const panel = buildOrchestrationMetaPanel({
     orchestration: {
@@ -438,6 +439,7 @@ test("Neon preserves buildMode across refinement, enforces guest auth, and maint
   // AiPolicy middleware also blocks guests before execution
   const policy = new AiPolicy({ redis: null, env: { NODE_ENV: "test" } });
   let middlewareStatus = null;
+  /** @type {{code: string} | null} */
   let middlewareBody = null;
   await policy.middleware()(
     { method: "POST", path: "/api/strategy/generate-stream", ownerId: "guest_x", body: { buildMode: "neon" }, securityContext: {}, get: () => "" },
@@ -512,4 +514,132 @@ test("Neon preserves buildMode across refinement, enforces guest auth, and maint
   );
   assert.equal(svcCalls[1].buildMode, "neon");
   assert.equal(svcCalls[1].refinementAction, "shorten");
+});
+
+test("Neon respects assessment/webSearch/searchEnabled gates, emits searchAttempted and progress callbacks, and preserves 401 NEON_AUTH_REQUIRED", async () => {
+  const calls = [];
+  const geminiFactory = () => ({
+    models: {
+      generateContent: async (params) => {
+        calls.push({ streaming: false, params });
+        if (params.contents?.includes("FAIL_NON_STREAM")) {
+          throw Object.assign(new Error("Upstream failure"), { status: 503 });
+        }
+        const isAssessment = Boolean(params.config?.responseSchema?.properties?.status);
+        return {
+          text: JSON.stringify(
+            isAssessment
+              ? { status: "ready", understanding: "Clear brief", questions: [], assumptions: [] }
+              : strategyFixture(),
+          ),
+          candidates: [{ finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 25, thoughtsTokenCount: 5 },
+        };
+      },
+      generateContentStream: async (params) => {
+        calls.push({ streaming: true, params });
+        return (async function* () {
+          yield {
+            text: JSON.stringify(strategyFixture()),
+            candidates: [{ finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 25, thoughtsTokenCount: 5 },
+          };
+        })();
+      },
+    },
+  });
+
+  // 1. assessment: true omits googleSearch even with searchEnabled: true & webSearch: true
+  const buildEnabled = createBuildOrchestrator({
+    gemini: geminiFactory,
+    config: { ...buildConfig, searchEnabled: true, retryBaseDelayMs: 1, retryAttempts: 1 },
+  });
+  await buildEnabled({
+    schema: StrategyAssessmentSchema,
+    name: "helmer_assessment",
+    instructions: "Assess brief",
+    input: JSON.stringify({ brief: "Market size in 2026" }),
+    ownerId: "member-1",
+    assessment: true,
+    buildMode: "neon",
+    webSearch: true,
+  });
+  assert.equal(calls.at(-1).params.config.tools, undefined);
+
+  // 2. webSearch: false omits googleSearch and automatic search system instruction
+  const dispatchIntents = [];
+  const progressEvents = [];
+  await buildEnabled({
+    schema: StrategySchema,
+    name: "helmer_strategy",
+    instructions: "Build brief",
+    input: JSON.stringify({ brief: "Launch a product in 2026" }),
+    ownerId: "member-1",
+    buildMode: "neon",
+    webSearch: false,
+    onChunk: () => {},
+    onDispatchIntent: (info) => dispatchIntents.push(info),
+    onProgress: (stage, info) => progressEvents.push({ stage, info }),
+  });
+  assert.equal(calls.at(-1).params.config.tools, undefined);
+  assert.doesNotMatch(calls.at(-1).params.config.systemInstruction, /Automatic native Google Search grounding is active/);
+  assert.equal(dispatchIntents.length, 1);
+  assert.equal(dispatchIntents[0].search, "off");
+  assert.deepEqual(progressEvents.map((e) => e.stage), ["provider_started"]);
+
+  // 3. config.searchEnabled: false omits googleSearch even when webSearch: true
+  const buildDisabled = createBuildOrchestrator({
+    gemini: geminiFactory,
+    config: { ...buildConfig, searchEnabled: false, retryBaseDelayMs: 1, retryAttempts: 1 },
+  });
+  await buildDisabled({
+    schema: StrategySchema,
+    name: "helmer_strategy",
+    instructions: "Build brief",
+    input: JSON.stringify({ brief: "Launch a product in 2026" }),
+    ownerId: "member-1",
+    buildMode: "neon",
+    webSearch: true,
+    onChunk: () => {},
+  });
+  assert.equal(calls.at(-1).params.config.tools, undefined);
+  assert.doesNotMatch(calls.at(-1).params.config.systemInstruction, /Automatic native Google Search grounding is active/);
+
+  // 4. Failed non-streaming Neon call with search enabled emits searchAttempted: true & invokes progress callbacks
+  const usages = [];
+  const failedIntents = [];
+  const failedProgress = [];
+  await assert.rejects(
+    () => buildEnabled({
+      schema: StrategySchema,
+      name: "helmer_strategy",
+      instructions: "Build brief",
+      input: JSON.stringify({ brief: "FAIL_NON_STREAM benchmark" }),
+      ownerId: "member-1",
+      buildMode: "neon",
+      webSearch: true,
+      onUsage: (u) => usages.push(u),
+      onDispatchIntent: (info) => failedIntents.push(info),
+      onProgress: (stage, info) => failedProgress.push({ stage, info }),
+    }),
+  );
+  assert.equal(usages.some((u) => u.searchAttempted === true), true);
+  assert.equal(failedIntents.at(-1).search, "auto");
+  assert.deepEqual(failedProgress.map((e) => e.stage), ["provider_started"]);
+
+  // 5. strategyErrorHandler preserves 401 and NEON_AUTH_REQUIRED (L-8)
+  const res = {
+    statusCode: 0,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(payload) { this.body = payload; return this; },
+  };
+  strategyErrorHandler(
+    Object.assign(new Error("Neon requires login"), { code: "NEON_AUTH_REQUIRED", status: 401 }),
+    {},
+    res,
+    () => {},
+  );
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body?.code, "NEON_AUTH_REQUIRED");
 });

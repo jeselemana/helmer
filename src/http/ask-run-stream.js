@@ -13,7 +13,7 @@ const startingAfterSchema = z.preprocess(
 );
 
 export function createAskRunStreamHandler({
-  askRunManager,
+  askRunManager = undefined,
   chatRepository = null,
   authStore = null,
   userRepository = null,

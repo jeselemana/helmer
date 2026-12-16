@@ -1,3 +1,4 @@
+import { normalizeLanguage } from "../../public/languages.js";
 import { OAuth2Client } from "google-auth-library";
 import express from "express";
 import { LEGAL_REVISION } from "../../public/legal-revision.js";
@@ -29,6 +30,7 @@ import {
   parseBody,
 } from "../auth/validation.js";
 import { hashOpaqueToken, hashPassword, verifyPassword } from "../auth/password.js";
+import { hasVerifiedWorkspaceIdentity } from "../auth/workspace-identity.js";
 import { isDisposableEmail } from "../auth/disposable-emails.js";
 import { verifyTurnstileToken } from "../auth/turnstile.js";
 import { invalidateUserContextCache } from "../services/ai/personal-context.js";
@@ -229,7 +231,7 @@ export function publicUser(user) {
       autoSaveStrategies: settings.autoSaveStrategies !== false,
       buildCompletionEmails: settings.buildCompletionEmails !== false,
       defaultMode: settings.defaultMode === "ask" ? "ask" : "build",
-      language: settings.language === "en" ? "en" : "az",
+      language: normalizeLanguage(settings.language),
       dismissedReleases: Array.isArray(settings.dismissedReleases)
         ? [...new Set(settings.dismissedReleases.filter((id) => typeof id === "string" && id.trim().length > 0))]
         : [],
@@ -330,7 +332,7 @@ async function startSession(req, res, authStore, user) {
   return sessionId;
 }
 
-export function createAuthRouter({ userRepository, authStore, emailService, strategyRepository, chatRepository, plannerRepository, aiLearningRepository, legacyAccountData, appUrl, telemetryService, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary, memoryImportRouteFn, hasActiveJobForOwner = () => false }) {
+export function createAuthRouter({ userRepository, authStore, emailService = undefined, strategyRepository = undefined, chatRepository = undefined, plannerRepository = undefined, aiLearningRepository = undefined, legacyAccountData = undefined, appUrl = undefined, telemetryService = undefined, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary, memoryImportRouteFn = undefined, hasActiveJobForOwner = (_ownerId) => false }) {
   const memoryImportSecret = process.env.AUTH_SECRET || process.env.SESSION_SECRET || randomBytes(32);
   const telemetryRepository = telemetryService?.repository;
   const purgeExpired = () => userRepository.purgeExpiredAccounts({
@@ -418,12 +420,12 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     await authStore.createResetToken(hashOpaqueToken(reauthToken), req.user.id, 300, { purpose: 'reauth', sessionId: req.auth.sessionId, authVersion: req.user.authVersion || 1 });
     res.set('Cache-Control', 'no-store'); res.json({ reauthToken });
   }));
-  async function deliverEmailVerificationCode({ userId, address, purpose, authVersion, fullName }) {
+  async function deliverEmailVerificationCode({ userId, address, purpose, authVersion, fullName, language }) {
     const code = String(randomInt(100000, 1000000));
     const tokenId = hashOpaqueToken(`${userId}:${address}:${authVersion}:${purpose}:${code}`);
     await authStore.createEmailVerificationToken(tokenId, userId, EMAIL_VERIFICATION_TTL_SECONDS, { email: address, purpose, authVersion });
     try {
-      await emailService.sendEmailVerificationCode({ email: address, fullName, code });
+      await emailService.sendEmailVerificationCode({ email: address, fullName, code, language });
     } catch (error) {
       await authStore.consumeEmailVerificationToken(tokenId);
       console.error("Email verification delivery failed");
@@ -434,7 +436,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
   async function sendEmailVerificationCode(user) {
     const address = user.pendingEmailExpiresAt > Date.now() ? user.pendingEmail : user.email;
     const purpose = address === user.email ? "signup" : "email-change";
-    return deliverEmailVerificationCode({ userId: user.id, address, purpose, authVersion: user.authVersion || 1, fullName: user.fullName });
+    return deliverEmailVerificationCode({ userId: user.id, address, purpose, authVersion: user.authVersion || 1, fullName: user.fullName, language: user.settings?.language });
   }
 
   async function claimGuestData(req, userId, res = null) {
@@ -448,7 +450,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
 
   async function startEmailVerificationCooldown(req, email) {
     return authStore.hitRateLimit(
-      rateKey(req, "email-verification-resend-cooldown", email),
+      accountRateKey("email-verification-resend-cooldown", email),
       1,
       EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS,
     );
@@ -615,6 +617,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         (previousGoogleEmail && currentEmail !== previousGoogleEmail)
       );
 
+      /** @type {{avatarUrl: string | null, googleSub: string, googleEmail?: string, email?: string, emailVerifiedAt?: string, lastLoginAt: string, status: string, deletionRequestedAt: null, scheduledDeletionAt: null}} */
       const updateFields = {
         avatarUrl: user.avatarUrl || profile.picture || null,
         googleSub,
@@ -1185,8 +1188,28 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
           code: "ACCOUNT_EXPIRED_DELETED",
         });
       }
+      if (!existingBySub.emailVerifiedAt) {
+        clearPendingRegistrationCookie(req, res);
+        return res.status(403).json({
+          error: "E-poçt ünvanınızı təsdiqləyin.",
+          code: "EMAIL_VERIFICATION_REQUIRED",
+        });
+      }
+      let activeSubUser = existingBySub;
+      if (existingBySub.status === "pending_deletion" || existingBySub.scheduledDeletionAt) {
+        activeSubUser = typeof userRepository.cancelDeletion === "function"
+          ? await userRepository.cancelDeletion(existingBySub.id)
+          : existingBySub;
+        if (!activeSubUser) {
+          clearPendingRegistrationCookie(req, res);
+          return res.status(401).json({
+            error: "Hesabınız 14 günlük gözləmə müddəti bitdiyinə görə tamamilə silinib.",
+            code: "ACCOUNT_EXPIRED_DELETED",
+          });
+        }
+      }
       const canClaimGuest = !record.guestOwnerId || !req.guestOwnerId || req.guestOwnerId === record.guestOwnerId;
-      const outcome = await finishGoogleLogin(req, res, existingBySub, false, { claimGuest: canClaimGuest });
+      const outcome = await finishGoogleLogin(req, res, activeSubUser, false, { claimGuest: canClaimGuest });
       clearPendingRegistrationCookie(req, res);
       return res.json({ user: outcome.user, returnTo: safeReturnTo });
     }
@@ -1305,7 +1328,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       if (!cooldown.allowed) return res.status(429).json({
         code: "EMAIL_VERIFICATION_COOLDOWN", resendAfterSeconds: Math.max(1, Math.ceil((cooldown.resetAt - Date.now()) / 1000)),
       });
-      await deliverEmailVerificationCode({ userId: enrollment.id, address: email, purpose: GOOGLE_ENROLLMENT, authVersion: 1, fullName: enrollment.record.fullName || "Helmer istifadəçisi" });
+      await deliverEmailVerificationCode({ userId: enrollment.id, address: email, purpose: GOOGLE_ENROLLMENT, authVersion: 1, language: normalizeLanguage(req.headers["x-helmer-language"]), fullName: enrollment.record.fullName });
       return res.json({ message: "Təsdiq kodu göndərildi." });
     }));
 
@@ -1404,6 +1427,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     "/email-verification/resend",
     limit(authStore, "email-verification-resend-ip", 10, 15 * 60),
     limit(authStore, "email-verification-resend", 3, 15 * 60, (req) => normalizeEmail(req.body?.email)),
+    limit(authStore, "email-verification-resend", 6, 15 * 60, (req) => normalizeEmail(req.body?.email), { perAccount: true }),
     asyncRoute(async (req, res) => {
     const payload = parseBody(EmailVerificationRequestSchema, req.body);
     const cooldown = await startEmailVerificationCooldown(req, payload.email);
@@ -1423,24 +1447,48 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
 
   router.post(
     "/email-verification/confirm",
+    limit(authStore, "email-verification-confirm-ip", 25, 15 * 60),
     limit(authStore, "email-verification-confirm", 10, 15 * 60, (req) => normalizeEmail(req.body?.email)),
     limit(authStore, "email-verification-confirm", 20, 15 * 60, (req) => normalizeEmail(req.body?.email), { perAccount: true }),
     asyncRoute(async (req, res) => {
     const payload = parseBody(EmailVerificationConfirmSchema, req.body);
-    await purgeExpired();
     const user = await verificationUser(payload.email);
+    const unverifiedExpired = Boolean(
+      user &&
+      !hasVerifiedWorkspaceIdentity(user) &&
+      Number.isFinite(Date.parse(user.createdAt)) &&
+      Date.parse(user.createdAt) <= Date.now() - 24 * 60 * 60 * 1000,
+    );
+    if (unverifiedExpired) {
+      return res.status(400).json({ error: "Təsdiq kodu yanlışdır və ya vaxtı bitib.", code: "INVALID_EMAIL_VERIFICATION_CODE" });
+    }
     const purpose = user?.pendingEmail === payload.email ? 'email-change' : 'signup';
     if (purpose === "email-change" && req.auth?.user?.id !== user.id) {
       return res.status(400).json({ error: "Təsdiq kodu yanlışdır və ya vaxtı bitib.", code: "INVALID_EMAIL_VERIFICATION_CODE" });
     }
+    const tokenId = user ? hashOpaqueToken(`${user.id}:${payload.email}:${user.authVersion || 1}:${purpose}:${payload.code}`) : hashOpaqueToken(`missing:${payload.code}`);
     if (user && purpose === "signup") {
+      if (user.emailVerifiedAt) {
+        return res.status(400).json({ error: "Təsdiq kodu yanlışdır və ya vaxtı bitib.", code: "INVALID_EMAIL_VERIFICATION_CODE" });
+      }
       const browser = authFlowBrowserKey(req, CREDENTIAL_ENROLLMENT);
       const proof = browser && await authStore.getResetToken(browser.id);
       if (proof?.purpose !== CREDENTIAL_ENROLLMENT || proof.userId !== user.id || proof.authVersion !== (user.authVersion || 1)) {
-        return res.status(403).json({ code: "SIGNUP_VERIFICATION_SESSION_REQUIRED", error: "E-poçtunuzu təsdiqləmək üçün əvvəlcə şifrənizlə daxil olun." });
+        const matchingToken = typeof authStore.getEmailVerificationToken === "function"
+          ? await authStore.getEmailVerificationToken(tokenId)
+          : null;
+        if (
+          matchingToken &&
+          matchingToken.userId === user.id &&
+          matchingToken.email === payload.email &&
+          matchingToken.authVersion === (user.authVersion || 1) &&
+          matchingToken.purpose === purpose
+        ) {
+          return res.status(403).json({ code: "SIGNUP_VERIFICATION_SESSION_REQUIRED", error: "E-poçtunuzu təsdiqləmək üçün əvvəlcə şifrənizlə daxil olun." });
+        }
+        return res.status(400).json({ error: "Təsdiq kodu yanlışdır və ya vaxtı bitib.", code: "INVALID_EMAIL_VERIFICATION_CODE" });
       }
     }
-    const tokenId = user ? hashOpaqueToken(`${user.id}:${payload.email}:${user.authVersion || 1}:${purpose}:${payload.code}`) : hashOpaqueToken(`missing:${payload.code}`);
     const token = await authStore.consumeEmailVerificationToken(tokenId);
     if (!user || !token || token.userId !== user.id || token.email !== payload.email || token.authVersion !== (user.authVersion || 1) || token.purpose !== purpose) {
       return res.status(400).json({ error: "Təsdiq kodu yanlışdır və ya vaxtı bitib.", code: "INVALID_EMAIL_VERIFICATION_CODE" });
@@ -1661,6 +1709,12 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
       if (!req.user) return res.status(401).json({ error: "Sessiya aktiv deyil.", code: "AUTH_REQUIRED" });
       const payload = parseBody(AccountUpdateSchema, req.body);
       const emailChanged = payload.email !== undefined && normalizeEmail(payload.email) !== normalizeEmail(req.user.email);
+      if (emailChanged && isDisposableEmail(payload.email)) {
+        return res.status(400).json({
+          error: "Müvəqqəti (disposable) e-poçt ünvanları ilə hesab açmaq mümkün deyil.",
+          code: "DISPOSABLE_EMAIL_NOT_ALLOWED",
+        });
+      }
       if (emailChanged && !await reauthenticate(req, payload)) return res.status(403).json({ code: 'REAUTH_REQUIRED', error: 'E-poçtu dəyişmək üçün yenidən təsdiq tələb olunur.' });
       const updated = await userRepository.update(req.user.id, {
         fullName: payload.fullName, username: payload.username,
@@ -2050,7 +2104,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         ? currentSettings.memorySummary
         : null;
 
-      const language = payload.language || (currentSettings.language === "en" ? "en" : "az");
+      const language = payload.language || (normalizeLanguage(currentSettings.language));
       if (!payload.force && existingSummary?.sourceHash === sourceHash && existingSummary.language === language) {
         return res.status(200).json({
           summary: existingSummary,
@@ -2073,7 +2127,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
         });
         if (res.destroyed || res.writableEnded) return;
         await assertExecutionAuthorized(controller.signal);
-        if (summary.degraded) {
+        if ("degraded" in summary && summary.degraded) {
           return res.status(503).json({ code: "MEMORY_SUMMARY_UNAVAILABLE", error: "Yaddaş icmalı hazırda yenilənə bilmir." });
         }
         req.securityContext?.markMutationPending?.();
@@ -2146,6 +2200,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
     "/forgot-password",
     limit(authStore, "forgot-password-ip", 20, 30 * 60),
     limit(authStore, "forgot-password", 6, 30 * 60, (req) => normalizeEmail(req.body?.email)),
+    limit(authStore, "forgot-password", 6, 30 * 60, (req) => normalizeEmail(req.body?.email), { perAccount: true }),
     asyncRoute(async (req, res) => {
     const generic = { message: "Bu e-poçt sistemdə varsa, şifrə yeniləmə keçidi göndərildi." };
     const parsed = ForgotPasswordSchema.safeParse(req.body);
@@ -2158,7 +2213,7 @@ export function createAuthRouter({ userRepository, authStore, emailService, stra
             const rawToken = randomBytes(32).toString("base64url");
             await authStore.createResetToken(hashOpaqueToken(rawToken), user.id, RESET_TTL_SECONDS, { purpose: "password-reset", authVersion: user.authVersion || 1 });
             const resetUrl = `${canonicalAppUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
-            await emailService.sendPasswordResetEmail({ email: user.email, fullName: user.fullName, resetUrl });
+            await emailService.sendPasswordResetEmail({ email: user.email, fullName: user.fullName, resetUrl, language: user.settings?.language });
           }
         : null,
     );

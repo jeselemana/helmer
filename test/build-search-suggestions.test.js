@@ -1,3 +1,4 @@
+import { t as translate } from "../public/i18n.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -8,6 +9,7 @@ const panel = source.slice(source.indexOf('function buildOrchestrationMetaPanel(
 function harness(t) {
   const dom = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://helmer.local' });
   t.after(() => dom.window.close());
+  dom.window.t = (key, params) => translate(key, params, "en");
   dom.window.eval(`function element(tag, cls, text) { const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=text;return n; }\n${extraction}\n${panel}\nwindow.renderPanel = buildOrchestrationMetaPanel;`);
   return dom.window;
 }

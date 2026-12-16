@@ -1,4 +1,5 @@
-import { getLanguage, formatDate as i18nFormatDate } from "./i18n.js";
+import { getLanguage, t } from "./i18n.js";
+import { normalizeLanguage } from "./languages.js";
 
 function escapeDocument(value) {
   return String(value ?? "")
@@ -21,7 +22,7 @@ function xmlCell(value) {
   return escapeDocument(value).replaceAll("\n", "&#10;");
 }
 
-const EXPORT_STRINGS = {
+export const EXPORT_STRINGS = {
   az: {
     priority: "Prioritet",
     expectedOutcome: "🎯 Gözlənilən nəticə:",
@@ -76,17 +77,107 @@ const EXPORT_STRINGS = {
     excelTargetMitigation: "Target / Mitigation",
     excelRationale: "Rationale",
     excelNextStep: "Next Step",
+    sheetNextSteps: "Next Steps",
+  },
+  tr: {
+    priority: "Öncelik",
+    expectedOutcome: "🎯 Beklenen sonuç:",
+    risk: "Risk",
+    docHeadingStrategy: "Strateji",
+    docHeadingActionPlan: "Uygulama planı",
+    docHeadingKpis: "Temel performans göstergeleri (KPI)",
+    docHeadingNextSteps: "İlk adımlar",
+    docHeadingSources: "Kullanılan kaynaklar",
+    sheetStrategy: "Strateji",
+    sheetActionPlan: "Eylem planı",
+    sheetKpisAndRisks: "KPI’lar ve riskler",
+    csvHeaders: ["Tür", "Aşama / Ad", "Eylem / Açıklama", "Öncelik / Hedef", "Beklenen sonuç"],
+    csvActionPlanType: "Eylem planı",
+    excelSummary: "Özet",
+    excelLevel: "Düzey",
+    excelSection: "Bölüm",
+    excelContent: "İçerik",
+    excelHighlights: "Öne çıkanlar",
+    excelPhase: "Aşama",
+    excelAction: "Eylem",
+    excelType: "Tür",
+    excelNameRisk: "Ad / Risk",
+    excelTargetMitigation: "Hedef / Risk azaltma önlemi",
+    excelRationale: "Gerekçe",
+    excelNextStep: "Sonraki adım",
+    sheetNextSteps: "Sonraki adımlar",
+  },
+  es: {
+    priority: "Prioridad",
+    expectedOutcome: "🎯 Resultado esperado:",
+    risk: "Riesgo",
+    docHeadingStrategy: "Estrategia",
+    docHeadingActionPlan: "Plan de ejecución",
+    docHeadingKpis: "Indicadores clave de rendimiento (KPI)",
+    docHeadingNextSteps: "Próximos pasos inmediatos",
+    docHeadingSources: "Fuentes consultadas",
+    sheetStrategy: "Estrategia",
+    sheetActionPlan: "Plan de acción",
+    sheetKpisAndRisks: "KPI y riesgos",
+    csvHeaders: ["Tipo", "Fase / Nombre", "Acción / Descripción", "Prioridad / Meta", "Resultado esperado"],
+    csvActionPlanType: "Plan de acción",
+    excelSummary: "Resumen",
+    excelLevel: "Nivel",
+    excelSection: "Sección",
+    excelContent: "Contenido",
+    excelHighlights: "Puntos clave",
+    excelPhase: "Fase",
+    excelAction: "Acción",
+    excelType: "Tipo",
+    excelNameRisk: "Nombre / Riesgo",
+    excelTargetMitigation: "Meta / Medida de mitigación",
+    excelRationale: "Justificación",
+    excelNextStep: "Siguiente paso",
+    sheetNextSteps: "Próximos pasos",
+  },
+  ru: {
+    priority: "Приоритет",
+    expectedOutcome: "🎯 Ожидаемый результат:",
+    risk: "Риск",
+    docHeadingStrategy: "Стратегия",
+    docHeadingActionPlan: "План реализации",
+    docHeadingKpis: "Ключевые показатели эффективности (KPI)",
+    docHeadingNextSteps: "Ближайшие шаги",
+    docHeadingSources: "Использованные источники",
+    sheetStrategy: "Стратегия",
+    sheetActionPlan: "План действий",
+    sheetKpisAndRisks: "KPI и риски",
+    csvHeaders: ["Тип", "Этап / Название", "Действие / Описание", "Приоритет / Цель", "Ожидаемый результат"],
+    csvActionPlanType: "План действий",
+    excelSummary: "Краткое изложение",
+    excelLevel: "Уровень",
+    excelSection: "Раздел",
+    excelContent: "Содержание",
+    excelHighlights: "Главное",
+    excelPhase: "Этап",
+    excelAction: "Действие",
+    excelType: "Тип",
+    excelNameRisk: "Название / Риск",
+    excelTargetMitigation: "Цель / Мера снижения риска",
+    excelRationale: "Обоснование",
+    excelNextStep: "Следующий шаг",
+    sheetNextSteps: "Следующие шаги",
   },
 };
 
 function normalizeExportLang(lang) {
   const raw = String(lang || getLanguage() || "").trim().toLowerCase();
-  return raw === "en" ? "en" : "az";
+  return normalizeLanguage(raw);
 }
 
 function getExportLocale(lang) {
   const currentLang = normalizeExportLang(lang);
-  return EXPORT_STRINGS[currentLang] || EXPORT_STRINGS.az;
+  return EXPORT_STRINGS[currentLang];
+}
+
+function priorityLabel(value, lang) {
+  const labels = { high: "ui.highPriority", medium: "ui.mediumPriority", low: "ui.planned" };
+  return Object.hasOwn(labels, value) ? t(labels[value], {}, normalizeExportLang(lang)) : value;
 }
 
 function extractSafeExportSources(strategy, { deduplicate = true } = {}) {
@@ -164,7 +255,7 @@ export function createStrategyPdfRequest(strategy, lang = null) {
   };
 }
 
-export async function exportStrategyToPDF(strategy, lang = null, { signal } = {}) {
+export async function exportStrategyToPDF(strategy, lang = null, { signal = undefined } = {}) {
   const response = await fetch("/api/strategy/export/pdf", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/pdf" },
@@ -215,7 +306,7 @@ export function createDocumentExport(strategy, lang = null) {
 export function createSpreadsheetExport(strategy, lang = null) {
   const strings = getExportLocale(lang);
   const rows = [strings.csvHeaders];
-  (strategy.priorities || []).forEach((item) => rows.push([strings.priority, item.title, item.description, item.priority, ""]));
+  (strategy.priorities || []).forEach((item) => rows.push([strings.priority, item.title, item.description, priorityLabel(item.priority, lang), ""]));
   (strategy.actionPlan || []).forEach((phase) =>
     (phase.actions || []).forEach((action) => rows.push([strings.csvActionPlanType, phase.phase, action, "", phase.expectedOutcome])),
   );
@@ -237,7 +328,7 @@ export function createExcelExport(strategy, lang = null) {
   const overview = [
     [strings.sheetStrategy, strategy.title], [strings.excelSummary, strategy.summary], [],
     [strings.priority, strings.excelContent, strings.excelLevel],
-    ...(strategy.priorities || []).map((item) => [item.title, item.description, item.priority]), [],
+    ...(strategy.priorities || []).map((item) => [item.title, item.description, priorityLabel(item.priority, lang)]), [],
     [strings.excelSection, strings.excelContent, strings.excelHighlights],
     ...(strategy.sections || []).map((section) => [section.title, section.content, (section.bullets || []).join(" • ")]),
   ];

@@ -1,3 +1,4 @@
+import { t } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -7,7 +8,6 @@ import { aiConfig } from "../src/services/ai/config.js";
 import { getPricingForModel, calculateEstimatedCost } from "../src/services/telemetry/pricing.js";
 import {
   PlannerTaskSummaryItemSchema,
-  PlannerTaskSummaryOutputSchema,
 } from "../src/domain/strategy.js";
 import {
   summarizeTasksWithLuna,
@@ -18,7 +18,6 @@ import {
   createPlannerRouter,
   TaskInputSchema,
   BatchCreateTasksSchema,
-  UpdateTaskSchema,
   SummarizeTasksSchema,
 } from "../src/http/planner-router.js";
 
@@ -151,6 +150,7 @@ test("5. summarizeTasksWithLuna executes with gpt-6-luna and validates output st
     },
   };
 
+  /** @type {{usage: {totalTokens: number}} | null} */
   let usageReported = null;
   const result = await summarizeTasksWithLuna({
     tasks: mockTasks,
@@ -230,6 +230,7 @@ test("7. POST /api/planner route validates strictly and adds individual task wit
   };
 
   let responseStatus = 200;
+  /** @type {{task: {title: string, timeframe: string, status: string}} | null} */
   let responseBody = null;
   const res = {
     status(code) {
@@ -328,6 +329,7 @@ test("8. POST /api/planner/summarize enforces tenant isolation (Rule 3) and retu
 
   // 2. Legitimate owner request
   let legitStatus = 200;
+  /** @type {{model: string, tasks: {title: string, status: string}[]} | null} */
   let legitBody = null;
   await summarizeHandler(
     {
@@ -372,10 +374,10 @@ test("9. Frontend and CSS integrity: XSS protection, dark mode parity, model nam
   assert.ok(scriptContent.includes("planner-modal-item-text"), "Uses secure element textSpan for task title");
 
   // 5. Toast messaging accurately reflects requirements
-  assert.ok(scriptContent.includes("1 tapşırıq Planner-ə əlavə edildi ✓"), "Single task AZ toast match");
-  assert.ok(scriptContent.includes("1 task added to Planner ✓"), "Single task EN toast match");
-  assert.ok(scriptContent.includes("tapşırıq Planner-ə əlavə edildi ✓"), "Bulk tasks AZ toast match");
-  assert.ok(scriptContent.includes("tasks added to Planner ✓"), "Bulk tasks EN toast match");
+  assert.ok(t("ui.1TaskAddedToPlanner", {}, "az") === "1 tapşırıq Planner-ə əlavə edildi ✓", "Single task AZ toast match");
+  assert.ok(t("ui.1TaskAddedToPlanner", {}, "en") === "1 task added to Planner ✓", "Single task EN toast match");
+  assert.ok(t("ui.tasksAdded", { count: 2 }, "az") === "2 tapşırıq Planner-ə əlavə edildi ✓", "Bulk tasks AZ toast match");
+  assert.ok(t("ui.tasksAdded", { count: 2 }, "en") === "2 tasks added to Planner ✓", "Bulk tasks EN toast match");
 
   // 6. Duplicate prevention and Added indicator
   assert.ok(scriptContent.includes("isTaskAlreadyInPlanner"), "Must check if task is already in planner");
@@ -390,9 +392,14 @@ test("9. Frontend and CSS integrity: XSS protection, dark mode parity, model nam
   assert.ok(styleContent.includes('[data-theme="dark"] .planner-modal-confirm-btn'), "Dark mode parity for modal button");
   assert.ok(styleContent.includes('[data-theme="dark"] .checklist-item .item-plan-btn.is-added'), "Dark mode parity for is-added button");
 
-  // 8. i18n dictionary contains required planner keys without model name
-  assert.ok(i18nContent.includes('modalBadge: "✦ AI Xülasəsi"'));
-  assert.ok(i18nContent.includes('addAllManualBtn: "Olduğu kimi əlavə et"'));
-  assert.ok(i18nContent.includes('tabAiSummary: "✦ AI Xülasəsi"'));
-  assert.ok(i18nContent.includes('toastSingleAdded: "1 tapşırıq Planner-ə əlavə edildi ✓"'));
+  const languages = ["az", "en", "tr", "es", "ru"];
+  const labels = ["✦ AI Xülasəsi", "✦ AI Summary", "✦ Yapay zekâ özeti", "✦ Resumen con IA", "✦ Сводка ИИ"];
+  for (const key of ["ui.aiSummary", "ui.aiSummaryVariant"]) {
+    assert.ok(scriptContent.includes(`t("${key}")`));
+    assert.deepEqual(languages.map(lang => t(key, {}, lang).trim()), labels);
+  }
+  assert.ok(scriptContent.includes('t("ui.addAllAsIs")'));
+  assert.deepEqual(languages.map(lang => t("ui.addAllAsIs", {}, lang)), [
+    "Olduğu kimi əlavə et", "Add All As Is", "Tümünü olduğu gibi ekle", "Agregar todo sin cambios", "Добавить всё без изменений",
+  ]);
 });

@@ -84,6 +84,10 @@ test("about.js powers editorial telemetry switching, vector diagrams, and Gemini
   globalThis.window = window;
   globalThis.document = document;
   globalThis.IntersectionObserver = class {
+    root = null;
+    rootMargin = "0px";
+    thresholds = [0];
+    takeRecords() { return []; }
     observe() {}
     unobserve() {}
     disconnect() {}

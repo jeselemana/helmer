@@ -66,11 +66,11 @@ test("user store migration and uniqueness are deterministic", async (t) => {
   await repository.create({ fullName: "Test User", username: "Test.User", email: "TEST@example.com", passwordHash });
   await assert.rejects(
     repository.create({ fullName: "Other", username: "test.user", email: "other@example.com", passwordHash }),
-    (error) => error.code === "USER_CONFLICT" && error.field === "username",
+    (/** @type {NodeJS.ErrnoException & {field: string}} */ error) => error.code === "USER_CONFLICT" && error.field === "username",
   );
   await assert.rejects(
     repository.create({ fullName: "Other", username: "other", email: "test@EXAMPLE.com", passwordHash }),
-    (error) => error.code === "USER_CONFLICT" && error.field === "email",
+    (/** @type {NodeJS.ErrnoException & {field: string}} */ error) => error.code === "USER_CONFLICT" && error.field === "email",
   );
 });
 
@@ -541,7 +541,9 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
     aud: "test-google-client-id.apps.googleusercontent.com",
     exp: Math.floor(Date.now() / 1000) + 3600,
   };
+  /** @type {{code_challenge: string, code_challenge_method: string, nonce: string} | null} */
   let lastGeneratedAuthOpts = null;
+  /** @type {{codeVerifier: string} | null} */
   let lastTokenExchangeOpts = null;
   let mockIdTokenPayload = null;
   const verificationCodes = new Map();
@@ -972,6 +974,7 @@ test("Google OAuth 2.0 / OIDC PKCE (S256), state binding, token validation, and 
   const cancel = await fetch(`${base}/api/auth/google/authorize?intent=signup&returnTo=%2Fworkspace%3Fmode%3Dask`, { redirect: "manual" });
   const cancelState = new URL(cancel.headers.get("location")).searchParams.get("state");
   const cancelCookies = cancel.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  /** @type {RequestInit} */
   const cancelOptions = { redirect: "manual", headers: { Cookie: cancelCookies } };
   const cancelled = await fetch(`${base}/api/auth/google/callback?error=access_denied&state=${cancelState}`, cancelOptions);
   assert.equal(cancelled.headers.get("location"), "/signup?error=GOOGLE_OAUTH_CANCELLED&returnTo=%2Fworkspace%3Fmode%3Dask");
@@ -1137,7 +1140,6 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
     trackEvent: () => {},
     setStatus: (s) => { sandbox.state.status = s; },
     setError: (err) => { sandbox.state.error = err?.message || String(err); },
-    QUICK_ACTIONS: [["sharpen_positioning", "Mövqelənməni kəskinləşdir"]],
     AbortController,
     console,
     Date,
@@ -1204,11 +1206,15 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   };
 
   // Deferred resolvers to simulate slow in-flight requests started while Account A was active
+  /** @type {(value?: unknown) => void} */
   let resolveSlowAccountAStrategies;
+  /** @type {(value?: unknown) => void} */
   let resolveSlowAccountAChats;
+  /** @type {(value?: unknown) => void} */
   let resolveSlowAccountAPlanner;
+  /** @type {(value?: unknown) => void} */
   let resolveSlowAccountARefinement;
-  let PendingApiHandler = (url) => {
+  let PendingApiHandler = (url, _options = undefined) => {
     if (url === "/api/strategy") {
       return new Promise((resolve) => { resolveSlowAccountAStrategies = resolve; });
     }
@@ -1220,7 +1226,7 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
     }
     throw new Error(`Unexpected api call: ${url}`);
   };
-  let PendingAuthRequestHandler = (url) => {
+  let PendingAuthRequestHandler = (url, _options = undefined) => {
     if (url === "/api/planner") {
       return new Promise((resolve) => { resolveSlowAccountAPlanner = resolve; });
     }
@@ -1242,7 +1248,7 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
   const inFlightStratsA = sandbox.loadSavedStrategies();
   const inFlightChatsA = sandbox.loadSavedChats();
   const inFlightPlannerA = sandbox.loadPlannerTasks();
-  const inFlightRefineA = sandbox.requestRefinement("sharpen_positioning", "Make Account A strategy sharper");
+  const inFlightRefineA = sandbox.requestRefinement("custom", "Make Account A strategy sharper");
   assert.equal(sandbox.state.status, "refining");
   let refineControllerAborted = false;
   sandbox.currentAbortController.signal.addEventListener("abort", () => { refineControllerAborted = true; });

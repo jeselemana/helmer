@@ -1,3 +1,4 @@
+import { nextLanguage } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -11,7 +12,7 @@ const scriptSourceRaw = await fs.readFile(new URL("../public/script.js", import.
 
 function buildAuthHarness(tester, {
   url = "https://helmer.test/",
-  fetchImpl,
+  fetchImpl = undefined,
   googleClientId = "test-one-tap-client.apps.googleusercontent.com",
   language = "az",
   hasGsi = true,
@@ -86,6 +87,7 @@ function buildAuthHarness(tester, {
   context.fetch = defaultFetch;
   context.requestAnimationFrame = (fn) => setTimeout(fn, 0);
   context.t = (key, params) => t(key, params, currentLanguage);
+  context.nextLanguage = nextLanguage;
   context.getLanguage = () => currentLanguage;
   context.setLanguage = (next) => { currentLanguage = next; };
   context.LEGAL_REVISION = LEGAL_REVISION;
@@ -271,6 +273,7 @@ test("4. One Tap credential callback handles existing Google user (-> /workspace
       return null;
     },
   });
+  /** @type {{id: string} | null} */
   let signedInUser = null;
   await existing.exports.initializeAuthentication(async (user) => {
     signedInUser = user;

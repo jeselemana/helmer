@@ -101,7 +101,7 @@ function setup(t) {
   };
 }
 
-test("mobile Ask finishes once after rendering final text, artifact cards and actions", t => {
+test("mobile Ask finishes once after rendering final text and actions", t => {
   const { w, message, calls, flushFrames } = setup(t);
   const writer = w.createWriter(message);
   writer.append("770");
@@ -112,9 +112,9 @@ test("mobile Ask finishes once after rendering final text, artifact cards and ac
   message.artifacts = [{}];
   w.finishAskResponse(message, 2);
   flushFrames();
-  assert.deepEqual(calls, [["relative", 170, "instant"]]);
+  assert.deepEqual(calls, [["relative", 120, "instant"]]);
   assert.equal(w.document.querySelector(".ask-rich-text").textContent, "820");
-  assert.equal(w.document.querySelectorAll(".ask-artifact-card").length, 1);
+  assert.equal(w.document.querySelectorAll(".ask-artifact-card").length, 0);
   assert.equal(w.document.querySelectorAll(".ask-message-actions").length, 1);
   assert.equal(w.document.querySelector(".is-streaming"), null);
 });

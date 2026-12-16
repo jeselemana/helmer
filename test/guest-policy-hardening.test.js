@@ -1,3 +1,4 @@
+import { createAskHandler } from "../src/http/ask-handler.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -13,7 +14,6 @@ import {
 } from '../src/services/security/config.js';
 import { GUEST_RESTRICTION_NOTICES } from '../src/services/ai/prompts.js';
 import { createAskExecutionGuard } from '../src/http/ask-execution-guard.js';
-import { createCapabilityRouter } from '../src/http/capability-router.js';
 import { createPlannerRouter } from '../src/http/planner-router.js';
 import { createStrategyRouter } from '../src/http/strategy-router.js';
 
@@ -35,19 +35,20 @@ async function fixture(t, { redis = null, env = {}, storedChat = null } = {}) {
   app.use(express.json());
   app.use((req, res, next) => {
     req.ownerId = `guest_${req.get('X-Test-Owner') || 'fixture'}`;
-    req.securityContext = { providerStarted: false };
+    req.securityContext = { ownerId: req.ownerId, providerStarted: false };
     next();
   });
   app.use(policy.middleware());
   app.use('/api/planner', createPlannerRouter(blockedStorage));
   app.use('/api/strategy', createStrategyRouter(blockedStorage));
-  app.use('/api/ask', createAskExecutionGuard({ allowGuest: true }), createCapabilityRouter({
-    allowGuestChat: true,
-    registry: { get() {}, reference() {}, resolve() { return []; } },
-    chats: { async getById() { return storedChat; } },
-    artifacts: blockedStorage, strategies: blockedStorage, planner: blockedStorage,
-  }));
+  app.use('/api/ask', createAskExecutionGuard({ allowGuest: true }));
   // Deterministic provider stand-in after the same policy, guard, and strict Ask router as production.
+  if (storedChat) app.post('/api/ask', createAskHandler({
+    configured: () => true, chatRepository: { getById: async () => storedChat },
+    strategyRepository: blockedStorage, plannerRepository: blockedStorage,
+    researchService: null, learningLoop: null, telemetryService: null,
+    sanitizeGroundingMetadata: value => value, generateAsk: async () => { providers++; return assert.fail("Guest reached provider"); },
+  }));
   app.post('/api/ask', (req, res) => {
     if (req.body.messages.at(-1).content === 'reject-before-provider') {
       return res.status(400).json({ code: 'REJECTED' });
@@ -119,7 +120,7 @@ test('direct premium model requests require authentication before guest executio
   assert.equal((await f.ask({ model: 'auto' })).status, 200);
 });
 
-test('guest HTTP: direct Planner, saved strategy, research, user, and artifacts routes stop before storage', async t => {
+test('guest HTTP: direct Planner, saved strategy, research and user routes stop before storage', async t => {
   const f = await fixture(t);
   for (const [path, method, feature] of [
     ['/api/planner', 'GET', 'planner'], ['/api/planner', 'POST', 'planner'],
@@ -136,7 +137,6 @@ test('guest HTTP: direct Planner, saved strategy, research, user, and artifacts 
   }
   for (const [path, method] of [
     ['/api/user/memory', 'GET'],
-    ['/api/artifacts', 'POST'],
     ['/api/ask/research', 'POST'],
   ]) {
     const response = await fetch(f.base + path, { method });
@@ -166,7 +166,7 @@ test('guest HTTP: explicit and automatic Thinking, files and context are rejecte
   assert.equal(f.providers(), 2);
 });
 
-test('guest HTTP: legacy chat context is blocked without querying strategy or artifact storage', async t => {
+test('guest HTTP: saved-strategy chat context is blocked before querying strategy storage', async t => {
   const id = randomUUID();
   const f = await fixture(t, { storedChat: { id, strategyId: randomUUID(), messages: [], revision: 1 } });
   const response = await f.ask({ chatId: id });
@@ -190,8 +190,7 @@ test('guest HTTP: changing the guest cookie cannot evade the IP per-minute rate 
 test('guest HTTP: finish plus close aborts request signal cleanly', async t => {
   const policy = new AiPolicy({ redis: null, env: { GUEST_ASK_RATE_LIMIT_PER_MINUTE: '3' } });
   const req = { method: 'POST', path: '/api/ask', ownerId: 'guest_signal_test', ip: '127.0.0.1', body: {}, securityContext: {}, get: () => 'guest-signal-fixture-key' };
-  const res = new EventEmitter();
-  res.json = () => {};
+  const res = Object.assign(new EventEmitter(), { json() {} });
   await policy.middleware()(req, res, () => {});
   res.emit('finish'); res.emit('close');
   assert.equal(req.securityContext.signal.aborted, true);
@@ -310,6 +309,7 @@ test('production Redis: concurrent owner rejection and duplicate idempotency wor
   const policy = new AiPolicy({ redis, env: { NODE_ENV: 'production', GUEST_ASK_RATE_LIMIT_PER_MINUTE: '5' } });
   const request = key => ({ method: 'POST', path: '/api/ask', ownerId: 'guest_same', ip: '127.0.0.1', body: {}, securityContext: {}, get: () => key });
   const response = () => Object.assign(new EventEmitter(), {
+    statusCode: 200, body: null,
     setHeader() {},
     status(value) { this.statusCode = value; return this; },
     json(value) { this.body = value; },

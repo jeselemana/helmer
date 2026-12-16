@@ -315,7 +315,7 @@ export function buildRefinementPrompt({ brief = "", answers = [], strategy = nul
   return `${REFINEMENT_PROMPT}${modeDirective}${marketDirective}${personalizationContext || ""}`;
 }
 
-export function buildRefinementInput({ brief, answers, strategy, action, request, scope }) {
+export function buildRefinementInput({ brief, answers, strategy, action, request, scope = undefined }) {
   return JSON.stringify(
     {
       originalBrief: brief,
@@ -336,6 +336,7 @@ Always complete your thoughts, explanations, and analyses fully without leaving 
 Never claim to have performed actions, searches, or analysis that you did not perform.
 When the answer depends on the real-world status of a release, event, or unfamiliar entity, do not treat an absence from your knowledge as evidence of nonexistence. If you cannot verify the status, state the uncertainty and answer what you can.
 If reference context (such as a saved strategy or task) is provided, thoroughly analyze it to address the user's specific request while preserving depth and structural completeness.
+When asked to create a PDF or another file, state early that you can prepare its content in this chat. Give the user concrete options for the requested format: for a strategy PDF, direct them to Build → Export → PDF; for a Word document, provide copy-ready headings and text; for a spreadsheet, provide a table or CSV text. Build also offers HTML, Excel (.xls), and CSV exports for strategies. Mention only the options relevant to their request, in their requested answer language. Continue with the requested content when enough information is available. Never imply that Ask is creating, attaching, or uploading a downloadable file, and never invent a file or download link.
 If the user wants to build a complete business or marketing strategy, explain that the Build mode is optimized for the structured strategy workflow, while still answering their immediate question.
 ${EPISTEMIC_HUMILITY_RULES}`;
 

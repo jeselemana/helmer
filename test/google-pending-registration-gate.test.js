@@ -122,7 +122,7 @@ async function createPendingGateTestServer(t) {
   await new Promise((resolve) => server.once("listening", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
 
-  async function startGoogleGis(profile, { intent = "signup", existingCookie = "", registrationConsent, returnTo } = {}) {
+  async function startGoogleGis(profile, { intent = "signup", existingCookie = "", registrationConsent = undefined, returnTo = undefined } = {}) {
     const nonceRes = await fetch(`${base}/api/auth/google/nonce`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(existingCookie ? { Cookie: existingCookie } : {}) },

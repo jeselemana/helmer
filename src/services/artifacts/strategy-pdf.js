@@ -1,3 +1,5 @@
+import { LANGUAGES } from "../../../public/languages.js";
+import { ui } from "../../../public/locales/ui.js";
 import { z } from "zod";
 import { StrategySchema } from "../../domain/strategy.js";
 import { pdfCitationUrl, renderPdfReport } from "./pdf-report.js";
@@ -17,7 +19,7 @@ const pdfStrategy = z.object({
 }).strict();
 
 export const StrategyPdfRequestSchema = z.object({
-  language: z.enum(["az", "en"]),
+  language: z.enum(LANGUAGES),
   strategy: pdfStrategy,
   sources: z.array(z.object({
     index: z.number().int().min(0).max(19),
@@ -32,7 +34,7 @@ export const StrategyPdfRequestSchema = z.object({
   }
 });
 
-const copy = {
+export const strategyPdfCopy = {
   az: {
     report: "Strateji hesabat və icra planı",
     context: "Strateji kontekst",
@@ -69,10 +71,65 @@ const copy = {
     steps: "Next steps",
     sources: "Sources used",
   },
+  tr: {
+    report: "Strateji raporu ve uygulama planı",
+    context: "Stratejik bağlam",
+    contextLabels: { business: "İşletme", objective: "Amaç", market: "Pazar", targetAudience: "Hedef kitle" },
+    priorities: "Stratejik öncelikler",
+    priorityColumns: ["Öncelik", "Düzey", "Açıklama"],
+    decisions: "Stratejik konumlandırma ve yön",
+    roadmap: "Uygulama planı",
+    stage: "Aşama",
+    outcome: "Beklenen sonuç",
+    metrics: "Başarı ölçütleri ve KPI’lar",
+    metricColumns: ["Gösterge", "Hedef", "Gerekçe"],
+    risks: "Riskler ve önlemler",
+    riskColumns: ["Risk", "Risk azaltma önlemi"],
+    assumptions: "Varsayımlar",
+    steps: "Sonraki adımlar",
+    sources: "Kullanılan kaynaklar",
+  },
+  es: {
+    report: "Informe estratégico y plan de ejecución",
+    context: "Contexto estratégico",
+    contextLabels: { business: "Empresa", objective: "Objetivo", market: "Mercado", targetAudience: "Público objetivo" },
+    priorities: "Prioridades estratégicas",
+    priorityColumns: ["Prioridad", "Nivel", "Descripción"],
+    decisions: "Posicionamiento y dirección estratégica",
+    roadmap: "Plan de ejecución",
+    stage: "Fase",
+    outcome: "Resultado esperado",
+    metrics: "Métricas de éxito y KPI",
+    metricColumns: ["Indicador", "Meta", "Justificación"],
+    risks: "Riesgos y medidas de mitigación",
+    riskColumns: ["Riesgo", "Medida de mitigación"],
+    assumptions: "Supuestos",
+    steps: "Próximos pasos",
+    sources: "Fuentes consultadas",
+  },
+  ru: {
+    report: "Стратегический отчёт и план реализации",
+    context: "Стратегический контекст",
+    contextLabels: { business: "Бизнес", objective: "Цель", market: "Рынок", targetAudience: "Целевая аудитория" },
+    priorities: "Стратегические приоритеты",
+    priorityColumns: ["Приоритет", "Уровень", "Описание"],
+    decisions: "Стратегическое позиционирование и направление",
+    roadmap: "План реализации",
+    stage: "Этап",
+    outcome: "Ожидаемый результат",
+    metrics: "Показатели успеха и KPI",
+    metricColumns: ["Показатель", "Цель", "Обоснование"],
+    risks: "Риски и меры по их снижению",
+    riskColumns: ["Риск", "Мера снижения риска"],
+    assumptions: "Допущения",
+    steps: "Следующие шаги",
+    sources: "Использованные источники",
+  },
 };
 
 export function strategyPdfReport({ strategy, language, sources, evidence }) {
-  const labels = copy[language];
+  const labels = strategyPdfCopy[language];
+  /** @type {Array<{kind: string, value: string, level?: number, label?: string, actions?: string[], outcome?: string, outcomeLabel?: string} | {kind: string, items: string[], ordered: boolean} | {kind: string, headers: readonly string[], rows: string[][]} | {kind: string, title: string, url: string}>} */
   const blocks = [{ kind: "lead", value: strategy.summary }];
   const heading = (value, level = 1) => ({ kind: "heading", value, level });
   const list = (items, ordered = false) => ({ kind: "list", items, ordered });
@@ -86,9 +143,11 @@ export function strategyPdfReport({ strategy, language, sources, evidence }) {
     for (const [label, value] of context) blocks.push({ kind: "detail", label, value });
   }
   if (strategy.priorities?.length) {
+    const { highPriority, mediumPriority, planned } = ui[language];
+    const levels = { high: highPriority, medium: mediumPriority, low: planned };
     blocks.push(heading(labels.priorities), {
       kind: "table", headers: labels.priorityColumns,
-      rows: strategy.priorities.map(item => [item.title, item.priority, item.description]),
+      rows: strategy.priorities.map(item => [item.title, levels[item.priority], item.description]),
     });
   }
   if (strategy.sections?.length) {

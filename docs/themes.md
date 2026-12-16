@@ -17,13 +17,10 @@ Follow-up adjustment: the shared Build/Ask composer now uses 32px corners in bot
 
 Run `npm run check` and `npm test`. Theme tests cover first-paint restoration, default/invalid values, both persisted choices, unavailable storage, cross-tab updates, dynamic controls, disabled controls, entry-point loading order, token completeness, and 4.5:1 contrast for dark text tokens against the main surfaces.
 
-For browser checks, run `node dev/homepage-preview-server.mjs` and open `http://127.0.0.1:5052/`. This existing local fixture server makes no model calls and does not use real account data. `/__theme-mobile` embeds the actual workspace and homepage at 390px and sign-in at 320px.
-
-Verified during implementation:
-
-- 74 tests pass; syntax checks and `git diff --check` pass.
-- All original stylesheet rules resolve to their exact Light values after substituting compatibility fallbacks. The desktop homepage screenshot matched the baseline pixel-for-pixel outside the added switch area.
-- Dark workspace/homepage, archive cards and menus, strategy documents and refinement/export popovers, planner, usage, settings, legal forms, authentication, admin, and mobile layouts were inspected.
-- Reload and cross-tab persistence were checked; changing the theme preserved the open refinement popover and its unsent draft.
+Run the local app with isolated test data. Check both themes at desktop and mobile widths. Verify first paint, reload, cross-tab updates, and preservation of unsent drafts when changing themes. Use fixture responses for generation.
 
 The original brand fill with white text is preserved, including its existing contrast characteristics; the semantic text-token contrast test is not a claim of full application WCAG certification.
+
+## Localization release gate
+
+All developers and coding agents must follow the [five-language policy](localization.md). New and modified user-facing content ships together in `az`, `en`, `tr`, `es` and `ru`. Translation parity, safe interpolation, plural rules, browser checks and offline email rendering are required for completion and release.

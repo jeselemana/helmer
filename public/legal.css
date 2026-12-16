@@ -316,6 +316,15 @@ button { font: inherit; }
   .legal-details-list .legal-meta-item { grid-template-columns: 1fr; gap: 0; }
 }
 
+/* Preserve touch target sizes when the five language options need another row. */
+@media (max-width: 28rem) {
+  .legal-header-inner { grid-template-columns: minmax(0, 1fr); }
+  .legal-header-actions { grid-row: 2; justify-self: start; }
+  .legal-header-tabs { grid-row: 3; }
+}
+
+.legal-tab-link, .legal-hero-title { overflow-wrap: anywhere; }
+
 @media print {
   @page { margin: 16mm; }
   :root[data-theme], :root {

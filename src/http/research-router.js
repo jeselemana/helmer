@@ -2,7 +2,6 @@ import express from "express";
 import { randomUUID } from "node:crypto";
 import { z } from 'zod';
 import { CreateResearchJobSchema } from "../services/ai/research-service.js";
-import { hasGeminiConfiguration } from "../services/ai/config.js";
 import { requireAuth } from "./auth-middleware.js";
 
 const MAX_STREAM_BYTES = 1024 * 1024;
@@ -10,7 +9,7 @@ const MAX_STREAMS = 64;
 const MAX_STREAMS_PER_OWNER = 3;
 const MAX_STREAM_DURATION_MS = 11 * 60 * 1000;
 
-export function createResearchRouter({ researchService, chatRepository, strategyRepository = null, plannerRepository = null, authStore, redis = null, rateLimit = null, readRateLimit = null }) {
+export function createResearchRouter({ researchService, chatRepository = undefined, strategyRepository = null, plannerRepository = null, authStore = undefined, redis = null, rateLimit = null, readRateLimit = null }) {
   const router = express.Router();
   router.use(requireAuth);
 
@@ -33,15 +32,8 @@ export function createResearchRouter({ researchService, chatRepository, strategy
           code: "VALIDATION_ERROR",
         });
       }
-      if (researchService.acceptNewJobs === false) {
+      if (researchService.acceptNewJobs === false || !researchService.openAIClient) {
         return res.status(503).json({ code: "RESEARCH_DISABLED", error: "Deep Research müvəqqəti dayandırılıb." });
-      }
-
-      if (!researchService.openAIClient && !hasGeminiConfiguration() && !researchService.geminiClient) {
-        return res.status(503).json({
-          code: "GEMINI_NOT_CONFIGURED",
-          error: "Gemini xidməti konfiqurasiya edilməyib. Zəhmət olmasa GEMINI_API_KEY əlavə edin.",
-        });
       }
 
       const prompt = parsed.data.prompt || parsed.data.query;
@@ -354,7 +346,6 @@ export function createResearchRouter({ researchService, chatRepository, strategy
       backgroundPromoted: Boolean(job.backgroundPromoted),
       steps: job.steps,
       sources: job.sources || [],
-      artifacts: job.artifacts || [],
       groundingMetadata: job.groundingMetadata || null,
       reply: job.content || "",
       error: job.error || null,

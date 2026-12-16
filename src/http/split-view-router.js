@@ -47,7 +47,7 @@ export function guardSplitAsk(splitView) {
   };
 }
 
-export function createSplitViewRouter(splitView, { rateLimit, heartbeatMs = SPLIT_HEARTBEAT_MS } = {}) {
+export function createSplitViewRouter(splitView, { rateLimit = undefined, heartbeatMs = SPLIT_HEARTBEAT_MS } = {}) {
   const router = express.Router();
   router.use((_req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, no-transform");

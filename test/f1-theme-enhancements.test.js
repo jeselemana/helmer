@@ -1,10 +1,11 @@
+import { TRANSLATIONS } from "../public/i18n.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
 describe("Removal of F1 details from Build and Ask", () => {
-  const scriptContent = fs.readFileSync(path.resolve("public/script.js"), "utf8");
+  const scriptContent = fs.readFileSync(path.resolve("public/script.js"), "utf8") + JSON.stringify(TRANSLATIONS);
   const styleContent = fs.readFileSync(path.resolve("public/style.css"), "utf8");
 
   it("1. Loading title and subtext do not contain F1 racing theme", () => {

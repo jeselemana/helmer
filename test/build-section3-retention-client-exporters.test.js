@@ -1,5 +1,6 @@
-import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
-const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
+import { buildFixture } from './helpers/build-routing-fixture.js';
+const { orchestrate: fixtureBuild, provider: fixtureProvider } = buildFixture();
+import { t as translate } from "../public/i18n.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -19,13 +20,10 @@ import { AiPolicy } from '../src/services/security/ai-policy.js';
 import { PrivacyPolicy } from '../src/services/security/privacy-policy.js';
 import { configureProviderPolicy } from '../src/services/security/provider-policy.js';
 import { createStrategyRouter, strategyErrorHandler } from '../src/http/strategy-router.js';
-import { getBuildVertexClient, getGeminiClient } from '../src/services/ai/client.js';
 import { MAX_GROUNDED_CHAT_RETENTION_MS } from '../src/services/ai/grounded-chat-retention.js';
 import { createDocumentExport, createStrategyPdfRequest } from '../public/exporters.js';
 import { strategyFixture } from './helpers/build-fixtures.js';
-import { installBuildRoutingFixture } from './helpers/build-routing-fixture.js';
 
-installBuildRoutingFixture();
 
 function makeRedisStub() {
   const store = new Map();
@@ -127,7 +125,7 @@ test('730-day physical retention prunes inactive tenants across disk, .provenanc
     strategy: { ...strategyFixture(), orchestration: { searchGrounded: true } },
     versions: [{ id: randomUUID(), versionNumber: 1, data: { ...strategyFixture(), orchestration: { searchGrounded: true } }, createdAt: freshIso }],
   });
-  delete undatedRec.firstGroundedAt;
+  Reflect.deleteProperty(undatedRec, "firstGroundedAt");
   // 3) old authoritative firstGroundedAt (>730d) + recent client versions[0].createdAt -> client version date must NOT extend TTL
   const clientExtendedRec = makeSampleRecord(inactiveOwner, clientExtendedId, {
     createdAt: expiredIso,
@@ -283,10 +281,10 @@ test('730-day physical retention prunes inactive tenants across disk, .provenanc
   });
   await fs.writeFile(httpRepo.tenantFilePath(httpOwnerKey), JSON.stringify([expiredSavedRec]));
 
-  const legacyClient = getGeminiClient();
-  const origLegacyGen = legacyClient.models.generateContent;
-  t.after(() => { legacyClient.models.generateContent = origLegacyGen; });
-  legacyClient.models.generateContent = async () => ({
+  const buildProvider = fixtureProvider;
+  const origLegacyGen = buildProvider.generate;
+  t.after(() => { buildProvider.generate = origLegacyGen; });
+  buildProvider.generate = async () => ({
     text: JSON.stringify({ ...strategyFixture(), title: 'Fresh Regenerated Strategy' }),
     candidates: [{ finishReason: 'STOP' }],
   });
@@ -304,7 +302,7 @@ test('730-day physical retention prunes inactive tenants across disk, .provenanc
   app.use((req, _res, next) => { req.ownerId = httpOwner; req.user = userObj; req.auth = { user: userObj }; next(); });
   app.use(new PrivacyPolicy({ findById: async id => (id === httpOwner ? userObj : null) }).middleware());
   app.use(aiPolicy.middleware());
-  app.use('/api/strategy', createStrategyRouter(httpRepo, new LearningLoopService(new FileAiLearningRepository(path.join(httpDir, 'learning.json'), null, { mirrorToR2: false })), { buildOrchestrator: legacyBuildOrchestrator }));
+  app.use('/api/strategy', createStrategyRouter(httpRepo, new LearningLoopService(new FileAiLearningRepository(path.join(httpDir, 'learning.json'), null, { mirrorToR2: false })), { buildOrchestrator: fixtureBuild }));
   app.use(strategyErrorHandler);
 
   const server = app.listen(0, '127.0.0.1');
@@ -441,6 +439,7 @@ test('Client isolation (script.js): grounded bg job retention, detached Build st
   };
 
   let nextAuthReqBehavior = 'resolve';
+  /** @type {{resolve(value: object): void, reject(error: Error): void} | null} */
   let deferredPlannerSummarize = null;
 
   const context = {
@@ -461,7 +460,6 @@ test('Client isolation (script.js): grounded bg job retention, detached Build st
     state,
     strategyCount: null,
     progressTimer: null,
-    loadingAskPlaceholderTimer: null,
     activeAskReader: null,
     activeAskTypewriter: null,
     activeResearchStreams: new Map(),
@@ -484,7 +482,7 @@ test('Client isolation (script.js): grounded bg job retention, detached Build st
       if (onClick) n.addEventListener('click', onClick);
       return n;
     },
-    getLanguage: () => 'en',
+    t: (key, params) => translate(key, params, "en"), getLanguage: () => 'en',
     isAutoSaveStrategiesEnabled: () => true,
     isIdentityStale: (epoch, expectedUserId) => epoch !== state.identityEpoch || (expectedUserId || null) !== (state.currentUser?.id || null),
     closeSearchModal() {},

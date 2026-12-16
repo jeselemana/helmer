@@ -78,10 +78,6 @@ test("Missing terminal event after response.output_item.done recovers verified w
     ownerId: "u-recover-item-done",
     instructions: "Plan",
     webSearch: true,
-    buildDecision: {
-      routerSource: "luna", selectedProfile: "SOL_XHIGH", model: "gpt-6.2-sol",
-      effort: "xhigh", webSearch: "required", selectedSearch: "required",
-    },
   });
 
   assert.equal(calls, 1);

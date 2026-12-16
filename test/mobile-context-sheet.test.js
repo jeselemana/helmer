@@ -58,16 +58,15 @@ test("i18n.js contains complete contextSheet and modelSheet translations in both
     "title",
     "autoTitle",
     "autoDesc",
-    "flashTitle",
-    "flashDesc",
-    "thinkingTitle",
-    "thinkingOn",
-    "thinkingOff",
+    "thirdPartyModels",
   ];
 
-  for (const key of requiredModelKeys) {
-    assert.ok(typeof azModel[key] === "string" && azModel[key].length > 0, `az.ask.modelSheet.${key} is non-empty string`);
-    assert.ok(typeof enModel[key] === "string" && enModel[key].length > 0, `en.ask.modelSheet.${key} is non-empty string`);
+  for (const lang of ["az", "en", "tr", "es", "ru"]) {
+    const { ask, ui } = TRANSLATIONS[lang];
+    for (const key of requiredModelKeys) assert.ok(ask.modelSheet[key].trim(), lang + "." + key);
+    for (const key of ["new", "signinRequired", "modelAndThinkingSelection", "thinkingLevel"]) {
+      assert.ok(ui[key].trim(), lang + "." + key);
+    }
   }
 });
 

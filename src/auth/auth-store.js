@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { TenantLockManager } from "../repositories/tenant-lock.js";
 import { storageCorruption, writeJsonAtomically } from "../repositories/atomic-json-store.js";
 import {
@@ -89,9 +89,7 @@ export class FileAuthStore {
       if (this.cloud) {
         const { etag } = await this.readCloud({ force: true });
         if (!await this.writeCloud(store, etag)) {
-          const error = new Error("Auth storage concurrency conflict.");
-          error.code = "STORAGE_BUSY";
-          error.statusCode = error.status = 503;
+          const error = Object.assign(new Error("Auth storage concurrency conflict."), { code: "STORAGE_BUSY", status: 503, statusCode: 503 });
           throw error;
         }
       }
@@ -154,8 +152,9 @@ export class FileAuthStore {
         return result;
       }
 
-      const err = new Error("Auth store concurrency conflict. Maximum retries exceeded.");
-      err.code = "STORAGE_BUSY";
+      const err = Object.assign(new Error("Auth store concurrency conflict. Maximum retries exceeded."), {
+        code: "STORAGE_BUSY",
+      });
       throw err;
     });
   }
@@ -236,6 +235,12 @@ export class FileAuthStore {
       }
       store.emailVerificationTokens[id] = { userId, ...metadata, createdAt: now, expiresAt: now + ttlSeconds * 1000 };
     });
+  }
+
+  async getEmailVerificationToken(id) {
+    const { emailVerificationTokens } = await this.read(true);
+    const token = emailVerificationTokens[id];
+    return token?.expiresAt > Date.now() ? token : null;
   }
 
   async consumeEmailVerificationToken(id) {
@@ -346,6 +351,10 @@ export class RedisAuthStore {
 
   async createEmailVerificationToken(id, userId, ttlSeconds, metadata = {}) {
     await this.client.eval("local old = redis.call('get', KEYS[1]); if old then redis.call('del', 'auth:verify-email:' .. old) end; redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3]); redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[3]); return 1", { keys: [`auth:verify-current:${userId}`, `auth:verify-email:${id}`], arguments: [id, JSON.stringify({ userId, ...metadata }), String(ttlSeconds)] });
+  }
+
+  async getEmailVerificationToken(id) {
+    return parseRecord(await this.client.get(`auth:verify-email:${id}`));
   }
 
   async consumeEmailVerificationToken(id) {

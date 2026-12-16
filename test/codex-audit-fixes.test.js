@@ -62,7 +62,9 @@ test("Fix 3: FileChatRepository delete and deleteAllByOwner safely dispatch to c
   const repo = new FileChatRepository(chatsPath);
   repo.artifactRepository = { deleteChatArtifacts: async () => {} };
   let enqueued = null;
+  const ownerCleanups = [];
   repo.cleanupQueue = {
+    enqueue: async (ownerId, id, type) => { ownerCleanups.push({ ownerId, id, type }); },
     enqueueChat: async (chat) => { enqueued = chat.id; },
   };
 
@@ -76,6 +78,7 @@ test("Fix 3: FileChatRepository delete and deleteAllByOwner safely dispatch to c
   const deleted = await repo.delete(created.id, "11111111-1111-1111-1111-111111111111");
   assert.equal(deleted, true);
   assert.equal(enqueued, created.id);
+  assert.deepEqual(ownerCleanups, []);
 
   // deleteAllByOwner method
   enqueued = null;
@@ -87,40 +90,10 @@ test("Fix 3: FileChatRepository delete and deleteAllByOwner safely dispatch to c
   const deletedCount = await repo.deleteAllByOwner("11111111-1111-1111-1111-111111111111");
   assert.equal(deletedCount >= 1, true);
   assert.equal(enqueued, created2.id);
+  const ownerId = "11111111-1111-1111-1111-111111111111";
+  assert.deepEqual(ownerCleanups, [{ ownerId, id: ownerId, type: "owner" }]);
 });
 
-test("Fix 5: ArtifactRepository never produces [object Object] in binaryName when execution is an object", async (t) => {
-  const dir = await tempDir(t);
-  const repo = new ArtifactRepository(dir);
-  const plugin = {
-    id: "word",
-    name: "Word",
-    extension: "docx",
-    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  };
-  const spec = { title: "Test Doc", sections: [] };
-  const buffer = Buffer.from("dummy-docx-content");
-
-  const saved = await repo.save({
-    ownerId: "11111111-1111-1111-1111-111111111111",
-    chatId: "22222222-2222-2222-2222-222222222222",
-    plugin,
-    spec,
-    buffer,
-    execution: {
-      status: "completed",
-      startedAt: new Date().toISOString(),
-      completedAt: new Date().toISOString(),
-      steps: [],
-    },
-  });
-
-  assert.ok(saved);
-  assert.ok(saved.record.versions.length === 1);
-  const version = saved.record.versions[0];
-  assert.ok(!version.binaryName.includes("[object Object]"), "binaryName must not contain [object Object]");
-  assert.match(version.binaryName, /^v1-[a-f0-9-]{36}\.docx$/);
-});
 
 test("Fix 6: DistributedResearchService cancelJob prevents cross-tenant cancellation", async (t) => {
   const service = new DistributedResearchService({
@@ -188,6 +161,7 @@ test("Fix 11: Telemetry Inspector accepts evt_* prefixed event IDs", async () =>
   };
   const router = createTelemetryAdminRouter(mockService);
   const req = { params: { id: "evt_bld_11111111-1111-1111-1111-111111111111" } };
+  /** @type {{event: {id: string}} | null} */
   let jsonResult = null;
   const res = {
     json(data) { jsonResult = data; return this; },
@@ -201,51 +175,6 @@ test("Fix 11: Telemetry Inspector accepts evt_* prefixed event IDs", async () =>
   assert.equal(jsonResult?.event?.id, "evt_bld_11111111-1111-1111-1111-111111111111");
 });
 
-test("Fix 2: ArtifactRepository publish failure removes uncommitted binary but preserves shared manifest", async (t) => {
-  const dir = await tempDir(t);
-  const repo = new ArtifactRepository(dir);
-  const plugin = {
-    id: "word",
-    name: "Word",
-    extension: "docx",
-    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  };
-  const spec = { title: "Doc", sections: [] };
-  const buffer = Buffer.from("content-1");
-
-  // Save version 1
-  const saved1 = await repo.save({
-    ownerId: "11111111-1111-1111-1111-111111111111",
-    chatId: "22222222-2222-2222-2222-222222222222",
-    plugin,
-    spec,
-    buffer,
-  });
-
-  assert.equal(saved1.record.versions.length, 1);
-
-  // Force publish to fail on next attempt
-  const originalPublish = repo.publish.bind(repo);
-  repo.publish = async () => { throw new Error("OCC_FAILED"); };
-
-  await assert.rejects(
-    () => repo.save({
-      ownerId: "11111111-1111-1111-1111-111111111111",
-      chatId: "22222222-2222-2222-2222-222222222222",
-      plugin,
-      spec,
-      buffer: Buffer.from("content-2"),
-      previous: saved1.record,
-    }),
-    /OCC_FAILED/
-  );
-
-  // Verify version 1 manifest is still intact and not corrupted/deleted
-  repo.publish = originalPublish;
-  const current = await repo.get(saved1.record.id, "11111111-1111-1111-1111-111111111111");
-  assert.ok(current);
-  assert.equal(current.versions.length, 1);
-});
 
 test("Fix 7: saveChat appendMessages atomically appends concurrent messages without overwriting", async (t) => {
   const dir = await tempDir(t);
@@ -284,10 +213,11 @@ test("Fix 7: saveChat appendMessages atomically appends concurrent messages with
   assert.ok(ids.includes("m1") && ids.includes("m2") && ids.includes("m3") && ids.includes("m4") && ids.includes("m5"));
 });
 
-test("Fix 8: DEFAULT_MODEL_PRICING includes gpt-4o with appropriate pricing", () => {
-  assert.ok(DEFAULT_MODEL_PRICING["gpt-4o"]);
-  assert.equal(DEFAULT_MODEL_PRICING["gpt-4o"].input, 2.50);
-  assert.equal(DEFAULT_MODEL_PRICING["gpt-4o"].output, 10.00);
+test("Retired GPT prices remain available for archived usage only", async () => {
+  const { calculateEstimatedCost } = await import("../src/services/telemetry/pricing.js");
+  assert.equal(DEFAULT_MODEL_PRICING["gpt-4o"], undefined);
+  assert.equal(calculateEstimatedCost("gpt-4o", 1000000, 1000000).costUsd, 12.50);
+  assert.equal(calculateEstimatedCost(null, 1000, 1000).costUsd, null);
 });
 
 test("Fix 9: DistributedResearchService getJob uses getById and preserves active jobs", async () => {

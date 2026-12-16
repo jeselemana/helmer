@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 
 export const MAX_GROUNDED_CHAT_RETENTION_MS = 730 * 86400000;
-export const GROUNDED_STRATEGY_RETENTION_MS = MAX_GROUNDED_CHAT_RETENTION_MS;
 
 function hasGroundedMetadata(gm) {
   if (!gm || typeof gm !== "object") return false;
@@ -101,20 +100,6 @@ export function isGroundedStrategyRecord(record) {
   return false;
 }
 
-export function isGroundedArtifactRecord(artifact, strategyRecord = null) {
-  if (strategyRecord && isGroundedStrategyRecord(strategyRecord)) return true;
-  if (!artifact || typeof artifact !== "object") return false;
-  if (isGroundedStrategyRecord(artifact)) return true;
-  if (Array.isArray(artifact.versions)) {
-    return artifact.versions.some(
-      (v) =>
-        isGroundedStrategyRecord(v) ||
-        isGroundedStrategyRecord(v?.spec) ||
-        isGroundedStrategyRecord(v?.execution)
-    );
-  }
-  return false;
-}
 
 export function resolveGroundedStrategyTimestamp(record) {
   if (!record || typeof record !== "object") return null;
@@ -349,7 +334,7 @@ function buildAuthoritativeOrchestration(recordOrStrategy, existingOrchestration
 
   return {
     mode: rawOrch.mode || prevOrch.mode || "auto",
-    strategistModel: rawOrch.strategistModel || prevOrch.strategistModel || "gemini-4-hydrogen",
+    strategistModel: rawOrch.strategistModel || prevOrch.strategistModel || rawOrch.generatorModel || prevOrch.generatorModel || null,
     thinkingLevel: rawOrch.thinkingLevel || prevOrch.thinkingLevel || "HIGH",
     searchGrounded: true,
     sourcesCount: Math.max(Number(rawOrch.sourcesCount || 0), Number(prevOrch.sourcesCount || 0), evidence.length, sources.length, 1),
@@ -737,4 +722,3 @@ export function isGroundedPlannerTaskInput(
 
   return false;
 }
-

@@ -71,10 +71,7 @@ export function reservePaidApiTest(type, params) {
   startPaidApiTest(run?.origin || "development");
   const openAI = ["responses", "chat", "openai-decisions"].includes(type);
   const decisions = type === "openai-decisions";
-  const prices = decisions ? BUILD_DECISIONS_PRICING : OPENAI_STANDARD_PRICING[params.model];
-  const geminiProbe = type === "gemini" && params.model === "gemini-4-hydrogen" &&
-    params.config?.thinkingConfig?.thinkingLevel === "LOW";
-  const rates = prices || (geminiProbe ? { input: 1.5, output: 7.5 } : null);
+  const rates = decisions ? BUILD_DECISIONS_PRICING : OPENAI_STANDARD_PRICING[params.model];
   const serialized = JSON.stringify(params);
   const tools = params.tools || params.config?.tools || [];
   // Only dispatch payloads for which a text/token and cost ceiling can be reserved.

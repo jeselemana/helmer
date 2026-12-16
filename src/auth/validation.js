@@ -1,3 +1,5 @@
+import { security } from "../../public/locales/security.js";
+import { LANGUAGES } from "../../public/languages.js";
 import { z } from "zod";
 import { LEGAL_REVISION } from "../../public/legal-revision.js";
 
@@ -44,12 +46,8 @@ const PasswordSchema = z
   .regex(/[0-9]/, "Şifrədə ən azı bir rəqəm olmalıdır.");
 
 const RegistrationConsentSchema = z.object({
-  ageConfirmed: z.literal(true, {
-    errorMap: () => ({ message: "Qeydiyyat üçün 18 yaşınızı təsdiqləyin və İstifadəçi Razılaşmasını qəbul edin." }),
-  }),
-  legalRevision: z.literal(LEGAL_REVISION, {
-    errorMap: () => ({ message: "Səhifəni yeniləyin və qüvvədə olan hüquqi sənədlərlə tanış olun." }),
-  }),
+  ageConfirmed: z.literal(true, { error: security.az.ageConfirmed }),
+  legalRevision: z.literal(LEGAL_REVISION, { error: security.az.legalRevision }),
 }).strict();
 
 export const SignupSchema = z.object({
@@ -57,7 +55,7 @@ export const SignupSchema = z.object({
   username: z.string().trim().transform((val) => val.replace(/^@+/, "")).pipe(UsernameSchema),
   email: z.string().trim().email("Düzgün e-poçt ünvanı daxil et.").max(254).transform(normalizeEmail),
   password: PasswordSchema,
-  language: z.enum(["az", "en"]).optional(),
+  language: z.enum(LANGUAGES).optional(),
   ...RegistrationConsentSchema.shape,
   turnstileToken: z.string().trim().max(2048).optional(),
 }).strict();
@@ -257,7 +255,7 @@ export const UpdateMemoryNotesSchema = z.object({
 
 export const MemorySummaryRequestSchema = z.object({
   force: z.boolean().optional().default(false),
-  language: z.enum(["az", "en"]).optional(),
+  language: z.enum(LANGUAGES).optional(),
 }).strict();
 
 const guardSensitiveSettingField = (schema) =>
@@ -287,7 +285,7 @@ export const UserSettingsSchema = z.object({
   buildCompletionEmails: z.boolean().optional(),
   plannerNotifications: z.boolean().optional(),
   defaultMode: z.enum(["build", "ask"]).optional(),
-  language: z.enum(["az", "en"]).optional(),
+  language: z.enum(LANGUAGES).optional(),
 }).strict();
 
 export const ImportedMemoryItemSchema = z.object({
@@ -311,19 +309,21 @@ export const ImportMemoryPayloadSchema = z.object({
   memories: z.array(ImportedMemoryItemSchema).max(50, "Maksimum 50 yaddaş qeydi saxlanıla bilər.").optional().default([]),
   mergeMode: z.enum(["merge", "replace"]).optional().default("merge"),
   enablePersonalIntelligence: z.boolean().optional(),
-  language: z.enum(["az", "en"]).optional().default("az"),
+  language: z.enum(LANGUAGES).optional().default("az"),
 }).strict();
 
 export function parseBody(schema, body) {
   const result = schema.safeParse(body);
   if (result.success) return result.data;
-  const error = new Error(result.error.issues[0]?.message || "Məlumatları yoxla.");
-  error.code = "VALIDATION_ERROR";
-  error.details = result.error.issues.map((issue) => ({
-    field: issue.path.join("."),
-    message: issue.message,
-  }));
-  throw error;
+  const copy = security[LANGUAGES.includes(body?.language) ? body.language : "az"];
+  const details = result.error.issues.map((issue) => {
+    const field = issue.path.join(".");
+    const consent = field === "ageConfirmed" || field === "legalRevision";
+    return { field, message: consent && issue.message === security.az[field] ? copy[field] : issue.message };
+  });
+  throw Object.assign(new Error(details[0]?.message || "Məlumatları yoxla."), {
+    code: "VALIDATION_ERROR", details,
+  });
 }
 
 export { UsernameSchema, PasswordSchema };

@@ -16,24 +16,20 @@ function createMockHttp({ method = "POST", path = "/", ownerId = "tenant-1", use
     headers: {},
   };
 
-  const res = new EventEmitter();
-  res.statusCode = 200;
-  res.body = null;
-  res.headersSent = false;
-  res.writableEnded = false;
-
-  res.status = function (code) {
-    this.statusCode = code;
-    return this;
-  };
-
-  res.json = function (payload) {
-    this.body = payload;
-    this.headersSent = true;
-    this.writableEnded = true;
-    this.emit("finish");
-    return this;
-  };
+  const res = Object.assign(new EventEmitter(), {
+    statusCode: 200, body: null, headersSent: false, writableEnded: false,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      this.headersSent = true;
+      this.writableEnded = true;
+      res.emit("finish");
+      return this;
+    },
+  });
 
   return { req, res };
 }
@@ -222,12 +218,12 @@ async function runAllStressTests() {
     const storage = new Map();
     const mockRedis = {
       isReady: true,
-      async set(key, value, { NX, PX } = {}) {
+      async set(key, value, { NX = undefined, PX = undefined } = {}) {
         if (storage.has(key)) return null;
         storage.set(key, value);
         return "OK";
       },
-      async eval(script, { keys, arguments: args } = {}) {
+      async eval(script, { keys = undefined, arguments: args = undefined } = {}) {
         const key = keys[0];
         const token = args[0];
         if (storage.get(key) === token) {
@@ -489,7 +485,7 @@ async function runAllStressTests() {
     const originalRename = fs.rename;
     try {
       fs.rename = async (oldPath, newPath) => {
-        if (oldPath.includes("telemetry-unlink-test") && oldPath.endsWith(".tmp")) {
+        if (typeof oldPath === "string" && oldPath.includes("telemetry-unlink-test") && oldPath.endsWith(".tmp")) {
           // Confirm the .tmp file actually exists on disk right before rename
           const stat = await fs.stat(oldPath);
           assert.ok(stat.size > 0, "Temporary file must have been written before rename");

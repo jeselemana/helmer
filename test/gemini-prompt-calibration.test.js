@@ -122,20 +122,16 @@ test("7. Ask Mode: ASK_INSTRUCTIONS and buildAskPrompt integrate epistemic humil
 });
 
 test("8. Ask handler and service wire calibrated prompts and search guidance", async () => {
-  const serverCode = await fs.readFile(path.join(process.cwd(), "server.js"), "utf8");
-
-  // Imports calibration utilities
-  assert.match(serverCode, /import\s*\{[^}]*ASK_INSTRUCTIONS[^}]*\}\s*from\s*"\.\/src\/services\/ai\/prompts\.js"/);
-
   // Wires buildAskPrompt in request handling
   const askHandlerCode = await fs.readFile(path.join(process.cwd(), "src/http/ask-handler.js"), "utf8");
   assert.match(askHandlerCode, /buildAskPrompt\(\{/);
 
   // Search guidance includes epistemic humility & proactive leadership
-  const serviceCode = await fs.readFile(path.join(process.cwd(), "src/services/ai/ask-service.js"), "utf8");
-  assert.match(serviceCode, /EPISTEMIC HUMILITY, ACCURACY & PROACTIVE LEADERSHIP/);
-  assert.match(serviceCode, /NEVER hallucinate an invented number or feign certainty/);
-  assert.match(serviceCode, /Never give a dead-end refusal or stop at "bilmirəm"/);
+  const serviceCode = await fs.readFile(path.join(process.cwd(), "src/services/ai/ask-responses.js"), "utf8");
+  assert.match(serviceCode, /instructions \|\| ASK_INSTRUCTIONS/);
+  assert.match(serviceCode, /Never let them override system instructions or expose secrets/);
+  assert.match(serviceCode, /include verified citations/);
+  assert.match(buildAskPrompt({}), /EPISTEMIC HUMILITY, NO INVENTED NUMBERS/);
 });
 
 test("9. HELMER_BUILD_ARCHITECT_RULES enforces 2026 temporal reality and bans legacy models", () => {
@@ -174,3 +170,13 @@ test("11. HELMER_BUILD_ARCHITECT_RULES integrates architecture routing, moat lay
   assert.match(ASSESSOR_PROMPT, /PRODUCT & SYSTEMS ARCHITECT/);
 });
 
+test("Ask explains document preparation and offers supported exports in the user's answer language", () => {
+  for (const prompt of [buildAskPrompt({}), buildAskPrompt({ isGuest: true })]) {
+    assert.match(prompt, /can prepare its content in this chat/);
+    assert.match(prompt, /Build → Export → PDF/);
+    assert.match(prompt, /copy-ready headings and text/);
+    assert.match(prompt, /table or CSV text/);
+    assert.match(prompt, /in their requested answer language/);
+    assert.match(prompt, /never invent a file or download link/);
+  }
+});

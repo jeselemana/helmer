@@ -9,13 +9,13 @@ const ask = script.slice(script.indexOf("const drawContextMenu ="), script.index
 const desktopStyles = styles.slice(styles.indexOf("/* Desktop Ask and Build composer menus */"));
 
 test("desktop composers group existing quick actions and preserve mode-specific navigation", () => {
-  assert.match(ask, /appendComposerQuickActions\(contextPopover, fileOption, pluginsOption, splitOption\)/);
+  assert.match(ask, /appendComposerQuickActions\(contextPopover, fileOption, archiveOption, splitOption\)/);
   assert.match(ask, /addSubmenuOption\([^\n]+"archive"[\s\S]+addSubmenuOption\([^\n]+"tasks"[\s\S]+addSubmenuOption\(promptTitle, "prompts"\)/);
-  assert.match(ask, /if \(state\.currentUser\) \{\s*pluginsOption = createComposerMenuOption/);
+  assert.match(ask, /archiveOption = createComposerMenuOption\(t\("ui\.composerArchive"\), "archive",[\s\S]+?strategiesNav\.click\(\)/);
   assert.match(ask, /openGuestRestrictionModal\(GUEST_RESTRICTION_NOTICES\.file\)[\s\S]+fileInput\.click\(\)/);
   assert.match(build, /appendComposerQuickActions\(contextPopover, splitOption\)/);
-  assert.match(build, /createComposerMenuRow\(isEn \? "Preset Prompts"/);
-  assert.doesNotMatch(build, /pluginsOption|fileOption|"tasks"|"archive"/);
+  assert.match(build, /createComposerMenuRow\(t\("ui\.presetPrompts"\)/);
+  assert.doesNotMatch(build, /archiveOption|fileOption|"tasks"|"archive"/);
   assert.match(script, /if \(!isLocked\) option\.append\(createComposerMenuIcon\("chevron", true\)\)/);
 });
 

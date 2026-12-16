@@ -1,5 +1,5 @@
-import { createBuildOrchestrator as createLegacyBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
-const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
+import { buildFixture } from './helpers/build-routing-fixture.js';
+const { orchestrate: fixtureBuild, provider: fixtureProvider } = buildFixture();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -16,103 +16,23 @@ import {
 import { PrivacyPolicy, executionContext } from '../src/services/security/privacy-policy.js';
 import { configureProviderPolicy, wrapProvider } from '../src/services/security/provider-policy.js';
 import { acquireIdempotencyLock } from '../src/http/execution-lock.js';
-import { createBuildOrchestrator } from '../src/services/ai/build-orchestrator.js';
 import { FileStrategyRepository } from '../src/repositories/file-strategy-repository.js';
 import { LearningLoopService } from '../src/services/learning/learning-loop-service.js';
 import { FileAiLearningRepository } from '../src/repositories/file-ai-learning-repository.js';
 import { createStrategyRouter, strategyErrorHandler } from '../src/http/strategy-router.js';
-import { resolveBuildOutputReservation } from '../src/services/ai/build-config.js';
-import { StrategySchema } from '../src/domain/strategy.js';
 import { strategyFixture } from './helpers/build-fixtures.js';
-import { installBuildRoutingFixture } from './helpers/build-routing-fixture.js';
-import { getBuildVertexClient, getGeminiClient } from '../src/services/ai/client.js';
 
-installBuildRoutingFixture();
 
-test('Shared pricing (resolveEffectiveModelPricing): gemini-4-carbon stageMetrics matches AiPolicy settlement before and after Dec 1, 2026 transition', async t => {
-  const preTransitionMs = Date.UTC(2026, 10, 15, 12, 0, 0);
-  const postTransitionMs = Date.UTC(2026, 11, 5, 12, 0, 0);
-
-  for (const [label, nowMs, expectedInputRate, expectedOutputRate] of [
-    ['pre-2026-12-01', preTransitionMs, 2.00, 10.00],
-    ['post-2026-12-01', postTransitionMs, 4.00, 20.00],
-  ]) {
-    t.mock.method(Date, 'now', () => nowMs);
-    const pricing = resolveEffectiveModelPricing('gemini-4-carbon');
-    assert.equal(pricing.input, expectedInputRate, `${label} input rate mismatch`);
-    assert.equal(pricing.output, expectedOutputRate, `${label} output rate mismatch`);
-    assert.equal(DEFAULT_MODEL_PRICING['gemini-4-carbon'].input, expectedInputRate);
-
-    const carbonUsage = {
-      promptTokenCount: 1000,
-      candidatesTokenCount: 250,
-      thoughtsTokenCount: 50,
-    };
-
-    const recordedMetrics = [];
-    const gemini = () => ({
-      models: {
-        generateContent: async params => {
-          if (params.config.responseSchema?.properties?.needs_search) {
-            return {
-              text: JSON.stringify({ needs_search: false, target_model: 'gemini-4-carbon', thinking_level: 'medium', facts: [], focus_area: 'F' }),
-              candidates: [{ finishReason: 'STOP' }],
-              usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, thoughtsTokenCount: 5 },
-            };
-          }
-          return {
-            text: JSON.stringify(strategyFixture()),
-            candidates: [{ finishReason: 'STOP' }],
-            usageMetadata: carbonUsage,
-          };
-        },
-        generateContentStream: async params => (async function* () {
-          yield {
-            text: JSON.stringify(strategyFixture()),
-            candidates: [{ finishReason: 'STOP' }],
-            usageMetadata: carbonUsage,
-          };
-        })(),
-      },
-    });
-
-    const orchestrate = createBuildOrchestrator({ gemini, logger: () => {} });
-    await orchestrate({
-      ownerId: `pricing-${label}`,
-      schema: StrategySchema,
-      name: 'helmer_strategy',
-      instructions: 'Rules',
-      input: 'Create safe architecture strategy without search.',
-      onUsage: u => recordedMetrics.push(u),
-    });
-
-    const finalStage = recordedMetrics.find(m => m.phase === 'final' && m.model === 'gemini-4-carbon');
-    assert.ok(finalStage, `${label} final Carbon stageMetric should exist`);
-
-    // Compare against AiPolicy reserve + settle for identical token counts
-    const aiPolicy = new AiPolicy({ env: { AI_USER_DAILY_USD: '100', AI_PLATFORM_DAILY_USD: '500' } });
-    const ownerId = `policy-${label}`;
-    const release = await aiPolicy.reserveProvider(
-      { ownerId },
-      { model: 'gemini-4-carbon', contents: 'prompt', config: {} },
-      { outputTokenReservation: resolveBuildOutputReservation({ model: 'gemini-4-carbon', config: { thinkingConfig: { thinkingLevel: 'MEDIUM' } } }) },
-    );
-    await release.recordUsage({
-      inputTokens: carbonUsage.promptTokenCount,
-      outputTokens: carbonUsage.candidatesTokenCount + carbonUsage.thoughtsTokenCount,
-      searchCalls: 0,
-      searchUsageKnown: true,
-    });
-    await release();
-
-    const budgetEntry = [...aiPolicy.inMemoryBudgets.entries()].find(([k]) => k.endsWith(`:${ownerId}`));
-    const settledMicros = budgetEntry?.[1];
-    assert.equal(
-      finalStage.estimatedUsdMicros,
-      settledMicros,
-      `${label}: orchestrator stageMetric (${finalStage.estimatedUsdMicros}) must equal AiPolicy settlement (${settledMicros})`,
-    );
-  }
+test('Archived Carbon rates keep the December transition without authorizing new calls', async t => {
+  const { getPricingForModel } = await import('../src/services/telemetry/pricing.js');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 10, 30) });
+  assert.equal(getPricingForModel('gemini-4-carbon').inputPerMillion, 2);
+  assert.equal(getPricingForModel('gemini-4-carbon').outputPerMillion, 10);
+  t.mock.timers.tick(86400000);
+  assert.equal(getPricingForModel('gemini-4-carbon').inputPerMillion, 4);
+  assert.equal(getPricingForModel('gemini-4-carbon').outputPerMillion, 20);
+  assert.equal(DEFAULT_MODEL_PRICING['gemini-4-carbon'], undefined);
+  assert.equal(resolveEffectiveModelPricing('gemini-4-carbon'), null);
 });
 
 test('provider-policy settlement handles partial text error, partial search cutoff, completed-without-grounding ($0 search), unknown-incomplete-stream search retention, and retry non-double-charge', async t => {
@@ -146,8 +66,8 @@ test('provider-policy settlement handles partial text error, partial search cuto
       assertAuthorized: async () => {},
       onProviderUsage: async u => usages.push(u),
     }, async () => {
-      const stream = await client.models.generateContentStream({ model: 'gemini-4-hydrogen', contents: 'Analyze pricing', config: {} });
-      await assert.rejects(async () => { for await (const _ of stream) {} }, err => err.code === 'ECONNRESET');
+      const stream = await client.models.generateContentStream({ model: 'gemini-4-neon', contents: 'Analyze pricing', config: {} });
+      await assert.rejects(async () => { for await (const _ of stream) {} }, (/** @type {NodeJS.ErrnoException} */ err) => err.code === 'ECONNRESET');
     });
 
     assert.equal(usages.length, 1);
@@ -177,7 +97,7 @@ test('provider-policy settlement handles partial text error, partial search cuto
       onProviderUsage: async u => usages.push(u),
     }, async () => {
       const stream = await client.models.generateContentStream({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-4-neon',
         contents: 'Find rate',
         config: { tools: [{ googleSearch: {} }] },
       });
@@ -216,7 +136,7 @@ test('provider-policy settlement handles partial text error, partial search cuto
       onProviderUsage: async u => usages.push(u),
     }, async () => {
       const stream = await client.models.generateContentStream({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-4-neon',
         contents: 'Direct question',
         config: { tools: [{ googleSearch: {} }] },
       });
@@ -227,8 +147,8 @@ test('provider-policy settlement handles partial text error, partial search cuto
     assert.equal(usages[0].searchCalls, 0);
     assert.equal(usages[0].searchUsageKnown, true);
     assert.equal(usages[0].searchSettlementEvidence, 'completed_without_grounding');
-    // Token cost for 100*1.50 + 20*7.50 = 300 micros (< 35_000 search fee)
-    assert.equal(budgetOf(ownerId), 300);
+    // Token cost for 100*2 + 20*12 = 440 micros (< 35_000 search fee)
+    assert.equal(budgetOf(ownerId), 440);
   }
 
   // D. Incomplete Gemini stream with googleSearch tool, partial usageMetadata, NO finishReason & NO grounding -> searchUsageKnown: false & retains $0.035 search reserve
@@ -256,7 +176,7 @@ test('provider-policy settlement handles partial text error, partial search cuto
       onProviderUsage: async u => usages.push(u),
     }, async () => {
       const stream = await client.models.generateContentStream({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-4-neon',
         contents: 'Query',
         config: { tools: [{ googleSearch: {} }] },
       });
@@ -266,14 +186,15 @@ test('provider-policy settlement handles partial text error, partial search cuto
     assert.equal(usages.length, 1);
     assert.equal(usages[0].searchUsageKnown, false);
     assert.equal(usages[0].searchSettlementEvidence, 'unknown_incomplete_stream');
-    // 100*1.50 + 10*7.50 + 35_000 retained search reserve = 35_225 micros
-    assert.equal(budgetOf(ownerId), 35_225);
+    // 100*2 + 10*12 + 35_000 retained search reserve = 35_320 micros
+    assert.equal(budgetOf(ownerId), 35_320);
   }
 
   // E. An ambiguous failure retains its reserve; the retry settles its observed usage once.
   {
     const ownerId = `settle-e-${randomUUID()}`;
     let calls = 0;
+    /** @type {number} */
     let failedReservation;
     const usages = [];
     const client = wrapProvider({
@@ -297,14 +218,14 @@ test('provider-policy settlement handles partial text error, partial search cuto
       assertAuthorized: async () => {},
       onProviderUsage: async u => usages.push(u),
     }, async () => {
-      await assert.rejects(() => client.models.generateContent({ model: 'gemini-4-hydrogen', contents: 'Hi', config: {} }));
+      await assert.rejects(() => client.models.generateContent({ model: 'gemini-4-neon', contents: 'Hi', config: {} }));
       failedReservation = budgetOf(ownerId);
       assert.ok(failedReservation > 0);
-      await client.models.generateContent({ model: 'gemini-4-hydrogen', contents: 'Hi', config: {} });
+      await client.models.generateContent({ model: 'gemini-4-neon', contents: 'Hi', config: {} });
     });
 
     assert.equal(usages.length, 1);
-    assert.equal(budgetOf(ownerId), failedReservation + 300);
+    assert.equal(budgetOf(ownerId), failedReservation + 440);
   }
 });
 
@@ -317,13 +238,13 @@ test('HTTP idempotency & conflicts: header vs body key mismatch, /estimate & /as
   await repo.ensure();
   const learning = new LearningLoopService(new FileAiLearningRepository(path.join(dir, 'learning.json'), null, { mirrorToR2: false }));
 
-  const legacyClient = getGeminiClient();
-  const origGen = legacyClient.models.generateContent;
-  t.after(() => { legacyClient.models.generateContent = origGen; });
+  const buildProvider = fixtureProvider;
+  const origGen = buildProvider.generate;
+  t.after(() => { buildProvider.generate = origGen; });
 
   let refineModelCalls = 0;
-  legacyClient.models.generateContent = async params => {
-    const schemaProps = params?.config?.responseSchema?.properties || {};
+  buildProvider.generate = async params => {
+    const schemaProps = params.text?.format?.schema?.properties || {};
     if (schemaProps.status && schemaProps.understanding) {
       return {
         text: JSON.stringify({
@@ -355,7 +276,7 @@ test('HTTP idempotency & conflicts: header vs body key mismatch, /estimate & /as
   app.use((req, _res, next) => { req.ownerId = ownerId; req.user = userObj; req.auth = { user: userObj }; next(); });
   app.use(new PrivacyPolicy({ findById: async id => (id === ownerId ? userObj : null) }).middleware());
   app.use(aiPolicy.middleware());
-  app.use('/api/strategy', createStrategyRouter(repo, learning, { buildOrchestrator: legacyBuildOrchestrator }));
+  app.use('/api/strategy', createStrategyRouter(repo, learning, { buildOrchestrator: fixtureBuild }));
   app.use(strategyErrorHandler);
 
   const server = app.listen(0, '127.0.0.1');
@@ -463,9 +384,9 @@ test('Shared activeRefinements on /refine and /:id/refine keep work alive when f
   await repo.ensure();
   const learning = new LearningLoopService(new FileAiLearningRepository(path.join(dir, 'learning.json'), null, { mirrorToR2: false }));
 
-  const legacyClient = getGeminiClient();
-  const origGen = legacyClient.models.generateContent;
-  t.after(() => { legacyClient.models.generateContent = origGen; });
+  const buildProvider = fixtureProvider;
+  const origGen = buildProvider.generate;
+  t.after(() => { buildProvider.generate = origGen; });
 
   const aiPolicy = new AiPolicy({});
   configureProviderPolicy({
@@ -501,7 +422,7 @@ test('Shared activeRefinements on /refine and /:id/refine keep work alive when f
       }
       next();
     });
-    app.use('/api/strategy', createStrategyRouter(repo, learning, { buildOrchestrator: legacyBuildOrchestrator }));
+    app.use('/api/strategy', createStrategyRouter(repo, learning, { buildOrchestrator: fixtureBuild }));
     app.use(strategyErrorHandler);
     const server = app.listen(0, '127.0.0.1');
     await new Promise(resolve => server.once('listening', resolve));
@@ -523,11 +444,13 @@ test('Shared activeRefinements on /refine and /:id/refine keep work alive when f
 
   for (const mode of ['stateless', 'saved']) {
     // Part 1: two subscribers join; first disconnects -> work stays alive & second succeeds
+    /** @type {((value?: unknown) => void) | null} */
     let releaseProvider = null;
+    /** @type {AbortSignal | null} */
     let observedSignal = null;
     let providerCalls = 0;
 
-    legacyClient.models.generateContent = (_params, options) => {
+    buildProvider.generate = (_params, options) => {
       providerCalls++;
       observedSignal = options?.signal;
       return new Promise((resolve, reject) => {
@@ -589,12 +512,12 @@ test('Shared activeRefinements on /refine and /:id/refine keep work alive when f
     observedSignal = null;
     const versionsBefore = (await repo.getById(saved.id, ownerId)).versions.length;
     const releasesBeforePart2 = lastTransferReleaseCount;
-    legacyClient.models.generateContent = (_params, options) => {
+    buildProvider.generate = (_params, options) => {
       observedSignal = options?.signal;
       return new Promise((_resolve, reject) => {
         if (options?.signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
         options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-        releaseProvider = true;
+        releaseProvider = () => {};
       });
     };
 
@@ -700,7 +623,7 @@ test('execution-lock fencing: stale Redis & R2 lease holders get EXECUTION_LOCK_
   // Stale Lock A attempts saveResult() -> MUST throw EXECUTION_LOCK_LOST and preserve Winner B result
   await assert.rejects(
     () => lockA.saveResult({ tracked: { result: { title: 'Stale A Overwrite' } } }),
-    err => err.code === 'EXECUTION_LOCK_LOST',
+    (/** @type {NodeJS.ErrnoException} */ err) => err.code === 'EXECUTION_LOCK_LOST',
   );
   const replayRedis = await lockB.readResult();
   assert.equal(replayRedis.tracked.result.title, 'Winner B');
@@ -755,7 +678,7 @@ test('execution-lock fencing: stale Redis & R2 lease holders get EXECUTION_LOCK_
   injectRaceOnNextWrite = true;
   await assert.rejects(
     () => r2LockA.saveResult({ tracked: { result: { title: 'R2 Stale A' } } }),
-    err => err.code === 'EXECUTION_LOCK_LOST',
+    (/** @type {NodeJS.ErrnoException} */ err) => err.code === 'EXECUTION_LOCK_LOST',
   );
   const storedAfterRace = await r2LockA.readResult();
   assert.equal(storedAfterRace.tracked.result.title, 'R2 Winner B');

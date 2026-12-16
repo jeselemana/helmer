@@ -17,7 +17,9 @@ test("style.css includes animation and styling for saved default mode", async ()
 
 test("script.js includes setDefaultWorkspaceMode, double-click handler, and persistence logic", async () => {
   const scriptJs = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-  assert.ok(scriptJs.includes("function getDefaultWorkspaceMode()"), "getDefaultWorkspaceMode function defined");
+  assert.match(scriptJs, /const preferredMode = user\?\.settings\?\.defaultMode \|\| getCookie\("helmer_default_mode"\)/);
+  assert.match(scriptJs, /const activeMode = sessionMode \|\| preferredMode/);
+  assert.match(scriptJs, /if \(requested === "ask" \|\| requested === "build"\) return requested/);
   assert.match(scriptJs, /async function setDefaultWorkspaceMode\(mode(?:,|\))/, "setDefaultWorkspaceMode function defined");
   assert.ok(scriptJs.includes("railModeToggleButton?.addEventListener(\"click\""), "single-click handler with debounce exists");
   assert.ok(scriptJs.includes("railModeToggleButton?.addEventListener(\"dblclick\""), "double-click listener attached");

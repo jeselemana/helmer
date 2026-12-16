@@ -49,3 +49,7 @@ All routes below are mounted behind both `requireAuth` and the existing environm
 - `GET /admin/api/ai-learning/export`
 
 Filtering and pagination occur server-side. Export currently supports modular format name `openai-chat-jsonl` and includes approved candidates only.
+
+## Localization release gate
+
+All developers and coding agents must follow the [five-language policy](localization.md). New and modified user-facing content ships together in `az`, `en`, `tr`, `es` and `ru`. Translation parity, safe interpolation, plural rules, browser checks and offline email rendering are required for completion and release.

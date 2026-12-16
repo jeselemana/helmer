@@ -11,15 +11,14 @@
     "dev": "node --watch scripts/start-local.js",
     "check": "node scripts/check-syntax.js && node scripts/check-artifacts.js",
     "test": "node --import ./scripts/block-external-test-network.js --test \"test/*.test.js\"",
-    "build": "npm run check"
+    "build": "npm run check",
+    "typecheck": "tsc --project tsconfig.json"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1111.0",
     "@google/genai": "^2.19.0",
     "argon2": "^0.45.1",
-    "body-parser": "^1.20.8",
     "cors": "^2.8.5",
-    "docx": "^9.8.1",
     "dotenv": "^16.6.1",
     "exceljs": "^4.4.0",
     "express": "^4.22.3",
@@ -31,21 +30,27 @@
     "otplib": "^13.5.0",
     "pdf-lib": "^1.17.1",
     "pdfkit": "^0.20.2",
-    "pptxgenjs": "^4.0.1",
-    "qs": "^6.16.0",
     "redis": "^5.10.0",
     "zod": "4.6.7"
   },
   "overrides": {
+    "body-parser": "~1.20.8",
+    "qs": "~6.16.0",
     "minimatch": "^11.0.4",
     "exceljs": {
-      "uuid": "^11.1.1"
+      "uuid": "^11.1.1",
+      "unzipper": "0.12.5"
     },
-    "pptxgenjs": {
-      "image-size": "^2.0.4"
+    "archiver-utils@2.1.0": {
+      "glob": "14.0.6"
+    },
+    "archiver-utils@3.0.4": {
+      "glob": "14.0.6"
     }
   },
   "devDependencies": {
-    "jsdom": "^26.1.0"
+    "@types/node": "24.19.5",
+    "jsdom": "^26.1.0",
+    "typescript": "5.9.3"
   }
 }

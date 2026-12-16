@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import express from "express";
 import { UserSettingsSchema } from "../src/auth/validation.js";
-import { isModelImprovementEnabled, createIdentityMiddleware } from "../src/http/auth-middleware.js";
+import { isModelImprovementEnabled } from "../src/http/auth-middleware.js";
 import { createAuthRouter, authErrorHandler } from "../src/http/auth-router.js";
 import { FileTelemetryRepository } from "../src/repositories/file-telemetry-repository.js";
 import { TelemetryService } from "../src/services/telemetry/telemetry-service.js";
@@ -71,7 +71,7 @@ test("4. TelemetryService scrubs prompt/brief and flags onlyNecessaryData when r
   // Normal event
   await telemetry.trackBuildStrategy({
     brief: "SaaS CRM layihəsi üçün marketinq strategiyası",
-    model: "gemini-3.8-flash",
+    model: "gpt-6.1-terra",
     latencyMs: 1200,
     modelImprovement: true,
   });
@@ -86,8 +86,8 @@ test("4. TelemetryService scrubs prompt/brief and flags onlyNecessaryData when r
 
   // Restricted ask query
   await telemetry.trackAskQuery({
-    query: "Mənim gizli biznes sualım",
-    model: "gemini-3.8-flash",
+    querySnippet: "Mənim gizli biznes sualım",
+    model: "gpt-6.1-terra",
     latencyMs: 800,
     onlyNecessaryData: true,
   });
@@ -116,7 +116,7 @@ test("5. LearningLoopService redacts interactions and prevents training candidat
     mode: "ask",
     taskType: "ask_query",
     modelProvider: "google",
-    modelName: "gemini-3.8-flash",
+    modelName: "gpt-6.1-terra",
     userPrompt: "Məxfi maliyyə hesabatı təhlili",
     modelResponse: "Budur detallı maliyyə analizi...",
     relevantContext: { sensitiveBalance: 100000 },
@@ -287,7 +287,7 @@ test("9. Deactivating modelImprovement immediately scrubs existing learning inte
     mode: "ask",
     taskType: "ask_query",
     modelProvider: "google",
-    modelName: "gemini-3.8-flash",
+    modelName: "gpt-6.1-terra",
     userPrompt: "Məxfi şirkət gəlir məlumatları və maliyyə planı",
     modelResponse: "Şirkətinizin büdcə balansı və gizli strategiya planı",
     onlyNecessaryData: false,

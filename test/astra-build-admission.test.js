@@ -1,3 +1,4 @@
+import { t as translate } from "../public/i18n.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
@@ -76,7 +77,7 @@ test("Redis fences Astra across replicas, counts three dispatches and retains am
   const key = keyFor(owner);
   const time = await primary.sendCommand(["TIME"]);
   const now = Number(time[0]) * 1000 + Math.floor(Number(time[1]) / 1000);
-  const state = JSON.parse(await primary.get(key));
+  const state = JSON.parse(String(await primary.get(key)));
   assert.equal(Object.values(state.operations).filter(op => op.chargedAt).length, 3);
   const oldest = Object.values(state.operations).find(op => op.assessed);
   oldest.chargedAt = now - 1_800_000;
@@ -85,10 +86,10 @@ test("Redis fences Astra across replicas, counts three dispatches and retains am
   const restarted = await replica2(build(owner));
   assert.equal(restarted.mode, "astra");
   await restarted.beforeDispatch();
-  const crashed = JSON.parse(await primary.get(key));
+  const crashed = JSON.parse(String(await primary.get(key)));
   crashed.operations[crashed.active].untilAt = now - 1;
   await primary.set(key, JSON.stringify(crashed), { KEEPTTL: true });
-  const pendingTtl = await primary.pTTL(key);
+  const pendingTtl = Number(await primary.pTTL(key));
   assert.ok(pendingTtl > 0 && pendingTtl <= 3_600_000, `Expected bounded Redis TTL for pending Astra op, got ${pendingTtl}`);
   await restarted.finish(false);
   await assert.rejects(replica1(build(owner)), { code: "ASTRA_BUILD_ACTIVE" });
@@ -225,9 +226,11 @@ test("Astra UI keeps the brief and waits for explicit Auto selection, with a sep
   const dom = new JSDOM();
   const document = dom.window.document;
   const state = { buildModel: "astra", brief: "Preserved brief", answers: ["One answer"], currentUser: { id: "a" } };
-  let startCount = 0, banner;
+  let startCount = 0;
+  /** @type {{message: string, label: string, retry(): void}} */
+  let banner;
   const context = vm.createContext({
-    state, Error, getLanguage: () => "az", isIdentityStale: () => false,
+    state, Error, t: (key, params) => translate(key, params, "az"), getLanguage: () => "az", isIdentityStale: () => false,
     setError: (error, retry, _status, label) => { banner = { message: error.message, retry, label }; },
     element: (tag, cls, content) => { const node = document.createElement(tag); node.className = cls; node.textContent = content ?? ""; return node; },
   });

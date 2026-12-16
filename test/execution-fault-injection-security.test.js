@@ -11,7 +11,6 @@ import { createClient } from "redis";
 import { createRedisPubSubHub } from "../src/services/security/redis-pubsub-hub.js";
 import { runWithLeaderLock, scanRedisKeys } from "../src/services/security/leader-lock.js";
 import { DistributedResearchService } from "../src/services/ai/distributed-research.js";
-import { createSplitView } from "../src/services/ai/split-view.js";
 import { createBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
 import { PasswordResetEmailService } from "../src/auth/email-service.js";
 import { AiPolicy } from "../src/services/security/ai-policy.js";
@@ -32,14 +31,14 @@ test("Fault Injection: Redis pub/sub ECONNRESET never crashes Node and hub recon
     isOpen: true,
     duplicate() {
       duplicateCount++;
-      const em = new EventEmitter();
-      em.isReady = true;
-      em.isOpen = true;
-      em.connect = async () => {};
-      em.quit = async () => { em.isOpen = false; };
-      em.destroy = () => { em.isOpen = false; };
-      em.subscribe = async () => {};
-      em.unsubscribe = async () => {};
+      const em = Object.assign(new EventEmitter(), {
+        isReady: true, isOpen: true,
+        async connect() {},
+        async quit() { this.isOpen = false; },
+        destroy() { this.isOpen = false; },
+        async subscribe() {},
+        async unsubscribe() {},
+      });
       lastSub = em;
       return em;
     },
@@ -53,7 +52,7 @@ test("Fault Injection: Redis pub/sub ECONNRESET never crashes Node and hub recon
 
   // 2. Shared RedisPubSubHub multiplexes many channels on 1 duplicate connection and survives error events
   const dupBefore = duplicateCount;
-  const hub = createRedisPubSubHub(mockRedis, { logger: { warn() {} } });
+  const hub = createRedisPubSubHub(mockRedis, { logger: { ...console, warn() {} } });
   const unsub1 = await hub.subscribe("helmer:research:1", () => {});
   const unsub2 = await hub.subscribe("helmer:research:2", () => {});
   const unsub3 = await hub.subscribe("helmer:ask:events:3", () => {});
@@ -91,6 +90,7 @@ test("Security & Scalability: leader lock prevents duplicate multi-replica ticks
 
   let keysCalled = 0;
   const mockRedis = realClient || (() => {
+    /** @type {Map<string | Buffer, string | Buffer | number>} */
     const store = new Map([["helmer:test-scan:a", "1"], ["helmer:test-scan:b", "2"]]);
     return {
       isReady: true,
@@ -99,14 +99,14 @@ test("Security & Scalability: leader lock prevents duplicate multi-replica ticks
       async eval(_s, { keys, arguments: args }) { if (store.get(keys[0]) === args[0]) { store.delete(keys[0]); return 1; } return 0; },
       async *scanIterator({ MATCH }) {
         const prefix = MATCH.replace("*", "");
-        for (const k of store.keys()) if (k.startsWith(prefix)) yield k;
+        for (const k of store.keys()) if (String(k).startsWith(prefix)) yield k;
       },
       async keys() { keysCalled++; throw new Error("Blocking redis.keys must never be called when scan exists"); },
     };
   })();
 
   if (realClient) {
-    realClient.keys = () => { keysCalled++; throw new Error("Blocking redis.keys must not be called"); };
+    Object.defineProperty(realClient, "keys", { configurable: true, value() { keysCalled++; throw new Error("Blocking redis.keys must not be called"); } });
     await realClient.set("helmer:test-scan:a", "1");
     await realClient.set("helmer:test-scan:b", "2");
   }
@@ -117,6 +117,7 @@ test("Security & Scalability: leader lock prevents duplicate multi-replica ticks
 
   // Two replicas race to execute the leader task simultaneously -> strictly 1 runs
   let runs = 0;
+  /** @type {(value?: unknown) => void} */
   let releaseGate;
   const gate = new Promise((r) => { releaseGate = r; });
   const r1 = runWithLeaderLock({ redis: mockRedis, key: "helmer:test:leader", ttlMs: 10000, fn: async () => { runs++; await gate; return "ok"; } });
@@ -184,10 +185,11 @@ test("Fault Injection: Full Provider Error Matrix (401/403/429/502/503/invalid o
   // Resend fetch includes an AbortSignal timeout and drain() completes cleanly
   const emailSvc = new PasswordResetEmailService({ dataDir: os.tmpdir(), env: { RESEND_API_KEY: "re_test_key" } });
   const prevFetch = globalThis.fetch;
+  /** @type {AbortSignal | null} */
   let capturedSignal = null;
   globalThis.fetch = async (_url, opts) => {
     capturedSignal = opts?.signal;
-    return { ok: true, body: { cancel: async () => {} } };
+    return new Response("ok");
   };
   try {
     await emailSvc.sendWithResend({ to: "u@example.com", subject: "s", text: "t", html: "<p>h</p>" });
@@ -272,6 +274,7 @@ test("Server Process Lifecycle: PID 1 receives SIGTERM, flips /live & /api/healt
   t.after(() => { try { child.kill("SIGKILL"); } catch {} });
 
   let port = null;
+  /** @type {{interruptedObserved: boolean} | null} */
   let exitedMsg = null;
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Child server did not become ready")), 5000);

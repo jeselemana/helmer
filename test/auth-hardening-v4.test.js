@@ -123,6 +123,7 @@ test("v4: unexpected 5xx errors never expose internal messages", () => {
   assert.equal(publicErrorMessage(Object.assign(new Error("Not yours"), { status: 404 }), "generic"), "Not yours");
 
   let statusCode = null;
+  /** @type {{code?: string, error?: string} | null} */
   let payload = null;
   const res = { headersSent: false, status(code) { statusCode = code; return this; }, json(value) { payload = value; return this; } };
   const originalError = console.error;

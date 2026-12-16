@@ -200,11 +200,27 @@ test("strategy router POST /generate returns existing saved strategy if clientSa
   assert.equal(response.body?.strategy?.title, "Pre-existing Strategy");
 });
 
-test("shared artifact router retains Gemini High and its existing OpenAI fallback", async () => {
-  const { aiConfig } = await import("../src/services/ai/config.js");
-  assert.equal(aiConfig.strategyModel, "gemini-3.8-flash");
-  assert.equal(aiConfig.strategyFallbackModel, "gpt-6.1-sol");
-  assert.equal(aiConfig.strategyThinkingLevel, "HIGH");
+test("memory generation uses Terra at low effort without provider fallback", async t => {
+  const { routeStructuredGeneration } = await import("../src/services/ai/llm-router.js");
+  const { MemorySummaryOutputSchema: schema } = await import("../src/services/ai/memory-summary-service.js");
+  const previous = process.env.OPENAI_API_KEY;
+  t.after(() => { if (previous === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = previous; });
+  process.env.OPENAI_API_KEY = "fixture-key";
+  const calls = [];
+  const data = { language: "tr", paragraphs: ["Özet"] };
+  const result = await routeStructuredGeneration({
+    schema, name: "memory_summary", input: "fixture", maxOutputTokens: 2048, reasoning: "low",
+    getClient: () => ({ responses: { parse: async params => {
+      calls.push(params);
+      return { output_parsed: data };
+    } } }),
+  });
+  assert.deepEqual(result.data, data);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, "gpt-6.1-terra");
+  assert.equal(calls[0].reasoning.effort, "low");
+  assert.equal(calls[0].max_output_tokens, 2048);
+  assert.equal(calls[0].store, false);
 });
 
 test("formatGeminiResponseSchema transforms StrategyAssessmentSchema and StrategySchema for Vertex AI", async () => {
@@ -376,10 +392,9 @@ test("buildAssessorPrompt and buildRefinementPrompt correctly apply context-awar
 test("shared structured-generation configuration remains isolated from the Build-only migration", async () => {
   const { aiConfig } = await import("../src/services/ai/config.js");
   const { getPricingForModel } = await import("../src/services/telemetry/pricing.js");
-  assert.equal(aiConfig.strategyModel, "gemini-3.8-flash");
-  assert.equal(aiConfig.strategyThinkingLevel, "HIGH");
-  assert.equal(aiConfig.strategyFallbackModel, "gpt-6.1-sol");
-  assert.equal(aiConfig.opusModel, undefined);
+  assert.equal(aiConfig.askModel, "gpt-6.1-terra");
+  assert.equal("strategyFallbackModel" in aiConfig, false);
+  assert.equal("opusModel" in aiConfig, false);
   assert.equal(aiConfig.enableBuildSearchGrounding, true);
   assert.deepEqual(getPricingForModel("gpt-6.1-sol"), {
     model: "gpt-6.1-sol", inputPerMillion: 2, outputPerMillion: 10,

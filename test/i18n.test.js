@@ -2,9 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   t,
-  getLanguage,
-  setLanguage,
-  formatDate,
   formatNumber,
   TRANSLATIONS,
   LEGAL_DOCS_I18N,

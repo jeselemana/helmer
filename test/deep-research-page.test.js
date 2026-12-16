@@ -1,3 +1,4 @@
+import { responseEvents } from './helpers/responses-fixture.js';
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -5,8 +6,6 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import express from "express";
-import { createCapabilityRouter } from "../src/http/capability-router.js";
-import { createPluginRegistry } from "../src/services/plugins/registry.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 import { TRANSLATIONS } from "../public/i18n.js";
 
@@ -24,110 +23,7 @@ async function requestRouter(app, method, urlPath) {
   }
 }
 
-test("GET /api/ask/plugins excludes deep-research and web while keeping document plugins", async () => {
-  const registry = createPluginRegistry();
-  const app = express();
-  app.use((req, _res, next) => {
-    req.user = { id: "user-1", role: "user", emailVerifiedAt: new Date().toISOString() };
-    req.auth = { user: req.user };
-    req.ownerId = "user-1";
-    next();
-  });
-  app.use("/api/ask", createCapabilityRouter({ registry, workflow: {}, artifacts: {}, chats: {} }));
 
-  const { status, body } = await requestRouter(app, "GET", "/api/ask/plugins");
-  assert.equal(status, 200);
-  const ids = body.plugins.map((plugin) => plugin.id);
-  assert.ok(!ids.includes("deep-research"), "deep-research must not appear in @ mention plugins endpoint");
-  assert.ok(!ids.includes("web"), "web must not appear in @ mention plugins endpoint");
-  assert.ok(ids.includes("word"));
-  assert.ok(ids.includes("excel"));
-  assert.ok(ids.includes("powerpoint"));
-  assert.ok(ids.includes("pdf"));
-});
-
-test("public/artifacts.js attachComposer filters deep-research and web out of @ autocomplete popup", async () => {
-  const source = await fs.readFile(path.join(rootDir, "public/artifacts.js"), "utf8");
-  const windowObj = {};
-  const makeNode = (tag) => ({
-    tagName: tag,
-    id: "",
-    className: "",
-    textContent: "",
-    children: [],
-    hidden: false,
-    disabled: false,
-    style: {},
-    attributes: {},
-    classList: { toggle() {}, add() {}, remove() {} },
-    append(...nodes) { this.children.push(...nodes); },
-    appendChild(node) { this.children.push(node); return node; },
-    replaceChildren(...nodes) { this.children = [...nodes]; },
-    setAttribute(k, v) { this.attributes[k] = v; },
-    removeAttribute(k) { delete this.attributes[k]; },
-    getAttribute(k) { return this.attributes[k] || null; },
-    addEventListener() {},
-    remove() {},
-    prepend(node) { this.children.unshift(node); },
-    contains() { return false; },
-    closest() { return null; },
-    dispatchEvent() {},
-    scrollIntoView() {},
-  });
-  const documentStub = {
-    documentElement: { lang: "az" },
-    createElement: (tag) => makeNode(tag),
-    createElementNS: (_ns, tag) => makeNode(tag),
-    addEventListener() {},
-    removeEventListener() {},
-  };
-
-  let fetchedPlugins = null;
-  vm.runInNewContext(source, {
-    window: windowObj,
-    document: documentStub,
-    requestAnimationFrame: (fn) => fn(),
-    fetch: async () => ({
-      ok: true,
-      headers: new Map([["content-type", "application/json"]]),
-      json: async () => ({
-        plugins: [
-          { id: "word", name: "Word", icon: "document", description: "Create a document", capabilities: ["artifact_generation"] },
-          { id: "web", name: "Web", icon: "globe", description: "Search", capabilities: ["web_research"] },
-          { id: "deep-research", name: "Deep Research", icon: "research", description: "Research", capabilities: ["deep_research"] },
-        ],
-      }),
-    }),
-  });
-
-  const inputListeners = {};
-  const input = Object.assign(makeNode("textarea"), {
-    id: "askInput",
-    value: "@",
-    selectionStart: 1,
-    disabled: false,
-    addEventListener(type, fn) { inputListeners[type] = fn; },
-    setSelectionRange() {},
-    focus() {},
-  });
-  const body = makeNode("div");
-  windowObj.HelmerArtifacts.attachComposer({
-    input,
-    body,
-    getSelection: () => [],
-    setSelection: () => {},
-  });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  inputListeners.input?.();
-  const popup = body.children.find((node) => node.className === "ask-plugin-selector");
-  assert.ok(popup, "Plugin popup should render for @ input");
-  const extractText = (node) => typeof node === "string" ? node : [node.textContent || "", ...(node.children || []).map(extractText)].join(" ");
-  fetchedPlugins = popup.children.map(extractText);
-  assert.equal(popup.children.length, 1, "Only document plugins should appear in @ menu");
-  assert.ok(fetchedPlugins.join(" ").includes("Word"), "Word should still appear");
-  assert.ok(!fetchedPlugins.join(" ").includes("@Web"), "Web must be filtered from @ autocomplete");
-  assert.ok(!fetchedPlugins.join(" ").includes("Deep Research"), "Deep Research must be filtered from @ autocomplete");
-});
 
 test("Sidebar and rail HTML include #deepResearchNav and #railDeepResearchButton with matching icon", async () => {
   const html = await fs.readFile(path.join(rootDir, "public/index.html"), "utf8");
@@ -171,7 +67,11 @@ test("script.js wires /deep-research route, exit action, in-page Tarixçə (firs
   const script = await fs.readFile(path.join(rootDir, "public/script.js"), "utf8");
   const style = await fs.readFile(path.join(rootDir, "public/style.css"), "utf8");
 
-  assert.match(script, /id:\s*"deep-research"[\s\S]*?sidebarId:\s*"deepResearchNav"[\s\S]*?railId:\s*"railDeepResearchButton"/, "NAV_ITEMS registers deep-research");
+  for (const id of ["deepResearchNav", "railDeepResearchButton"]) {
+    assert.ok(script.includes(`document.querySelector("#${id}")`));
+    const handler = script.split(`${id}?.addEventListener("click", () => {`)[1]?.split("\n});")[0];
+    assert.ok(handler?.includes("navigateToDeepResearch()") && handler.includes("startNewDeepResearch()"), id);
+  }
   assert.match(script, /if\s*\(state\.view === "deep-research"\)\s*return renderDeepResearch\(\);/, "render() dispatches to renderDeepResearch()");
   assert.match(script, /window\.location\.pathname === DEEP_RESEARCH_ROUTE_PATH/, "Direct /deep-research startup route handled");
   assert.match(script, /window\.addEventListener\("popstate"/, "popstate listener handles Back/Forward route transitions");
@@ -244,7 +144,6 @@ test("Deep Research Customizations: i18n, frontend toggle, CSS, and schema/backe
     CreateResearchJobSchema,
     ResearchService,
     buildResearchPrompt,
-    executeTargetedSearch,
   } = await import("../src/services/ai/research-service.js");
 
   assert.equal(
@@ -262,30 +161,23 @@ test("Deep Research Customizations: i18n, frontend toggle, CSS, and schema/backe
     enableSearch: false,
     gatheredEvidence: "",
   });
-  assert.match(disabledPrompt.systemInstruction, /Web search is strictly forbidden/i);
-
-  const disabledSearchRes = await executeTargetedSearch({
-    query: "SaaS unit economics",
-    allowGoogleSearch: false,
-  });
-  assert.equal(disabledSearchRes.ok, false);
-  assert.equal(disabledSearchRes.errorCode, "SEARCH_DISABLED");
+  assert.match(disabledPrompt.systemInstruction, /Live web search is disabled/i);
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-dr-nosearch-"));
   const chatRepository = new FileChatRepository(path.join(tempDir, "chats.json"));
   const generateCalls = [];
-  const mockGeminiClient = {
-    models: {
-      generateContent: async (req) => {
+  const mockClient = {
+    responses: {
+      create: async (req) => {
         generateCalls.push(req);
-        return { text: "# Direct Strategic Synthesis\n\nNo web search used." };
+        return responseEvents(req, [{ text: "# Direct Strategic Synthesis\n\nNo web search used." }]);
       },
     },
   };
 
   const service = new ResearchService({
     chatRepository,
-    geminiClient: mockGeminiClient,
+    openAIClient: mockClient,
   });
 
   const { jobId, chatId } = await service.createResearchJob({
@@ -305,7 +197,7 @@ test("Deep Research Customizations: i18n, frontend toggle, CSS, and schema/backe
   assert.equal(assistantMsg.sources.length, 0);
   assert.equal(assistantMsg.groundingMetadata, undefined);
   assert.equal(generateCalls.length, 1);
-  assert.equal(generateCalls[0]?.config?.tools, undefined);
+  assert.equal(generateCalls[0]?.tools, undefined);
 });
 
 test("Apple-inspired Deep Research progress card: i18n, accessible progress bar, expand/collapse state, and CSS", async () => {
@@ -405,10 +297,10 @@ test("Deep Research Stop button cancels UI state and aborts in-flight model requ
     notifyModelStarted = resolve;
   });
 
-  const mockGeminiClient = {
-    models: {
-      generateContent: (req, opts) => new Promise((_resolve, reject) => {
-        const signal = req?.config?.abortSignal || opts?.signal;
+  const mockClient = {
+    responses: {
+      create: (req, opts) => new Promise((_resolve, reject) => {
+        const signal = opts?.signal;
         notifyModelStarted();
         if (signal?.aborted) {
           modelAborted = true;
@@ -429,7 +321,7 @@ test("Deep Research Stop button cancels UI state and aborts in-flight model requ
 
   const service = new ResearchService({
     chatRepository,
-    geminiClient: mockGeminiClient,
+    openAIClient: mockClient,
   });
 
   const { jobId, chatId } = await service.createResearchJob({

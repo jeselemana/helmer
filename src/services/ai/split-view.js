@@ -380,7 +380,7 @@ export function resolveSplitAskRoute(prompt, requested = "low") {
   return { model: terra ? ASK_RESPONSES_MODEL : BUILD_ROUTER_MODEL, effort: terra && ["none", "low"].includes(requested) ? "medium" : requested };
 }
 
-export function createSplitView({ enabled = false, redis = null, pubsubHub = null, chats, strategies, recoverGeneration, now = Date.now, requireRedis = false, linkedGroundedAsk = false } = {}) {
+export function createSplitView({ enabled = false, redis = null, pubsubHub = null, chats = undefined, strategies = undefined, recoverGeneration = undefined, now = Date.now, requireRedis = false, linkedGroundedAsk = false } = {}) {
   const local = new Map();
   const monitors = new Map();
   const activeHubUnsubscribes = new Set();

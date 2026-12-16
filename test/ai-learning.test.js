@@ -5,7 +5,6 @@ import path from "node:path";
 import test from "node:test";
 import { FileAiLearningRepository } from "../src/repositories/file-ai-learning-repository.js";
 import { createRequireAdmin } from "../src/http/admin-authorization.js";
-import { estimateCost } from "../src/services/learning/config.js";
 import { LearningLoopService, logWithoutBlocking } from "../src/services/learning/learning-loop-service.js";
 import { calculateQualityScore } from "../src/services/learning/quality-score.js";
 import { sanitizeTrainingText } from "../src/services/learning/sanitizer.js";
@@ -34,11 +33,20 @@ test("quality scoring gives explicit feedback more weight than implicit copy", (
   assert.ok(positive.breakdown.some((item) => item.source === "explicit"));
 });
 
-test("cost calculation uses an immutable per-model pricing snapshot", () => {
-  const result = estimateCost("model-a", 1_000_000, 500_000, [{ model: "model-a", inputPerMillion: 2, outputPerMillion: 8 }]);
-  assert.equal(result.estimatedCost, 6);
-  assert.deepEqual(result.pricingSnapshot, { model: "model-a", inputPerMillion: 2, outputPerMillion: 8 });
-  assert.equal(estimateCost("unknown", 100, 100, []).estimatedCost, null);
+test("learning snapshots use only active rates and preserve unavailable costs", async t => {
+  const { service } = await fixture(t);
+  const record = modelName => service.recordInteraction({
+    ownerId: "user-1", mode: "ask", modelName, userPrompt: "question", modelResponse: "answer",
+    usage: { input_tokens: 1_000_000, output_tokens: 500_000, total_tokens: 1_500_000 },
+  });
+  const result = await record("gpt-6.1-terra");
+  assert.equal(result.estimatedCost, 3.5);
+  assert.deepEqual(result.pricingSnapshot, { model: "gpt-6.1-terra", inputPerMillion: 1, outputPerMillion: 5 });
+  for (const name of ["unknown", "gpt-5.6-luna", undefined]) {
+    const entry = await record(name);
+    assert.equal(entry.estimatedCost, null);
+    assert.equal(entry.pricingSnapshot, null);
+  }
 });
 
 test("interaction, signal, candidate review, pagination, filters and approved-only export", async (t) => {
@@ -129,6 +137,7 @@ test("admin authorization accepts configured identities and masks the API for no
   assert.equal(unverifiedStatus, 404);
 
   let statusCode = null;
+  /** @type {{code?: string, error?: string} | null} */
   let payload = null;
   const response = { status(code) { statusCode = code; return this; }, json(value) { payload = value; return this; } };
   middleware({ user: { email: "member@example.com" }, method: "GET", accepts: () => false }, response, () => {});

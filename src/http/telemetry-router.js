@@ -1,7 +1,9 @@
 import express from "express";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { isModelImprovementEnabled } from "./auth-middleware.js";
 import { isGroundedStrategyRecord, resolveGroundedStrategyProvenance } from "../services/ai/grounded-chat-retention.js";
+import { normalizeClientIpToSubnet } from "../services/security/ai-policy.js";
 
 const ClientTelemetryEventSchema = z.object({
   eventType: z.enum(["export_requested", "summary_clicked", "ui_action"]),
@@ -80,12 +82,48 @@ export function createTelemetryAdminRouter(telemetryService) {
 }
 
 const telemetryRateWindows = new Map();
+const MAX_TELEMETRY_RATE_ENTRIES = 5000;
 
-function createTelemetryRateLimiter(limit = 120, windowMs = 60 * 1000) {
-  return (req, res, next) => {
-    const ip = req.ip || req.socket?.remoteAddress || "127.0.0.1";
+function createTelemetryRateLimiter(limit = 120, windowMs = 60 * 1000, redis = null) {
+  return async (req, res, next) => {
+    const ip = normalizeClientIpToSubnet(req.ip || req.socket?.remoteAddress || "127.0.0.1");
     const key = `telemetry:${ip}`;
+    if (redis?.isReady && typeof redis.multi === "function") {
+      const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
+      const redisKey = `helmer:rate:telemetry:${createHash("sha256").update(key).digest("hex")}`;
+      try {
+        const [, rawCount, rawTtl] = await redis.multi()
+          .set(redisKey, "0", { NX: true, EX: windowSec })
+          .incr(redisKey)
+          .ttl(redisKey)
+          .exec();
+        const count = Number(rawCount);
+        const ttl = Math.max(1, Number(rawTtl) > 0 ? Number(rawTtl) : windowSec);
+        if (count > limit) {
+          res.set("Retry-After", String(ttl));
+          res.set("X-RateLimit-Remaining", "0");
+          return res.status(429).json({
+            error: "Hazırda çox sayda telemetriya hadisəsi göndərilib. Bir qədər sonra yenidən cəhd edin.",
+            code: "RATE_LIMITED",
+            retryAfter: ttl,
+          });
+        }
+        res.set("X-RateLimit-Remaining", String(Math.max(0, limit - count)));
+        return next();
+      } catch {
+        // Fallback to bounded process-local rate window on transient Redis failure
+      }
+    }
     const now = Date.now();
+    if (!telemetryRateWindows.has(key) && telemetryRateWindows.size >= MAX_TELEMETRY_RATE_ENTRIES) {
+      for (const [entryKey, entryTimestamps] of telemetryRateWindows.entries()) {
+        if (!entryTimestamps.some((t) => now - t < windowMs)) telemetryRateWindows.delete(entryKey);
+      }
+      if (telemetryRateWindows.size >= MAX_TELEMETRY_RATE_ENTRIES) {
+        const oldestKey = telemetryRateWindows.keys().next().value;
+        if (oldestKey) telemetryRateWindows.delete(oldestKey);
+      }
+    }
     const timestamps = (telemetryRateWindows.get(key) || []).filter((t) => now - t < windowMs);
 
     if (timestamps.length >= limit) {
@@ -119,7 +157,8 @@ setInterval(() => {
 
 export function createTelemetryClientRouter(telemetryService, options = {}) {
   const router = express.Router();
-  const rateLimitMiddleware = options.rateLimit || createTelemetryRateLimiter();
+  const redis = options.redis || telemetryService?.repository?.redis || null;
+  const rateLimitMiddleware = options.rateLimit || createTelemetryRateLimiter(120, 60 * 1000, redis);
   const strategyRepository = options.strategyRepository || telemetryService?.strategyRepository || null;
 
   router.post("/event", rateLimitMiddleware, async (req, res) => {
@@ -134,28 +173,30 @@ export function createTelemetryClientRouter(telemetryService, options = {}) {
       }
 
       const { eventType, format, strategyId, clientSaveId, title, groundingActive: clientGroundingActive } = parseResult.data;
-      const ownerId = req.ownerId || null;
+      const isAuthenticated = Boolean(req.user?.id);
+      const lookupOwnerId = req.ownerId || null;
+      const storageOwnerId = isAuthenticated ? lookupOwnerId : "guest_telemetry_shared";
       const sessionId = req.guestOwnerId || null;
 
       if (eventType === "export_requested") {
-        const modelImprovement = isModelImprovementEnabled(req);
+        const modelImprovement = isAuthenticated && isModelImprovementEnabled(req);
         const provenanceUnavailable = typeof strategyRepository?.loadOwnerProvenance === "function" &&
-          !await strategyRepository.loadOwnerProvenance(ownerId).then(() => true, () => false);
+          !await strategyRepository.loadOwnerProvenance(lookupOwnerId).then(() => true, () => false);
         let existing = null;
         if (strategyId && strategyRepository && typeof strategyRepository.getById === "function") {
-          existing = await strategyRepository.getById(strategyId, ownerId);
+          existing = await strategyRepository.getById(strategyId, lookupOwnerId);
         }
         const provenance = resolveGroundedStrategyProvenance(
-          ownerId,
+          lookupOwnerId,
           existing || { id: strategyId, clientSaveId, title },
           existing ? [existing] : []
         );
         const serverGrounded = Boolean((existing && isGroundedStrategyRecord(existing)) || provenance.grounded || clientGroundingActive === true);
-        const isGroundedOrUnverified = !strategyId || !existing || serverGrounded || provenanceUnavailable;
+        const isGroundedOrUnverified = !isAuthenticated || !strategyId || !existing || serverGrounded || provenanceUnavailable;
         const onlyNecessaryData = !modelImprovement || isGroundedOrUnverified;
         const resolvedTitle = onlyNecessaryData ? "" : (existing.strategy?.title || existing.title || "");
         await telemetryService.trackExport({
-          ownerId,
+          ownerId: storageOwnerId,
           sessionId,
           format: format || "pdf",
           title: resolvedTitle,

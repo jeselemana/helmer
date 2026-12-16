@@ -48,7 +48,7 @@ test("theme styling supports toggle controls and components while retaining desi
   
   assert.ok(styleCss.includes(".rail-theme-toggle"));
   // Components consume inherited theme tokens, including nodes rendered later.
-  for (const component of ["sidebar", "ask-composer", "saved-card", "planner-task-card", "settings-panel", "legal-modal"]) {
+  for (const component of ["sidebar", "ask-composer", "archive-new-btn", "planner-task-card", "settings-content", "legal-modal"]) {
     assert.ok(styleCss.includes(`.${component}`));
   }
   assert.match(styleCss, /--theme-surface/);
@@ -113,7 +113,7 @@ test("dark mode styles Usage and Limits view with obsidian surfaces and high-con
 const themeScript = await fs.readFile(new URL('../public/theme.js', import.meta.url), 'utf8');
 const themeTokens = await fs.readFile(new URL('../public/tokens.css', import.meta.url), 'utf8');
 
-function themeHarness({ saved, blocked = false, readyState = 'loading' } = {}) {
+function themeHarness({ saved = undefined, blocked = false, readyState = 'loading' } = {}) {
   const listeners = {};
   const windowListeners = {};
   const writes = [];

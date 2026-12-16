@@ -524,14 +524,14 @@ export function createBackgroundExecutionLimiter({
         },
       );
     }
-    if (tag === "DUPLICATE_ACTIVE" || tag === "CONFLICT") {
+    if (tag === "DUPLICATE_ACTIVE" || tag === "CONFLICT" || tag === "ALREADY_COMMITTED") {
       return fail("REQUEST_ALREADY_SUBMITTED", 409);
     }
     return fail("EXECUTION_UNAVAILABLE", 503);
   }
 
   return {
-    async reserve({ ownerId, kind, operationId, allowReclaim = false } = {}) {
+    async reserve({ ownerId = undefined, kind = undefined, operationId = undefined, allowReclaim = false } = {}) {
       if (kind !== "build" && kind !== "research") throw fail("VALIDATION_ERROR", 400);
       const opId = String(operationId || "").trim() || randomUUID();
       const leaseToken = randomUUID();
@@ -546,23 +546,8 @@ export function createBackgroundExecutionLimiter({
         allowReclaim ? "1" : "0",
       ]);
       const tag = outcome?.[0];
-      if (tag !== "OK" && tag !== "ALREADY_COMMITTED") {
+      if (tag !== "OK") {
         throw formatLimitError(kind, outcome);
-      }
-
-      if (tag === "ALREADY_COMMITTED") {
-        // Idempotent replay / already-committed operation must not hold or alter an active slot.
-        return {
-          ownerId,
-          kind,
-          operationId: opId,
-          leaseToken: null,
-          alreadyCommitted: true,
-          stopHeartbeat() {},
-          async markUserCancelled() {},
-          async commit() { return "ALREADY_COMMITTED"; },
-          async release() { return "ALREADY_COMMITTED"; },
-        };
       }
 
       let settled = false;
@@ -618,19 +603,19 @@ export function createBackgroundExecutionLimiter({
       };
     },
 
-    async markUserCancelled({ ownerId, kind, operationId } = {}) {
+    async markUserCancelled({ ownerId = undefined, kind = undefined, operationId = undefined } = {}) {
       if (!ownerId || !operationId || (kind !== "build" && kind !== "research")) return "NOOP";
       const res = await execAction(ownerId, ["mark_user_cancelled", kind, operationId, "", windowMs, leaseMs]);
       return res?.[0] || "NOOP";
     },
 
-    async commitExisting({ ownerId, kind, operationId, outcome = "completed" } = {}) {
+    async commitExisting({ ownerId = undefined, kind = undefined, operationId = undefined, outcome = "completed" } = {}) {
       if (!ownerId || !operationId || (kind !== "build" && kind !== "research")) return "NOOP";
       const res = await execAction(ownerId, ["commit", kind, operationId, "", windowMs, leaseMs, outcome]);
       return res?.[0] || "NOOP";
     },
 
-    async releaseUnowned({ ownerId, kind, operationId } = {}) {
+    async releaseUnowned({ ownerId = undefined, kind = undefined, operationId = undefined } = {}) {
       if (!ownerId || !operationId || (kind !== "build" && kind !== "research")) return "NOOP";
       const res = await execAction(ownerId, ["release", kind, operationId, "", windowMs, leaseMs]);
       return res?.[0] || "NOOP";
@@ -689,7 +674,7 @@ export function formatBackgroundBlockPayload(kind, status) {
   return null;
 }
 
-export function createBackgroundLimitStatusHandler({ backgroundExecutionLimiter } = {}) {
+export function createBackgroundLimitStatusHandler({ backgroundExecutionLimiter = undefined } = {}) {
   return async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     if (!backgroundExecutionLimiter) {

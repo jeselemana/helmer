@@ -1,3 +1,4 @@
+import { t as translate } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -187,8 +188,6 @@ test("Helmer 5.1 Background Execution: frontend flag is enabled and false toggle
     };
     const keepStart = scriptSrc.indexOf("function keepCurrentBuildInBackground()");
     const keepEnd = scriptSrc.indexOf("async function autoSaveBackgroundJob(");
-    const ctaStart = scriptSrc.indexOf("function renderArchiveBackgroundCta()");
-    const ctaEnd = scriptSrc.indexOf("let railArchiveHoverTimeout = null;");
     const resetStart = scriptSrc.indexOf("function resetStrategy()");
     const resetEnd = scriptSrc.indexOf("const DUAL_VIEW_ENABLED = false;");
 
@@ -200,7 +199,6 @@ test("Helmer 5.1 Background Execution: frontend flag is enabled and false toggle
       detachedBuildAbortControllers: new Set(),
       currentAbortController: ctrl,
       progressTimer: null,
-      loadingAskPlaceholderTimer: null,
       splitArchiveOpenSequence: 0,
       document: w.document,
       localStorage: w.localStorage,
@@ -209,15 +207,13 @@ test("Helmer 5.1 Background Execution: frontend flag is enabled and false toggle
       render() {},
       closeSidebar() {},
       currentOwnerId: () => "user-1",
-      getLanguage: () => "en",
-      t: (k) => k,
+      t: (key, params) => translate(key, params, "en"), getLanguage: () => "en",
       showToast: (msg, tone) => toasts.push({ msg, tone }),
     };
     vm.createContext(context);
     vm.runInContext(
       [
         scriptSrc.slice(keepStart, keepEnd),
-        scriptSrc.slice(ctaStart, ctaEnd),
         scriptSrc.slice(resetStart, resetEnd),
       ].join("\n;\n"),
       context,
@@ -231,7 +227,7 @@ test("Helmer 5.1 Background Execution: frontend flag is enabled and false toggle
     assert.equal(context.backgroundJobs.length, 0, "minimizeToBackground must be a no-op");
     assert.equal(state.status, "generating", "minimizeToBackground must not reset generating view");
 
-    assert.equal(context.renderArchiveBackgroundCta(), null, "Archive background CTA must remain hidden");
+    assert.doesNotMatch(scriptSrc, /archive-bg-cta|renderArchiveBackgroundCta/, "Archive background CTA must remain absent");
 
     context.resetStrategy();
     assert.equal(state.status, "generating", "resetStrategy must not background an active generating Build");
@@ -344,6 +340,7 @@ test("Helmer 5.1 Frontend stability: no stuck loading spinner on 503 outage, and
   // Case A: Non-JSON 503 HTML proxy error fails immediately without polling /generation-status
   let statusPolls = 0;
   const errorsA = [];
+  /** @type {(() => Promise<unknown>) | null} */
   let retryFnA = null;
   const stateA = { identityEpoch: 1, currentUser: { id: "u1" }, clientSaveId: "key-initial-1", brief: "Launch", answers: [], assumptions: [], questions: [] };
   const ctxA = {
@@ -361,10 +358,11 @@ test("Helmer 5.1 Frontend stability: no stuck loading spinner on 503 outage, and
     isIdentityStale: (e, id) => e !== stateA.identityEpoch || id !== stateA.currentUser?.id,
     isAutoSaveStrategiesEnabled: () => false,
     isModelImprovementActive: () => false,
-    getLanguage: () => "en",
+    t: (key, params) => translate(key, params, "en"), getLanguage: () => "en",
     setTimeout: (cb) => cb(),
     clearTimeout() {},
-    fetch: async () => ({
+    /** @returns {Promise<{ok: boolean, status?: number, headers: Headers, body?: object, json?: () => Promise<unknown>}>} */
+    fetch: async (_url, _opts) => ({
       ok: false,
       status: 503,
       headers: new Headers({ "content-type": "text/html" }),
@@ -734,7 +732,7 @@ test("Helmer 5.1 unified timeout policy: genuine reasoning stall aborts with AI_
     await flushMicrotasks();
   }
 
-  await assert.rejects(pending, (err) => {
+  await assert.rejects(pending, (/** @type {{code: string, status: number, failureReason: string, diagnostics: object}} */ err) => {
     assert.equal(err.code, "AI_TIMEOUT");
     assert.equal(err.status, 504);
     assert.equal(err.failureReason, "stream_reasoning_idle_timeout");

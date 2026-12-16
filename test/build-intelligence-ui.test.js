@@ -1,3 +1,4 @@
+import { t as translate } from "../public/i18n.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -10,6 +11,7 @@ function harness(t, reduced = false) {
   const w = dom.window;
   w.arcs = [];
   w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (_, key) => key === 'arc' ? (...args) => w.arcs.push(args) : key === 'createRadialGradient' ? () => ({addColorStop(){}}) : () => {}, set: () => true });
+  dom.window.t = (key, params) => translate(key, params, "en");
   w.eval(`
     const BUILD_BACKGROUND_EXECUTION_ENABLED = false;
     const workspace=document.querySelector('main');

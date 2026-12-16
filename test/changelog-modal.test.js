@@ -30,7 +30,7 @@ test("index.html: whatsNewNav exists in sidebar with sparkle icon, label, and v5
   assert.ok(!html.includes('id="settingsNav"'), "settingsNav is removed from primary navigation");
 });
 
-test("i18n.js: changelog translations have 100% key parity and contain complete timeline v1.0 to v4.0", () => {
+test("i18n.js: changelog translations have 100% key parity and contain complete timeline v1.0 to v5.0", () => {
   // Navigation key parity
   assert.equal(t("nav.whatsNew", {}, "az"), "Yeniliklər");
   assert.equal(t("nav.whatsNew", {}, "en"), "What's new");
@@ -43,29 +43,36 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   assert.equal(azChangelog.title, "Yeniliklər");
   assert.equal(enChangelog.title, "What's new");
 
-  // Timeline version count
-  assert.equal(azChangelog.versions.length, 7, "AZ timeline contains 7 versions (v5.0, v4.5, v4.0, v3.5, v3.0, v2.0, v1.0)");
-  assert.equal(enChangelog.versions.length, 7, "EN timeline contains 7 versions");
-
+  const labels = {
+    az: ["Versiya 5.0", "Davamı", "Digər versiyalar"],
+    en: ["Version 5.0", "Continue", "More versions"],
+    tr: ["Sürüm 5.0", "Devamı", "Diğer sürümler"],
+    es: ["Versión 5.0", "Continuar", "Más versiones"],
+    ru: ["Версия 5.0", "Продолжить", "Другие версии"],
+  };
+  for (const [lang, expected] of Object.entries(labels)) {
+    const { versions, readMore, moreVersions } = TRANSLATIONS[lang].changelog;
+    assert.deepEqual([t("ui.version", { number: "5.0" }, lang), readMore, moreVersions], expected);
+    assert.deepEqual(versions.map(entry => entry.version), ["v5.0", "v4.5", "v4.0", "v3.5", "v3.0", "v2.0", "v1.0"]);
+    assert.equal(versions[0].name, "Helmer 5");
+    for (const entry of versions) {
+      assert.ok(entry.date.trim() && entry.subtitle.trim());
+      assert.ok(entry.highlights.length);
+      for (const item of entry.highlights) assert.ok(item.title.trim() && item.desc.trim());
+    }
+  }
   const hasHighlightText = (highlights, ...needles) =>
-    highlights.some((h) => {
-      const text = typeof h === "string" ? h : `${h?.tag || ""} ${h?.title || ""} ${h?.desc || ""}`;
-      return needles.every((needle) => text.includes(needle));
-    });
+    highlights.some(({ title, desc }) => needles.every(needle => `${title} ${desc}`.includes(needle)));
 
   // v5.0 (Current version — Helmer 5)
   const azV50 = azChangelog.versions[0];
   const enV50 = enChangelog.versions[0];
   assert.equal(azV50.version, "v5.0");
   assert.equal(azV50.name, "Helmer 5");
-  assert.equal(azV50.status, "Cari versiya");
-  assert.equal(azV50.isCurrent, true);
   assert.equal(azV50.highlights.length, 5);
   assert.ok(hasHighlightText(azV50.highlights, "Split View", "Dual View"));
   assert.equal(enV50.version, "v5.0");
   assert.equal(enV50.name, "Helmer 5");
-  assert.equal(enV50.status, "Current Version");
-  assert.equal(enV50.isCurrent, true);
   assert.equal(enV50.highlights.length, 5);
   assert.ok(hasHighlightText(enV50.highlights, "Split View", "Dual View"));
 
@@ -73,15 +80,9 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   const azV45 = azChangelog.versions[1];
   const enV45 = enChangelog.versions[1];
   assert.equal(azV45.version, "v4.5");
-  assert.equal(azV45.name, "Helmer 4.5");
-  assert.equal(azV45.status, "Buraxılış");
-  assert.equal(azV45.isCurrent, false);
   assert.ok(azV45.subtitle.includes("ciddi məhsul səviyyəsinə"));
   assert.equal(azV45.highlights.length, 4);
   assert.equal(enV45.version, "v4.5");
-  assert.equal(enV45.name, "Helmer 4.5");
-  assert.equal(enV45.status, "Release");
-  assert.equal(enV45.isCurrent, false);
   assert.ok(enV45.subtitle.includes("serious product standard"));
   assert.equal(enV45.highlights.length, 4);
 
@@ -89,9 +90,6 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   const azV40 = azChangelog.versions[2];
   const enV40 = enChangelog.versions[2];
   assert.equal(azV40.version, "v4.0");
-  assert.equal(azV40.status, "Buraxılış");
-  assert.equal(azV40.isCurrent, false);
-  assert.equal(azV40.isUpcoming, false);
   assert.ok(azV40.subtitle.includes("təməl arxitektura"));
   assert.ok(hasHighlightText(azV40.highlights, "Zero-trust", "tenant izolasiyası"));
   assert.ok(hasHighlightText(azV40.highlights, "Deep Research"));
@@ -101,9 +99,6 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   assert.ok(hasHighlightText(azV40.highlights, "Çoxmodeli", "modelin"));
 
   assert.equal(enV40.version, "v4.0");
-  assert.equal(enV40.status, "Release");
-  assert.equal(enV40.isCurrent, false);
-  assert.equal(enV40.isUpcoming, false);
   assert.ok(enV40.subtitle.includes("Modern foundational architecture"));
   assert.ok(hasHighlightText(enV40.highlights, "Zero-trust", "tenant isolation"));
   assert.ok(hasHighlightText(enV40.highlights, "Deep Research"));
@@ -116,13 +111,7 @@ test("i18n.js: changelog translations have 100% key parity and contain complete 
   const azV35 = azChangelog.versions[3];
   const enV35 = enChangelog.versions[3];
   assert.equal(azV35.version, "v3.5");
-  assert.equal(azV35.status, "Buraxılış");
-  assert.equal(azV35.isCurrent, false);
-  assert.equal(azV35.isUpcoming, false);
   assert.equal(enV35.version, "v3.5");
-  assert.equal(enV35.status, "Release");
-  assert.equal(enV35.isCurrent, false);
-  assert.equal(enV35.isUpcoming, false);
   assert.ok(hasHighlightText(azV35.highlights, "kalibrasiya", "grounding"));
   assert.ok(hasHighlightText(azV35.highlights, "Azerbaijan Market Engine", "istehlakçı"));
   assert.ok(hasHighlightText(azV35.highlights, "UI/UX", "sabitliyi"));
@@ -164,7 +153,7 @@ test("script.js: changelog modal functions comply with Frontend XSS rules (Rule 
 
   // DOM creation compliance - NO innerHTML
   const changelogBlock = js.substring(
-    js.indexOf("function createChangelogSvgIcon("),
+    js.indexOf("function buildChangelogFooter("),
     js.indexOf("function isPersonalIntelligenceActive(")
   );
   assert.ok(!changelogBlock.includes(".innerHTML ="), "Changelog rendering strictly avoids innerHTML (Rule 4)");
@@ -200,7 +189,7 @@ test("script.js: changelog modal functions comply with Frontend XSS rules (Rule 
   assert.ok(changelogBlock.includes('button("✕", "changelog-modal-close", closeChangelogModal)'), "Close button exists in header for dismissal");
 });
 
-test("style.css: changelog modal and timeline styles with light and dark mode parity", async () => {
+test("style.css: changelog modal and version navigation styles with light and dark mode parity", async () => {
   const css = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
 
   // Sidebar badge styles
@@ -211,18 +200,14 @@ test("style.css: changelog modal and timeline styles with light and dark mode pa
   assert.ok(css.includes(".changelog-modal-overlay {"), ".changelog-modal-overlay is defined");
   assert.ok(css.includes(".changelog-modal-card {"), ".changelog-modal-card is defined");
   assert.ok(css.includes(".changelog-modal-header {"), ".changelog-modal-header is defined");
-  assert.ok(css.includes(".changelog-modal-body {"), ".changelog-modal-body is defined");
+  assert.ok(css.includes(".changelog-editorial-layout {"), ".changelog-editorial-layout is defined");
   assert.ok(css.includes(".changelog-feedback-btn {"), ".changelog-feedback-btn is defined");
   assert.ok(css.includes("[data-theme=\"dark\"] .changelog-feedback-btn"), "Dark mode changelog-feedback-btn is defined");
 
-  // Vertical timeline styles
-  assert.ok(css.includes(".changelog-timeline {"), ".changelog-timeline is defined");
-  assert.ok(css.includes(".changelog-timeline-line {"), ".changelog-timeline-line connects nodes");
-  assert.ok(css.includes(".changelog-timeline-dot {"), ".changelog-timeline-dot is defined");
-  assert.ok(css.includes(".changelog-dot-pulse {"), ".changelog-dot-pulse provides active beacon");
-  assert.ok(css.includes(".changelog-timeline-item.is-current"), "Current version active state is styled");
-  assert.ok(css.includes(".changelog-timeline-item.is-upcoming"), "Upcoming milestone state is styled");
-  assert.ok(css.includes(".changelog-status-pill.is-upcoming"), "Upcoming status pill is styled");
+  for (const selector of ["version-bar", "version-nav", "version-pill", "version-pill.is-active", "version-pill.is-active::after", "editorial-scroll", "editorial-grid"]) {
+    assert.ok(css.includes(`.changelog-${selector} {`), selector);
+  }
+  assert.match(css, /\.changelog-editorial-grid\s*\{[^}]*grid-template-columns: repeat\(2,/);
 
   // Mobile Bottom Sheet
   assert.ok(css.includes(".changelog-modal-overlay.is-mobile"), "Mobile overlay layout is defined");
@@ -230,7 +215,7 @@ test("style.css: changelog modal and timeline styles with light and dark mode pa
 
   // Dark mode parity
   assert.ok(css.includes("[data-theme=\"dark\"] .changelog-modal-card"), "Dark mode card styles exist");
-  assert.ok(css.includes("[data-theme=\"dark\"] .changelog-timeline-dot"), "Dark mode timeline dot styles exist");
+  assert.ok(css.includes("[data-theme=\"dark\"] .changelog-version-pill.is-active"), "Dark mode selected version styles exist");
 });
 
 test("style.css: mobile bottom sheet defines responsive dimension adaptations and dark/light parity", async () => {
@@ -245,9 +230,9 @@ test("style.css: mobile bottom sheet defines responsive dimension adaptations an
   assert.ok(css.includes("padding: 12px 16px !important"), "Mobile header has compact 12px 16px padding");
   assert.ok(css.includes("padding: 14px 16px 18px !important"), "Mobile body has optimized touch scrollable padding");
 
-  // Responsive Timeline & Content Card Dimensions
-  assert.ok(css.includes("gap: 18px !important"), "Timeline gap is reduced on mobile");
-  assert.ok(css.includes("padding: 12px 14px 14px !important"), "Timeline content card has tailored mobile padding");
+  assert.match(css, /\.changelog-editorial-sheet \.changelog-version-nav\s*\{[^}]*gap: 20px/);
+  assert.match(css, /\.changelog-editorial-sheet \.changelog-editorial-grid\s*\{[^}]*grid-template-columns: 1fr/);
+  assert.match(css, /\.changelog-editorial-sheet \.changelog-editorial-scroll\s*\{[^}]*env\(safe-area-inset-bottom\)/);
 
   // Responsive Footer & Button Actions
   assert.ok(css.includes(".changelog-sheet-footer"), "Mobile sheet footer class is defined");

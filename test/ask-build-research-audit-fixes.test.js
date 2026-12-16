@@ -6,7 +6,6 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import express from "express";
 import { createAuthRouter } from "../src/http/auth-router.js";
-import { createCapabilityRouter } from "../src/http/capability-router.js";
 import { createAskHandler } from "../src/http/ask-handler.js";
 import { createResearchRouter } from "../src/http/research-router.js";
 import { createStrategyRouter, strategyErrorHandler } from "../src/http/strategy-router.js";
@@ -14,7 +13,6 @@ import { createAskExecutionGuard } from "../src/http/ask-execution-guard.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileUserRepository } from "../src/repositories/file-user-repository.js";
-import { createPluginRegistry } from "../src/services/plugins/registry.js";
 import { ResearchService } from "../src/services/ai/research-service.js";
 import { DistributedResearchService } from "../src/services/ai/distributed-research.js";
 import { GeminiFileCache, geminiFileCache } from "../src/services/ai/gemini-file-cache.js";
@@ -60,135 +58,7 @@ function attachUser(app, ownerId) {
   });
 }
 
-test("createCapabilityRouter awaits async rateLimit and forwards mode=research without artifact hijacking", async (t) => {
-  const dir = await tempDirectory(t);
-  const ownerId = randomUUID();
-  const chats = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
-  const registry = createPluginRegistry();
 
-  const app = express();
-  app.use(express.json());
-  attachUser(app, ownerId);
-
-  let rateLimitCalls = 0;
-  let workflowCalls = 0;
-  const asyncAllowRateLimit = async (_req, _res, next) => {
-    rateLimitCalls += 1;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    return next();
-  };
-
-  app.use(
-    "/api/ask",
-    createCapabilityRouter({
-      allowGuestChat: true,
-      registry,
-      workflow: {
-        execute: async () => {
-          workflowCalls += 1;
-          return { reply: "ok", artifacts: [], execution: {}, model: "gemini-4-hydrogen" };
-        },
-      },
-      artifacts: {
-        get: async () => null,
-        rollback: async () => {},
-      },
-      chats,
-      strategies: { readAll: async () => [], getById: async () => null },
-      planner: { list: async () => [] },
-      rateLimit: asyncAllowRateLimit,
-    }),
-  );
-
-  let nextHandlerCalled = 0;
-  app.post("/api/ask", (req, res) => {
-    nextHandlerCalled += 1;
-    res.json({ forwarded: true, mode: req.body.mode });
-  });
-
-  const baseUrl = await listen(t, app);
-
-  // 1. mode=research with pluginIds=["word"] must pass through to next() without artifact hijacking
-  const researchRes = await fetch(`${baseUrl}/api/ask`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      mode: "research",
-      pluginIds: ["word"],
-      messages: [{ role: "user", content: "Create a Word market report on SaaS" }],
-      googleSearchEnabled: false,
-    }),
-  });
-  assert.equal(researchRes.status, 200);
-  const researchBody = await researchRes.json();
-  assert.equal(researchBody.forwarded, true);
-  assert.equal(researchBody.mode, "research");
-  assert.equal(nextHandlerCalled, 1);
-  assert.equal(workflowCalls, 0);
-
-  // 2. Artifact generation with async rateLimit must await next() instead of hanging
-  const artifactRes = await fetch(`${baseUrl}/api/ask`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      mode: "ask",
-      pluginIds: ["word"],
-      messages: [{ role: "user", content: "Prepare a Word strategy memo" }],
-    }),
-  });
-  assert.equal(artifactRes.status, 200);
-  assert.equal(rateLimitCalls, 1);
-  assert.equal(workflowCalls, 1);
-});
-
-test("createCapabilityRouter stops cleanly when async rateLimit responds 429 without calling next()", async (t) => {
-  const dir = await tempDirectory(t);
-  const ownerId = randomUUID();
-  const chats = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
-  const registry = createPluginRegistry();
-
-  const app = express();
-  app.use(express.json());
-  attachUser(app, ownerId);
-
-  let workflowCalls = 0;
-  const asyncBlockRateLimit = async (_req, res) => {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    return res.status(429).json({ code: "RATE_LIMITED" });
-  };
-
-  app.use(
-    "/api/ask",
-    createCapabilityRouter({
-      allowGuestChat: true,
-      registry,
-      workflow: {
-        execute: async () => {
-          workflowCalls += 1;
-          return { reply: "ok", artifacts: [], execution: {}, model: "gemini-4-hydrogen" };
-        },
-      },
-      artifacts: { get: async () => null, rollback: async () => {} },
-      chats,
-      strategies: { readAll: async () => [], getById: async () => null },
-      planner: { list: async () => [] },
-      rateLimit: asyncBlockRateLimit,
-    }),
-  );
-
-  const baseUrl = await listen(t, app);
-  const res = await fetch(`${baseUrl}/api/ask`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      pluginIds: ["word"],
-      messages: [{ role: "user", content: "Prepare a Word document" }],
-    }),
-  });
-  assert.equal(res.status, 429);
-  assert.equal((await res.json()).code, "RATE_LIMITED");
-  assert.equal(workflowCalls, 0);
-});
 
 test("createAskHandler with mode=research enforces CreateResearchJobSchema and forwards googleSearchEnabled", async (t) => {
   const dir = await tempDirectory(t);
@@ -202,7 +72,8 @@ test("createAskHandler with mode=research enforces CreateResearchJobSchema and f
   app.post(
     "/api/ask",
     createAskHandler({
-      chatRepository: chats,
+      chatRepository: chats, strategyRepository: null, plannerRepository: null,
+      learningLoop: null, telemetryService: null, generateAsk: assert.fail, sanitizeGroundingMetadata: assert.fail,
       researchService: {
         createResearchJob: async (args) => {
           capturedCalls.push(args);
@@ -502,6 +373,7 @@ test("Item 1: GeminiFileCache physically purges expired files, propagates delete
   app.post(
     "/api/ask",
     createAskHandler({
+      strategyRepository: null, plannerRepository: null, researchService: null, sanitizeGroundingMetadata: value => value,
       chatRepository: chatRepo,
       cleanupQueue: queue,
       learningLoop: { createInteractionId: () => randomUUID(), recordInteraction: async () => {}, recordSignal: async () => {} },
@@ -510,7 +382,6 @@ test("Item 1: GeminiFileCache physically purges expired files, propagates delete
       generateAsk: async () => {
         throw new Error("Simulated provider failure before chat save");
       },
-      decisionRouter: { routeAsk: async () => ({ shouldSearch: false, reason: "test" }) },
     }),
   );
   const baseUrl = await listen(t, app);
@@ -733,6 +604,7 @@ test("Item 4: Research 202 response persists idempotent replay immediately while
   };
 
   let createdCount = 0;
+  /** @type {(value?: unknown) => void} */
   let releaseBgJob;
   const bgDone = new Promise((resolve) => { releaseBgJob = resolve; });
   const jobId = randomUUID();
@@ -758,7 +630,7 @@ test("Item 4: Research 202 response persists idempotent replay immediately while
     "/api/ask/research",
     createResearchRouter({
       researchService: {
-        geminiClient: {},
+        openAIClient: {},
         createResearchJob: async () => {
           createdCount += 1;
           const lease = reqLeaseHolder.transferToBackground();
@@ -795,7 +667,7 @@ test("Item 4: Research 202 response persists idempotent replay immediately while
     next();
   }, createResearchRouter({
     researchService: {
-      geminiClient: {},
+      openAIClient: {},
       createResearchJob: async () => {
         createdCount += 1;
         const lease = reqLeaseHolder.transferToBackground();
@@ -900,6 +772,7 @@ test("Item 6: Ask execution guard and Research SSE enforce global/owner concurre
   };
 
   // A. Two separate askExecutionGuard instances sharing Redis enforce maxConcurrent = 1 globally
+  /** @type {(value?: unknown) => void} */
   let holdFirst;
   const firstReleased = new Promise((r) => { holdFirst = r; });
 
@@ -1202,7 +1075,7 @@ test("DistributedResearchService pre-commit 503 failure keeps Idempotency-Key re
     userRepository: userRepo,
     chatRepository: chats,
     strategyRepository: strategyRepo,
-    geminiClient: {},
+    openAIClient: {},
     recoveryIntervalMs: 60 * 60 * 1000,
   });
   t.after(() => researchService.shutdown());

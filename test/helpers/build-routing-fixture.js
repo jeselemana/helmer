@@ -1,28 +1,39 @@
-import { beforeEach } from 'node:test';
-import { getGeminiClient, getBuildVertexClient } from '../../src/services/ai/client.js';
+import { StrategySchema } from '../../src/domain/strategy.js';
+import { createBuildOrchestrator } from '../../src/services/ai/build-orchestrator.js';
+import { wrapProvider } from '../../src/services/security/provider-policy.js';
+import { strategyFixture } from './build-fixtures.js';
+import { responseEvents } from './responses-fixture.js';
 
-// Storage/concurrency regressions provide a final-result mock on the legacy
-// Gemini client. Bridge it to the isolated Build client and supply its scout.
-export function installBuildRoutingFixture() {
-  beforeEach(t => {
-    const previousProject = process.env.GOOGLE_CLOUD_PROJECT;
-    const previousGemini = process.env.GEMINI_API_KEY;
-    process.env.GOOGLE_CLOUD_PROJECT ||= 'test-helmer-project';
-    process.env.GEMINI_API_KEY ||= 'test-build-workhorse-key';
-    const legacy = getGeminiClient(), build = getBuildVertexClient();
-    t.mock.method(build.models, 'generateContent', async params => {
-      if (params.config.responseSchema.properties.needs_search) return {
-        text: JSON.stringify({ needs_search: false, target_model: 'gemini-4-hydrogen', thinking_level: 'low', facts: [], focus_area: 'Narrow edit' }),
-        candidates: [{ finishReason: 'STOP' }],
-      };
-      return legacy.models.generateContent(params, { signal: params.config.abortSignal });
-    });
-    t.mock.method(build.models, 'generateContentStream', async params => (async function* () {
-      yield await legacy.models.generateContent(params, { signal: params.config.abortSignal });
-    })());
-    t.after(() => {
-      if (previousProject === undefined) delete process.env.GOOGLE_CLOUD_PROJECT; else process.env.GOOGLE_CLOUD_PROJECT = previousProject;
-      if (previousGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = previousGemini;
-    });
+// Each Node test file owns its injected handler. No SDK, credentials or network.
+/** @param {(params: object, options: {signal?: AbortSignal}) => Promise<{text: string, links?: object[], candidates?: object[]}>} [generate] */
+export function buildFixture(generate = async (_params, _options) => ({ text: JSON.stringify(strategyFixture()) })) {
+  const provider = { generate };
+  const client = wrapProvider({ responses: { create: async (params, options) => {
+    const result = await provider.generate(params, options);
+    const text = result.text;
+    const split = Math.min(50, text.length);
+    return responseEvents(params, [{ text: text.slice(0, split), links: result.links }, { text: text.slice(split) }]);
+  } } }, 'openai');
+  const orchestrate = createBuildOrchestrator({ responses: () => client });
+  return { provider, orchestrate };
+}
+
+/** @param {Parameters<typeof createBuildOrchestrator>[0] & {create?: (params: object, options: object, attempt: number) => unknown}} [options] */
+export function responsesHarness({ create = undefined, ...dependencies } = {}) {
+  const calls = [], stages = [], logs = [], chunks = [];
+  const orchestrate = createBuildOrchestrator({
+    adaptiveRoutingEnabled: () => false,
+    logger: event => logs.push(event), onStage: event => stages.push(event),
+    responses: () => ({ responses: { create: async (params, options) => {
+      calls.push({ params, options });
+      if (create) return create(params, options, calls.length);
+      return responseEvents(params, [{ text: JSON.stringify(strategyFixture()) }]);
+    } } }),
+    ...dependencies,
   });
+  return { calls, stages, chunks, logs, execute: (overrides = {}) => orchestrate({
+    schema: StrategySchema, name: 'helmer_strategy', instructions: 'Prepare the strategy',
+    input: 'Plan a product launch', ownerId: 'owner', onChunk: chunk => chunks.push(chunk),
+    ...overrides,
+  }) };
 }

@@ -1,3 +1,4 @@
+import { normalizeLanguage } from "../../public/languages.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -175,9 +176,7 @@ export class FileUserRepository {
     return this.withLock(async () => {
       const { etag } = await this.readAuthoritativeStore({ force: true });
       if (!await this.commitStore(store, etag)) {
-        const error = new Error("User storage concurrency conflict.");
-        error.code = "STORAGE_BUSY";
-        error.statusCode = error.status = 503;
+        const error = Object.assign(new Error("User storage concurrency conflict."), { code: "STORAGE_BUSY", status: 503, statusCode: 503 });
         throw error;
       }
     });
@@ -238,9 +237,10 @@ export class FileUserRepository {
         return returnValue;
       }
 
-      const err = new Error("User storage concurrency conflict. Maximum retries exceeded.");
-      err.code = "STORAGE_BUSY";
-      err.statusCode = 503;
+      const err = Object.assign(new Error("User storage concurrency conflict. Maximum retries exceeded."), {
+        code: "STORAGE_BUSY",
+        statusCode: 503,
+      });
       throw err;
     });
   }
@@ -353,7 +353,7 @@ export class FileUserRepository {
           buildCompletionEmails: true,
           plannerNotifications: true,
           defaultMode: "build",
-          language: "az",
+          language: normalizeLanguage(payload.language),
           dismissedReleases: [],
         },
         authVersion: 1,

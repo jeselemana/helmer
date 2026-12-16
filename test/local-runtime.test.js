@@ -5,6 +5,7 @@ import { configureLocalRuntime, LOCAL_ORIGIN } from "../src/services/security/lo
 const secrets = { HELMER_LOCAL_SESSION_SECRET: "local-session-fixture", HELMER_LOCAL_AUTH_SECRET: "local-auth-fixture" };
 
 test("the development launcher uses canonical loopback services and preserves paid API controls", () => {
+  /** @type {NodeJS.ProcessEnv} */
   const env = {
     ...secrets, APP_URL: "https://helmeros.com", ALLOWED_ORIGINS: "https://helmeros.com",
     GOOGLE_REDIRECT_URI: "https://helmeros.com/api/auth/google/callback",
@@ -32,6 +33,7 @@ test("the development launcher uses canonical loopback services and preserves pa
 
 test("the local launcher refuses deployment and external Redis configurations", () => {
   for (const NODE_ENV of ["production", "test"]) {
+    /** @type {NodeJS.ProcessEnv} */
     const env = { ...secrets, NODE_ENV };
     assert.throws(() => configureLocalRuntime(env), /development environment/);
     assert.equal(env.HELMER_LOCAL_RUNTIME, undefined);

@@ -1,3 +1,4 @@
+import { t as translate, TRANSLATIONS } from "../public/i18n.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -10,18 +11,19 @@ const resume = source.slice(source.indexOf('let backgroundJobsResume ='), source
 const assessment = source.slice(source.indexOf('async function startAssessment('), source.indexOf('function renderClarification('));
 const generation = source.slice(source.indexOf('async function startGeneration('), source.indexOf('function calcReadingTime('));
 
-function harness(parts, beforeRead = () => {}, statuses = []) {
+function harness(parts, beforeRead = (_context, _index) => {}, statuses = []) {
   const state = { identityEpoch: 1, currentUser: { id: 'a' }, clientSaveId: 'stable-generation-key', brief: 'Launch', answers: [], assumptions: [], questions: [] };
   const errors = [], requests = [], statusChecks = [];
   let index = 0;
   const context = {
-    state, errors, AbortController, AbortSignal, TextDecoder, currentAbortController: null, backgroundJobs: [],
+    TRANSLATIONS, state, errors, AbortController, AbortSignal, TextDecoder, currentAbortController: null, backgroundJobs: [],
     activeBuildGenerations: new Map(), buildRecoveryControllers: new Map(),
     clearError() {}, render() {}, showToast() {}, trackEvent() {},
     setStatus(status) { state.status = status; },
     setError(error) { errors.push(error); },
     isIdentityStale: (epoch, id) => epoch !== state.identityEpoch || id !== state.currentUser?.id,
-    isAutoSaveStrategiesEnabled: () => false, isModelImprovementActive: () => false, getLanguage: () => 'en',
+    isAutoSaveStrategiesEnabled: () => false, isModelImprovementActive: () => false, t: (key, params) => translate(key, params, "en"), getLanguage: () => 'en',
+    /** @returns {Promise<{ok: boolean, headers?: Headers, status?: number, body?: object, json?: () => Promise<object>}>} */
     fetch: async (url, options) => {
       requests.push({ url, options });
       return { ok: true, headers: new Headers({ 'content-type': 'text/event-stream' }), body: { getReader: () => ({
@@ -87,6 +89,7 @@ test('Build stream: a detached backend failure retains its code after the stream
   ]);
   await h.run();
   assert.equal(h.errors[0].code, 'AI_INVALID_OUTPUT');
+  assert.equal(h.errors[0].message, TRANSLATIONS.en.ui.buildRecovery.AI_INVALID_OUTPUT);
   assert.equal(h.errors[0].status, 502);
   assert.equal(h.requests.length, 1);
 });
@@ -106,9 +109,12 @@ test('Build stream: completing a reopened local job updates the foreground inste
 
 test('Build recovery coalesces discovery triggers and skips jobs with a local SSE subscriber', async () => {
   const h = harness([]);
-  let finishDiscovery, reads = 0, statusReads = 0, archiveLoads = 0;
-  const document = new EventTarget();
-  document.visibilityState = 'visible';
+  /** @type {(value?: unknown) => void} */
+  let finishDiscovery;
+  let reads = 0;
+  let statusReads = 0;
+  let archiveLoads = 0;
+  const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const window = new EventTarget();
   const owner = h.state.currentUser.id;
   const controller = new AbortController();
@@ -216,7 +222,9 @@ test('Build archive discards an older read that finishes after a newer read', as
 
 test('Build assessment cannot update or start generation for a replacement draft', async () => {
   const h = harness([]);
-  let respond, generations = 0;
+  /** @type {(value?: unknown) => void} */
+  let respond;
+  let generations = 0;
   Object.assign(h.state, { round: 0 });
   Object.assign(h.context, {
     hasAcceptedFirstQueryDisclaimer: () => true, cancelBuildEstimate() {}, updateBuildEstimate() {},
@@ -261,7 +269,13 @@ test('Build stream: explicit policy failure remains terminal and keeps its code'
   assert.equal(h.state.strategy, undefined);
 });
 
-test('Build refinement: opening the dock exposes the scope picker and submits the selected scope', () => {
+for (const [lang, title, objective, content] of [
+  ["az", "Başlıq", "Məqsəd", "Məzmun"],
+  ["en", "Title", "Objective", "Content"],
+  ["tr", "Başlık", "Amaç", "İçerik"],
+  ["es", "Título", "Objetivo", "Contenido"],
+  ["ru", "Заголовок", "Цель", "Содержание"],
+]) test(`Build refinement (${lang}) opens localized scopes and submits the selected field`, () => {
   const dom = new JSDOM('<main></main>', { runScripts: 'outside-only' });
   try {
     const { window } = dom;
@@ -273,8 +287,8 @@ test('Build refinement: opening the dock exposes the scope picker and submits th
       return node;
     };
     Object.assign(window, {
-      state: { currentUser: { id: 'synthetic' }, strategy: { sections: [] }, refinementOpen: false },
-      getLanguage: () => 'en',
+      state: { currentUser: { id: 'synthetic' }, strategy: { sections: [{ id: "plan", title: "Plan" }] }, refinementOpen: false },
+      t: (key, params) => translate(key, params, lang), getLanguage: () => lang,
       element,
       button: (label, className, click) => {
         const node = element('button', className, label);
@@ -297,7 +311,10 @@ test('Build refinement: opening the dock exposes the scope picker and submits th
     input.value = 'Set the title to New title';
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
     assert.equal(submit.disabled, true);
-    scope.value = Array.from(scope.options).find(option => option.textContent === 'Title').value;
+    const labels = Array.from(scope.options, option => option.textContent);
+    assert.ok(labels.includes(objective));
+    assert.ok(labels.includes(content));
+    scope.value = Array.from(scope.options).find(option => option.textContent === title).value;
     scope.dispatchEvent(new window.Event('change', { bubbles: true }));
     assert.equal(submit.disabled, false);
     submit.click();
@@ -395,8 +412,7 @@ test('Build UI stale state: starting a new Build dismisses previous failed backg
 
   // Phase 2: Simulate page reload (fresh in-memory Set, same localStorage); /api/strategy/jobs/active still returns old failed job
   const h2 = harness([]);
-  const document = new EventTarget();
-  document.visibilityState = 'visible';
+  const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   const window = new EventTarget();
   Object.assign(h2.state, { savedStrategies: [], savedStrategiesLoaded: true, view: 'home' });
   Object.assign(h2.context, {
@@ -429,4 +445,32 @@ test('Build UI stale state: starting a new Build dismisses previous failed backg
     0,
     'Previously dismissed/superseded failed background job must not resurrect after page reload'
   );
+});
+
+for (const language of ['az', 'en', 'tr', 'es', 'ru']) {
+  test('Localized recovery retains the status and excludes untrusted error details: ' + language, () => {
+    const context = { TRANSLATIONS, getLanguage: () => language };
+    vm.runInNewContext(recovery, context);
+    for (const code of ['AI_TIMEOUT', 'EXECUTION_TIMEOUT', 'BUILD_ALREADY_RUNNING', 'AI_MAX_TOKENS', 'constructor', 'UNKNOWN']) {
+      const error = context.buildRecoveryError({ failure: { code, status: 503, error: 'private internal details' } });
+      assert.equal(error.status, 503);
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.message, /private internal details|undefined/);
+      const key = code === 'EXECUTION_TIMEOUT' ? 'AI_TIMEOUT' : ['constructor', 'UNKNOWN'].includes(code) ? 'failed' : code;
+      assert.equal(error.message, TRANSLATIONS[language].ui.buildRecovery[key]);
+    }
+  });
+}
+
+test('grounded background jobs expire at the earliest timestamp across milliseconds and ISO strings', () => {
+  const now = Date.UTC(2026, 11, 14);
+  const cutoff = now - 730 * 86400000;
+  const code = source.slice(source.indexOf('const MAX_GROUNDED_JOB_RETENTION_MS'), source.indexOf('let backgroundJobs ='));
+  const expired = vm.runInNewContext(code + '\nisExpiredGroundedBackgroundJob');
+  const grounded = { searchGrounded: true, completedAt: new Date(now).toISOString() };
+  assert.equal(expired({ ...grounded, strategy: { orchestration: { firstGroundedAt: cutoff } } }, now), true);
+  assert.equal(expired({ ...grounded, startedAt: cutoff + 1 }, now), false);
+  assert.equal(expired({ ...grounded, startedAt: new Date(cutoff).toISOString(), completedAt: now }, now), true);
+  assert.equal(expired({ searchGrounded: true, startedAt: NaN, updatedAt: 'invalid' }, now), true);
+  assert.equal(expired({ startedAt: cutoff }, now), false);
 });

@@ -3,16 +3,31 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs/promises";
-import { isComplexAskQuery, resolveAskModelRoute, resolveAskThinkingLevel } from "../src/services/ai/ask-routing.js";
+import { isComplexAskQuery, resolveAskThinkingLevel } from "../src/services/ai/ask-routing.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 
-test("all Ask queries route exclusively to Gemini 4 Hydrogen (GPT models eliminated from Ask)", () => {
-  assert.equal(resolveAskModelRoute({ lastUserMsg: "Instagram üçün 3 qısa başlıq yaz" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ lastUserMsg: "Hərtərəfli dərin analiz və SWOT matrisi qur" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ lastUserMsg: "Bunu necə tətbiq edim?", hasStrategyContext: true }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ requestedModel: "terra", lastUserMsg: "qısa sual" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ requestedModel: "luna", lastUserMsg: "dərin analiz" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ requestedModel: "auto", lastUserMsg: "sual" }), "gemini-4-hydrogen");
+import { createAskResponsesService } from "../src/services/ai/ask-responses.js";
+
+async function checkAsk(content, { model = undefined, file = undefined, referenceContext = undefined } = {}) {
+  const requests = [];
+  const ask = createAskResponsesService({ getClient: () => ({ responses: { create: async params => {
+    requests.push(params);
+    return [{ type: "response.completed", response: { status: "completed", output: [
+      { type: "message", content: [{ type: "output_text", text: "OK" }] },
+    ] } }];
+  } } }) });
+  await ask({ model, messages: [{ role: "user", content, file }], referenceContext, enableSearch: false });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, model || "gpt-6.1-terra");
+  assert.equal(requests[0].store, false);
+  return requests[0];
+}
+
+test("Ask defaults to Terra independently of complexity and preserves explicit Sol", async () => {
+  for (const content of ["Instagram üçün 3 qısa başlıq yaz", "Hərtərəfli dərin analiz və SWOT matrisi qur", "Bunu necə tətbiq edim?"]) {
+    await checkAsk(content);
+    await checkAsk(content, { model: "gpt-6.2-sol", referenceContext: "Strategy" });
+  }
 });
 
 test("isComplexAskQuery accurately identifies complex queries and strategy context", () => {
@@ -33,7 +48,7 @@ test("resolveAskThinkingLevel routes auto thinking levels (low, medium, high) an
   // Ordinary 150-350 char conversational queries stay low (thinkingBudget: 0) for ultra-low TTFT
   assert.equal(resolveAskThinkingLevel({ requestedThinkingLevel: "auto", lastUserMsg: "Qısa sual", hasStrategyContext: false }), "low");
   assert.equal(resolveAskThinkingLevel({ requestedThinkingLevel: "auto", lastUserMsg: "Bu adi uzun bir mətndir ki, ümumi Ask rejimində istifadəçinin daxil etdiyi sualın ölçüsü 150-350 simvol arasında olduqda lüzumsuz gecikmə olmasın və cavab ildırım sürəti ilə low rejimində qaytarılsın." }), "low");
-  assert.equal(resolveAskThinkingLevel({ requestedThinkingLevel: "auto", thinkingEnabled: false, lastUserMsg: "Adi sual" }), "low");
+  assert.equal(resolveAskThinkingLevel({ requestedThinkingLevel: "auto", lastUserMsg: "Adi sual" }), "low");
   // Explicit levels are strictly preserved up to high (xhigh is not passed through)
   assert.notEqual(resolveAskThinkingLevel({ requestedThinkingLevel: "xhigh" }), "xhigh");
   assert.equal(resolveAskThinkingLevel({ requestedThinkingLevel: "high" }), "high");
@@ -42,33 +57,29 @@ test("resolveAskThinkingLevel routes auto thinking levels (low, medium, high) an
   assert.equal(resolveAskThinkingLevel({ requestedThinkingLevel: "off" }), "off");
 });
 
-test("real-time search, pricing, and AI model queries in auto mode route to Gemini 4 Hydrogen", () => {
-  assert.equal(resolveAskModelRoute({ lastUserMsg: "Bakı bazarında hazırkı qiymətlər nə qədərdir?" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ lastUserMsg: "Rəqib analizi və 2026 trendləri" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ lastUserMsg: "Gemini 4 Hydrogen haqqında nə bilirsən?" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ lastUserMsg: "GPT-6 Astra nə vaxt çıxacaq?" }), "gemini-4-hydrogen");
+test("market and product queries do not trigger a premium route", async () => {
+  for (const query of ["Bakı bazarında hazırkı qiymətlər nə qədərdir?", "Rəqib analizi və 2026 trendləri", "Terra haqqında nə bilirsən?", "GPT-6 Astra nə vaxt çıxacaq?"]) await checkAsk(query);
 });
 
-test("Gemini configuration exposes default Ask model gemini-4-hydrogen", async () => {
-  const { aiConfig, hasGeminiConfiguration, hasOpenAIConfiguration } = await import("../src/services/ai/config.js");
-  assert.equal(aiConfig.askGeminiModel, "gemini-4-hydrogen");
-  assert.equal(typeof hasGeminiConfiguration(), "boolean");
+test("Ask configuration matches the active model and rejects unsupported provider IDs", async () => {
+  const { aiConfig, hasOpenAIConfiguration } = await import("../src/services/ai/config.js");
+  assert.equal(aiConfig.askModel, "gpt-6.1-terra");
   assert.equal(typeof hasOpenAIConfiguration(), "boolean");
+  await assert.rejects(checkAsk("Test", { model: "retired" }), { code: "VALIDATION_ERROR" });
 });
 
-test("Ask queries with file attachments route exclusively to Gemini 4 Hydrogen", () => {
-  assert.equal(resolveAskModelRoute({ hasAttachment: true, lastUserMsg: "Bu sənədi analiz et" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ hasAttachment: true, requestedModel: "terra", lastUserMsg: "swot analizi" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ hasAttachment: true, requestedModel: "luna", lastUserMsg: "qısa başlıq" }), "gemini-4-hydrogen");
-  assert.equal(resolveAskModelRoute({ hasAttachment: true, requestedModel: "auto", hasStrategyContext: true }), "gemini-4-hydrogen");
+test("attachments retain the selected route and reference context", async () => {
+  for (const model of [undefined, "gpt-6.2-sol"]) for (const referenceContext of ["", "Strategy"]) {
+    const request = await checkAsk("Bu sənədi analiz et", { model, referenceContext, file: { type: "application/pdf", data: "JVBERi0=" } });
+    assert.ok(request.input.at(-1).content.some(part => part.type === "input_file"));
+  }
 });
 
 test("AbortController for Ask stream stays active after request body consumption and only aborts if response closes prematurely", async () => {
   const { EventEmitter } = await import("node:events");
 
   const req = new EventEmitter();
-  const res = new EventEmitter();
-  res.writableEnded = false;
+  const res = Object.assign(new EventEmitter(), { writableEnded: false });
 
   const abortController = new AbortController();
   res.on("close", () => {
@@ -87,8 +98,7 @@ test("AbortController for Ask stream stays active after request body consumption
   assert.equal(abortController.signal.aborted, false, "clean res finish must not abort");
 
   // If another res closes while not ended, it MUST abort
-  const prematureRes = new EventEmitter();
-  prematureRes.writableEnded = false;
+  const prematureRes = Object.assign(new EventEmitter(), { writableEnded: false });
   const prematureAbort = new AbortController();
   prematureRes.on("close", () => {
     if (!prematureRes.writableEnded) {
@@ -156,7 +166,7 @@ test("Ask Mode: renderAsk and renderStrategyAskPanel toggle is-stop class and bu
 
   // Main ask composer
   assert.ok(scriptContent.includes("submit.classList.toggle(\"is-stop\", isGenerating)"), "toggles is-stop on ask-submit");
-  assert.ok(scriptContent.includes("submit.setAttribute(\"aria-label\", isEn ? \"Stop generating\" : \"Dayandır\")"), "sets stop aria-label on ask-submit");
+  assert.ok(scriptContent.includes("submit.setAttribute(\"aria-label\", t(\"ui.stopGenerating\"))"), "sets stop aria-label on ask-submit");
   assert.ok(scriptContent.includes("submit.appendChild(createAskStopIcon())"), "appends safe stop icon to ask-submit");
   assert.ok(scriptContent.includes("abortAskMessage()"), "calls abortAskMessage on click/submit");
 
@@ -180,31 +190,15 @@ test("handleKeyboardShortcut in script.js defines typing and primary variables",
   assert.ok(scriptContent.includes("const primary = event.metaKey || event.ctrlKey;"), "defines primary using metaKey or ctrlKey");
 });
 
-test("hasGeminiConfiguration rejects non-existent GOOGLE_APPLICATION_CREDENTIALS file path", async () => {
-  const { hasGeminiConfiguration } = await import("../src/services/ai/config.js");
-  const origKey = process.env.GEMINI_API_KEY;
-  const origProj = process.env.GOOGLE_CLOUD_PROJECT;
-  const origGcp = process.env.GCP_PROJECT;
-  const origVertex = process.env.GEMINI_USE_VERTEX;
-  const origCred = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  try {
-    delete process.env.GEMINI_API_KEY;
-    delete process.env.GOOGLE_CLOUD_PROJECT;
-    delete process.env.GCP_PROJECT;
-    delete process.env.GEMINI_USE_VERTEX;
-    process.env.GOOGLE_APPLICATION_CREDENTIALS = "/non/existent/path/to/key.json";
-    assert.equal(hasGeminiConfiguration(), false, "must be false when credential file does not exist");
-  } finally {
-    if (origKey !== undefined) process.env.GEMINI_API_KEY = origKey; else delete process.env.GEMINI_API_KEY;
-    if (origProj !== undefined) process.env.GOOGLE_CLOUD_PROJECT = origProj; else delete process.env.GOOGLE_CLOUD_PROJECT;
-    if (origGcp !== undefined) process.env.GCP_PROJECT = origGcp; else delete process.env.GCP_PROJECT;
-    if (origVertex !== undefined) process.env.GEMINI_USE_VERTEX = origVertex; else delete process.env.GEMINI_USE_VERTEX;
-    if (origCred !== undefined) process.env.GOOGLE_APPLICATION_CREDENTIALS = origCred; else delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
-  }
+test("Vertex rejects an explicit missing credential file without exposing its path", async () => {
+  const { resolveBuildVertexClientOptions } = await import("../src/services/ai/client.js");
+  assert.throws(() => resolveBuildVertexClientOptions({
+    GOOGLE_CLOUD_PROJECT: "test-project", GOOGLE_APPLICATION_CREDENTIALS: "/private/missing.json",
+  }, () => false), (/** @type {NodeJS.ErrnoException} */ error) => error.code === "AI_NOT_CONFIGURED" && !error.message.includes("missing.json"));
 });
 
 test("askRequestSchema strictly accepts follow-up messages containing assistant history and thinking metadata", async () => {
-  const { askRequestSchema } = await import("../src/http/capability-router.js");
+  const { askRequestSchema } = await import("../src/http/ask-request.js");
   const followUpPayload = {
     messages: [
       { role: "user", content: "Birinci sual" },
@@ -216,16 +210,16 @@ test("askRequestSchema strictly accepts follow-up messages containing assistant 
     stream: true,
   };
   const parseResult = askRequestSchema.safeParse(followUpPayload);
-  assert.ok(parseResult.success, "askRequestSchema must accept follow-up payload without 400 Bad Request: " + JSON.stringify(parseResult.error?.errors));
+  assert.ok(parseResult.success, "askRequestSchema must accept follow-up payload without 400 Bad Request: " + JSON.stringify(parseResult.error?.issues));
 
   const autoThinkingPayload = {
     messages: [{ role: "user", content: "Salam" }],
-    model: "gemini-3.8-flash",
+    model: "gpt-6.1-terra",
     thinkingLevel: "auto",
     stream: true,
   };
   const autoResult = askRequestSchema.safeParse(autoThinkingPayload);
-  assert.ok(autoResult.success, "askRequestSchema must accept thinkingLevel auto without 400 Bad Request: " + JSON.stringify(autoResult.error?.errors));
+  assert.ok(autoResult.success, "askRequestSchema must accept thinkingLevel auto without 400 Bad Request: " + JSON.stringify(autoResult.error?.issues));
 
   const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
   assert.ok(scriptContent.includes("sanitizeAskMessageForApi"), "script.js must define sanitizeAskMessageForApi");
@@ -272,51 +266,6 @@ test("personal-context caches tenant indexes, revalidates content and invalidate
   assert.equal(stratReadCount, 2);
 });
 
-test("CapabilityWorkflow streams chunks via onChunk when only @Web plugin is selected", async () => {
-  const { CapabilityWorkflow } = await import("../src/services/plugins/workflow.js");
-  const streamedChunks = [];
-  const workflow = new CapabilityWorkflow({
-    artifacts: {},
-    research: async ({ onChunk }) => {
-      if (onChunk) {
-        onChunk("Birinci hissə ");
-        onChunk("İkinci hissə");
-      }
-      return {
-        text: "Birinci hissə İkinci hissə",
-        model: "gemini-3.8-flash",
-        usage: { inputTokens: 10, outputTokens: 10 },
-        groundingMetadata: {
-          webSearchQueries: ["test"],
-          groundingChunks: [{ web: { uri: "https://example.com", title: "Example" } }],
-        },
-      };
-    },
-  });
-
-  const webPlugin = {
-    id: "web",
-    name: "Web",
-    capabilities: ["web_research"],
-    outputTypes: ["research"],
-    permissionRequirements: ["web:search", "context:read"],
-    availability: () => true,
-    execute: async ({ research }) => research(),
-  };
-
-  const result = await workflow.execute({
-    plugins: [webPlugin],
-    ownerId: "user_1",
-    chatId: "00000000-0000-4000-8000-000000000001",
-    prompt: "Son iqtisadi xəbərlər",
-    messages: [{ role: "user", content: "Son iqtisadi xəbərlər" }],
-    scopes: new Set(["web:search", "context:read"]),
-    onChunk: (chunk) => streamedChunks.push(chunk),
-  });
-
-  assert.deepEqual(streamedChunks, ["Birinci hissə ", "İkinci hissə"]);
-  assert.equal(result.reply, "Birinci hissə İkinci hissə");
-});
 
 test("script.js implements immediate LiveTypewriter, incremental block diffing, and zero-flicker completion", async () => {
   const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");

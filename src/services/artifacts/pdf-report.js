@@ -24,27 +24,6 @@ export function pdfCitationUrl(value) {
   return null;
 }
 
-export function artifactPdfReport(spec) {
-  const title = spec.title;
-  const hasAzerbaijani = /[əƏğĞşŞıİçÇöÖüÜ]|\b(?:hesabat|mənbələr|xülasə|araşdırma)\b/i.test(`${spec.header} ${title}`);
-  return {
-    title, header: spec.header, footer: spec.footer, fontSize: spec.fontSize,
-    blocks: [
-      ...spec.units.flatMap(section => [
-        ...(section.pageBreak ? [{ kind: "break" }] : []),
-        ...(hasText(section.heading) ? [{ kind: "heading", value: section.heading, level: section.level }] : []),
-        ...section.paragraphs.map(value => ({ kind: "text", value })),
-        ...section.lists.map(list => ({ kind: "list", ...list })),
-        ...section.tables.map(table => ({ kind: "table", ...table, visualize: true })),
-      ]),
-      ...(spec.citations.some(cite => pdfCitationUrl(cite.url)) ? [
-        { kind: "heading", value: hasAzerbaijani ? "Mənbələr" : "Sources", level: 2 },
-        ...spec.citations.map(cite => ({ kind: "source", ...cite })),
-      ] : []),
-    ],
-  };
-}
-
 const numericCell = /^([+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+))(?:\s*(%|₼|€|\$|AZN|EUR|USD))?$/u;
 
 function comparisonData(table) {
@@ -114,7 +93,7 @@ function createLayout(doc, report) {
     for (const [index, line] of lines.entries()) typography.paint(line, x, start + index * style.leading, available, style, options);
   }
 
-  function textBlock(value, { style = body, gap = 8, indent = 0, tag = "P", parent = root, marker, startOnLeft = false, link } = {}) {
+  function textBlock(value, { style = body, gap = 8, indent = 0, tag = "P", parent = root, marker = undefined, startOnLeft = false, link = undefined } = {}) {
     if (!hasText(value)) return;
     const available = width - indent;
     const lines = typography.wrap(value, available, style);
@@ -480,8 +459,4 @@ export async function renderPdfReport(report) {
     doc.destroy(error);
   }
   return result;
-}
-
-export function renderPDF(spec) {
-  return renderPdfReport(artifactPdfReport(spec));
 }

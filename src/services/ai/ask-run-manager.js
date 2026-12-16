@@ -1,3 +1,4 @@
+import { ASK_RESPONSES_MODEL } from "./responses-config.js";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 
@@ -30,7 +31,7 @@ function sanitizeRunMetadata(record) {
     status: record.status || "running",
     stage: record.stage || record.status || "running",
     statusText: typeof record.statusText === "string" ? record.statusText : "",
-    model: record.model || "gemini-4-hydrogen",
+    model: record.model || ASK_RESPONSES_MODEL,
     thinkingLevel: typeof record.thinkingLevel === "string" ? record.thinkingLevel : null,
     promptPreview: typeof record.promptPreview === "string" ? record.promptPreview : "",
     partialContent: typeof record.partialContent === "string" ? record.partialContent : "",
@@ -53,7 +54,7 @@ function serializeRunRecord(record) {
     status: record.status || "running",
     stage: record.stage || record.status || "running",
     statusText: typeof record.statusText === "string" ? record.statusText.slice(0, 500) : "",
-    model: record.model || "gemini-4-hydrogen",
+    model: record.model || ASK_RESPONSES_MODEL,
     thinkingLevel: typeof record.thinkingLevel === "string" ? record.thinkingLevel : null,
     promptPreview: typeof record.promptPreview === "string" ? record.promptPreview : "",
     partialContent: typeof record.partialContent === "string"
@@ -254,7 +255,7 @@ export function createAskRunManager({
       chatId = null,
       idempotencyKey = "",
       prompt = "",
-      model = "gemini-4-hydrogen",
+      model = ASK_RESPONSES_MODEL,
       thinkingLevel = null,
       requestTimeoutMs = 180000,
       requestStartedAt = Date.now(),
@@ -298,7 +299,7 @@ export function createAskRunManager({
         status: "running",
         stage: "running",
         statusText: "",
-        model: String(model || "gemini-4-hydrogen").slice(0, 100),
+        model: String(model || ASK_RESPONSES_MODEL).slice(0, 100),
         thinkingLevel: typeof thinkingLevel === "string" ? thinkingLevel.slice(0, 20) : null,
         promptPreview: String(prompt || "").trim().slice(0, 2000),
         partialContent: "",
@@ -576,8 +577,6 @@ export function createAskRunManager({
           model: finalModel = entry.model,
           groundingMetadata = undefined,
           searchVerificationOffer = undefined,
-          artifacts = undefined,
-          execution = undefined,
           restrictedFeature = undefined,
         } = {}) {
           if (TERMINAL_STATUSES.has(entry.status)) return;
@@ -607,8 +606,6 @@ export function createAskRunManager({
             model: entry.model,
             ...(groundingMetadata ? { groundingMetadata } : {}),
             ...(searchVerificationOffer !== undefined ? { searchVerificationOffer: Boolean(searchVerificationOffer) } : {}),
-            ...(Array.isArray(artifacts) ? { artifacts } : {}),
-            ...(execution ? { execution } : {}),
             ...(restrictedFeature ? { restrictedFeature: true } : {}),
             sequence: entry.sequence,
           });

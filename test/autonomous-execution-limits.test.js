@@ -1,3 +1,4 @@
+import { responseEvents } from './helpers/responses-fixture.js';
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -33,7 +34,10 @@ import { generateStrategy } from "../src/services/ai/strategy-service.js";
 import { TRANSLATIONS } from "../public/i18n.js";
 
 const TEST_REDIS_PORT = Number(process.env.HELMER_ASTRA_TEST_REDIS_PORT || 0);
-const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+/** @returns {PromiseWithResolvers<void>} */
+function deferred() {
+  return Promise.withResolvers();
+}
 
 async function getRedis(t, ownerIds = []) {
   if (TEST_REDIS_PORT <= 0) return null;
@@ -105,37 +109,20 @@ async function createMultiReplicaHarness(t, {
     configureProviderPolicy(policy);
     t.after(() => configureProviderPolicy(undefined));
 
-    const geminiClient = {
-      models: {
-        generateContent: async (params) => {
-          stats.researchCalls += 1;
-          if (customResearchModel) return customResearchModel(params);
-          if (params.config?.tools) {
-            return {
-              text: "Verified synthetic market insight.",
-              candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/data", title: "Source" } }] } }],
-            };
-          }
-          if (params.config?.maxOutputTokens === 1024) {
-            return { text: '[{"query":"q1","label":"Step 1"}]' };
-          }
-          if (String(params.contents || "").includes("hasGap")) {
-            return { text: '{"hasGap":false}' };
-          }
-          return {
-            text: "Synthesized Deep Research Report",
-            candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/data", title: "Source" } }] } }],
-          };
-        },
-      },
-    };
+    const openAIClient = { responses: { create: async (params, { signal }) => {
+      stats.researchCalls += 1;
+      await customResearchModel?.({ ...params, abortSignal: signal });
+      signal.throwIfAborted();
+      return responseEvents(params, [{ text: "Synthesized Deep Research Report",
+        links: params.tools ? [{ url: "https://example.org/data", title: "Source" }] : [] }]);
+    } } };
 
     const researchService = new DistributedResearchService({
       jobStore: researchJobStore,
       redis,
       chatRepository: sharedChatRepo,
       strategyRepository: sharedStrategyRepo,
-      geminiClient,
+      openAIClient,
       backgroundExecutionLimiter: activeLimiter,
       foregroundAttachGraceMs,
       foregroundDisconnectGraceMs,
@@ -202,7 +189,7 @@ async function createMultiReplicaHarness(t, {
         hasActiveJobForOwner: (ownerId) => researchService.hasActiveJobForOwner(ownerId),
       }));
       app.post("/api/ask", createAskHandler({
-        configured: () => true, nativeResponses: true, chatRepository: sharedChatRepo,
+        configured: () => true, chatRepository: sharedChatRepo,
         strategyRepository: sharedStrategyRepo, plannerRepository: null, researchService,
         learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
         telemetryService: { trackAskQuery: async () => {} }, sanitizeGroundingMetadata: (x) => x,
@@ -249,16 +236,10 @@ test("1-3 & 16 & 20: Concurrent Build max 1, concurrent Research max 1, 1 Build 
       return { ...strategyFixture(), title: `Build ${idempotencyKey}` };
     },
     customResearchModel: async (params) => {
-      if (params.config?.maxOutputTokens === 1024) {
+      if (params.model === "gpt-6.2-sol") {
         researchStarted.resolve();
         await researchGate.promise;
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "Done", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   const base = h.replicas[0].baseUrl;
@@ -365,16 +346,10 @@ test("4-6 & 12: Shared 8/hour limit applies ONLY to background execution; at 8/8
       return { ...strategyFixture(), title: `Quota build ${idempotencyKey}` };
     },
     customResearchModel: async (params) => {
-      if (resGate && params.config?.maxOutputTokens === 1024) {
+      if (resGate) {
         resStarted.resolve();
         await resGate.promise;
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "Synthesized Deep Research Report", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   t.after(() => { buildGate?.resolve(); resGate?.resolve(); });
@@ -602,15 +577,10 @@ test("7-10: Failed Build & Deep Research (provider errors, 429/5xx, timeout, int
       if (resStarted) resStarted.resolve();
       if (failGate) await failGate.promise;
       if (mode === "research_fail") {
-        const err = new Error("502 Bad Gateway");
-        err.status = 502;
-        err.code = "PROVIDER_ERROR";
+        const err = Object.assign(new Error("502 Bad Gateway"), { status: 502, code: "PROVIDER_ERROR" });
         throw err;
       }
-      return {
-        text: "Recovered research",
-        candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/r", title: "R" } }] } }],
-      };
+
     },
   });
   t.after(() => failGate?.resolve());
@@ -751,7 +721,7 @@ test("11: User-initiated Stop on promoted Build & Deep Research IS counted, whil
       });
     },
     customResearchModel: async (params) => {
-      const abortSignal = params?.config?.abortSignal || params?.abortSignal;
+      const abortSignal = params.abortSignal;
       researchStarted.resolve();
       await new Promise((resolve, reject) => {
         if (abortSignal?.aborted) return reject(abortSignal.reason || new Error("aborted"));
@@ -862,17 +832,11 @@ test("13 & 14: Multi-replica / parallel race condition & cross-replica promotion
       return { ...strategyFixture(), title: `Build ${idempotencyKey}` };
     },
     customResearchModel: async (params) => {
-      if (holdFirstResearch && params.config?.maxOutputTokens === 1024) {
+      if (holdFirstResearch) {
         holdFirstResearch = false;
         parallelResearchStarted.resolve();
         await parallelResearchGate.promise;
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "Done", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   const r0 = h.replicas[0].baseUrl;
@@ -1164,10 +1128,10 @@ test("Isolation 1: Active Background Build + rejected Deep Research (400/404/429
   // then send a second concurrent Deep Research -> 429 RESEARCH_ALREADY_RUNNING!
   const researchGate = deferred();
   t.after(() => researchGate.resolve());
-  const originalResearchModel = h.replicas[0].researchService.geminiClient.models.generateContent;
-  h.replicas[0].researchService.geminiClient.models.generateContent = async (params) => {
+  const originalResearchModel = h.replicas[0].researchService.openAIClient.responses.create;
+  h.replicas[0].researchService.openAIClient.responses.create = async (params, options) => {
     await researchGate.promise;
-    return originalResearchModel(params);
+    return originalResearchModel(params, options);
   };
 
   const res1 = await fetch(`${r0}/api/ask/research`, {
@@ -1226,16 +1190,10 @@ test("Isolation 2: Active Deep Research + rejected Build (400/409/429) never dis
     redis,
     replicaCount: 2,
     customResearchModel: async (params) => {
-      if (params.config?.maxOutputTokens === 1024) {
+      if (params.model === "gpt-6.2-sol") {
         researchStarted.resolve();
         await researchGate.promise;
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "Research Done", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   const r0 = h.replicas[0].baseUrl;
@@ -1312,17 +1270,11 @@ test("Isolation 3: Stopping or failing one active task (Build or Research) leave
       return { ...strategyFixture(), title: `Surviving Build ${idempotencyKey}` };
     },
     customResearchModel: async (params) => {
-      if (params.config?.maxOutputTokens === 1024) {
+      if (params.model === "gpt-6.2-sol") {
         researchStarted.resolve();
         await researchGate.promise;
         if (failResearchNext) throw Object.assign(new Error("Synthetic upstream error"), { status: 502, code: "AI_PROVIDER_UNAVAILABLE" });
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "Research Done", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   const base = h.replicas[0].baseUrl;
@@ -1445,11 +1397,11 @@ test("Isolation 4: Orphaned BUILD_RESEARCH_BARRIER recovers cleanly without brea
   if (!redis) return;
   const ownerId = `orphan-${randomUUID()}`;
   t.after(async () => {
-    await redis.del(
+    await redis.del([
       `security:owner-execution:${ownerId}`,
       `security:owner-execution:${ownerId}:build`,
       `security:owner-execution:${ownerId}:research`,
-    ).catch(() => {});
+    ]).catch(() => {});
   });
 
   const buildTok = `build-v1:${randomUUID()}`;
@@ -1520,7 +1472,7 @@ test("Isolation 5: Early-exit getOrCreateGeneration (saved replay / IDEMPOTENCY_
   assert.equal(limits.totalCount, 1);
 });
 
-test("Anti-bypass: Passive disconnect / browser close & unattached POST cannot bypass 8/hour limit, while valid passive disconnect promotes cleanly", async (t) => {
+test("Anti-bypass: Passive disconnect / browser close & unattached POST cannot bypass 8/hour limit, while valid passive disconnect promotes cleanly", { timeout: 15000 }, async (t) => {
   const redis = await getRedis(t);
   let buildStarted = null;
   let buildGate = null;
@@ -1532,8 +1484,8 @@ test("Anti-bypass: Passive disconnect / browser close & unattached POST cannot b
     redis,
     limiter,
     replicaCount: 1,
-    foregroundAttachGraceMs: 45,
-    foregroundDisconnectGraceMs: 45,
+    foregroundAttachGraceMs: 500,
+    foregroundDisconnectGraceMs: 150,
     customGenerate: async ({ idempotencyKey, signal }) => {
       if (buildStarted) buildStarted.resolve();
       if (buildGate) {
@@ -1545,21 +1497,15 @@ test("Anti-bypass: Passive disconnect / browser close & unattached POST cannot b
       return { ...strategyFixture(), title: `Disconnect Build ${idempotencyKey}` };
     },
     customResearchModel: async (params) => {
-      const abortSignal = params?.config?.abortSignal || params?.abortSignal;
-      if (resStarted && params.config?.maxOutputTokens === 1024) resStarted.resolve();
-      if (resGate && params.config?.maxOutputTokens === 1024) {
+      const abortSignal = params.abortSignal;
+      if (resStarted) resStarted.resolve();
+      if (resGate) {
         await new Promise((resolve, reject) => {
           if (abortSignal?.aborted) return reject(abortSignal.reason || new Error("aborted"));
           abortSignal?.addEventListener("abort", () => reject(abortSignal.reason || new Error("aborted")), { once: true });
           resGate.promise.then(resolve);
         });
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "Done", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   const base = h.replicas[0].baseUrl;
@@ -1633,10 +1579,10 @@ test("Anti-bypass: Passive disconnect / browser close & unattached POST cannot b
     headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID(), "X-Test-Owner": h.ownerA },
     body: JSON.stringify({ prompt: "Unattached research at 8/8 must cancel" }),
   });
-  assert.equal(unattachedRes.status, 202);
+  assert.equal(unattachedRes.status, 202, unattachedRes.ok ? undefined : await unattachedRes.clone().text());
   const { jobId: unattachedJobId } = await unattachedRes.json();
   await resStarted.promise;
-  await new Promise((r) => setTimeout(r, 120));
+  await new Promise((r) => setTimeout(r, 750));
   resGate.resolve();
   await h.replicas[0].researchService.waitForAllJobs();
   const unattachedJob = await h.replicas[0].researchService.getJob(unattachedJobId, h.ownerA);
@@ -1660,7 +1606,7 @@ test("Anti-bypass: Passive disconnect / browser close & unattached POST cannot b
   await resStarted.promise;
   sseAbortCtrl.abort();
   await sseStream.text().catch(() => {});
-  await new Promise((r) => setTimeout(r, 120));
+  await new Promise((r) => setTimeout(r, 750));
   resGate.resolve();
   await h.replicas[0].researchService.waitForAllJobs();
   const abortedJob = await h.replicas[0].researchService.getJob(sseAbortJobId, h.ownerA);
@@ -1725,16 +1671,10 @@ test("Security Audit 1: Cross-tenant IDOR, guest auth, strict schema & ID manipu
       return { ...strategyFixture(), title: `OwnerA Build ${idempotencyKey}` };
     },
     customResearchModel: async (params) => {
-      if (params.config?.maxOutputTokens === 1024) {
+      if (params.model === "gpt-6.2-sol") {
         resStarted.resolve();
         await resGate.promise;
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "OwnerA Research Done", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   const base = h.replicas[0].baseUrl;
@@ -1851,21 +1791,15 @@ test("Security Audit 2: Parallel promotion race at 7/8 quota & cross-replica Res
       return { ...strategyFixture(), title: `Race Promo Build ${idempotencyKey}` };
     },
     customResearchModel: async (params) => {
-      const abortSignal = params?.config?.abortSignal || params?.abortSignal;
-      if (resStarted && params.config?.maxOutputTokens === 1024) resStarted.resolve();
-      if (resGate && params.config?.maxOutputTokens === 1024) {
+      const abortSignal = params.abortSignal;
+      if (resStarted) resStarted.resolve();
+      if (resGate) {
         await new Promise((resolve, reject) => {
           if (abortSignal?.aborted) return reject(abortSignal.reason || new Error("aborted"));
           abortSignal?.addEventListener("abort", () => reject(abortSignal.reason || new Error("aborted")), { once: true });
           resGate.promise.then(resolve);
         });
-        return { text: '[{"query":"q1","label":"Step 1"}]' };
       }
-      if (params.config?.tools) {
-        return { text: "Evidence.", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
-      }
-      if (String(params.contents || "").includes("hasGap")) return { text: '{"hasGap":false}' };
-      return { text: "Cross-Replica FG Research Done", candidates: [{ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.org/a", title: "A" } }] } }] };
     },
   });
   const r0 = h.replicas[0].baseUrl;

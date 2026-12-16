@@ -6,7 +6,7 @@ import { config } from "dotenv";
 import { configureLocalRuntime } from "../src/services/security/local-runtime.js";
 
 const env = config({ path: ".env.local", processEnv: {}, quiet: true });
-if (env.error && env.error.code !== "ENOENT") throw new Error("Unable to read .env.local.");
+if (env.error && /** @type {NodeJS.ErrnoException} */ (env.error).code !== "ENOENT") throw new Error("Unable to read .env.local.");
 for (const [name, value] of Object.entries(env.parsed || {})) {
   if (name.startsWith("HELMER_LOCAL_") || name.startsWith("PAID_API_") || name === "ALLOW_PAID_API_TESTS" ||
       name === "HELMER_SPLIT_VIEW" || /^GOOGLE_CLIENT_(ID|SECRET)$/.test(name)) {

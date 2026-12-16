@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { createAskExecutionGuard } from '../src/http/ask-execution-guard.js';
-import { AiPolicy, ASK_REQUESTS_PER_MINUTE } from '../src/services/security/ai-policy.js';
+import { AiPolicy } from '../src/services/security/ai-policy.js';
 
 class MockMultiRegionRedis {
   isReady = true;
@@ -119,8 +119,8 @@ function createRegionApp({ regionName, redis }) {
 async function request(app, { method = 'POST', path = '/api/ask', body = {}, headers = {}, ip = '203.0.113.10' } = {}) {
   const http = await import('node:http');
   const server = http.createServer(app);
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
+  await new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const port = /** @type {import("node:net").AddressInfo} */ (server.address()).port;
 
   const defaultHeaders = {
     'content-type': 'application/json',

@@ -1,13 +1,12 @@
+import { renderPdfReport } from "../src/services/artifacts/pdf-report.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import express from "express";
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFStream, decodePDFRawStream } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFString, PDFHexString, decodePDFRawStream } from "pdf-lib";
 import { createStrategyPdfRequest } from "../public/exporters.js";
 import { createStrategyRouter } from "../src/http/strategy-router.js";
 import { renderArtifact } from "../src/services/artifacts/render.js";
-import { buildResearchArtifactSpecs } from "../src/services/artifacts/research-artifact-builder.js";
-import { createPluginRegistry } from "../src/services/plugins/registry.js";
 import { specs } from "./artifact-fixtures.js";
 
 const PDF = PDFName.of;
@@ -44,11 +43,11 @@ test("Build PDF route returns a tagged PDF to guests and rejects unexpected fiel
   assert.equal(pdf.getTitle(), payload.strategy.title);
   assert.ok(pdf.catalog.lookup(PDF("StructTreeRoot")) instanceof PDFDict);
   const links = pdf.getPages().flatMap(page => page.node.lookupMaybe(PDF("Annots"), PDFArray)?.asArray() || [])
-    .map(ref => pdf.context.lookup(ref, PDFDict).lookup(PDF("A"), PDFDict).lookup(PDF("URI")).decodeText());
+    .map(ref => pdf.context.lookup(ref, PDFDict).lookup(PDF("A"), PDFDict).lookup(PDF("URI"), PDFString, PDFHexString).decodeText());
   assert.deepEqual(links, ["https://example.org/market"]);
 });
 
-test("worker renders an oversized table row, paginates, embeds Unicode fonts, and renders a comparable series as vectors", async () => {
+test("PDF renderer handles an oversized table row, paginates, embeds Unicode fonts, and renders a comparable series as vectors", async () => {
   const base = structuredClone(specs.pdf);
   base.units = [{
     heading: "Performance", level: 1, paragraphs: ["Ətraflı nəticələr və növbəti addımlar."], lists: [], pageBreak: false,
@@ -61,40 +60,22 @@ test("worker renders an oversized table row, paginates, embeds Unicode fonts, an
       },
     ],
   }];
-  const schema = createPluginRegistry().get("pdf").schemas.spec;
-  const pdf = await PDFDocument.load(await renderArtifact("pdf", schema.parse(base)));
+  const pdf = await PDFDocument.load(await renderPdfReport({
+    title: base.title, header: base.header, footer: base.footer, fontSize: base.fontSize,
+    blocks: base.units.flatMap(section => [
+      { kind: "heading", value: section.heading, level: section.level },
+      ...section.paragraphs.map(value => ({ kind: "text", value })),
+      ...section.tables.map(table => ({ kind: "table", ...table, visualize: true })),
+    ]),
+  }));
   assert.ok(pdf.getPageCount() > 2);
   const objects = pdf.context.enumerateIndirectObjects().map(([, object]) => object);
   assert.ok(objects.some(object => object instanceof PDFDict && object.has(PDF("FontFile2"))));
   assert.ok(objects.some(object => object instanceof PDFDict && object.has(PDF("ToUnicode"))));
   const content = pdf.getPage(0).node.lookup(PDF("Contents"));
   const streams = content instanceof PDFArray ? content.asArray().map(ref => pdf.context.lookup(ref)) : [content];
-  const operators = streams.filter(stream => stream instanceof PDFStream)
+  const operators = streams.filter(stream => stream instanceof PDFRawStream)
     .map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString("latin1")).join("\n");
   assert.ok((operators.match(/ re\n(?:[^\n]+\n){0,2}f\n/g) || []).length >= 5, "table header fills and three vector bars");
   assert.doesNotMatch(operators, /\/\w+ Do\b/);
-});
-
-test("Deep Research keeps all PDF tables with their original Unicode headers and report order", () => {
-  const markdown = `# Bazar araşdırması
-## Regionlar
-Azərbaycan üzrə satış kanalları.
-| Şəhər | Gəlir (₼) |
-| --- | --- |
-| Bakı | 1500 |
-| Şəki | 800 |
-Məbləğlər faktiki ödənişlərdir.
-## Xərclər
-| İstiqamət | Məbləğ |
-| --- | --- |
-| Çatdırılma | 85 |
-`;
-  const { pdfSpec } = buildResearchArtifactSpecs(markdown, "", [], "az");
-  assert.equal(pdfSpec.title, "Bazar araşdırması");
-  assert.equal(pdfSpec.units[0].heading, "Regionlar");
-  assert.deepEqual(pdfSpec.units[0].tables[0].headers, ["Şəhər", "Gəlir (₼)"]);
-  assert.equal(pdfSpec.units[1].paragraphs[0], "Məbləğlər faktiki ödənişlərdir.");
-  assert.equal(pdfSpec.units[2].heading, "Xərclər");
-  assert.deepEqual(pdfSpec.units[2].tables[0].rows, [["Çatdırılma", "85"]]);
-  assert.doesNotThrow(() => createPluginRegistry().get("pdf").schemas.spec.parse(pdfSpec));
 });

@@ -1,6 +1,11 @@
-// AZ is the controlling text. EN follows the same article and clause numbering.
+import tr from "./locales/tr-legal.js";
+import es from "./locales/es-legal.js";
+import ru from "./locales/ru-legal.js";
+
+// AZ is the controlling text. Translations follow the same article and clause numbering.
 export const LEGAL_DOCUMENTS = {
   terms: {
+    tr: tr.terms, es: es.terms, ru: ru.terms,
     az: {
       badge: "Hüquqi sənəd",
       tocTitle: "Mündəricat",
@@ -419,6 +424,7 @@ export const LEGAL_DOCUMENTS = {
     },
   },
   privacy: {
+    tr: tr.privacy, es: es.privacy, ru: ru.privacy,
     az: {
       badge: "Hüquqi sənəd",
       tocTitle: "Mündəricat",
@@ -969,5 +975,33 @@ export const LEGAL_DOCUMENTS = {
       ],
       footer: {"precedence": "In the event of a conflict, the original Azerbaijani text prevails to the extent permitted by applicable law.", "copyright": "© 2026 Innova Group Azerbaijan / Helmer Strategy OS. All rights reserved.", "companionLabel": "Related legal document:", "companionText": "Terms of Service", "companionHref": "/terms"},
     },
+  },
+};
+
+export const LEGAL_CONTROLS = {
+  az: {
+    terms: "İstifadə Şərtləri", privacy: "Məxfilik Siyasəti",
+    pending: "Dərc tarixi gözlənilir", documents: "Hüquqi sənədlər", language: "Dil seçimi",
+    skip: "Sənədə keç", light: "Açıq rejimə keç", dark: "Qaranlıq rejimə keç",
+  },
+  en: {
+    terms: "Terms of Service", privacy: "Privacy Policy",
+    pending: "Pending publication", documents: "Legal documents", language: "Language selection",
+    skip: "Skip to document", light: "Switch to light mode", dark: "Switch to dark mode",
+  },
+  tr: {
+    terms: tr.terms.title, privacy: tr.privacy.title,
+    pending: "Yayımlanma tarihi bekleniyor", documents: "Hukuki belgeler", language: "Dil seçimi",
+    skip: "Belgeye geç", light: "Açık moda geç", dark: "Koyu moda geç",
+  },
+  es: {
+    terms: es.terms.title, privacy: es.privacy.title,
+    pending: "Pendiente de publicación", documents: "Documentos legales", language: "Selección de idioma",
+    skip: "Ir al documento", light: "Cambiar al modo claro", dark: "Cambiar al modo oscuro",
+  },
+  ru: {
+    terms: ru.terms.title, privacy: ru.privacy.title,
+    pending: "Ожидается публикация", documents: "Правовые документы", language: "Выбор языка",
+    skip: "Перейти к документу", light: "Включить светлую тему", dark: "Включить тёмную тему",
   },
 };

@@ -1,3 +1,6 @@
+import { responseEvents } from './helpers/responses-fixture.js';
+import { createAskResponsesService } from '../src/services/ai/ask-responses.js';
+import { TRANSLATIONS } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -6,10 +9,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import express from "express";
 import { createAskHandler } from "../src/http/ask-handler.js";
-import { createAskService } from "../src/services/ai/ask-service.js";
 import { sanitizeAskGroundingMetadata } from "../src/services/ai/ask-grounding.js";
 import { createAskExecutionGuard } from "../src/http/ask-execution-guard.js";
-import { createCapabilityRouter } from "../src/http/capability-router.js";
 import { createResearchRouter } from "../src/http/research-router.js";
 import { ResearchService, CreateResearchJobSchema } from "../src/services/ai/research-service.js";
 import { AiPolicy } from "../src/services/security/ai-policy.js";
@@ -17,7 +18,6 @@ import { PrivacyPolicy } from "../src/services/security/privacy-policy.js";
 import { configureProviderPolicy, wrapProvider } from "../src/services/security/provider-policy.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 import { GUEST_RESTRICTION_NOTICES } from "../src/services/ai/prompts.js";
-import { createPluginRegistry } from "../src/services/plugins/registry.js";
 
 async function buildBriefTestHarness(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-brief-ctx-"));
@@ -121,31 +121,19 @@ async function buildBriefTestHarness(t) {
   });
   t.after(() => configureProviderPolicy(undefined));
 
-  const client = wrapProvider(
-    {
-      models: {
-        generateContent: async (params) => {
-          calls.push(params);
-          return { text: "Orijinal brif əsasında cavab.", candidates: [{}] };
-        },
-        generateContentStream: async function* (params) {
-          calls.push(params);
-          yield { text: "Orijinal brif ", candidates: [{}] };
-          yield { text: "əsasında cavab.", candidates: [{}] };
-        },
-      },
-    },
-    "gemini"
-  );
-
-  const registry = createPluginRegistry();
-  const artifactCalls = [];
+  const client = wrapProvider({ responses: { create: async params => {
+    calls.push(params);
+    return responseEvents(params, [{ text: "Orijinal brif " }, { text: "əsasında cavab." }]);
+  } } }, "openai");
+  const previous = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "fixture-key";
+  t.after(() => { if (previous === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = previous; });
   const capturedResearchJobs = [];
   const researchService = new ResearchService({
     chatRepository,
     strategyRepository,
     plannerRepository,
-    geminiClient: client,
+    openAIClient: client,
   });
   researchService.executeJob = async (jobId) => {
     const job = researchService.activeJobs.get(jobId);
@@ -174,26 +162,7 @@ async function buildBriefTestHarness(t) {
   const guard = createAskExecutionGuard({ redis: null, allowGuest: true });
   app.use(
     "/api/ask",
-    guard,
-    createCapabilityRouter({
-      allowGuestChat: true,
-      registry,
-      chats: chatRepository,
-      artifacts: { get: async () => null, rollback: async () => {} },
-      strategies: strategyRepository,
-      planner: plannerRepository,
-      workflow: {
-        execute: async (workflowArgs) => {
-          artifactCalls.push({ workflow: workflowArgs });
-          return {
-            reply: "Brif əsasında Word sənədi hazırlandı.",
-            artifacts: [{ id: randomUUID(), format: "docx", fileName: "brief.docx" }],
-            execution: { mode: "capability" },
-            model: "gemini-4-hydrogen",
-          };
-        },
-      },
-    })
+    guard
   );
   app.use(
     "/api/ask/research",
@@ -213,7 +182,7 @@ async function buildBriefTestHarness(t) {
       learningLoop: { createInteractionId: randomUUID, recordInteraction: async () => {}, recordSignal: async () => {} },
       telemetryService: { trackAskQuery: async () => {} },
       sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
-      generateAsk: createAskService({ getClient: () => client }),
+      generateAsk: createAskResponsesService({ getClient: () => client }),
     })
   );
 
@@ -225,7 +194,7 @@ async function buildBriefTestHarness(t) {
   }));
 
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  const postAsk = (body = {}, owner = ownerA, extraHeaders = {}) =>
+  const postAsk = (body = {}, owner = /** @type {string} */ (ownerA), extraHeaders = {}) =>
     fetch(`${baseUrl}/api/ask`, {
       method: "POST",
       headers: {
@@ -259,7 +228,6 @@ async function buildBriefTestHarness(t) {
     emptyBriefId,
     records,
     calls,
-    artifactCalls,
     capturedResearchJobs,
     chatRepository,
     researchService,
@@ -344,20 +312,8 @@ test("briefId enforces ownership, mutual exclusion with strategyId, non-empty br
   assert.equal(mixChatRes.status, 400);
 });
 
-test("briefId works securely in capability (@word) and Deep Research routes", async (t) => {
+test("briefId works securely in Deep Research", async (t) => {
   const f = await buildBriefTestHarness(t);
-
-  // 1. @word capability route passes strictly { brief } and never leaks strategy/title
-  const wordRes = await f.postAsk({
-    briefId: f.groundedId,
-    messages: [{ role: "user", content: "@word bu brif üzrə plan hazırla" }],
-  });
-  assert.equal(wordRes.status, 200);
-  assert.equal(f.artifactCalls.length, 1);
-  const sourceCtx = f.artifactCalls[0].workflow.sourceContext;
-  assert.match(sourceCtx, /15,000 AZN/);
-  assert.doesNotMatch(sourceCtx, /SECRET_GROUNDED_STRATEGY_DO_NOT_LEAK/);
-  assert.doesNotMatch(sourceCtx, /SECRET_GROUNDED_TITLE/);
 
   // 2. Research schema rejects combined strategyId + briefId
   assert.equal(
@@ -409,10 +365,14 @@ test("Client script, i18n, and style support Briefs context selection and ground
   assert.ok(scriptText.includes("node.strategy && typeof node.strategy === \"object\""));
   assert.ok(!scriptText.includes("ask-context-tabs"));
   assert.ok(!scriptText.includes("mobile-sheet-sub-tabs"));
-  assert.ok(scriptText.includes("ASK_BRIEF_STAGES_AZ"));
-  assert.ok(scriptText.includes("ASK_BRIEF_STAGES_EN"));
-  assert.ok(scriptText.includes("ASK_STRATEGY_STAGES_AZ"));
-  assert.ok(scriptText.includes("ASK_STRATEGY_STAGES_EN"));
+  for (const key of ["briefStages", "strategyStages", "searchStages"]) {
+    assert.ok(scriptText.includes(`TRANSLATIONS[getLanguage()].ui.${key}`));
+    for (const lang of ["az", "en", "tr", "es", "ru"]) {
+      const stages = TRANSLATIONS[lang].ui[key];
+      assert.equal(stages.length, TRANSLATIONS.az.ui[key].length);
+      assert.ok(stages.length > 1 && stages.every(text => text.trim()), lang + "." + key);
+    }
+  }
   assert.ok(scriptText.includes("strategyContextWait"));
   assert.ok(scriptText.includes("function startAskBriefStages(message)"));
   assert.ok(scriptText.includes("function usesAskSearchAnimation(message)"));

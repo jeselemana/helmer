@@ -1,4 +1,5 @@
 import { getLanguage } from "./i18n.js";
+import { normalizeLanguage } from "./languages.js";
 
 export const PRESET_PROMPTS_BY_LOCALE = {
   az: {
@@ -33,12 +34,60 @@ export const PRESET_PROMPTS_BY_LOCALE = {
       { title: "Growth Strategy", text: "Design a scalable growth roadmap with measurable milestones, channel experimentation backlog, and weekly review checkpoints." },
     ],
   },
+  tr: {
+    ask: [
+      { title: "Performansı analiz et", text: "Bu stratejinin güçlü ve zayıf yönlerini analiz et ve en önemli 3 büyüme fırsatını öncelik sırasına koy." },
+      { title: "Pazar araştırması", text: "Hedef pazarı, ideal müşteri profilini ve sektördeki güncel eğilimleri araştırmak için adım adım bir yöntem öner." },
+      { title: "Rakipleri karşılaştır", text: "Pazardaki başlıca rakiplerimize göre hangi alanlarda farklılaşabileceğimizi ve hangi stratejik riskleri dikkate almamız gerektiğini belirle." },
+      { title: "Bütçeyi optimize et", text: "Hedeflerimizi ve beklenen yatırım getirisini dikkate alarak mevcut pazarlama bütçemizi kanallar arasında en verimli şekilde nasıl dağıtabiliriz?" },
+      { title: "Öncelikleri belirle", text: "Bu strateji için en etkili adımları belirle ve 30 günlük somut bir uygulama planı hazırla." },
+    ],
+    build: [
+      { title: "Pazarlama stratejisi", text: "Hedef kitleyi, pazardaki konumumuzu, müşteri kazanım kanallarını, bütçe dağılımını ve temel performans göstergelerini kapsayan bir pazarlama stratejisi geliştir." },
+      { title: "Kampanya planı", text: "Yeni bir ürünün lansmanı için hedefleri, ana mesajları, kanalları, takvimi, bütçeyi ve başarı ölçütlerini içeren bir kampanya planı oluştur." },
+      { title: "İçerik planı", text: "Hedef kitlemize uygun 30 günlük bir içerik planı hazırla. Konuları, içerik formatlarını, paylaşım sıklığını ve harekete geçirici mesajları belirt." },
+      { title: "Pazara giriş stratejisi", text: "Hedef müşteri segmentlerini, değer önerisini, satış kanallarının nasıl test edileceğini ve ilk 90 günde elde edilecek sonuçları içeren aşamalı bir pazara giriş stratejisi hazırla." },
+      { title: "Büyüme stratejisi", text: "Ölçülebilir ara hedefleri, farklı kanallarda denenecek fikirleri ve haftalık değerlendirmeleri içeren ölçeklenebilir bir büyüme planı oluştur." },
+    ],
+  },
+  es: {
+    ask: [
+      { title: "Analizar el rendimiento", text: "Analiza las fortalezas y debilidades de esta estrategia y ordena por prioridad las 3 principales oportunidades de crecimiento." },
+      { title: "Estudiar el mercado", text: "Propón un método estructurado para investigar el mercado objetivo, el perfil del cliente ideal y las tendencias actuales del sector." },
+      { title: "Comparar competidores", text: "Identifica las principales oportunidades de diferenciación y los riesgos estratégicos frente a nuestros competidores más importantes." },
+      { title: "Optimizar el presupuesto", text: "¿Cómo podemos distribuir mejor el presupuesto actual de marketing entre los canales según las metas y el retorno de la inversión esperado?" },
+      { title: "Priorizar los próximos pasos", text: "Organiza las acciones de mayor impacto para esta estrategia en un plan de ejecución concreto de 30 días." },
+    ],
+    build: [
+      { title: "Estrategia de marketing", text: "Desarrolla una estrategia de marketing que incluya el público objetivo, el posicionamiento, los canales de adquisición, la distribución del presupuesto y los KPI principales." },
+      { title: "Plan de campaña", text: "Crea un plan de campaña para lanzar un producto. Incluye objetivos claros, mensajes clave, canales, cronograma, presupuesto y un método para medir los resultados." },
+      { title: "Plan de contenidos", text: "Prepara un plan de contenidos de 30 días adaptado a nuestro público objetivo. Incluye temas, formatos, frecuencia de publicación y llamados a la acción." },
+      { title: "Estrategia de lanzamiento", text: "Diseña una estrategia de entrada al mercado por etapas. Incluye segmentos de clientes, propuesta de valor, validación de canales y resultados previstos para los primeros 90 días." },
+      { title: "Estrategia de crecimiento", text: "Diseña un plan de crecimiento escalable con metas medibles, una lista de pruebas por canal y revisiones semanales." },
+    ],
+  },
+  ru: {
+    ask: [
+      { title: "Оценить эффективность", text: "Проанализируй сильные и слабые стороны этой стратегии и расставь по приоритету 3 главные возможности для роста." },
+      { title: "Исследовать рынок", text: "Предложи пошаговый подход к изучению целевого рынка, портрета идеального клиента и текущих тенденций отрасли." },
+      { title: "Сравнить конкурентов", text: "Определи, чем мы можем выделиться на фоне основных конкурентов и какие стратегические риски нужно учесть." },
+      { title: "Оптимизировать бюджет", text: "Как эффективнее распределить текущий маркетинговый бюджет по каналам с учётом промежуточных целей и ожидаемой окупаемости вложений?" },
+      { title: "Расставить приоритеты", text: "Выбери самые результативные действия для этой стратегии и составь конкретный план на 30 дней." },
+    ],
+    build: [
+      { title: "Маркетинговая стратегия", text: "Разработай маркетинговую стратегию с описанием целевой аудитории, позиционирования, каналов привлечения клиентов, распределения бюджета и основных KPI." },
+      { title: "План кампании", text: "Составь план кампании по запуску продукта с чёткими целями, ключевыми сообщениями, каналами, графиком, бюджетом и методикой оценки результатов." },
+      { title: "Контент-план", text: "Составь контент-план на 30 дней для нашей целевой аудитории. Укажи темы, форматы, частоту публикаций и призывы к действию." },
+      { title: "Стратегия выхода на рынок", text: "Разработай поэтапную стратегию выхода на рынок. Опиши сегменты клиентов, ценностное предложение, проверку каналов и ключевые результаты первых 90 дней." },
+      { title: "Стратегия роста", text: "Разработай масштабируемый план роста с измеримыми целями, списком экспериментов по каналам и еженедельной оценкой результатов." },
+    ],
+  },
 };
 
 export function getPresetPrompts(mode, lang = null) {
-  const currentLang = lang || getLanguage();
-  const prompts = PRESET_PROMPTS_BY_LOCALE[currentLang] || PRESET_PROMPTS_BY_LOCALE.az;
-  return prompts[mode] || prompts.build;
+  const currentLang = normalizeLanguage(lang || getLanguage());
+  const prompts = PRESET_PROMPTS_BY_LOCALE[currentLang];
+  return Object.hasOwn(prompts, mode) ? prompts[mode] : prompts.build;
 }
 
 export const PRESET_PROMPTS = new Proxy(PRESET_PROMPTS_BY_LOCALE.az, {

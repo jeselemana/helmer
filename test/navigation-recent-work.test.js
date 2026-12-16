@@ -1,3 +1,4 @@
+import { t as translate } from "../public/i18n.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -31,7 +32,7 @@ test("Ask View all lists every chat and keeps searches within chat history", () 
   const context = vm.createContext({
     document, element, searchModalOverlay: null,
     state: { mode: "ask", identityEpoch: 1, currentUser: { id: "user" }, savedChats: Array.from({ length: 25 }, (_, i) => ({ id: `chat-${i}`, title: `Conversation ${i}` })), savedStrategies: [{ id: "build", title: "Build only" }] },
-    getLanguage: () => "en", closeSidebar() {}, closeSearchModal() {},
+    t: (key, params) => translate(key, params, "en"), getLanguage: () => "en", closeSidebar() {}, closeSearchModal() {},
     openSavedChat: id => selected.push(id), openSavedStrategy() { throw Error("Unexpected Build navigation"); },
     i18nFormatDate: () => "", setTimeout() {},
     button: (text, className, action) => { const node = element("button", className, text); node.addEventListener("click", action); return node; },

@@ -198,7 +198,9 @@ test("the HTTP bridge sends authenticated snapshots and heartbeats and closes on
 
 test("client rejects stale frames and stops monitoring without issuing Build mutations", async () => {
   let identity = "alice";
+  /** @type {(value?: unknown) => void} */
   let publish;
+  /** @type {(value?: unknown) => void} */
   let endStream;
   const requests = [];
   const buildId = randomUUID(), chatId = randomUUID();
@@ -819,7 +821,9 @@ test("Luna receives fresh Build data beside the current turn and resolves langua
 test("a delayed link cannot fall back to plain Ask or overwrite a newer verified context", async () => {
   const buildId = randomUUID(), nextId = randomUUID();
   const stored = new Map();
-  let delayedStatus, activeBuildId;
+  /** @type {(value?: unknown) => void} */
+  let delayedStatus;
+  let activeBuildId;
   const ws = createSplitWorkspace({
     identity: () => "owner:1", changed() {}, readEvents() {},
     request(path, options) {

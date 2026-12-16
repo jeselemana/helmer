@@ -4,7 +4,7 @@ import { refinementActions, StrategyRefinementScopeSchema, StrategySchema } from
 const ContentSchema = StrategySchema.omit({ orchestration: true });
 const failure = (code, status = 422) => Object.assign(new Error(code), { code, status });
 
-export function resolveRefinementScope({ action, request, scope, strategy }) {
+export function resolveRefinementScope({ action, request = undefined, scope = undefined, strategy }) {
   if (scope === undefined) {
     // The documented presets apply to the strategy. A free-text custom request
     // must carry an explicit scope unless it uses an unambiguous legacy title command.

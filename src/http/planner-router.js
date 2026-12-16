@@ -1,3 +1,4 @@
+import { LANGUAGES } from "../../public/languages.js";
 import { markProviderCostMilestone } from "../services/telemetry/provider-cost.js";
 import express from "express";
 import { z } from "zod";
@@ -5,7 +6,7 @@ import { EmptyBodySchema } from "../domain/strategy.js";
 import { assertExecutionAuthorized, createExecutionController } from "../services/security/execution-control.js";
 import { summarizeTasksWithLuna, prioritizeTasksWithLuna } from "../services/ai/strategy-service.js";
 import { aiConfig } from "../services/ai/config.js";
-import { httpStatusOf, publicErrorMessage } from "./error-response.js";
+import { httpStatusOf, publicErrorCode, publicErrorMessage } from "./error-response.js";
 import { GUEST_RESTRICTION_NOTICES } from "../services/ai/prompts.js";
 import { isModelImprovementEnabled } from "./auth-middleware.js";
 import {
@@ -69,14 +70,14 @@ export const SummarizeTasksSchema = z.object({
   ).min(1).max(50).optional(),
   strategyId: z.string().regex(/^[0-9a-f-]{36}$/i, "Geçərsiz strategiya ID").nullable().optional(),
   strategyTitle: z.string().trim().max(300).nullable().optional(),
-  language: z.enum(["az", "en"]).optional(),
+  language: z.enum(LANGUAGES).optional(),
   searchGrounded: z.boolean().optional(),
   groundingActive: z.boolean().optional(),
 }).strict();
 
 export const PrioritizeTasksSchema = z.object({
   taskIds: z.array(z.string().regex(/^[0-9a-f-]{36}$/i, "Geçərsiz tapşırıq ID")).max(100).optional(),
-  language: z.enum(["az", "en"]).optional(),
+  language: z.enum(LANGUAGES).optional(),
 }).strict();
 
 export function createPlannerRouter(plannerRepository, options = {}) {
@@ -357,9 +358,10 @@ export function createPlannerRouter(plannerRepository, options = {}) {
       }
       const status = httpStatusOf(error);
       console.error("Planner summarize error:", { name: error?.name, code: error?.code });
+      const safeCode = publicErrorCode(error, "");
       return res.status(status).json({
         error: publicErrorMessage(error, "Tapşırıqları xülasələndirmək mümkün olmadı."),
-        ...(error?.code ? { code: error.code } : {}),
+        ...(safeCode ? { code: safeCode } : {}),
       });
     } finally {
       req.off?.("close", onReqClose);
@@ -491,9 +493,10 @@ export function createPlannerRouter(plannerRepository, options = {}) {
       }
       const status = httpStatusOf(error);
       console.error("Planner prioritize error:", { name: error?.name, code: error?.code });
+      const safeCode = publicErrorCode(error, "");
       return res.status(status).json({
         error: publicErrorMessage(error, "Tapşırıqları prioritetləşdirmək mümkün olmadı."),
-        ...(error?.code ? { code: error.code } : {}),
+        ...(safeCode ? { code: safeCode } : {}),
       });
     } finally {
       req.off?.("close", onReqClose);

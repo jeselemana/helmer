@@ -1,7 +1,5 @@
-import { createBuildOrchestrator as createLegacyBuildOrchestrator } from "../src/services/ai/build-orchestrator.js";
-const legacyBuildOrchestrator = createLegacyBuildOrchestrator();
-import { installBuildRoutingFixture } from "./helpers/build-routing-fixture.js";
-installBuildRoutingFixture();
+import { buildFixture } from './helpers/build-routing-fixture.js';
+const { orchestrate: fixtureBuild, provider: fixtureProvider } = buildFixture();
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -21,7 +19,6 @@ import { writeJsonAtomically } from "../src/repositories/atomic-json-store.js";
 import { LearningLoopService } from "../src/services/learning/learning-loop-service.js";
 import { acquireIdempotencyLock } from "../src/http/execution-lock.js";
 import { createStrategyRouter } from "../src/http/strategy-router.js";
-import { getGeminiClient } from "../src/services/ai/client.js";
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -80,10 +77,10 @@ test("v4: cloud sync never resurrects deleted users, revoked sessions or consume
   await assert.rejects(auth.read(), /cloud unavailable/);
 });
 
-for (const [name, Repository, field] of [
+for (const [name, Repository, field] of /** @type {const} */ ([
   ["learning", FileAiLearningRepository, "interactions"],
   ["telemetry", FileTelemetryRepository, "events"],
-]) {
+])) {
   test(`v4: ${name} serializes independent local instances and recovers after a failed update`, async t => {
     const dir = await fixture(t);
     const file = path.join(dir, "store.json");
@@ -247,12 +244,15 @@ function send(router, url, body, user = { id: "owner", settings: { modelImprovem
 test("v4: generation rechecks authority after locking across independent router instances", async t => {
   const dir = await fixture(t);
   process.env.GEMINI_API_KEY = "test-v4-gemini-key";
-  const client = getGeminiClient(), original = client.models.generateContent;
-  t.after(() => { client.models.generateContent = original; });
+  const client = fixtureProvider, original = client.generate;
+  t.after(() => { client.generate = original; });
   let calls = 0;
-  client.models.generateContent = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy(`Result ${++calls}`)) });
+  client.generate = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy(`Result ${++calls}`)) });
   const other = await import(`../src/http/strategy-router.js?v4=${randomUUID()}`);
-  let rows = [], unblock, readStarted;
+  let rows = [];
+  /** @type {(value?: unknown) => void} */
+  let unblock;
+  let readStarted;
   const firstComplete = new Promise(resolve => { unblock = resolve; });
   const secondRead = new Promise(resolve => { readStarted = resolve; });
   let reads = 0;
@@ -260,12 +260,12 @@ test("v4: generation rechecks authority after locking across independent router 
     strategiesDir: path.join(dir, "strategies"),
     create: async (payload, ownerId) => { const saved = { ...payload, ownerId, id: randomUUID() }; rows.push(saved); return saved; },
   };
-  const a = createStrategyRouter({ ...common, readTenant: async () => structuredClone(rows) }, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const a = createStrategyRouter({ ...common, readTenant: async () => structuredClone(rows) }, null, { buildOrchestrator: fixtureBuild });
   const b = other.createStrategyRouter({ ...common, readTenant: async () => {
     const snapshot = structuredClone(rows);
     if (++reads === 1) { readStarted(); await firstComplete; }
     return snapshot;
-  } }, null, { buildOrchestrator: legacyBuildOrchestrator });
+  } }, null, { buildOrchestrator: fixtureBuild });
   const payload = { brief: "A shared test brief", answers: [], idempotencyKey: randomUUID() };
   const pendingB = send(b, "/generate", payload);
   await secondRead;
@@ -282,11 +282,11 @@ test("v4: saved refinement respects opt-out and restricted iterations never pers
   const learning = new LearningLoopService(repo);
   const parent = await learning.recordInteraction({ ownerId: "owner", mode: "build", modelImprovement: false, userPrompt: "Private parent", modelResponse: "Private answer" });
   process.env.GEMINI_API_KEY = "test-v4-gemini-key";
-  const client = getGeminiClient(), original = client.models.generateContent;
-  t.after(() => { client.models.generateContent = original; });
-  client.models.generateContent = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy()) });
+  const client = fixtureProvider, original = client.generate;
+  t.after(() => { client.generate = original; });
+  client.generate = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy()) });
   const existing = { id: randomUUID(), ownerId: "owner", brief: "Private initial brief", answers: [], strategy: sampleStrategy(), versions: [], learningInteractionId: parent.id };
-  const router = createStrategyRouter({ getById: async () => existing, appendVersion: async (_id, _owner, strategy) => ({ ...existing, strategy }) }, learning, { buildOrchestrator: legacyBuildOrchestrator });
+  const router = createStrategyRouter({ getById: async () => existing, appendVersion: async (_id, _owner, strategy) => ({ ...existing, strategy }) }, learning, { buildOrchestrator: fixtureBuild });
   const answer = await send(router, `/${existing.id}/refine`, { action: "custom", scope: { mode: "strategy" }, request: "Confidential launch plan", idempotencyKey: randomUUID() });
   assert.equal(answer.req.listenerCount("close"), 0);
   await pause(20);
@@ -301,13 +301,13 @@ test("v4: saved refinement respects opt-out and restricted iterations never pers
 test("v4: auto-save disabled still replays across independent instances and rejects changed parameters", async t => {
   const dir = await fixture(t);
   process.env.GEMINI_API_KEY = "test-v4-gemini-key";
-  const client = getGeminiClient(), original = client.models.generateContent;
-  t.after(() => { client.models.generateContent = original; });
+  const client = fixtureProvider, original = client.generate;
+  t.after(() => { client.generate = original; });
   let calls = 0;
-  client.models.generateContent = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy(`Result ${++calls}`)) });
+  client.generate = async () => ({ candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy(`Result ${++calls}`)) });
   const other = await import(`../src/http/strategy-router.js?v4=${randomUUID()}`);
   const repository = { strategiesDir: path.join(dir, "strategies"), readTenant: async () => [] };
-  const a = createStrategyRouter(repository, null, { buildOrchestrator: legacyBuildOrchestrator }), b = other.createStrategyRouter(repository, null, { buildOrchestrator: legacyBuildOrchestrator });
+  const a = createStrategyRouter(repository, null, { buildOrchestrator: fixtureBuild }), b = other.createStrategyRouter(repository, null, { buildOrchestrator: fixtureBuild });
   const payload = { brief: "A shared test brief", answers: [], idempotencyKey: randomUUID(), autoSave: false };
   const first = await send(a, "/generate", payload);
   const replay = await send(b, "/generate", payload);
@@ -322,6 +322,7 @@ test("v4: refinement repository deduplicates versions even when concurrent calle
   const a = new FileStrategyRepository(dir, null, { cloud: false });
   const b = new FileStrategyRepository(dir, null, { cloud: false });
   const original = await a.create({ strategy: sampleStrategy(), answers: [], versions: [{ data: sampleStrategy(), versionNumber: 1 }] }, "owner");
+  /** @type {Parameters<typeof a.appendVersion>} */
   const args = [original.id, "owner", sampleStrategy("Refined"), "Change", { clientSaveId: "same-key", payloadFingerprint: "same" }];
   await Promise.all([a.appendVersion(...args), b.appendVersion(...args)]);
   assert.equal((await a.getById(original.id, "owner")).versions.length, 2);
@@ -357,10 +358,13 @@ test("v4: R2 idempotency results replay through conditional objects after the ex
 test("v4: disconnect before the generation entry exists never starts an orphaned model call", async t => {
   const dir = await fixture(t);
   process.env.GEMINI_API_KEY = "test-v4-gemini-key";
-  const client = getGeminiClient(), original = client.models.generateContent;
-  t.after(() => { client.models.generateContent = original; });
-  let calls = 0, unblock, started;
-  client.models.generateContent = async () => { calls++; return { candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy()) }; };
+  const client = fixtureProvider, original = client.generate;
+  t.after(() => { client.generate = original; });
+  let calls = 0;
+  /** @type {(value?: unknown) => void} */
+  let unblock;
+  let started;
+  client.generate = async () => { calls++; return { candidates: [{ finishReason: "STOP" }], text: JSON.stringify(sampleStrategy()) }; };
   const paused = new Promise(resolve => { unblock = resolve; });
   const reading = new Promise(resolve => { started = resolve; });
   const router = createStrategyRouter({ strategiesDir: path.join(dir, "strategies"), readTenant: async () => { started(); await paused; return []; } });

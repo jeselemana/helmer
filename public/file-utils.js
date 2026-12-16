@@ -1,3 +1,4 @@
+import { t, getLanguage } from "./i18n.js";
 export const MIME_TYPE_MAP = {
   pdf: "application/pdf",
   png: "image/png",
@@ -76,20 +77,17 @@ function readAbortableBuffer(file, signal) {
   });
 }
 
-export async function readUploadedFileAsData(file, { isEn = false, signal } = {}) {
+/** @param {File} file */
+export async function readUploadedFileAsData(file, { isEn = false, signal = undefined } = {}) {
   if (!file) return null;
   signal?.throwIfAborted();
   const ext = String(file.name || "").split(".").pop()?.toLowerCase() || "";
   if (UNSUPPORTED_UPLOAD_EXTENSIONS.has(ext)) {
-    throw new Error(
-      isEn
-        ? `Unsupported format (.${ext}). Please upload PDF, PNG/JPG/WEBP/GIF/HEIC, DOCX, XLSX, or text files.`
-        : `Bu fayl formatı (.${ext}) dəstəklənmir. Zəhmət olmasa PDF, şəkil (PNG/JPG/WEBP), DOCX, XLSX və ya mətn faylı yükləyin.`
-    );
+    throw new Error(t("ui.unsupportedUpload", { ext }, isEn ? "en" : getLanguage()));
   }
   const maxBytes = 20 * 1024 * 1024; // 20MB
   if (file.size > maxBytes) {
-    throw new Error(isEn ? "File size must not exceed 20MB." : "Faylın həcmi 20MB-dan çox ola bilməz.");
+    throw new Error(t("ui.fileSizeMustNotExceed20MB", {}, isEn ? "en" : getLanguage()));
   }
 
   const mimeType = detectMimeType(file.name, file.type);
@@ -147,7 +145,7 @@ export async function readUploadedFileAsData(file, { isEn = false, signal } = {}
       };
       dataReader.onerror = () => {
         const details = dataReader.error?.message ? ` (${dataReader.error.message})` : "";
-        reject(new Error((isEn ? "Failed to read file." : "Fayl oxuna bilmədi.") + details));
+        reject(new Error((t("ui.failedToReadFile", {}, isEn ? "en" : getLanguage())) + details));
       };
       dataReader.readAsDataURL(file);
     });

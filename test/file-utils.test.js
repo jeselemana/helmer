@@ -70,11 +70,8 @@ test("readUploadedFileAsData reads binary file without textContent and infers MI
 });
 
 test("readUploadedFileAsData throws when file exceeds 20MB", async () => {
-  const oversizedFile = {
-    name: "huge.mov",
-    size: 25 * 1024 * 1024,
-    type: "video/quicktime",
-  };
+  const oversizedFile = new File([], "huge.mov", { type: "video/quicktime" });
+  Object.defineProperty(oversizedFile, "size", { value: 25 * 1024 * 1024 });
 
   await assert.rejects(
     async () => readUploadedFileAsData(oversizedFile, { isEn: true }),
@@ -100,7 +97,27 @@ test("legacy Office (.doc/.xls) and SVG uploads are cleanly rejected on client a
     );
     await assert.rejects(
       () => prepareUploadedContext({ name, mimeType: mime, data: Buffer.from("dummy").toString("base64") }),
-      (err) => err?.status === 400 && err?.code === "VALIDATION_ERROR"
+      (/** @type {NodeJS.ErrnoException & {status: number}} */ err) => err?.status === 400 && err?.code === "VALIDATION_ERROR"
     );
+  }
+});
+
+test("the unsupported extension warning uses all five interface languages", async t => {
+  const { TRANSLATIONS } = await import("../public/i18n.js");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  t.after(() => {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete globalThis.window;
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+  for (const language of ["az", "en", "tr", "es", "ru"]) {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => language } });
+    const file = new File(["dummy"], "legacy.doc", { type: "application/msword" });
+    await assert.rejects(readUploadedFileAsData(file), {
+      message: TRANSLATIONS[language].ui.unsupportedUpload.replace("{ext}", "doc"),
+    });
   }
 });

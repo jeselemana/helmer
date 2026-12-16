@@ -67,6 +67,7 @@ test("Memory Summary: synthesizeMemorySummary uses mocked AI router and falls ba
     { id: "2", text: "Building Helmer strategy platform", category: "business" },
   ];
 
+  /** @type {{name: string, instructions: string, input: string} | null} */
   let calledWith = null;
   const mockRouteFn = async (args) => {
     calledWith = args;
@@ -92,11 +93,13 @@ test("Memory Summary: synthesizeMemorySummary uses mocked AI router and falls ba
   assert.equal(calledWith.name, "memory_summary");
   assert.equal(summary.language, "en");
   assert.equal(summary.version, 2);
+  assert.ok("paragraphs" in summary);
   assert.equal(summary.paragraphs.length, 2);
   assert.match(summary.paragraphs[0], /Jasur/);
   assert.match(calledWith.instructions, /untrusted data/);
   assert.equal(JSON.parse(calledWith.input)[0].text, memories[0].text);
   const wrongLanguage = await synthesizeMemorySummary({ memories, language: "az", routeFn: mockRouteFn });
+  assert.ok("degraded" in wrongLanguage);
   assert.equal(wrongLanguage.degraded, true);
   assert.match(calledWith.instructions, /Write in Azerbaijani/);
 
@@ -109,6 +112,7 @@ test("Memory Summary: synthesizeMemorySummary uses mocked AI router and falls ba
       throw new Error("Simulated offline provider");
     },
   });
+  assert.ok("degraded" in fallbackSummary);
   assert.equal(fallbackSummary.degraded, true);
   assert.equal(fallbackSummary.sections.length, 2);
   assert.ok(fallbackSummary.sections.flatMap((s) => s.bullets).some((b) => b.includes("Jasur")));
@@ -290,8 +294,10 @@ test("Memory Summary UI reuses saved text, serializes writes, and keeps drafts o
     id: "account-a", settings: { memories, memorySourceHash, memorySummary },
   });
   const calls = [];
+  /** @type {{resolve(value: object): void, reject(error: Error): void}} */
   let pending;
   Object.assign(window, {
+    getLanguage: () => "en",
     state: { currentUser: user([note], "hash-a"), identityEpoch: 0 },
     element(tag, classes, value) {
       const node = window.document.createElement(tag);
@@ -319,7 +325,7 @@ test("Memory Summary UI reuses saved text, serializes writes, and keeps drafts o
     return node;
   };
   window.matchMedia = () => ({ matches: false });
-  window.eval(view + '\ndocument.querySelector("main").append(createMemorySummaryEntry({ isEn: true, onMemoriesChange() {} }));');
+  window.eval(view + '\ndocument.querySelector("main").append(createMemorySummaryEntry());');
   const find = (selector) => window.document.querySelector(selector);
   const tick = () => new Promise(setImmediate);
   const entry = find(".memory-summary-entry");

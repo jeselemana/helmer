@@ -4,62 +4,32 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { t, TRANSLATIONS } from "../public/i18n.js";
 
-test("i18n: archive background CTA banner has 100% key parity and correct translations in AZ and EN", () => {
-  const azArchive = TRANSLATIONS.az.archive;
-  const enArchive = TRANSLATIONS.en.archive;
-
-  const expectedCtaKeys = ["bgCtaTitle", "bgCtaDesc", "bgCtaAction", "bgCtaDismiss", "bgCtaTag"];
-
-  for (const key of expectedCtaKeys) {
-    assert.ok(key in azArchive, `AZ archive translations must have ${key}`);
-    assert.ok(key in enArchive, `EN archive translations must have ${key}`);
-    assert.ok(typeof azArchive[key] === "string" && azArchive[key].trim().length > 0);
-    assert.ok(typeof enArchive[key] === "string" && enArchive[key].trim().length > 0);
+test("Archive localizes the empty state and its Build action in every language", () => {
+  for (const lang of ["az", "en", "tr", "es", "ru"]) {
+    const { archive, ui } = TRANSLATIONS[lang];
+    for (const text of [archive.workspaceTitle, archive.workspaceSubtitle, archive.buildSomethingNew,
+      ui.noStrategiesYet, ui.getStartedByBuildingYourFirstGotomarketStrategy]) {
+      assert.ok(text.trim(), lang);
+    }
   }
-
-  // Azerbaijani copy check
-  assert.equal(t("archive.bgCtaTag", {}, "az"), "Vaxta qənaət");
-  assert.equal(t("archive.bgCtaTitle", {}, "az"), "Vaxtın yoxdur? Generasiya səhifəsində işi Helmer-ə tapşır!");
-  assert.ok(t("archive.bgCtaDesc", {}, "az").includes("İşi arxa planda davam etdir"));
-  assert.ok(t("archive.bgCtaDesc", {}, "az").includes("Arxivinə"));
-
-  // English copy check
-  assert.equal(t("archive.bgCtaTag", {}, "en"), "Time-saver");
-  assert.equal(t("archive.bgCtaTitle", {}, "en"), "Short on time? Let Helmer handle it on the generation page!");
-  assert.ok(t("archive.bgCtaDesc", {}, "en").includes("Continue in background"));
-  assert.ok(t("archive.bgCtaDesc", {}, "en").includes("Archive"));
 });
 
-test("script.js: renderArchiveBackgroundCta complies with XSS Rule 4 and banner is removed from archive view", async () => {
-  const scriptContent = await fs.readFile(path.join(process.cwd(), "public/script.js"), "utf8");
-
-  assert.ok(scriptContent.includes("function renderArchiveBackgroundCta()"), "renderArchiveBackgroundCta function is defined");
-  assert.ok(scriptContent.includes("archive-bg-cta"), "archive-bg-cta CSS class is used");
-  assert.ok(scriptContent.includes("archive-bg-cta-tag"), "archive-bg-cta-tag kicker badge is rendered");
-  assert.ok(!scriptContent.includes("view.appendChild(bgCta);"), "bgCta banner is removed from archive view");
-
-  // Rule 4: Frontend XSS Protection - Ensure text is safely rendered
-  assert.ok(
-    scriptContent.includes('element("strong", "archive-bg-cta-title", t("archive.bgCtaTitle"))'),
-    "Title is safely rendered via element() helper"
-  );
-  assert.ok(
-    scriptContent.includes('element("p", "archive-bg-cta-desc", t("archive.bgCtaDesc"))'),
-    "Description is safely rendered via element() helper"
-  );
+test("Archive shows the real job list or an empty state, without a promotion", async () => {
+  const script = await fs.readFile("public/script.js", "utf8");
+  assert.doesNotMatch(script, /archive-bg-cta|renderArchiveBackgroundCta/);
+  assert.ok(script.includes('if (!state.savedStrategies.length && !activeBgJobs.length)'));
+  assert.ok(script.includes('button("", "archive-new-btn", resetStrategy)'));
+  assert.ok(script.includes('element("h2", "archive-empty-title", t("ui.noStrategiesYet"))'));
+  assert.ok(script.includes('element("h1", "archive-title", t("archive.workspaceTitle"))'));
 });
 
-test("style.css: archive-bg-cta classes, attractive styling, and dark mode overrides are defined", async () => {
-  const styleContent = await fs.readFile(path.join(process.cwd(), "public/style.css"), "utf8");
-
-  assert.ok(styleContent.includes(".archive-bg-cta {"), ".archive-bg-cta class is defined");
-  assert.ok(styleContent.includes(".archive-bg-cta-tag {"), ".archive-bg-cta-tag class is defined");
-  assert.ok(styleContent.includes(".archive-bg-cta-title {"), ".archive-bg-cta-title class is defined");
-  assert.ok(styleContent.includes(".archive-bg-cta-desc {"), ".archive-bg-cta-desc class is defined");
-  assert.ok(styleContent.includes(".archive-bg-cta-btn {"), ".archive-bg-cta-btn class is defined");
-  assert.ok(styleContent.includes(".archive-bg-cta-dismiss {"), ".archive-bg-cta-dismiss class is defined");
-  assert.ok(styleContent.includes(".archive-bg-cta.is-dismissed {"), ".archive-bg-cta.is-dismissed class is defined");
-  assert.ok(styleContent.includes(':root[data-theme="dark"] .archive-bg-cta'), "dark theme archive cta is defined");
+test("Archive keeps the new strategy action and selected filter visible in both themes", async () => {
+  const css = await fs.readFile("public/style.css", "utf8");
+  for (const selector of [".archive-empty-state", ".archive-new-btn", ".archive-new-btn:hover", ".archive-tabs",
+    '.archive-tab[aria-pressed="true"]', '[data-theme="dark"] .archive-new-btn']) {
+    assert.ok(css.includes(selector), selector);
+  }
+  assert.doesNotMatch(css, /\.archive-bg-cta/);
 });
 
 test("Archive toolbar can focus the bottom search, which shares the result renderer with filters and sorting", async () => {
@@ -74,7 +44,7 @@ test("Archive toolbar can focus the bottom search, which shares the result rende
   assert.match(render, /currentSort = key;[\s\S]*?updateRows\(\)/);
 });
 
-test("Archive heading uses the editorial copy in both supported languages", () => {
+test("Archive heading uses the editorial copy in Azerbaijani and English", () => {
   assert.equal(t("archive.workspaceTitle", {}, "en"), "Your archive.");
   assert.equal(t("archive.workspaceSubtitle", {}, "en"), "Everything you've built, in one place.");
   assert.equal(t("archive.workspaceTitle", {}, "az"), "Arxiviniz.");

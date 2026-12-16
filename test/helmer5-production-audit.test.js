@@ -114,6 +114,7 @@ test("Production & Cloud Run fail-closed guards reject local runtime and local l
 test("Single-device logout preserves already-authorized detached Build while logout-all, deletion and privacyEpoch revoke immediately", async () => {
   const userId = randomUUID();
   const sessionId = randomUUID();
+  /** @type {ReturnType<typeof makeSyntheticUser> & {scheduledDeletionAt?: string}} */
   let user = makeSyntheticUser(userId);
   let session = { userId, sessionId, protocolVersion: 2, authVersion: 1, expiresAt: Date.now() + 60_000 };
   const users = { async findById(id) { return id === userId ? user : null; } };
@@ -157,6 +158,7 @@ test("Background Build active discovery, explicit cancel, tenant isolation and g
   const ownerB = randomUUID();
   let currentUser = makeSyntheticUser(ownerA);
 
+  /** @type {(value?: unknown) => void} */
   let releaseProvider;
   let providerAborted = false;
   const strategyRouter = createStrategyRouter(repository, null, {
@@ -365,6 +367,7 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
     "/api/ask",
     guardSplitAsk(splitView),
     createAskHandler({
+    plannerRepository: null, researchService: null,
       chatRepository: chats,
       strategyRepository: strategies,
       learningLoop: {
@@ -375,7 +378,6 @@ test("Personalization parity across Standard Ask, Split View Luna and Split View
       telemetryService: { async trackAskQuery() {} },
       sanitizeGroundingMetadata: (m) => m,
       configured: () => true,
-      nativeResponses: true,
       generateAsk: async (params) => {
         capturedCalls.push(params);
         return nativeAsk(params);
@@ -653,15 +655,9 @@ test("Live Follow client preserves following across initial Ask chatId creation,
   const ws = createSplitWorkspace({
     request: async (url, init) => {
       requests.push({ url, method: init?.method || "GET" });
-      if (url.includes("/link") && init?.method === "POST") return { ok: true, status: 204 };
-      if (url.includes("/events/")) {
-        return {
-          ok: true,
-          status: 200,
-          body: { getReader: () => ({}) },
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({ snapshot: { buildId, version: 1, status: "generating", events: [{ version: 1, stage: "generating", at: Date.now() }] } }) };
+      if (url.includes("/link") && init?.method === "POST") return new Response(null, { status: 204 });
+      if (url.includes("/events/")) return new Response("");
+      return Response.json({ snapshot: { buildId, version: 1, status: "generating", events: [{ version: 1, stage: "generating", at: Date.now() }] } });
     },
     readEvents: async (_reader, onEvent) => {
       onEvent({ snapshot: { buildId, version: 1, status: "generating", events: [{ version: 1, stage: "generating", at: Date.now() }] } });

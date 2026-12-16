@@ -1,19 +1,9 @@
+import { LANGUAGES } from "../../public/languages.js";
 import { z } from "zod";
 
 const shortText = z.string().trim().min(1).max(300);
 const paragraph = z.string().trim().min(1).max(3000);
 const longText = z.string().trim().min(1).max(12000);
-
-export const strategyStatuses = [
-  "draft",
-  "analyzing",
-  "needs_clarification",
-  "generating",
-  "ready",
-  "refining",
-  "saved",
-  "error",
-];
 
 export const refinementActions = [
   "shorten",
@@ -194,7 +184,7 @@ export const AssessRequestSchema = z.object({
   answers: z.array(ClarificationAnswerSchema).max(10).default([]),
   round: z.number().int().min(0).max(2).default(0),
   buildOperationId: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/).optional(),
-  language: z.enum(["az", "en"]).optional(),
+  language: z.enum(LANGUAGES).optional(),
   buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
   fasterThinkingLevel: z.enum(["low", "medium", "high", "xhigh"]).optional(),
 }).strict().superRefine(validateBuildModeThinkingLevel);
@@ -204,7 +194,7 @@ export const GenerateRequestSchema = z.object({
   answers: z.array(ClarificationAnswerSchema).max(10).default([]),
   assumptions: z.array(paragraph).max(12).default([]),
   idempotencyKey: z.string().trim().min(8).max(120),
-  language: z.enum(["az", "en"]).optional(),
+  language: z.enum(LANGUAGES).optional(),
   autoSave: z.boolean().optional().default(true),
   webSearch: z.boolean().optional(),
   buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
@@ -227,7 +217,7 @@ export const RefineByIdRequestSchema = z
     action: z.enum(refinementActions),
     scope: StrategyRefinementScopeSchema.optional(),
     request: z.string().trim().max(2000).default(""),
-    language: z.enum(["az", "en"]).optional(),
+    language: z.enum(LANGUAGES).optional(),
     webSearch: z.boolean().optional(),
     idempotencyKey: z.string().trim().max(120).optional(),
     buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
@@ -253,7 +243,7 @@ export const RefineRequestSchema = z
     action: z.enum(refinementActions),
     scope: StrategyRefinementScopeSchema.optional(),
     request: z.string().trim().max(2000).default(""),
-    language: z.enum(["az", "en"]).optional(),
+    language: z.enum(LANGUAGES).optional(),
     webSearch: z.boolean().optional(),
     idempotencyKey: z.string().trim().max(120).optional(),
     buildMode: z.enum(["auto", "faster", "astra", "neon"]).optional(),
@@ -303,29 +293,6 @@ export const StrategyFeedbackSchema = z.object({
   groundingActive: z.boolean().optional(),
 }).strict();
 
-export const StrategySummaryRequestSchema = z
-  .object({
-    strategy: StrategySchema.optional(),
-    strategyId: z.string().trim().regex(/^[0-9a-f-]{36}$/i).optional(),
-    language: z.enum(["az", "en"]).optional(),
-  })
-  .strict()
-  .refine((data) => Boolean(data.strategy || data.strategyId), {
-    message: "Strategiya məlumatı və ya ID-si tələb olunur.",
-  });
-
-export const StrategySummaryOutputSchema = z
-  .object({
-    title: z.string().trim().default("Strategiya Xülasəsi"),
-    objective: z.string().trim().default(""),
-    keyMoves: z.array(z.string().trim()).default([]),
-    execution: z.string().trim().default(""),
-    kpisAndBudget: z.string().trim().default(""),
-    takeaway: z.string().trim().default(""),
-    summary: z.string().trim().default(""),
-  })
-  .strict();
-
 export const PlannerTaskSummaryItemSchema = z
   .object({
     title: z.string().trim().min(1).max(500),
@@ -342,44 +309,6 @@ export const PlannerTaskSummaryOutputSchema = z
     model: z.string().optional(),
   })
   .strict();
-
-export const PlannerTaskPriorityOutputSchema = z
-  .object({
-    prioritizedTaskIds: z.array(z.string()).default([]),
-    priorityTaskTitles: z.array(z.string()).default([]),
-    model: z.string().default("gpt-6-luna"),
-  })
-  .strict();
-
-export function serializeStrategyContext(strategy) {
-  if (!strategy) return "";
-  const parts = [];
-  if (strategy.title) parts.push(`TITLE: ${strategy.title}`);
-  if (strategy.summary) parts.push(`EXECUTIVE OVERVIEW:\n${strategy.summary}`);
-  if (strategy.context) {
-    const { business, objective, market, targetAudience } = strategy.context;
-    parts.push(`CONTEXT:\n- Business: ${business || ""}\n- Objective: ${objective || ""}\n- Market: ${market || ""}\n- Target Audience: ${targetAudience || ""}`);
-  }
-  if (strategy.priorities?.length) {
-    parts.push(`STRATEGIC PRIORITIES:\n` + strategy.priorities.map((p) => `- [${(p.priority || "PRIORITY").toUpperCase()}] ${p.title}: ${p.description}`).join("\n"));
-  }
-  if (strategy.sections?.length) {
-    parts.push(`SECTIONS:\n` + strategy.sections.map((s) => `### ${s.title}\n${s.summary || ""}\n${s.content || ""}\n${s.bullets?.length ? s.bullets.map((b) => `* ${b}`).join("\n") : ""}`).join("\n\n"));
-  }
-  if (strategy.actionPlan?.length) {
-    parts.push(`ACTION PLAN:\n` + strategy.actionPlan.map((a) => `Phase: ${a.phase}\nActions:\n${(a.actions || []).map((act) => `* ${act}`).join("\n")}\nExpected Outcome: ${a.expectedOutcome}`).join("\n\n"));
-  }
-  if (strategy.kpis?.length) {
-    parts.push(`KPIS:\n` + strategy.kpis.map((k) => `- ${k.name} (Target: ${k.target}): ${k.reason}`).join("\n"));
-  }
-  if (strategy.risks?.length) {
-    parts.push(`RISKS & MITIGATIONS:\n` + strategy.risks.map((r) => `- Risk: ${r.risk}\n  Mitigation: ${r.mitigation}`).join("\n"));
-  }
-  if (strategy.nextSteps?.length) {
-    parts.push(`NEXT STEPS:\n` + strategy.nextSteps.map((n) => `- ${n}`).join("\n"));
-  }
-  return parts.join("\n\n");
-}
 
 export function validateAssessment(value) {
   const assessment = StrategyAssessmentSchema.parse(value);

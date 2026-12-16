@@ -5,9 +5,7 @@ import { isR2Configured, readTenantObject, writeTenantObject } from "../http/r2-
 import { TenantLockManager } from "./tenant-lock.js";
 
 export function storageCorruption(message, cause) {
-  const error = new Error(message, { cause });
-  error.code = "STORAGE_CORRUPT";
-  error.statusCode = error.status = 503;
+  const error = Object.assign(new Error(message, { cause }), { code: "STORAGE_CORRUPT", status: 503, statusCode: 503 });
   return error;
 }
 
@@ -94,9 +92,7 @@ export class AtomicJsonStore {
         if (this.redis?.isReady) await this.redis.set(this.redisKey, JSON.stringify(store)).catch(() => {});
         return result;
       }
-      const error = new Error("Storage concurrency conflict. Maximum retries exceeded.");
-      error.code = "STORAGE_BUSY";
-      error.statusCode = error.status = 503;
+      const error = Object.assign(new Error("Storage concurrency conflict. Maximum retries exceeded."), { code: "STORAGE_BUSY", status: 503, statusCode: 503 });
       throw error;
     });
   }

@@ -338,3 +338,18 @@ test("9. HTTP & Security: Admin routes require admin authorization, client route
   const dataEvents = await resEvents.json();
   assert.ok(Array.isArray(dataEvents.items));
 });
+
+test("missing model metadata never produces invented model or cost data", async t => {
+  const { service, repository } = await createFixture(t);
+  const data = { ownerId: "user-1", status: "success", usage: { input_tokens: 500, output_tokens: 100 } };
+  await service.trackAskQuery(data);
+  await service.trackBuildStrategy(data);
+  await service.trackSummary(data);
+  const list = await repository.listEvents({ page: 1, pageSize: 20 });
+  assert.equal(list.total, 3);
+  for (const event of list.items) {
+    assert.equal(event.model, null);
+    assert.equal(event.costUsd, null);
+    assert.equal(event.costAzn, null);
+  }
+});
