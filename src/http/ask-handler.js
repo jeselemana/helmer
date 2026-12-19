@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { publicAskErrorCode } from './ask-errors.js';
 import { assertExecutionAuthorized } from '../services/security/execution-control.js';
 import { hasOpenAIConfiguration } from '../services/ai/config.js';
+import { hasAskVertexConfiguration } from '../services/ai/client.js';
+import { ASK_HELIUM_MODEL, ASK_HELIUM_PROVIDER_ID } from '../services/ai/ask-helium.js';
 import { ASK_RESPONSES_MODEL, SOL_RESPONSES_MODEL, requiresModelAuthentication } from '../services/ai/responses-config.js';
 import { createAskConfig } from '../services/ai/ask-config.js';
 import { createAskRunManager } from '../services/ai/ask-run-manager.js';
@@ -86,7 +88,7 @@ export function createAskCancelHandler({ askRunManager = undefined } = {}) {
 
 export function createAskHandler({ chatRepository, strategyRepository, plannerRepository, researchService,
   learningLoop, telemetryService, generateAsk, sanitizeGroundingMetadata,
-  configured = hasOpenAIConfiguration,
+  configured = (model) => model === ASK_HELIUM_MODEL ? (hasAskVertexConfiguration() || hasOpenAIConfiguration()) : hasOpenAIConfiguration(),
   limits = createAskConfig(), cleanupQueue = null, askRunManager = null }) {
   const ASK_MODEL = ASK_RESPONSES_MODEL;
   const activeAskRunManager = askRunManager || createAskRunManager();
@@ -193,6 +195,8 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       const normalizedRequestedModel = typeof req.body.model === "string" ? req.body.model.trim().toLowerCase() : "";
       if (normalizedRequestedModel === SOL_RESPONSES_MODEL) {
         req.body.model = SOL_RESPONSES_MODEL;
+      } else if (normalizedRequestedModel === ASK_HELIUM_MODEL || normalizedRequestedModel === ASK_HELIUM_PROVIDER_ID) {
+        req.body.model = ASK_HELIUM_MODEL;
       } else if (normalizedRequestedModel && !["auto", ASK_MODEL].includes(normalizedRequestedModel)) {
         return res.status(400).json({ code: "VALIDATION_ERROR", error: "Model seçimi düzgün deyil." });
       }
@@ -300,7 +304,8 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         return res.status(400).json({ code: "VALIDATION_ERROR", error: "Düşünmə səviyyəsi düzgün deyil." });
       }
 
-      if (!configured()) {
+      const requestedConfigModel = req.readSplitBuildContext ? ASK_MODEL : req.body.model;
+      if (!configured(requestedConfigModel)) {
         return res.status(503).json({
           code: "AI_NOT_CONFIGURED",
           error: "Süni intellekt xidməti hazırda əlçatmazdır.",
@@ -666,7 +671,11 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           ? { model: ASK_MODEL, effort: "high" }
           : resolveSplitAskRoute(lastUserMessageText, nativeThinkingLevel))
         : null;
-      const routedAskModel = splitRoute?.model || (req.body.model === SOL_RESPONSES_MODEL ? SOL_RESPONSES_MODEL : ASK_MODEL);
+      const routedAskModel = splitRoute?.model || (
+        req.body.model === SOL_RESPONSES_MODEL ? SOL_RESPONSES_MODEL
+        : req.body.model === ASK_HELIUM_MODEL ? ASK_HELIUM_MODEL
+        : ASK_MODEL
+      );
       const selectedAskModel = isGuest && requiresModelAuthentication(routedAskModel) ? ASK_MODEL : routedAskModel;
       transport.signal.throwIfAborted();
       const requestedThinkingLevel = splitRoute?.effort || nativeThinkingLevel;
@@ -684,6 +693,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       learningPrompt = messages.at(-1).content;
       learningTaskType = selectedStrategy ? "ask_with_strategy" : selectedBriefText ? "ask_with_brief" : selectedTask ? "ask_with_task" : hasAnyAttachment ? "ask_with_file" : "ask_general";
       learningModel = selectedAskModel;
+      learningProvider = selectedAskModel === ASK_HELIUM_MODEL ? "google-vertex" : "openai";
       learningContext = {
         strategyId: effectiveStrategyId || undefined,
         briefId: effectiveBriefId || undefined,
@@ -699,11 +709,13 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
 
       // One durable completion path for JSON, SSE and exact guest notices.
       // Never emit done before the authorized, revision-checked commit and replay record.
-      const complete = async (reply, groundingMetadata, { restrictedFeature = false, notice = false, grounded = false, searchVerificationOffer = false, truncated = false, finishReason = null, webSearch = null } = {}) => {
+      const complete = async (reply, groundingMetadata, { restrictedFeature = false, notice = false, grounded = false, searchVerificationOffer = false, truncated = false, finishReason = null, webSearch = null, model: completedModel = selectedAskModel, fallbackFromModel = undefined } = {}) => {
+        const finalModel = completedModel || selectedAskModel;
         const now = Date.now();
         const groundedAt = grounded ? new Date(Math.min(now, ...groundedHistoryDates)).toISOString() : undefined;
         const updatedMessages = [...messages, {
-          role: "assistant", content: reply, model: selectedAskModel,
+          role: "assistant", content: reply, model: finalModel,
+          ...(fallbackFromModel ? { fallbackFromModel } : {}),
           interactionId: learningInteractionId, groundingMetadata, createdAt: new Date(now).toISOString(),
           ...(grounded ? { searchGrounded: true, groundedAt } : {}),
           ...(searchVerificationOffer ? { searchVerificationOffer: true } : {}),
@@ -728,9 +740,10 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           transport.signal.throwIfAborted();
         }
         const buildPayload = (chatRecord) => ({
-          reply, model: selectedAskModel, interactionId: learningInteractionId,
+          reply, model: finalModel, interactionId: learningInteractionId,
           chat: chatRecord, chatId: chatRecord?.id, chatRevision: chatRecord?.revision || 1,
           groundingMetadata, isGuest,
+          ...(fallbackFromModel ? { fallbackFromModel } : {}),
           ...(activeRunId ? { runId: activeRunId } : {}),
           ...(restrictedFeature ? { restrictedFeature: true } : {}),
           searchVerificationOffer,
@@ -776,7 +789,8 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           chatRevision: savedChat?.revision || 1,
           reply,
           interactionId: learningInteractionId,
-          model: selectedAskModel,
+          model: finalModel,
+          ...(fallbackFromModel ? { fallbackFromModel } : {}),
           groundingMetadata,
           searchVerificationOffer,
           restrictedFeature,
@@ -785,7 +799,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         if (res.writableEnded || res.destroyed || transport.disconnected) return;
         if (isStreamingRequest) {
           transport.start();
-          if (notice) transport.send({ chunk: reply, model: selectedAskModel });
+          if (notice) transport.send({ chunk: reply, model: finalModel });
           transport.send({ done: true, ...payload });
           await transport.drain();
           res.end();
@@ -905,7 +919,7 @@ ${req.splitBuildContext}
         .join("\n\n");
       const trimmedPersonalizationContext = typeof personalizationContext === "string" ? personalizationContext.trim() : "";
       let reply = "";
-      const activeModel = selectedAskModel;
+      let activeModel = selectedAskModel;
       const sendChunk = (chunk, groundingMetadata) => {
         if (req.askTimings && req.askTimings.firstChunkMs === undefined) req.askTimings.firstChunkMs = Date.now() - req.askTimings.startedAt;
         transport.send({ chunk, model: activeModel, groundingMetadata });
@@ -921,6 +935,12 @@ ${req.splitBuildContext}
         messages: messagesForPrompt,
         thinkingLevel: requestedThinkingLevel, enableSearch, allowVerificationOffer, requireGrounding, mandatorySearch,
         ownerId: req.ownerId, signal: transport.signal,
+        onModelFallback: ({ toModel }) => {
+          if (toModel) {
+            activeModel = toModel;
+            activeRunHandle?.setModel?.(toModel);
+          }
+        },
         onSearchStart: async () => {
           learningContext.searchGrounded = true;
           activeRunHandle?.updateStatus?.("searching", "Vebdə axtarıram");
@@ -950,16 +970,22 @@ ${req.splitBuildContext}
       learningContext.searchGrounded = groundingActive;
       const searchVerificationOffer = !requireGrounding && !mandatorySearch && !actuallyGrounded &&
         enableSearch && generated.searchVerificationOffer === true;
+      const resolvedModel = generated.model || activeModel;
+      const fallbackFromModel = generated.fallbackFromModel === ASK_HELIUM_MODEL ? ASK_HELIUM_MODEL : undefined;
+      learningModel = resolvedModel;
+      if (generated.provider) learningProvider = generated.provider;
       await complete(reply, sanitizedGrounding, {
         grounded: groundingActive,
         searchVerificationOffer,
         truncated: Boolean(generated.truncated),
         finishReason: generated.finishReason || null,
         webSearch: generated.webSearch,
+        model: resolvedModel,
+        fallbackFromModel,
       });
       if (process.env.NODE_ENV !== "test") {
         console.info("[Ask responses]", {
-          traceId: activeRunId, model: activeModel, effort: requestedThinkingLevel,
+          traceId: activeRunId, model: resolvedModel, effort: requestedThinkingLevel,
           preparationMs: req.askTimings?.providerStartMs, contextMs: req.askTimings?.contextMs,
           backendFirstTokenMs: req.askTimings?.firstChunkMs, durationMs: Date.now() - learningStartedAt,
           suggestionAccepted: forceWebSearch, ...generated.metrics, usage: generated.usage,
@@ -987,7 +1013,7 @@ ${req.splitBuildContext}
       telemetryService.trackAskQuery({
         ownerId: req.ownerId,
         sessionId: req.guestOwnerId,
-        model: activeModel,
+        model: resolvedModel,
         latencyMs: Date.now() - learningStartedAt,
         usage: generated.usage,
         searchCalls: generated.searchCalls ?? generated.webSearch?.calls?.filter(call => call.status === "completed").length ?? 0,

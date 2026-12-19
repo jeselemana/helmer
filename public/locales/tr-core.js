@@ -10,6 +10,18 @@ export default {
     "high": "Yüksek",
     "xhigh": "Çok yüksek"
   },
+  "askEfforts": {
+    "none": "Anında",
+    "low": "Hızlı",
+    "medium": "Dengeli",
+    "high": "Derin düşünme"
+  },
+  "askEffortDescriptions": {
+    "none": "En hızlı yanıt",
+    "low": "Hızlı ve ekonomik",
+    "medium": "Dengeli derinlik",
+    "high": "Daha ayrıntılı analiz"
+  },
   "memoryImport": {
     "label": "Belleği içe aktar",
     "back": "Geri",

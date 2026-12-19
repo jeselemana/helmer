@@ -57,19 +57,9 @@ const workspaceName = /** @type {HTMLElement | null} */ (document.querySelector(
 const workspaceMeta = /** @type {HTMLSpanElement | null} */ (document.querySelector("#workspaceMeta"));
 const mobileWorkspaceNav = /** @type {HTMLElement | null} */ (document.querySelector("#mobileWorkspaceNav"));
 const workspacePlatform = getDevicePlatform();
-const appleWorkspace = workspacePlatform === "ios" || (workspacePlatform === "desktop" && isMacPlatform());
+const appleWorkspace = false;
 const glassMotions = new WeakMap();
-if (appleWorkspace && CSS.supports("(backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))")) {
-  const accessibleSurface = matchMedia("(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)");
-  const syncSurface = () => {
-    const active = !accessibleSurface.matches;
-    document.documentElement.classList.toggle("apple-workspace", active);
-    document.documentElement.classList.toggle("ios-workspace", active && workspacePlatform === "ios");
-  };
-  syncSurface();
-  accessibleSurface.addEventListener?.("change", syncSurface);
-  if (mobileWorkspaceNav) bindGlassSwitch(mobileWorkspaceNav);
-}
+document.documentElement.classList.remove("apple-workspace", "ios-workspace");
 const mobileChatModelButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileChatModelButton"));
 const sidebarBuildModeButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#sidebarBuildModeButton"));
 const sidebarAskModeButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#sidebarAskModeButton"));
@@ -1377,14 +1367,6 @@ function openMobileContextSheet(handlers = {}) {
       if (splitOption) list.append(splitOption);
 
       if (!isBuildMode) {
-        const archive = button("", "mobile-sheet-row", () => {
-          closeMobileBottomSheet();
-          strategiesNav.click();
-        });
-        archive.type = "button";
-        archive.append(createComposerMenuIcon("archive"), element("span", "mobile-sheet-row-title", t("ui.composerArchive")));
-        list.append(archive);
-
         // Row: Strategies
         const stratRow = button("", "mobile-sheet-row", () => {
           if (!state.currentUser) {
@@ -1699,34 +1681,55 @@ function closeMobileModelSheet() {
 
 let currentAskThinking = "low";
 const ASK_SOL_MODEL = "gpt-6.2-sol";
+const ASK_HELIUM_MODEL = "gemini-helium";
 const ASK_DEFAULT_MODEL = "gpt-6.1-terra";
+function isExplicitAskThirdPartyModel(model) {
+  return model === ASK_SOL_MODEL || model === ASK_HELIUM_MODEL;
+}
 const BUILD_ASTRA_MODE = "astra";
 const NEON_MANUAL_SELECTION_ENABLED = false;
 // Restore autonomous durable Build background execution (disabling only via rollback).
 const BUILD_BACKGROUND_EXECUTION_ENABLED = true;
 
 function askPickerName() {
-  return state.askModel === ASK_SOL_MODEL ? "GPT-6.2 Sol" : "Ask";
+  if (state.askModel === ASK_SOL_MODEL) return "GPT-6.2 Sol";
+  if (state.askModel === ASK_HELIUM_MODEL) return "Gemini Helium";
+  return "Ask";
 }
 
 const ASK_PERFORMANCE_LEVELS = [
-  { effort: "high", label: "Deep" },
-  { effort: "medium", label: "Balanced" },
-  { effort: "low", label: "Fast" },
-  { effort: "none", label: "Instant" },
+  { effort: "none" },
+  { effort: "low" },
+  { effort: "medium" },
+  { effort: "high" },
 ];
-const ASK_PERFORMANCE_LAST_STOP = ASK_PERFORMANCE_LEVELS.length - 1;
+
+function getAskEffortLabel(effort) {
+  return t(`askEfforts.${effort}`, {}, getLanguage());
+}
+
+function getAskEffortDescription(effort) {
+  return t(`askEffortDescriptions.${effort}`, {}, getLanguage());
+}
+
+function renderAskTriggerLabel(node, modelName, effortLabel) {
+  node.replaceChildren(
+    element("span", "ask-model-name-primary", modelName),
+    element("span", "ask-model-name-effort", ` ${effortLabel}`),
+  );
+}
 
 function getAskPerformanceLevel() {
   const configuredEffort = state.askThinkingEnabled ? state.askThinkingLevel : "low";
   const effort = state.askModel === ASK_SOL_MODEL && configuredEffort === "none" ? "low" : configuredEffort;
-  return ASK_PERFORMANCE_LEVELS.find((level) => level.effort === effort) ?? ASK_PERFORMANCE_LEVELS[2];
+  const entry = ASK_PERFORMANCE_LEVELS.find((level) => level.effort === effort) ?? ASK_PERFORMANCE_LEVELS[1];
+  return { ...entry, label: getAskEffortLabel(entry.effort) };
 }
 
 const MOBILE_EFFORT_LABELS = { none: "Instant", low: "Low", medium: "Medium", high: "High", xhigh: "High" };
 
 function getMobileEffortLabel(mode) {
-  if (mode === "ask") return MOBILE_EFFORT_LABELS[getAskPerformanceLevel().effort];
+  if (mode === "ask") return getAskPerformanceLevel().label;
   if (state.buildModel === "neon") return "Neon";
   if (state.buildModel !== BUILD_ASTRA_MODE) return "Auto";
   return MOBILE_EFFORT_LABELS[state.buildFasterThinkingLevel] ?? "Medium";
@@ -1749,74 +1752,111 @@ function createMobileEffortTrigger(mode, isEn) {
 }
 
 function syncAskPerformanceSlider(card, selection) {
-  const index = ASK_PERFORMANCE_LEVELS.indexOf(selection);
-  const control = card.querySelector(".ask-performance-control");
-  control.setAttribute("aria-valuenow", String(index));
-  control.setAttribute("aria-valuetext", selection.label);
-  control.style.setProperty("--ask-performance-position", index / Number(control.getAttribute("aria-valuemax")));
-  card.querySelector(".ask-performance-value").textContent = selection.label;
+  const activeEffort = selection?.effort || getAskPerformanceLevel().effort;
+  const label = selection?.label || getAskEffortLabel(activeEffort);
+  const valueEl = card.querySelector(".ask-performance-value");
+  if (valueEl) valueEl.textContent = label;
+  for (const opt of card.querySelectorAll(".ask-effort-option")) {
+    const isSelected = opt.dataset.effortValue === activeEffort;
+    opt.classList.toggle("is-active", isSelected);
+    opt.setAttribute("aria-checked", String(isSelected));
+    opt.tabIndex = isSelected ? 0 : -1;
+    const check = opt.querySelector(".ask-effort-option-check");
+    if (check) {
+      check.innerHTML = isSelected
+        ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+        : "";
+    }
+  }
 }
 
 function createAskPerformanceSlider(isEn) {
-  const title = "Effort";
-  const lastStop = state.askModel === ASK_SOL_MODEL ? ASK_PERFORMANCE_LAST_STOP - 1 : ASK_PERFORMANCE_LAST_STOP;
-  const card = element("div", "ask-performance-slider");
-  const header = element("button", "ask-performance-header");
+  const title = t("ui.thinkingLevel");
+  const levels = state.askModel === ASK_SOL_MODEL
+    ? ASK_PERFORMANCE_LEVELS.filter((level) => level.effort !== "none")
+    : ASK_PERFORMANCE_LEVELS;
+  const card = element("div", "ask-performance-slider ask-effort-submenu-wrap");
+  const header = element("button", "ask-performance-header ask-effort-trigger");
   header.type = "button";
   header.setAttribute("aria-expanded", "false");
+  header.setAttribute("aria-haspopup", "menu");
   const value = element("span", "ask-performance-value");
   const headerEnd = element("span", "ask-performance-header-end");
-  const chevron = element("span", "ask-performance-chevron");
+  const chevron = element("span", "ask-effort-chevron");
+  chevron.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
   chevron.setAttribute("aria-hidden", "true");
   headerEnd.append(value, chevron);
-  header.append(element("span", "", title), headerEnd);
-  const panel = element("div", "ask-performance-panel");
-  const panelContent = element("div", "ask-performance-panel-content");
-  panel.inert = true;
-  header.addEventListener("click", () => {
-    const open = header.getAttribute("aria-expanded") !== "true";
+  header.append(element("span", "ask-effort-trigger-label", title), headerEnd);
+
+  const submenu = element("div", "ask-effort-submenu");
+  submenu.setAttribute("role", "radiogroup");
+  submenu.setAttribute("aria-label", title);
+  submenu.hidden = true;
+  submenu.inert = true;
+
+  let closeTimer = null;
+  const clearCloseTimer = () => {
+    if (closeTimer !== null) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  };
+  const setOpen = (open) => {
+    clearCloseTimer();
     header.setAttribute("aria-expanded", String(open));
     card.classList.toggle("is-open", open);
-    panel.inert = !open;
+    submenu.hidden = !open;
+    submenu.inert = !open;
+    if (open && window.innerWidth > 767) {
+      submenu.classList.remove("is-flip-left", "is-align-top");
+      const rect = submenu.getBoundingClientRect?.();
+      if (rect) {
+        if (rect.right > window.innerWidth - 8) {
+          submenu.classList.add("is-flip-left");
+        }
+        if (rect.top < 8) {
+          submenu.classList.add("is-align-top");
+        }
+      }
+    }
+  };
+
+  header.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const nextOpen = header.getAttribute("aria-expanded") !== "true";
+    setOpen(nextOpen);
+  });
+  card.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "touch" || window.innerWidth <= 767) return;
+    setOpen(true);
+  });
+  card.addEventListener("pointerleave", (event) => {
+    if (event.pointerType === "touch" || window.innerWidth <= 767) return;
+    clearCloseTimer();
+    closeTimer = setTimeout(() => setOpen(false), 120);
+  });
+  card.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && card.classList.contains("is-open")) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      header.focus();
+    }
+  });
+  header.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setOpen(true);
+      const active = submenu.querySelector('[aria-checked="true"]') || submenu.querySelector(".ask-effort-option");
+      active?.focus();
+    }
   });
 
-  const control = element("div", "ask-performance-control");
-  control.tabIndex = 0;
-  control.setAttribute("role", "slider");
-  control.setAttribute("aria-label", title);
-  control.setAttribute("aria-valuemin", "0");
-  control.setAttribute("aria-valuemax", String(lastStop));
-
-  const track = element("div", "ask-performance-track");
-  track.setAttribute("aria-hidden", "true");
-  const rail = element("div", "ask-performance-rail");
-  rail.append(element("div", "ask-performance-fill"));
-  const thumbMotion = element("div", "ask-performance-thumb-motion");
-  thumbMotion.append(element("span", "ask-performance-thumb"));
-  track.append(rail);
-  control.append(track);
-
-  ASK_PERFORMANCE_LEVELS.forEach((_, index) => {
-    if (index > lastStop) return;
-    const tick = element("span", "ask-performance-tick");
-    tick.style.left = `${index / lastStop * 100}%`;
-    track.append(tick);
-  });
-  track.append(thumbMotion);
-  const hints = element("div", "ask-performance-hints");
-  hints.append(
-    element("span", "", t("ui.depth")),
-    element("span", "", t("ui.speed")),
-  );
-  panelContent.append(control, hints);
-  panel.append(panelContent);
-  card.append(header, panel);
-  syncAskPerformanceSlider(card, getAskPerformanceLevel());
-
-  const commitSelection = (index) => {
-    const selection = ASK_PERFORMANCE_LEVELS[index];
-    if (!selection) return;
-    const level = selection.effort;
+  const optionButtons = [];
+  const commitSelection = (level) => {
+    const match = levels.find((item) => item.effort === level);
+    if (!match) return;
     if (level !== "low" && level !== "none" && !state.currentUser) {
       syncAskPerformanceSlider(card, getAskPerformanceLevel());
       if (!document.querySelector(".guest-restriction-overlay")) {
@@ -1824,6 +1864,7 @@ function createAskPerformanceSlider(isEn) {
       }
       return;
     }
+    const selection = { effort: level, label: getAskEffortLabel(level) };
     const isThinking = level !== "low" || Boolean(state.currentUser);
     state.askThinkingEnabled = isThinking;
     state.askThinkingLevel = level;
@@ -1832,91 +1873,70 @@ function createAskPerformanceSlider(isEn) {
       localStorage.setItem("helmer_ask_thinking_enabled", String(isThinking));
       localStorage.setItem("helmer_ask_thinking_level", level);
     } catch { }
-    for (const slider of document.querySelectorAll(".ask-performance-slider:not(.build-effort-control)")) {
-      syncAskPerformanceSlider(slider, selection);
+    for (const controlCard of document.querySelectorAll(".ask-performance-slider:not(.build-effort-control)")) {
+      syncAskPerformanceSlider(controlCard, selection);
     }
     for (const name of document.querySelectorAll(".ask-performance-model-name")) {
-      name.textContent = `${askPickerName()} · ${selection.label}`;
+      renderAskTriggerLabel(name, askPickerName(), selection.label);
     }
     syncMobileEffortLabel("ask");
+    setOpen(false);
   };
 
-  let drag = null;
-  const positionAt = (clientX) => Math.max(0, Math.min(1, (clientX - drag.left) / drag.width));
-  const updateDragPosition = (clientX) => {
-    const position = positionAt(clientX);
-    control.style.setProperty("--ask-performance-position", position);
-    const index = Math.round(position * lastStop);
-    if (index !== drag.previewIndex) {
-      value.textContent = ASK_PERFORMANCE_LEVELS[index].label;
-      drag.previewIndex = index;
-    }
-  };
+  for (const item of levels) {
+    const label = getAskEffortLabel(item.effort);
+    const desc = getAskEffortDescription(item.effort);
+    const opt = element("button", "ask-effort-option");
+    opt.type = "button";
+    opt.setAttribute("role", "radio");
+    opt.dataset.effortValue = item.effort;
+    const check = element("span", "ask-effort-option-check");
+    check.setAttribute("aria-hidden", "true");
+    const copy = element("span", "ask-effort-option-copy");
+    copy.append(
+      element("strong", "ask-effort-option-label", label),
+      element("small", "ask-effort-option-desc", desc),
+    );
+    opt.append(check, copy);
+    opt.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      commitSelection(item.effort);
+    });
+    opt.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const idx = optionButtons.indexOf(opt);
+      let nextIdx;
+      switch (event.key) {
+        case "ArrowUp":
+        case "ArrowLeft":
+          nextIdx = Math.max(0, idx - 1);
+          break;
+        case "ArrowDown":
+        case "ArrowRight":
+          nextIdx = Math.min(optionButtons.length - 1, idx + 1);
+          break;
+        case "Home":
+          nextIdx = 0;
+          break;
+        case "End":
+          nextIdx = optionButtons.length - 1;
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+      if (nextIdx !== idx) {
+        const target = optionButtons[nextIdx];
+        target.focus();
+      }
+    });
+    optionButtons.push(opt);
+    submenu.append(opt);
+  }
 
-  control.addEventListener("pointerdown", (event) => {
-    if (drag || !event.isPrimary || event.button !== 0) return;
-    const { left, width } = track.getBoundingClientRect();
-    if (width <= 0) return;
-    drag = {
-      pointerId: event.pointerId,
-      left,
-      width,
-      previewIndex: Number(control.getAttribute("aria-valuenow")),
-      epoch: state.identityEpoch,
-      expectedUserId: state.currentUser?.id || null,
-    };
-    control.focus({ preventScroll: true });
-    control.setPointerCapture(event.pointerId);
-    control.classList.add("is-dragging");
-    updateDragPosition(event.clientX);
-  });
-
-  control.addEventListener("pointermove", (event) => {
-    if (drag?.pointerId !== event.pointerId) return;
-    updateDragPosition(event.clientX);
-  });
-
-  const finishDrag = (event) => {
-    if (drag?.pointerId !== event.pointerId) return;
-    const { epoch, expectedUserId } = drag;
-    const index = Math.round(positionAt(event.clientX) * lastStop);
-    drag = null;
-    control.classList.remove("is-dragging");
-    if (event.type === "pointerup" && !isIdentityStale(epoch, expectedUserId)) {
-      commitSelection(index);
-    } else {
-      syncAskPerformanceSlider(card, getAskPerformanceLevel());
-    }
-  };
-  control.addEventListener("pointerup", finishDrag);
-  control.addEventListener("pointercancel", finishDrag);
-  control.addEventListener("lostpointercapture", finishDrag);
-
-  control.addEventListener("keydown", (event) => {
-    if (drag || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const index = Number(control.getAttribute("aria-valuenow"));
-    let next;
-    switch (event.key) {
-      case "ArrowLeft":
-      case "ArrowDown":
-        next = Math.max(0, index - 1);
-        break;
-      case "ArrowRight":
-      case "ArrowUp":
-        next = Math.min(lastStop, index + 1);
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = lastStop;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    if (next !== index) commitSelection(next);
-  });
+  card.append(header, submenu);
+  syncAskPerformanceSlider(card, getAskPerformanceLevel());
   return card;
 }
 
@@ -2069,8 +2089,9 @@ function createAskModelSelector(isEn) {
   trigger.setAttribute("role", "button");
 
   const splitOpen = state.splitControl?.state.open;
-  const nameSpan = element("span", splitOpen ? "ask-model-name" : "ask-model-name ask-performance-model-name",
-    splitOpen ? "Auto" : `${askPickerName()} · ${getAskPerformanceLevel().label}`);
+  const nameSpan = element("span", splitOpen ? "ask-model-name" : "ask-model-name ask-performance-model-name");
+  if (splitOpen) nameSpan.textContent = "Auto";
+  else renderAskTriggerLabel(nameSpan, askPickerName(), getAskPerformanceLevel().label);
   const chevron = element("span", "ask-model-chevron-icon");
   chevron.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
   trigger.append(nameSpan, chevron);
@@ -2085,7 +2106,8 @@ function createAskModelSelector(isEn) {
 
   const popover = element("div", "ask-model-selector-popover");
 
-  const autoOption = button("", `ask-model-option${state.askModel !== ASK_SOL_MODEL ? " is-active" : ""}`, (e) => {
+  const isAutoAskModel = !isExplicitAskThirdPartyModel(state.askModel);
+  const autoOption = button("", `ask-model-option${isAutoAskModel ? " is-active" : ""}`, (e) => {
     e.preventDefault();
     state.askModel = "auto";
     try { localStorage.setItem("helmer_ask_model", "auto"); } catch { }
@@ -2101,7 +2123,7 @@ function createAskModelSelector(isEn) {
     render();
   });
   autoOption.type = "button";
-  autoOption.setAttribute("aria-pressed", String(state.askModel !== ASK_SOL_MODEL));
+  autoOption.setAttribute("aria-pressed", String(isAutoAskModel));
   const autoLeading = element("div", "ask-model-option-leading");
   const autoInfo = element("div", "ask-model-option-info");
   const autoTitleRow = element("div", "ask-model-title-row");
@@ -2115,7 +2137,7 @@ function createAskModelSelector(isEn) {
   autoLeading.append(autoInfo);
   const check = element("span", "ask-model-check");
   check.setAttribute("aria-hidden", "true");
-  if (state.askModel !== ASK_SOL_MODEL) {
+  if (isAutoAskModel) {
     check.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
   } else {
     check.hidden = true;
@@ -2126,7 +2148,7 @@ function createAskModelSelector(isEn) {
 
   const advancedSettings = createAskAdvancedSettings(isEn);
   if (splitOpen) popover.append(element("p", "split-model-description", t("split.autoModel")), advancedSettings);
-  else popover.append(autoOption, createThirdPartyModelsSectionHeader(), createAskSolOption(), performanceSlider, advancedSettings);
+  else popover.append(autoOption, createThirdPartyModelsSectionHeader(), createAskSolOption(), createAskHeliumOption(), performanceSlider, advancedSettings);
   menu.append(trigger, popover);
   trigger.addEventListener("click", () => animateModelPanel(menu, true));
   menu.addEventListener("toggle", () => {
@@ -2485,6 +2507,42 @@ function createAskSolOption(mobile = false) {
   return option;
 }
 
+function createAskHeliumOption(mobile = false) {
+  const active = state.askModel === ASK_HELIUM_MODEL;
+  const option = button("", `${mobile ? "mobile-model-option-card" : "ask-model-option"}${active ? " is-active" : ""}`, () => {
+    state.askModel = ASK_HELIUM_MODEL;
+    if (mobile) closeMobileModelSheet();
+    else if (option.isConnected) animateModelPanel(option.closest("details"), true);
+    render();
+  });
+  option.type = "button";
+  option.dataset.model = ASK_HELIUM_MODEL;
+  option.setAttribute("aria-pressed", String(active));
+  const leading = element("div", mobile ? "mobile-model-card-leading" : "ask-model-option-leading");
+  const providerLogo = createModelProviderLogo("gemini");
+  if (providerLogo) leading.append(providerLogo);
+  const info = element("div", mobile ? "mobile-model-card-copy" : "ask-model-option-info");
+  const titleRow = element("div", "ask-model-title-row");
+  titleRow.append(
+    element("strong", "", "Gemini Helium"),
+    element("span", "ask-model-chip", t("ui.new")),
+  );
+  info.append(
+    titleRow,
+    element("small", "", t("ui.forEverydayBalancedTasks")),
+  );
+  leading.append(info);
+  const check = element("span", mobile ? "mobile-model-card-check" : "ask-model-check");
+  check.setAttribute("aria-hidden", "true");
+  if (active) {
+    check.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="${mobile ? "2.5" : "2.4"}" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+  } else {
+    check.hidden = true;
+  }
+  option.append(leading, check);
+  return option;
+}
+
 function openMobileModelSheet(mode = "ask", trigger = null) {
   const overlay = /** @type {HTMLDivElement | null} */ (document.querySelector("#mobileModelSheetOverlay"));
   if (!overlay) return;
@@ -2567,7 +2625,8 @@ function openMobileModelSheet(mode = "ask", trigger = null) {
   }
 
   // Ask Card
-  const autoCard = button("", `mobile-model-option-card${state.askModel !== ASK_SOL_MODEL ? " is-active" : ""}`, () => {
+  const isAutoAskModel = !isExplicitAskThirdPartyModel(state.askModel);
+  const autoCard = button("", `mobile-model-option-card${isAutoAskModel ? " is-active" : ""}`, () => {
     state.askModel = "auto";
     try { localStorage.setItem("helmer_ask_model", "auto"); } catch { }
     state.askThinkingEnabled = false;
@@ -2582,7 +2641,7 @@ function openMobileModelSheet(mode = "ask", trigger = null) {
     if (state.mode === "ask") render();
   });
   autoCard.type = "button";
-  autoCard.setAttribute("aria-pressed", String(state.askModel !== ASK_SOL_MODEL));
+  autoCard.setAttribute("aria-pressed", String(isAutoAskModel));
   const autoLeading = element("div", "mobile-model-card-leading");
   const autoCopy = element("div", "mobile-model-card-copy");
   const autoTitleRow = element("div", "ask-model-title-row");
@@ -2596,7 +2655,7 @@ function openMobileModelSheet(mode = "ask", trigger = null) {
   autoLeading.append(autoCopy);
   const check = element("span", "mobile-model-card-check");
   check.setAttribute("aria-hidden", "true");
-  if (state.askModel !== ASK_SOL_MODEL) {
+  if (isAutoAskModel) {
     check.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
   } else {
     check.hidden = true;
@@ -2606,7 +2665,7 @@ function openMobileModelSheet(mode = "ask", trigger = null) {
   options.append(autoCard, createThirdPartyModelsSectionHeader());
 
   const performanceSlider = createAskPerformanceSlider(isEn);
-  options.append(createAskSolOption(true), performanceSlider, createAskAdvancedSettings(isEn));
+  options.append(createAskSolOption(true), createAskHeliumOption(true), performanceSlider, createAskAdvancedSettings(isEn));
 
   body.appendChild(options);
   sheet.append(dragArea, header, body);
@@ -2869,7 +2928,7 @@ function getAskMessageModelInfo(model) {
   return {
     isGemini: /^gemini-/i.test(model || ""),
     isTerra: model === ASK_DEFAULT_MODEL,
-    displayName: model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : "Auto",
+    displayName: model === ASK_SOL_MODEL ? "GPT-6.2 Sol" : model === ASK_HELIUM_MODEL ? "Gemini Helium" : "Auto",
   };
 }
 
@@ -7979,6 +8038,8 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
           if (shouldShowAskSearchVerifyButton(message, messageIndex, conv.messages)) {
             content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, conv.surface));
           }
+          const fallbackNotice = createAskFallbackNoticeCard(message);
+          if (fallbackNotice) content.appendChild(fallbackNotice);
           content.appendChild(createAskMessageActions(message, messageIndex, isEn));
           if (isFreshResponse) {
             freshAskResponses.delete(message);
@@ -8058,7 +8119,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       const fileData = await readFileAsData(file, { isEn, signal: controller.signal });
       if (!isCurrent()) return;
       state.askPendingFile = fileData;
-      if (state.askModel !== ASK_SOL_MODEL) state.askModel = "auto";
+      if (!isExplicitAskThirdPartyModel(state.askModel)) state.askModel = "auto";
       state.askError = "";
     } catch (err) {
       if (!isCurrent()) return;
@@ -8187,9 +8248,17 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       const archiveOption = createComposerMenuOption(t("ui.composerArchive"), "archive", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        closeAskMenu();
-        strategiesNav.click();
+        if (!state.currentUser) {
+          closeAskMenu();
+          openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.strategy);
+          return;
+        }
+        contextMenu.open = true;
+        contextPane = "archive";
+        drawContextMenu();
+        focusComposerMenuItem(contextPopover, ".ask-context-menu-back");
       }, !state.currentUser);
+      archiveOption.dataset.contextPane = "archive";
       appendComposerQuickActions(contextPopover, fileOption, archiveOption, splitOption);
 
       const addSubmenuOption = (title, pane, isLocked = false) => {
@@ -8225,7 +8294,6 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
         contextPopover.append(btn);
       };
 
-      addSubmenuOption(t("ui.briefArchive"), "archive", !state.currentUser);
       addSubmenuOption(t("ui.plannerTasks"), "tasks", !state.currentUser);
       const promptTitle = selectedStrategy
         ? (t("ui.presetPromptsVariant"))
@@ -8869,6 +8937,15 @@ function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask
   }
   wrap.appendChild(btn);
   return wrap;
+}
+
+function createAskFallbackNoticeCard(message) {
+  if (!message || message.role !== "assistant" || message.isStreaming || message.type === "research") return null;
+  if (message.fallbackFromModel !== ASK_HELIUM_MODEL) return null;
+  const card = element("div", "ask-model-fallback-notice");
+  card.setAttribute("role", "status");
+  card.appendChild(element("p", "ask-model-fallback-notice-text", t("ui.heliumFallbackToAutoNotice")));
+  return card;
 }
 
 function renderAskSourceChips(groundingMetadata) {
@@ -10187,6 +10264,7 @@ function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null)
     if (!content) return;
     content.querySelector(".ask-thinking")?.remove();
     content.querySelector(".ask-search-verify-wrap")?.remove();
+    content.querySelector(".ask-model-fallback-notice")?.remove();
     if (row.classList.contains("strategy-ask-message") && !content.querySelector(".ask-grounding-container") && message.type !== "research" && message.groundingMetadata) {
       const chips = renderAskSourceChips(message.groundingMetadata);
       if (chips) content.appendChild(chips);
@@ -10195,6 +10273,8 @@ function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null)
       const verifySurface = row.classList.contains("strategy-ask-message") ? "strategy" : "ask";
       content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, verifySurface));
     }
+    const fallbackNotice = typeof createAskFallbackNoticeCard === "function" ? createAskFallbackNoticeCard(message) : null;
+    if (fallbackNotice) content.appendChild(fallbackNotice);
     if (row.classList.contains("strategy-ask-message")) {
       if (!content.querySelector(".strategy-ask-message-actions")) {
         content.appendChild(createStrategyAskMessageActions(message, messageIndex, isEn));
@@ -10334,7 +10414,7 @@ async function thinkDeeperWithHigh(messageIndex) {
 
   const previousContent = assistantMsg.content;
   const previousModel = assistantMsg.model;
-  const chosenModel = previousModel === ASK_SOL_MODEL ? ASK_SOL_MODEL : ASK_DEFAULT_MODEL;
+  const chosenModel = isExplicitAskThirdPartyModel(previousModel) ? previousModel : ASK_DEFAULT_MODEL;
   const previousGrounding = assistantMsg.groundingMetadata;
   assistantMsg.content = "";
   assistantMsg.model = chosenModel;
@@ -10556,6 +10636,9 @@ async function thinkDeeperWithHigh(messageIndex) {
           if (data.searchVerificationOffer !== undefined) {
             assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
           }
+          if (data.model) assistantMsg.model = data.model;
+          if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
+          else delete assistantMsg.fallbackFromModel;
           freshAskResponses.delete(assistantMsg);
           typewriter.finish(finalReply);
           assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
@@ -10578,6 +10661,8 @@ async function thinkDeeperWithHigh(messageIndex) {
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
       assistantMsg.content = data.reply;
       assistantMsg.model = data.model || chosenModel;
+      if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
+      else delete assistantMsg.fallbackFromModel;
       assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
       if (data.groundingMetadata) {
         assistantMsg.groundingMetadata = data.groundingMetadata;
@@ -10694,7 +10779,7 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
     surface: surface === "strategy" ? "strategy" : "ask",
   };
 
-  const chosenModel = assistantMsg.model === ASK_SOL_MODEL ? ASK_SOL_MODEL : ASK_DEFAULT_MODEL;
+  const chosenModel = isExplicitAskThirdPartyModel(assistantMsg.model) ? assistantMsg.model : ASK_DEFAULT_MODEL;
   const supportedEffort = chosenModel === ASK_SOL_MODEL ? ["low", "medium", "high"] : ["none", "low", "medium", "high", "off"];
   const buildVerifyBody = (rev) => JSON.stringify({
     messages: [sanitizeAskMessageForApi(historyMessages.at(-1))],
@@ -10852,6 +10937,9 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
           assistantMsg.searchVerificationOffer = false;
           assistantMsg.searchVerificationLoading = false;
           assistantMsg.searchVerificationResolved = true;
+          if (data.model) assistantMsg.model = data.model;
+          if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
+          else delete assistantMsg.fallbackFromModel;
           freshAskResponses.delete(assistantMsg);
           typewriter.finish(finalReply);
           assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
@@ -10877,6 +10965,8 @@ async function confirmAskWebSearch(messageIndex, surface = getActiveConversation
       if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted) return;
       assistantMsg.content = data.reply;
       assistantMsg.model = data.model || chosenModel;
+      if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
+      else delete assistantMsg.fallbackFromModel;
       assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
       if (data.groundingMetadata) {
         assistantMsg.groundingMetadata = data.groundingMetadata;
@@ -11320,7 +11410,7 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
     return;
   }
 
-  const chosenModel = retryOperation?.model || (state.askModel === ASK_SOL_MODEL ? ASK_SOL_MODEL : ASK_DEFAULT_MODEL);
+  const chosenModel = retryOperation?.model || (isExplicitAskThirdPartyModel(state.askModel) ? state.askModel : ASK_DEFAULT_MODEL);
   const assistantMsg = {
     role: "assistant",
     content: "",
@@ -11535,6 +11625,9 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
           if (data.searchVerificationOffer !== undefined) {
             assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
           }
+          if (data.model) assistantMsg.model = data.model;
+          if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
+          else delete assistantMsg.fallbackFromModel;
           freshAskResponses.delete(assistantMsg);
           typewriter.finish(finalReply);
           assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
@@ -11588,6 +11681,8 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       assistantMsg.execution = data.execution;
       assistantMsg.content = data.reply;
       assistantMsg.model = data.model || assistantMsg.model;
+      if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
+      else delete assistantMsg.fallbackFromModel;
       assistantMsg.interactionId = data.interactionId || assistantMsg.interactionId;
       if (data.groundingMetadata) {
         assistantMsg.groundingMetadata = data.groundingMetadata;
@@ -16093,6 +16188,9 @@ async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, {
         } else if (targetMsg) {
           targetMsg.isStreaming = false;
           if (data.reply) targetMsg.content = data.reply;
+          if (data.model) targetMsg.model = data.model;
+          if (data.fallbackFromModel) targetMsg.fallbackFromModel = data.fallbackFromModel;
+          else delete targetMsg.fallbackFromModel;
         }
         state.askError = "";
         render();

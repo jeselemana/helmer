@@ -10,6 +10,18 @@ export default {
     "high": "Alto",
     "xhigh": "Muy alto"
   },
+  "askEfforts": {
+    "none": "Instantáneo",
+    "low": "Rápido",
+    "medium": "Equilibrado",
+    "high": "Pensamiento profundo"
+  },
+  "askEffortDescriptions": {
+    "none": "Respuesta más rápida",
+    "low": "Rápido y eficiente",
+    "medium": "Profundidad equilibrada",
+    "high": "Análisis más detallado"
+  },
   "memoryImport": {
     "label": "Importar memoria",
     "back": "Atrás",

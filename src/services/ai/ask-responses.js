@@ -2,7 +2,8 @@ import { responseWebToolUsage } from "../security/provider-usage.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { zodTextFormat } from "openai/helpers/zod";
-import { getOpenAIClient } from "./client.js";
+import { getOpenAIClient, getAskVertexClient } from "./client.js";
+import { ASK_HELIUM_MODEL, createAskHeliumService } from "./ask-helium.js";
 import { buildAskContents } from "./ask-service.js";
 import { createAskConfig } from "./ask-config.js";
 import { geminiFileCache } from "./gemini-file-cache.js";
@@ -137,12 +138,37 @@ function publicProviderError(error) {
   return responsesFailure("ASK_PROVIDER_UNAVAILABLE", 503);
 }
 
-export function createAskResponsesService({ getClient = getOpenAIClient, fileCache = geminiFileCache, limits = createAskConfig() } = {}) {
-  return async function generateAsk({
-    model = ASK_RESPONSES_MODEL, thinkingLevel = "low", messages = [], instructions = "",
-    referenceContext = "", personalizationContext = "", useCurrentTurnReference = false, enableSearch = false,
-    requireGrounding = false, mandatorySearch = false, ownerId = undefined, signal = undefined, onSearchStart = undefined, onChunk = undefined,
-  }) {
+export function createAskResponsesService({ getClient = getOpenAIClient, getVertexClient = getAskVertexClient, fileCache = geminiFileCache, limits = createAskConfig() } = {}) {
+  const generateAskHelium = createAskHeliumService({ getClient: getVertexClient, fileCache, limits });
+  return async function generateAsk(options = {}) {
+    if (options?.model === ASK_HELIUM_MODEL) {
+      try {
+        return await generateAskHelium(options);
+      } catch (error) {
+        assertExecutionActive(error, options?.signal);
+        if (!error?.heliumFallbackEligible) throw error;
+        await options.onModelFallback?.({
+          fromModel: ASK_HELIUM_MODEL,
+          toModel: ASK_RESPONSES_MODEL,
+          reasonCode: error.code || "ASK_PROVIDER_UNAVAILABLE",
+        });
+        const fallbackResult = await generateAsk({ ...options, model: ASK_RESPONSES_MODEL, onModelFallback: undefined });
+        return {
+          ...fallbackResult,
+          fallbackFromModel: ASK_HELIUM_MODEL,
+          metrics: {
+            ...fallbackResult.metrics,
+            fallbackFromModel: ASK_HELIUM_MODEL,
+            fallbackReasonCode: error.code || "ASK_PROVIDER_UNAVAILABLE",
+          },
+        };
+      }
+    }
+    const {
+      model = ASK_RESPONSES_MODEL, thinkingLevel = "low", messages = [], instructions = "",
+      referenceContext = "", personalizationContext = "", useCurrentTurnReference = false, enableSearch = false,
+      requireGrounding = false, mandatorySearch = false, ownerId = undefined, signal = undefined, onSearchStart = undefined, onChunk = undefined,
+    } = options;
     assertExecutionActive(undefined, signal);
     if (![ASK_RESPONSES_MODEL, BUILD_ROUTER_MODEL, SOL_RESPONSES_MODEL].includes(model) || !ASK_REASONING_LEVELS.includes(thinkingLevel) ||
         (model === SOL_RESPONSES_MODEL && thinkingLevel === "none")) throw responsesFailure("VALIDATION_ERROR", 400);

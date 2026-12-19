@@ -34,7 +34,7 @@ const researchSourceHistory = z.object({
 export const askRequestSchema = z.object({
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "model"]), content: z.string().max(40000), file: upload.optional(),
-    strategyTitle: z.string().max(1000).optional(), briefTitle: z.string().max(1000).optional(), taskTitle: z.string().max(1000).optional(), model: z.string().max(100).optional(),
+    strategyTitle: z.string().max(1000).optional(), briefTitle: z.string().max(1000).optional(), taskTitle: z.string().max(1000).optional(), model: z.string().max(100).optional(), fallbackFromModel: z.string().max(100).optional(),
     interactionId: uuid.optional(), createdAt: z.string().max(100).optional(), feedback: z.enum(["positive", "negative"]).nullable().optional(),
     isStreaming: z.boolean().optional(), status: z.string().max(100).optional(), statusText: z.string().max(500).optional(),
     thinkingLevel: z.enum(["low", "medium", "high", "xhigh", "off", "auto"]).optional(), thinkingEnabled: z.boolean().optional(), userPrompt: z.string().max(10000).optional(),

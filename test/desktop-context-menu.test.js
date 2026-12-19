@@ -10,8 +10,9 @@ const desktopStyles = styles.slice(styles.indexOf("/* Desktop Ask and Build comp
 
 test("desktop composers group existing quick actions and preserve mode-specific navigation", () => {
   assert.match(ask, /appendComposerQuickActions\(contextPopover, fileOption, archiveOption, splitOption\)/);
-  assert.match(ask, /addSubmenuOption\([^\n]+"archive"[\s\S]+addSubmenuOption\([^\n]+"tasks"[\s\S]+addSubmenuOption\(promptTitle, "prompts"\)/);
-  assert.match(ask, /archiveOption = createComposerMenuOption\(t\("ui\.composerArchive"\), "archive",[\s\S]+?strategiesNav\.click\(\)/);
+  assert.match(ask, /addSubmenuOption\([^\n]+"tasks"[\s\S]+addSubmenuOption\(promptTitle, "prompts"\)/);
+  assert.doesNotMatch(ask, /addSubmenuOption\([^\n]+"archive"/);
+  assert.match(ask, /archiveOption = createComposerMenuOption\(t\("ui\.composerArchive"\), "archive",[\s\S]+?contextPane = "archive"/);
   assert.match(ask, /openGuestRestrictionModal\(GUEST_RESTRICTION_NOTICES\.file\)[\s\S]+fileInput\.click\(\)/);
   assert.match(build, /appendComposerQuickActions\(contextPopover, splitOption\)/);
   assert.match(build, /createComposerMenuRow\(t\("ui\.presetPrompts"\)/);

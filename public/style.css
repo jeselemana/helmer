@@ -6924,6 +6924,32 @@ html.dark .ask-inline-link {
   margin: 0;
 }
 
+.ask-model-fallback-notice {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-subtle, rgba(20, 27, 42, 0.09));
+  background: var(--bg-soft, #f0f2f5);
+  color: var(--text-secondary, rgba(29, 36, 50, 0.66));
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1.45;
+  letter-spacing: -0.005em;
+  max-width: 100%;
+}
+
+.ask-model-fallback-notice-text {
+  margin: 0;
+}
+
+html.dark .ask-model-fallback-notice,
+:root[data-theme="dark"] .ask-model-fallback-notice {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: var(--border-subtle, #1e293b);
+  color: var(--text-secondary, #94a3b8);
+}
+
 .ask-search-verify-btn {
   display: inline-flex;
   align-items: center;
@@ -8715,7 +8741,7 @@ html.dark .ask-stop-icon {
   height: 36px;
   padding: 0 4px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
@@ -9138,16 +9164,7 @@ html.dark .ask-model-chip,
 }
 
 .ask-performance-slider {
-  --ask-performance-stop-inset: 20px;
-  --ask-performance-rail-cap: 9px;
-  --ask-performance-rail: color-mix(in srgb, var(--text-primary) 9%, transparent);
-  --ask-performance-fill-start: color-mix(in srgb, var(--accent) 64%, var(--bg-elevated));
-  --ask-performance-fill-end: var(--accent);
-  --ask-performance-tick: color-mix(in srgb, var(--text-primary) 25%, transparent);
   --ask-performance-value: var(--accent-hover);
-  --ask-performance-thumb-bg: #fff;
-  --ask-performance-thumb-border: color-mix(in srgb, var(--accent) 12%, #fff);
-  --ask-performance-thumb-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
   min-width: 0;
   padding-top: 4px;
   border-top: 1px solid var(--border-subtle, rgba(20, 27, 42, 0.08));
@@ -9233,142 +9250,231 @@ html.dark .ask-model-chip,
   font-weight: 600;
 }
 
-.ask-performance-hints {
-  display: flex;
-  justify-content: space-between;
-  margin-inline: calc(var(--ask-performance-stop-inset) - var(--ask-performance-rail-cap));
+.ask-model-name-effort {
   color: var(--text-secondary);
-  font-size: 11px;
-  line-height: 1.35;
-  user-select: none;
+  font-weight: 400;
 }
 
-.ask-performance-control {
+.ask-effort-submenu-wrap {
   position: relative;
-  height: 32px;
-  border-radius: var(--radius-sm);
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle, rgba(20, 27, 42, 0.09));
+}
+
+.ask-effort-trigger {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.ask-effort-trigger-label {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.ask-effort-submenu-wrap.is-open > .ask-effort-trigger,
+.ask-effort-trigger:hover {
+  background: var(--bg-soft, #f0f2f5);
+}
+
+.ask-effort-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: transform 160ms ease;
+}
+
+.ask-effort-chevron svg {
+  display: block;
+}
+
+.ask-effort-submenu {
+  position: absolute;
+  top: auto;
+  bottom: -6px;
+  left: calc(100% + 8px);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 224px;
+  max-width: min(268px, calc(100vw - 24px));
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle, rgba(20, 27, 42, 0.1));
+  background: var(--bg-elevated, #ffffff);
+  box-shadow: var(--shadow-sm, 0 8px 26px rgba(31, 41, 55, 0.08));
+}
+
+.ask-effort-submenu.is-align-top {
+  top: -6px;
+  bottom: auto;
+}
+
+.ask-effort-submenu.is-flip-left {
+  left: auto;
+  right: calc(100% + 6px);
+}
+
+.ask-effort-submenu[hidden] {
+  display: none;
+}
+
+.ask-effort-option {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
-  touch-action: pan-y pinch-zoom;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
+  transition: background 120ms ease;
 }
 
-.ask-performance-slider .ask-performance-control:focus-visible {
-  outline: 2px solid var(--text-secondary);
-  outline-offset: -1px;
+.ask-effort-option:hover,
+.ask-effort-option:focus-visible {
+  background: var(--bg-hover, rgba(20, 27, 42, 0.055));
+  outline: none;
 }
 
-.ask-performance-control.is-dragging {
-  cursor: grabbing;
+.ask-effort-option.is-active {
+  background: var(--bg-soft, #f0f2f5);
 }
 
-.ask-performance-track {
-  position: absolute;
-  inset: 0 var(--ask-performance-stop-inset);
-  height: 7px;
-  margin-block: auto;
-  pointer-events: none;
-}
-
-.ask-performance-rail {
-  position: absolute;
-  inset: 0 calc(-1 * var(--ask-performance-rail-cap));
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ask-performance-rail);
-}
-
-.ask-performance-tick {
-  position: absolute;
-  top: 50%;
-  width: 1px;
-  height: 2px;
-  transform: translate(-50%, -50%);
-  border-radius: 2px;
-  background: var(--ask-performance-tick);
-}
-
-.ask-performance-fill,
-.ask-performance-thumb-motion {
-  position: absolute;
-  inset: 0;
-  transition: transform 210ms cubic-bezier(0.2, 0.75, 0.25, 1);
-}
-
-.ask-performance-fill {
-  border-radius: inherit;
-  background: linear-gradient(90deg, var(--ask-performance-fill-start), var(--ask-performance-fill-end));
-  transform: translateX(calc((var(--ask-performance-position) - 1) * 100%));
-}
-
-.ask-performance-thumb-motion {
-  z-index: 1;
-  transform: translateX(calc(var(--ask-performance-position) * 100%));
-}
-
-.ask-performance-thumb {
-  position: absolute;
-  top: 50%;
-  left: 0;
+.ask-effort-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 16px;
   width: 16px;
-  height: 18px;
-  transform: translate(-50%, -50%) scale(var(--ask-performance-thumb-scale, 1));
-  border: 1px solid var(--ask-performance-thumb-border);
-  border-radius: 6px;
-  background: var(--ask-performance-thumb-bg);
-  box-shadow: var(--ask-performance-thumb-shadow);
-  transition: transform 125ms ease-out;
+  height: 16px;
+  margin-top: 0;
+  color: var(--text-primary);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .ask-performance-control:hover {
-    --ask-performance-thumb-scale: 1.07;
+.ask-effort-option-check svg {
+  display: block;
+}
+
+.ask-effort-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ask-effort-option-label {
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.ask-effort-option-desc {
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 767px) {
+  .ask-effort-submenu-wrap.is-open {
+    margin-top: 6px;
+    padding-top: 0;
+    border: 1px solid var(--border-subtle, rgba(20, 27, 42, 0.1));
+    border-radius: 12px;
+    background: var(--bg-elevated, #ffffff);
+    overflow: hidden;
   }
-}
-
-.ask-performance-control.is-dragging {
-  --ask-performance-thumb-scale: 0.96;
-}
-
-.ask-performance-control.is-dragging .ask-performance-fill,
-.ask-performance-control.is-dragging .ask-performance-thumb-motion {
-  transition: none;
-  will-change: transform;
-}
-
-@media (max-width: 767px), (pointer: coarse) {
-  .ask-performance-control {
-    height: 44px;
+  .ask-effort-submenu-wrap.is-open > .ask-effort-trigger {
+    border-radius: 0;
+    background: transparent;
+  }
+  .ask-effort-submenu-wrap.is-open .ask-effort-chevron {
+    transform: rotate(90deg);
+  }
+  .ask-effort-submenu,
+  .ask-effort-submenu.is-flip-left,
+  .ask-effort-submenu.is-align-top {
+    position: static;
+    left: auto;
+    right: auto;
+    top: auto;
+    bottom: auto;
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+    margin-top: 0;
+    padding: 6px;
+    gap: 2px;
+    border: 0;
+    border-top: 1px solid var(--border-subtle, rgba(20, 27, 42, 0.08));
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+  .ask-effort-option {
+    min-height: 44px;
+    padding: 8px 10px;
+    border-radius: 8px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ask-performance-fill,
-  .ask-performance-thumb-motion,
-  .ask-performance-thumb {
+  .ask-effort-trigger,
+  .ask-effort-chevron,
+  .ask-effort-option {
     transition: none;
   }
 }
 
 :is(:root[data-theme="dark"], html.dark) .ask-performance-slider {
-  --ask-performance-rail: color-mix(in srgb, var(--text-primary) 13%, transparent);
-  --ask-performance-fill-start: color-mix(in srgb, var(--accent) 64%, var(--theme-blue-ink));
-  --ask-performance-fill-end: color-mix(in srgb, var(--accent) 95%, var(--theme-blue-ink));
   --ask-performance-value: var(--theme-blue-ink);
-  --ask-performance-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+:is(:root[data-theme="dark"], html.dark) .ask-effort-submenu-wrap.is-open > .ask-effort-trigger,
+:is(:root[data-theme="dark"], html.dark) .ask-effort-trigger:hover {
+  background: var(--bg-soft, #1e293b);
+}
+
+:is(:root[data-theme="dark"], html.dark) .ask-effort-submenu {
+  background: var(--bg-elevated, #0f172a);
+  border-color: var(--border-subtle, #1e293b);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+}
+
+:is(:root[data-theme="dark"], html.dark) .ask-effort-option.is-active {
+  background: var(--bg-soft, #1e293b);
+}
+
+@media (max-width: 767px) {
+  :is(:root[data-theme="dark"], html.dark) .ask-effort-submenu-wrap.is-open {
+    border-color: var(--border-subtle, #1e293b);
+    background: var(--bg-elevated, #0f172a);
+  }
+  :is(:root[data-theme="dark"], html.dark) .ask-effort-submenu-wrap.is-open > .ask-effort-trigger {
+    background: transparent;
+  }
+  :is(:root[data-theme="dark"], html.dark) .ask-effort-submenu {
+    background: transparent;
+    border-top-color: var(--border-subtle, #1e293b);
+    box-shadow: none;
+  }
 }
 
 @media (forced-colors: active) {
   .ask-performance-slider,
   :is(:root[data-theme="dark"], html.dark) .ask-performance-slider {
-    --ask-performance-rail: GrayText;
-    --ask-performance-fill-start: Highlight;
-    --ask-performance-fill-end: Highlight;
-    --ask-performance-tick: ButtonText;
     --ask-performance-value: CanvasText;
-    --ask-performance-thumb-bg: Canvas;
-    --ask-performance-thumb-border: ButtonText;
-    --ask-performance-thumb-shadow: none;
     --text-secondary: CanvasText;
     forced-color-adjust: none;
   }
@@ -15026,6 +15132,17 @@ button.settings-security-row {
   .ask-composer-actions:has(> .mobile-effort-trigger) {
     gap: 12px;
     margin-inline-start: 4px;
+  }
+
+  body.is-chat-active .ask-composer .mobile-effort-trigger,
+  .ask-shell.has-messages .ask-composer .mobile-effort-trigger {
+    display: none !important;
+  }
+
+  body.is-chat-active .ask-composer-actions:has(> .mobile-effort-trigger),
+  .ask-shell.has-messages .ask-composer-actions:has(> .mobile-effort-trigger) {
+    gap: 0;
+    margin-inline-start: 0;
   }
 
   .ask-composer .mobile-effort-trigger {
@@ -31779,387 +31896,6 @@ html.dark .dr-bg-badge {
   .dr-bg-badge {
     font-size: 11px;
     padding: 4px 9px;
-  }
-}
-
-/* Clear workspace controls. Keep the native surface for increased contrast,
-   reduced transparency and engines without backdrop compositing. */
-@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  html.apple-workspace {
-    --clear-surface: rgb(255 255 255 / 14%);
-    --clear-reading: rgb(255 255 255 / 52%);
-    --clear-muted: #505866;
-    --clear-lens: rgb(255 255 255 / 44%);
-    --clear-edge: rgb(0 0 0 / 5%);
-    --clear-focus: rgb(0 0 0 / 15%);
-    --clear-shadow: 0 3px 14px -4px rgb(0 0 0 / 10%);
-    --clear-panel-shadow: 0 9px 28px -7px rgb(0 0 0 / 14%);
-    --clear-lens-shadow: 0 1px 5px rgb(0 0 0 / 6%);
-    --clear-lift: rgb(0 0 0 / 10%);
-    --clear-glint: rgb(255 255 255 / 34%);
-    --clear-selection: rgb(0 0 0 / 4.5%);
-    --clear-hover: rgb(0 0 0 / 2.5%);
-    --clear-scrim: rgb(0 0 0 / 12%);
-    --clear-optics: blur(4px) brightness(1.015);
-    --clear-panel-optics: blur(7px) brightness(1.025);
-    --clear-motion: 340ms cubic-bezier(.2,.82,.24,1);
-  }
-
-  /* Lift dark backdrops just enough to separate the surface from black.
-     Keep highlights diffuse and avoid white rims on low-luminance content. */
-  html.apple-workspace:is(.dark, [data-theme="dark"]) {
-    --clear-surface: rgb(255 255 255 / 2.6%);
-    --clear-reading: rgb(0 0 0 / 42%);
-    --clear-muted: #b0b7c2;
-    --clear-lens: rgb(255 255 255 / 8%);
-    --clear-edge: rgb(255 255 255 / 5%);
-    --clear-focus: rgb(255 255 255 / 13%);
-    --clear-shadow: none;
-    --clear-panel-shadow: 0 12px 28px -12px rgb(0 0 0 / 34%);
-    --clear-lens-shadow: none;
-    --clear-lift: rgb(0 0 0 / 22%);
-    --clear-glint: rgb(255 255 255 / 8%);
-    --clear-selection: rgb(255 255 255 / 5.5%);
-    --clear-hover: rgb(255 255 255 / 3%);
-    --clear-scrim: rgb(0 0 0 / 28%);
-    --clear-optics: blur(4px) brightness(1.16);
-    --clear-panel-optics: blur(8px) brightness(1.18);
-  }
-
-  html.apple-workspace :is(#mobileWorkspaceNav, #workspace .hero-mode-switcher:not(.personalization-segmented),
-                           #workspace .ask-composer:not(.is-dragover)) {
-    background: var(--clear-surface);
-    border-color: var(--clear-edge);
-    box-shadow: var(--clear-shadow) !important;
-  }
-
-  /* Filter a separate layer so fixed composer menus retain their viewport. */
-  html.apple-workspace #workspace .ask-composer:not(.is-dragover)::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    z-index: -1;
-  }
-
-  html.apple-workspace #workspace .ask-composer:not(.is-dragover)::before,
-  html.apple-workspace #workspace .hero-mode-switcher:not(.personalization-segmented),
-  html.apple-workspace #mobileWorkspaceNav {
-    -webkit-backdrop-filter: var(--clear-optics);
-    backdrop-filter: var(--clear-optics);
-  }
-
-  html.apple-workspace #workspace .ask-composer:not(.is-dragover):focus-within {
-    border-color: var(--clear-focus);
-  }
-
-  html.apple-workspace #workspace .ask-shell.has-messages .ask-composer-area {
-    background: transparent;
-  }
-
-  html.apple-workspace #workspace .ask-shell.has-messages .ask-composer:not(.is-dragover) {
-    background: var(--clear-reading);
-  }
-
-  html.apple-workspace #workspace .ask-composer .ask-input::placeholder,
-
-  html.apple-workspace #workspace .hero-mode-switcher:not(.personalization-segmented) .hero-mode-pill.is-active {
-    position: relative;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  html.apple-workspace #workspace .hero-mode-switcher:not(.personalization-segmented) .hero-mode-pill.is-active::before,
-  html.apple-workspace #mobileWorkspaceNav::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    border-radius: inherit;
-    background: var(--clear-lens);
-    box-shadow: var(--clear-lens-shadow);
-  }
-
-  html.apple-workspace #mobileWorkspaceNav::after {
-    inset: 3px 50% 3px 3px;
-  }
-
-  html.apple-workspace #mobileWorkspaceNav[data-mode="build"]::after {
-    transform: translateX(calc(100% + 3px));
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    html.apple-workspace #mobileWorkspaceNav::before,
-    html.apple-workspace #mobileWorkspaceNav::after {
-      transition: transform var(--clear-motion);
-    }
-  }
-}
-
-html.apple-workspace .workspace-lens-original {
-  display: block;
-  pointer-events: none;
-}
-
-html.apple-workspace #workspace .hero-mode-switcher:not(.personalization-segmented) {
-  position: relative;
-  touch-action: pan-y;
-}
-
-html.apple-workspace #workspace .hero-mode-switcher.lens-moving .hero-mode-pill.is-active::before,
-html.apple-workspace #mobileWorkspaceNav.lens-moving::after,
-html.apple-workspace #mobileWorkspaceNav.lens-moving::before {
-  visibility: hidden;
-}
-
-html.apple-workspace .workspace-lens {
-  position: absolute;
-  z-index: 1;
-  left: 0;
-  top: 50%;
-  height: calc(100% - 6px);
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  pointer-events: none;
-  color: var(--text-primary);
-  background: var(--clear-lens);
-  box-shadow: var(--shine-x) var(--shine-y) 6px -3px var(--clear-glint),
-    0 calc(4px * var(--lift)) calc(4px + 8px * var(--lift)) -2px var(--clear-lift);
-}
-
-html.apple-workspace .workspace-lens-label {
-  position: absolute;
-  text-align: center;
-  white-space: nowrap;
-}
-
-html.apple-workspace #mobileWorkspaceNav .workspace-lens-label {
-  padding-bottom: 4px;
-}
-
-html.apple-workspace #workspace .ask-composer:not(.is-dragover):active {
-  background-color: var(--clear-lens);
-}
-
-/* Composer menus share one filtered surface across their controls. */
-html.apple-workspace :is(.ask-composer .ask-model-selector-popover,
-                         .ask-composer .composer-quick-menu > .ask-context-popover,
-                         .model-glass-exit, #mobileModelSheetOverlay.composer-model-glass .mobile-model-sheet,
-                         #mobileBottomSheetOverlay .composer-context-sheet) {
-  background: var(--clear-reading);
-  border-color: var(--clear-edge);
-  -webkit-backdrop-filter: var(--clear-panel-optics);
-  backdrop-filter: var(--clear-panel-optics);
-  box-shadow: var(--clear-panel-shadow);
-}
-
-html.apple-workspace :is(.ask-composer .ask-model-selector-popover,
-                         .model-glass-exit, #mobileModelSheetOverlay.composer-model-glass .mobile-model-sheet) {
-  animation: none;
-}
-
-html.apple-workspace #workspace .ask-shell.is-empty .ask-composer :is(.ask-model-selector-popover,
-                                                                     .composer-quick-menu > .ask-context-popover) {
-  background: var(--clear-surface);
-}
-
-html.apple-workspace .ask-composer .composer-quick-menu .composer-menu-action,
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet .mobile-sheet-tile {
-  background: var(--clear-hover);
-  border-color: transparent;
-}
-
-html.apple-workspace .ask-composer .composer-quick-menu .composer-menu-row:hover,
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet .mobile-sheet-row:active {
-  background: var(--clear-hover);
-}
-
-html.apple-workspace .ask-composer .composer-quick-menu .composer-menu-action:hover,
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet .mobile-sheet-tile:active {
-  background: var(--clear-selection);
-}
-
-html.apple-workspace .ask-composer .composer-quick-menu > .ask-context-popover {
-  animation: none;
-  transform-origin: center;
-}
-
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet .mobile-sheet-list {
-  background: transparent;
-  border-color: var(--clear-edge);
-}
-
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet :is(.mobile-sheet-sub-item, .mobile-sheet-empty) {
-  background: var(--clear-hover);
-  border-color: var(--clear-edge);
-}
-
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet .mobile-sheet-sub-item:active {
-  background: var(--clear-selection);
-}
-
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet .mobile-sheet-footer {
-  border-top-color: var(--clear-edge);
-}
-
-html.apple-workspace .mobile-header #mobileChatModelButton {
-  background: var(--clear-surface);
-  border-color: var(--clear-edge);
-  -webkit-backdrop-filter: var(--clear-optics);
-  backdrop-filter: var(--clear-optics);
-  box-shadow: var(--clear-shadow) !important;
-}
-
-@media (max-width: 767px) {
-  html.apple-workspace .strategy-ask-composer {
-    background: var(--clear-reading);
-    border-color: var(--clear-edge);
-    -webkit-backdrop-filter: var(--clear-optics);
-    backdrop-filter: var(--clear-optics);
-    box-shadow: var(--clear-shadow) !important;
-  }
-
-  html.apple-workspace .strategy-ask-composer:focus-within {
-    background: var(--clear-reading);
-    border-color: var(--clear-focus);
-    box-shadow: var(--clear-shadow) !important;
-  }
-}
-
-html.apple-workspace .ask-response-more-popover {
-  background: var(--clear-surface);
-  border-color: var(--clear-edge);
-  -webkit-backdrop-filter: var(--clear-panel-optics);
-  backdrop-filter: var(--clear-panel-optics);
-  box-shadow: var(--clear-panel-shadow);
-  animation: none;
-}
-
-html.apple-workspace .ask-response-more-popover .ask-response-popover-divider {
-  background: var(--clear-edge);
-}
-
-html.apple-workspace .ask-response-more-popover .ask-response-popover-item:is(:hover, :active) {
-  background: var(--clear-hover);
-}
-
-@media (max-width: 860px) {
-  html.apple-workspace .mobile-settings-nav:not([hidden]) {
-    position: fixed;
-    left: max(12px, env(safe-area-inset-left, 0px));
-    right: max(12px, env(safe-area-inset-right, 0px));
-    bottom: max(10px, env(safe-area-inset-bottom, 0px));
-    width: auto;
-    padding: 4px;
-    border: 1px solid var(--clear-edge);
-    border-radius: 999px;
-    background: var(--clear-surface);
-    -webkit-backdrop-filter: var(--clear-optics);
-    backdrop-filter: var(--clear-optics);
-    box-shadow: var(--clear-shadow) !important;
-    touch-action: pan-y;
-  }
-
-  html.apple-workspace .mobile-settings-nav.lens-moving .mobile-settings-destination[aria-current="page"] {
-    background: transparent;
-    box-shadow: none;
-  }
-
-  html.apple-workspace .mobile-settings-nav .workspace-lens {
-    height: calc(100% - 8px);
-  }
-
-  html.apple-workspace .mobile-settings-nav .workspace-lens-item {
-    position: absolute;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    color: var(--text-primary);
-    pointer-events: none;
-  }
-
-  html.apple-workspace .mobile-settings-nav:not([hidden]) .mobile-settings-destination {
-    border-radius: 999px;
-    min-height: 52px;
-    padding: 6px 4px;
-  }
-
-  html.apple-workspace .mobile-settings-nav:not([hidden]) .mobile-settings-destination[aria-current="page"] {
-    background: var(--clear-lens);
-    box-shadow: var(--clear-lens-shadow);
-  }
-
-  html.apple-workspace .workspace-settings:has(+ .mobile-settings-nav:not([hidden])) {
-    padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
-  }
-}
-
-html.apple-workspace :is(.ask-composer .ask-model-selector-popover, .model-glass-exit) {
-  transform-origin: center;
-}
-
-html.apple-workspace :is(.ask-composer .ask-model-selector-popover, .model-glass-exit,
-                         #mobileModelSheetOverlay.composer-model-glass) :is(.mobile-model-option-card,
-                         .ask-performance-panel-content, .ask-search-toggle-card, .build-effort-segmented) {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-
-html.apple-workspace :is(.ask-composer .ask-model-selector-popover, .model-glass-exit,
-                         #mobileModelSheetOverlay.composer-model-glass) :is(.ask-performance-header:hover,
-                         .ask-advanced-settings-trigger:hover, .ask-model-option:not(:disabled, .is-active):hover) {
-  background: var(--clear-hover);
-}
-
-html.apple-workspace :is(.ask-composer .ask-model-selector-popover, .model-glass-exit,
-                         #mobileModelSheetOverlay.composer-model-glass) :is(.ask-model-option.is-active,
-                         .mobile-model-option-card.is-active, .build-effort-segment.is-active) {
-  background: var(--clear-selection);
-  border-color: transparent;
-  box-shadow: none;
-}
-
-html.apple-workspace :is(.ask-composer .ask-model-selector-popover, .model-glass-exit,
-                         #mobileModelSheetOverlay.composer-model-glass) :is(.ask-model-option-info small,
-                         .mobile-model-card-copy small, .ask-thinking-desc, .model-picker-section-label,
-                         .ask-performance-hints, .ask-advanced-settings-trigger, .ask-performance-header) {
-  color: var(--clear-muted);
-  opacity: 1;
-}
-
-html.apple-workspace #mobileModelSheetOverlay.composer-model-glass,
-html.apple-workspace #mobileBottomSheetOverlay:has(> .composer-context-sheet) {
-  background: var(--clear-scrim);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-html.apple-workspace #mobileModelSheetOverlay.composer-model-glass .mobile-model-sheet,
-html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet {
-  transform-origin: center bottom;
-  transform: translate(var(--picker-x), calc(var(--picker-y) + 5%)) scale(var(--picker-scale), .1);
-  transition: transform 210ms cubic-bezier(.4,0,.6,1);
-}
-
-html.apple-workspace #mobileModelSheetOverlay.composer-model-glass.is-open .mobile-model-sheet,
-html.apple-workspace #mobileBottomSheetOverlay.is-open .composer-context-sheet {
-  transform: none;
-  transition: transform var(--clear-motion);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html.apple-workspace #mobileModelSheetOverlay.composer-model-glass,
-  html.apple-workspace #mobileModelSheetOverlay.composer-model-glass .mobile-model-sheet,
-  html.apple-workspace #mobileBottomSheetOverlay:has(> .composer-context-sheet),
-  html.apple-workspace #mobileBottomSheetOverlay .composer-context-sheet {
-    transition: none;
   }
 }
 

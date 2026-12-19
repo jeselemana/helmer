@@ -4,6 +4,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import net from 'node:net';
 import { buildConfig, isValidBuildOutputReservation } from '../ai/build-config.js';
 import { BUILD_DECISIONS_PRICING, resolveResponsesOutputLimit, requiresModelAuthentication, BUILD_ROUTER_MODEL, OPENAI_STANDARD_PRICING } from '../ai/responses-config.js';
+import { ASK_HELIUM_DEFAULT_MAX_OUTPUT_TOKENS, ASK_HELIUM_MODEL } from '../ai/ask-helium.js';
 import {
   guestAskPerMinuteLimit,
   guestAskIpPerMinuteLimit,
@@ -134,6 +135,7 @@ function admitSharedAskAtomic(redis, { requestKey, candidate, actor, ip, token, 
 
 export const DEFAULT_MODEL_PRICING = Object.freeze({
   'gemini-4-neon': { input: 2.00, output: 12.00, cachedInput: 0.20, search: 0.035 },
+  'gemini-helium': { input: 1.50, output: 7.50, cachedInput: 0.075, search: 0.014 },
   ...OPENAI_STANDARD_PRICING,
   'default': { input: 2.50, output: 10.00, search: 0.035 },
 });
@@ -996,7 +998,7 @@ export class AiPolicy {
     });
     if (reservation?.outputTokenReservation !== undefined && !isValidBuildOutputReservation(modelKey, reservation.outputTokenReservation)) throw fail('BUDGET_CONFIGURATION_INVALID');
     const input = Buffer.byteLength(serialized || '') + Math.ceil(inlineBase64Chars / 750);
-    const outputLimit = resolveResponsesOutputLimit(modelKey);
+    const outputLimit = modelKey === ASK_HELIUM_MODEL ? ASK_HELIUM_DEFAULT_MAX_OUTPUT_TOKENS : resolveResponsesOutputLimit(modelKey);
     const output = reservation?.outputTokenReservation ?? Math.min(params?.max_output_tokens || params?.max_completion_tokens || params?.max_tokens || params?.config?.maxOutputTokens || outputLimit, outputLimit);
     const searchCalls = searching ? (Number.isSafeInteger(params?.max_tool_calls) && params.max_tool_calls > 0 ? params.max_tool_calls : 1) : 0;
     const micros = Math.ceil(input * Math.max(price.input, price.cacheWrite30m ?? 0) + output * price.output + searchCalls * searchPrice * 1000000);

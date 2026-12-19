@@ -7,12 +7,12 @@ import { t as translate } from "../public/i18n.js";
 const source = await readFile(new URL("../public/script.js", import.meta.url), "utf8");
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 
-function harness(t, { guest = false } = {}) {
+function harness(t, { guest = false, lang = "en" } = {}) {
   const { window } = new JSDOM('<main></main><button id="mobileChatModelButton"></button><div id="mobileModelSheetOverlay" hidden></div>', {
     url: "https://helmer.local", runScripts: "outside-only", pretendToBeVisual: true,
   });
   t.after(() => window.close());
-  window.t = (key, params, lang = "en") => translate(key, params, lang);
+  window.t = (key, params, targetLang = lang) => translate(key, params, targetLang);
   window.eval(`
     ${section("function element(", "function setStatus(")}
     ${section("let currentAskThinking", "let activeProfileMenu")}
@@ -28,7 +28,7 @@ function harness(t, { guest = false } = {}) {
     function attachSwipeDownToClose() {}
     function render() { draw(); }
     function cancelBuildEstimate() {}
-    function getLanguage() { return "en"; }
+    function getLanguage() { return "${lang}"; }
     function isModelImprovementActive() { return false; }
     function fetch(url, { body }) { requests.push({ url, ...JSON.parse(body) }); }
     let state;
@@ -77,28 +77,44 @@ function press(window, slider, key) {
   slider.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 }
 
-test("Ask performance uses four discrete stops, keeps the default, sends the selected effort and restores it", (t) => {
+test("Ask effort uses a minimalist submenu with checkmark, short descriptions, and localized EN/AZ labels", (t) => {
   const window = harness(t);
   const { mount, submit, requests } = window.sliderTest;
   const { picker } = mount();
-  const slider = picker.querySelector('[role="slider"]');
-  assert.equal(slider.getAttribute("aria-label"), "Effort");
-  assert.equal(slider.tabIndex, 0);
-  assert.deepEqual([slider.getAttribute("aria-valuemin"), slider.getAttribute("aria-valuemax")], ["0", "3"]);
-  assert.equal(slider.getAttribute("aria-valuenow"), "2");
-  const hints = picker.querySelector(".ask-performance-hints");
-  assert.deepEqual(Array.from(hints.children, (label) => label.textContent), ["Depth", "Speed"]);
-  assert.equal(slider.querySelectorAll(".ask-performance-tick").length, 4);
+  const trigger = picker.querySelector(".ask-effort-trigger");
+  const submenu = picker.querySelector('.ask-effort-submenu[role="radiogroup"]');
+  assert.ok(trigger);
+  assert.ok(submenu);
+  assert.equal(picker.querySelector('[role="slider"]'), null);
+  assert.equal(picker.querySelector(".ask-performance-hints"), null);
+  assert.equal(picker.querySelector(".ask-performance-thumb"), null);
+  assert.equal(picker.querySelector(".ask-performance-tick"), null);
+  assert.equal(submenu.hidden, true);
+  assert.equal(submenu.inert, true);
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.ok(trigger.querySelector(".ask-effort-chevron svg"));
+  trigger.click();
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(submenu.hidden, false);
+  assert.equal(submenu.inert, false);
+  assert.deepEqual(Array.from(submenu.querySelectorAll(".ask-effort-option-label"), (el) => el.textContent), ["Instant", "Fast", "Balanced", "Deep"]);
+  assert.equal(submenu.querySelectorAll(".ask-effort-option-desc").length, 4);
+  assert.equal(submenu.querySelector('[aria-checked="true"]').dataset.effortValue, "low");
+  assert.ok(submenu.querySelector('[data-effort-value="low"] .ask-effort-option-check svg'));
+  assert.equal(submenu.querySelector('[data-effort-value="high"] .ask-effort-option-check svg'), null);
   submit();
   assert.equal(requests.pop().thinkingLevel, undefined);
 
-  for (const [key, label, effort] of [
-    ["Home", "Deep", "high"], ["ArrowRight", "Balanced", "medium"], ["ArrowUp", "Fast", "low"], ["End", "Instant", "none"],
+  for (const [effort, label] of [
+    ["high", "Deep"], ["medium", "Balanced"], ["low", "Fast"], ["none", "Instant"],
   ]) {
-    press(window, slider, key);
-    assert.equal(slider.getAttribute("aria-valuetext"), label);
+    trigger.click();
+    submenu.querySelector(`[data-effort-value="${effort}"]`).click();
+    assert.equal(submenu.hidden, true);
+    assert.equal(submenu.querySelector('[aria-checked="true"]').dataset.effortValue, effort);
     assert.equal(picker.querySelector(".ask-performance-value").textContent, label);
-    assert.equal(picker.querySelector(".ask-model-name").textContent, `Ask · ${label}`);
+    assert.equal(picker.querySelector(".ask-model-name-primary").textContent, "Ask");
+    assert.equal(picker.querySelector(".ask-model-name-effort").textContent.trim(), label);
     assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), effort);
     assert.equal(requests.length, 0);
     submit();
@@ -108,11 +124,23 @@ test("Ask performance uses four discrete stops, keeps the default, sends the sel
     assert.equal(payload.thinkingLevel, effort);
   }
 
-  const restoredSlider = mount().picker.querySelector('[role="slider"]');
-  assert.equal(restoredSlider.getAttribute("aria-valuenow"), "3");
-  assert.equal(restoredSlider.getAttribute("aria-valuetext"), "Instant");
+  const restored = mount().picker.querySelector('.ask-effort-submenu [aria-checked="true"]');
+  assert.equal(restored.dataset.effortValue, "none");
+  assert.equal(restored.querySelector(".ask-effort-option-label").textContent, "Instant");
   submit();
   assert.equal(requests.pop().thinkingLevel, "none");
+
+  const azWindow = harness(t, { lang: "az" });
+  const azSubmenu = azWindow.sliderTest.mount().picker.querySelector(".ask-effort-submenu");
+  assert.deepEqual(
+    Array.from(azSubmenu.querySelectorAll(".ask-effort-option-label"), (el) => el.textContent),
+    ["Ani", "Sürətli", "Balanslı", "Dərin düşüncə"]
+  );
+  assert.deepEqual(
+    Array.from(azSubmenu.querySelectorAll(".ask-effort-option-desc"), (el) => el.textContent),
+    ["Ən sürətli cavab", "Sürətli və qənaətcil", "Balanslı dərinlik", "Daha ətraflı təhlil"]
+  );
+  assert.equal(azWindow.document.querySelector(".ask-performance-hints"), null);
 });
 
 test("mobile Ask keeps effort in sync and both explicit models are selectable on desktop and mobile", (t) => {
@@ -120,28 +148,34 @@ test("mobile Ask keeps effort in sync and both explicit models are selectable on
   const { mount, draw, openMobileModelSheet, submit, requests } = window.sliderTest;
   const { picker, buildPicker } = mount();
   const effortLabel = (mode) => window.document.querySelector(`.mobile-effort-trigger[data-effort-mode="${mode}"]`);
-  assert.equal(effortLabel("ask").textContent, "Low");
+  assert.equal(effortLabel("ask").textContent, "Fast");
   assert.equal(effortLabel("build").textContent, "Auto");
   effortLabel("ask").click();
   const overlay = window.document.querySelector("#mobileModelSheetOverlay");
-  const slider = overlay.querySelector('[role="slider"]');
-  press(window, slider, "ArrowLeft");
-  assert.equal(effortLabel("ask").textContent, "Medium");
-  assert.equal(picker.querySelector('[role="slider"]').getAttribute("aria-valuenow"), "1");
-  assert.equal(picker.querySelector(".ask-model-name").textContent, "Ask · Balanced");
+  const mobileSubmenu = overlay.querySelector('.ask-effort-submenu[role="radiogroup"]');
+  mobileSubmenu.querySelector('[data-effort-value="medium"]').click();
+  assert.equal(effortLabel("ask").textContent, "Balanced");
+  assert.equal(picker.querySelector('.ask-effort-submenu [aria-checked="true"]').dataset.effortValue, "medium");
+  assert.equal(picker.querySelector(".ask-model-name-primary").textContent, "Ask");
+  assert.equal(picker.querySelector(".ask-model-name-effort").textContent.trim(), "Balanced");
   assert.ok(overlay.querySelector(".ask-search-toggle-card"));
   openMobileModelSheet();
-  assert.equal(overlay.querySelector('[role="slider"]').getAttribute("aria-valuenow"), "1");
+  assert.equal(overlay.querySelector('.ask-effort-submenu [aria-checked="true"]').dataset.effortValue, "medium");
 
   for (const askPicker of [picker, overlay]) {
     const sol = askPicker.querySelector('[data-model="gpt-6.2-sol"]');
+    const helium = askPicker.querySelector('[data-model="gemini-helium"]');
     const effort = askPicker.querySelector(".ask-performance-slider");
-    const trigger = effort.querySelector(".ask-performance-header");
+    const trigger = effort.querySelector(".ask-effort-trigger");
+    const submenu = effort.querySelector(".ask-effort-submenu");
     const advanced = askPicker.querySelector(".ask-advanced-settings");
-    assert.equal(sol.nextElementSibling, effort);
+    assert.equal(sol.nextElementSibling, helium);
+    assert.equal(helium.nextElementSibling, effort);
+    assert.equal(helium.disabled, false);
+    assert.match(helium.textContent, /Gemini Helium/);
     assert.equal(effort.nextElementSibling, advanced);
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    assert.equal(effort.querySelector(".ask-performance-panel").inert, true);
+    assert.equal(submenu.inert, true);
     trigger.click();
     assert.equal(trigger.getAttribute("aria-expanded"), "true");
     assert.equal(advanced.open, false);
@@ -154,9 +188,12 @@ test("mobile Ask keeps effort in sync and both explicit models are selectable on
   }
   overlay.querySelector('[data-model="gpt-6.2-sol"]').click();
   const solPicker = draw().picker;
-  assert.equal(solPicker.querySelector(".ask-model-name").textContent, "GPT-6.2 Sol · Balanced");
-  assert.equal(solPicker.querySelector('[role="slider"]').getAttribute("aria-valuemax"), "2");
-  press(window, solPicker.querySelector('[role="slider"]'), "End");
+  assert.equal(solPicker.querySelector(".ask-model-name-primary").textContent, "GPT-6.2 Sol");
+  assert.equal(solPicker.querySelector(".ask-model-name-effort").textContent.trim(), "Balanced");
+  assert.equal(solPicker.querySelectorAll(".ask-effort-option").length, 3);
+  assert.equal(solPicker.querySelector('[data-effort-value="none"]'), null);
+  solPicker.querySelector('[data-effort-value="low"]').click();
+  assert.equal(solPicker.querySelector('.ask-effort-submenu [aria-checked="true"]').dataset.effortValue, "low");
   submit();
   assert.equal(requests.pop().model, "gpt-6.2-sol");
 
@@ -237,61 +274,39 @@ test("retry retains the request key only while the Web Search setting stays the 
   assert.equal(requests.pop().googleSearchEnabled, false);
 });
 
-test("the slider restores the allowed selection when a guest attempts Thinking", (t) => {
+test("the effort submenu restores the allowed selection when a guest attempts Thinking", (t) => {
   const window = harness(t, { guest: true });
   const { mount, notices, requests } = window.sliderTest;
   const { picker } = mount();
-  const slider = picker.querySelector('[role="slider"]');
-  for (const key of ["ArrowLeft", "Home"]) {
-    press(window, slider, key);
-    assert.equal(slider.getAttribute("aria-valuenow"), "2");
-    assert.equal(slider.getAttribute("aria-valuetext"), "Fast");
+  const submenu = picker.querySelector('.ask-effort-submenu[role="radiogroup"]');
+  for (const effort of ["medium", "high"]) {
+    submenu.querySelector(`[data-effort-value="${effort}"]`).click();
+    assert.equal(submenu.querySelector('[aria-checked="true"]').dataset.effortValue, "low");
+    assert.equal(picker.querySelector(".ask-performance-value").textContent, "Fast");
     assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), null);
   }
   assert.deepEqual(Array.from(notices), ["Thinking requires registration", "Thinking requires registration"]);
-  press(window, slider, "End");
+  submenu.querySelector('[data-effort-value="none"]').click();
   assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), "none");
   assert.equal(requests.length, 0);
 });
 
-test("pointer movement previews continuously, commits on release and rolls back on cancellation", (t) => {
+test("keyboard navigation opens, moves inside, and closes the effort submenu without any slider", (t) => {
   const window = harness(t);
   const { mount, requests } = window.sliderTest;
   const { picker } = mount();
-  const slider = picker.querySelector('[role="slider"]');
-  const track = slider.querySelector(".ask-performance-track");
-  track.getBoundingClientRect = () => ({ left: 10, width: 100 });
-  let capturedPointer;
-  slider.setPointerCapture = (pointerId) => { capturedPointer = pointerId; };
-  const pointer = (type, clientX) => {
-    const event = new window.MouseEvent(type, { button: 0, clientX });
-    Object.assign(event, { pointerId: 5, isPrimary: true });
-    slider.dispatchEvent(event);
-  };
-  const position = () => Number(slider.style.getPropertyValue("--ask-performance-position"));
-  const preview = () => picker.querySelector(".ask-performance-value").textContent;
-
-  pointer("pointerdown", 62);
-  pointer("pointermove", 51);
-  assert.equal(capturedPointer, 5);
-  assert.equal(position(), 0.41);
-  assert.equal(preview(), "Balanced");
-  assert.equal(picker.querySelector(".ask-model-name").textContent, "Ask · Fast");
-  assert.equal(slider.getAttribute("aria-valuetext"), "Fast");
-  assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), null);
-  pointer("pointerup", 51);
-  assert.equal(position(), 1 / 3);
-  assert.equal(slider.getAttribute("aria-valuetext"), "Balanced");
-  assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), "medium");
-
-  pointer("pointerdown", 110);
-  assert.equal(position(), 1);
-  assert.equal(preview(), "Instant");
-  pointer("pointercancel", 110);
-  assert.equal(position(), 1 / 3);
-  assert.equal(preview(), "Balanced");
-  assert.equal(slider.getAttribute("aria-valuetext"), "Balanced");
-  assert.equal(window.localStorage.getItem("helmer_ask_thinking_level"), "medium");
+  const trigger = picker.querySelector(".ask-effort-trigger");
+  const submenu = picker.querySelector('.ask-effort-submenu[role="radiogroup"]');
+  assert.equal(picker.querySelector(".ask-performance-track"), null);
+  press(window, trigger, "ArrowRight");
+  assert.equal(submenu.hidden, false);
+  const lowBtn = submenu.querySelector('[data-effort-value="low"]');
+  assert.equal(window.document.activeElement, lowBtn);
+  press(window, lowBtn, "ArrowDown");
+  assert.equal(window.document.activeElement, submenu.querySelector('[data-effort-value="medium"]'));
+  press(window, window.document.activeElement, "Escape");
+  assert.equal(submenu.hidden, true);
+  assert.equal(window.document.activeElement, trigger);
   assert.equal(requests.length, 0);
 });
 

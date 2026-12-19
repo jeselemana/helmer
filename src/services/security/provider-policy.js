@@ -8,6 +8,7 @@ import { executionContext } from './privacy-policy.js';
 import { providerUsage } from './provider-usage.js';
 import { isValidBuildOutputReservation, resolveBuildOutputReservation } from "../ai/build-config.js";
 import { resolveResponsesOutputLimit } from "../ai/responses-config.js";
+import { ASK_HELIUM_DEFAULT_MAX_OUTPUT_TOKENS, ASK_HELIUM_MODEL } from "../ai/ask-helium.js";
 let policy;
 export function configureProviderPolicy(value) { policy = value; }
 export async function assertPlatformEnabled(options) { await policy?.assertEnabled?.(options); }
@@ -101,6 +102,7 @@ export function wrapProvider(client, kind, { buildVertex = false, realTransport 
         )
       );
       const searchIds = new Set();
+      const geminiSearchQueries = new Set();
       let observation, terminalStatus, requestSignal, upstreamStatus;
       const observe = value => {
         const measured = providerUsage(value, type);
@@ -114,6 +116,11 @@ export function wrapProvider(client, kind, { buildVertex = false, realTransport 
         if (value?.type?.startsWith('response.web_search_call.') && value.item_id) searchIds.add(value.item_id);
         lastUsage = measured || lastUsage;
         const gm = value?.candidates?.[0]?.groundingMetadata || value?.groundingMetadata;
+        if (params.model === ASK_HELIUM_MODEL && Array.isArray(gm?.webSearchQueries)) {
+          for (const query of gm.webSearchQueries) {
+            if (typeof query === 'string' && query.trim()) geminiSearchQueries.add(query.trim());
+          }
+        }
         if (gm && (gm.webSearchQueries?.length || gm.groundingChunks?.length || gm.groundingSupports?.length || gm.searchEntryPoint)) {
           groundedSearchUsed = true;
         }
@@ -150,7 +157,7 @@ export function wrapProvider(client, kind, { buildVertex = false, realTransport 
         }
         if (groundedSearchUsed || baseSearchCalls > 0) {
           return {
-            searchCalls: Math.max(1, baseSearchCalls || 0, searchIds.size),
+            searchCalls: Math.max(1, baseSearchCalls || 0, searchIds.size, params.model === ASK_HELIUM_MODEL ? geminiSearchQueries.size : 0),
             searchUsageKnown: type === 'gemini' || Boolean(terminalStatus && lastUsage),
             searchSettlementEvidence: groundedSearchUsed ? 'provider_grounding_metadata' : 'provider_usage_search_calls',
           };
@@ -228,12 +235,13 @@ export function wrapProvider(client, kind, { buildVertex = false, realTransport 
           const sanitizedThinking = (rawThinking && rawThinking.thinkingLevel && rawThinking.thinkingBudget !== undefined)
             ? { thinkingLevel: rawThinking.thinkingLevel }
             : rawThinking;
+          const maxGeminiOutput = params.model === ASK_HELIUM_MODEL ? ASK_HELIUM_DEFAULT_MAX_OUTPUT_TOKENS : 16384;
           payload = {
             ...params,
             config: {
               ...params.config,
               ...(sanitizedThinking ? { thinkingConfig: sanitizedThinking } : {}),
-              ...(buildVertex ? {} : { maxOutputTokens: Math.min(params.config?.maxOutputTokens || 16384, 16384) }),
+              ...(buildVertex ? {} : { maxOutputTokens: Math.min(params.config?.maxOutputTokens || maxGeminiOutput, maxGeminiOutput) }),
               abortSignal: signal,
             },
           };

@@ -24,6 +24,13 @@ export const TRANSLATIONS = {
     securityUi: security.az, ui: ui.az,
     buildModels,
     buildEfforts: { low: "Aşağı", medium: "Orta", high: "Yüksək", xhigh: "Çox yüksək" },
+    askEfforts: { none: "Ani", low: "Sürətli", medium: "Balanslı", high: "Dərin düşüncə" },
+    askEffortDescriptions: {
+      none: "Ən sürətli cavab",
+      low: "Sürətli və qənaətcil",
+      medium: "Balanslı dərinlik",
+      high: "Daha ətraflı təhlil",
+    },
     memoryImport: {
       label: "Yaddaşı köçür",
       back: "Geri",
@@ -1165,6 +1172,13 @@ export const TRANSLATIONS = {
     securityUi: security.en, ui: ui.en,
     buildModels,
     buildEfforts: { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" },
+    askEfforts: { none: "Instant", low: "Fast", medium: "Balanced", high: "Deep" },
+    askEffortDescriptions: {
+      none: "Fastest response",
+      low: "Fast and efficient",
+      medium: "Balanced depth",
+      high: "More detailed analysis",
+    },
     memoryImport: {
       label: "Import memory",
       back: "Back",

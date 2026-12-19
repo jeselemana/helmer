@@ -68,6 +68,13 @@ export function getPricingForModel(modelName = "") {
       outputPerMillion: getEnvNumber("GEMINI_CARBON_OUTPUT_USD_PER_1M", fallback.outputPerMillion),
     };
   }
+  if (model === "gemini-helium") {
+    return {
+      model,
+      inputPerMillion: getEnvNumber("GEMINI_HELIUM_INPUT_USD_PER_1M", 1.50),
+      outputPerMillion: getEnvNumber("GEMINI_HELIUM_OUTPUT_USD_PER_1M", 7.50),
+    };
+  }
   if (model.includes("gemini") || model.includes("flash")) {
     return {
       model,
@@ -86,7 +93,9 @@ export function calculateEstimatedCost(modelName, inputTokens, outputTokens, usa
   if (!model) return { costUsd: null, costAzn: null, inputTokens: input, outputTokens: output, totalTokens: input + output };
   const responsesRates = Object.hasOwn(OPENAI_STANDARD_PRICING, model) ? OPENAI_STANDARD_PRICING[model]
     : model === "gpt-6.1-sol" ? OPENAI_STANDARD_PRICING["gpt-6.2-sol"] : null;
-  const searchCalls = responsesRates && Number.isSafeInteger(usage.searchCalls) ? Math.max(0, usage.searchCalls) : 0;
+  const heliumRates = model === "gemini-helium" ? { cachedInput: 0.075, search: 0.014 } : null;
+  const meteredRates = responsesRates || heliumRates;
+  const searchCalls = meteredRates && Number.isSafeInteger(usage.searchCalls) ? Math.max(0, usage.searchCalls) : 0;
   if (input === 0 && output === 0 && searchCalls === 0) {
     return {
       costUsd: 0,
@@ -98,11 +107,11 @@ export function calculateEstimatedCost(modelName, inputTokens, outputTokens, usa
   }
 
   const rates = getPricingForModel(modelName);
-  const cached = responsesRates ? Math.min(input, Math.max(0, Number(usage.cached_input_tokens ?? usage.cachedInputTokens) || 0)) : 0;
-  const writes = responsesRates ? Math.min(input - cached, Math.max(0, Number(usage.cache_write_tokens ?? usage.cacheWriteTokens) || 0)) : 0;
+  const cached = meteredRates ? Math.min(input, Math.max(0, Number(usage.cached_input_tokens ?? usage.cachedInputTokens) || 0)) : 0;
+  const writes = meteredRates ? Math.min(input - cached, Math.max(0, Number(usage.cache_write_tokens ?? usage.cacheWriteTokens) || 0)) : 0;
   const inputMicros = (input - cached - writes) * rates.inputPerMillion +
-    cached * (responsesRates?.cachedInput || 0) + writes * (responsesRates?.cacheWrite30m || 0);
-  const costUsd = Number(((inputMicros + output * rates.outputPerMillion) / 1_000_000 + searchCalls * (responsesRates?.search || 0)).toFixed(6));
+    cached * (meteredRates?.cachedInput || 0) + writes * (meteredRates?.cacheWrite30m || 0);
+  const costUsd = Number(((inputMicros + output * rates.outputPerMillion) / 1_000_000 + searchCalls * (meteredRates?.search || 0)).toFixed(6));
   const costAzn = Number((costUsd * USD_TO_AZN_RATE).toFixed(6));
 
   return {

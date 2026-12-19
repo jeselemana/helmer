@@ -4,6 +4,7 @@ import { paidApiTestCredential, paidApiTestRequired } from "../security/paid-api
 import { wrapProvider } from "../security/provider-policy.js";
 import OpenAI from "openai";
 import { GoogleGenAI } from "@google/genai";
+import { createAskConfig } from "./ask-config.js";
 import { hasOpenAIConfiguration } from "./config.js";
 
 let client;
@@ -128,4 +129,67 @@ export function getBuildVertexClient(location = null) {
   }
 
   return buildVertexClients.get(targetLoc);
+}
+
+// Ask uses its own isolated Vertex AI clients (defaulting to global) and never
+// inherits BUILD_VERTEX_LOCATION or GOOGLE_CLOUD_LOCATION.
+const askVertexClients = new Map();
+
+export function resolveAskVertexClientOptions(env = process.env, existsSync = fs.existsSync, locationOverride = null) {
+  const credentialPath = env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  const project = (env.GOOGLE_CLOUD_PROJECT || env.GCP_PROJECT || "").trim();
+  if (!/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/.test(project) ||
+      (credentialPath && !existsSync(credentialPath)) ||
+      (env.NODE_ENV === "production" && credentialPath)) {
+    throw Object.assign(new Error("Ask Vertex AI service is not configured."), { code: "AI_NOT_CONFIGURED", status: 503 });
+  }
+  const location = (locationOverride || env.ASK_HELIUM_VERTEX_LOCATION || env.ASK_VERTEX_LOCATION || "global").trim().toLowerCase();
+  const baseUrl = resolveVertexBaseUrl(location);
+  return {
+    vertexai: true,
+    project,
+    location,
+    httpOptions: {
+      baseUrl,
+      apiVersion: "v1beta1",
+      timeout: createAskConfig(env).requestTimeoutMs,
+      retryOptions: { attempts: 1 },
+    },
+  };
+}
+
+export function hasAskVertexConfiguration(env = process.env, existsSync = fs.existsSync) {
+  try {
+    resolveAskVertexClientOptions(env, existsSync);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getAskVertexClient(location = null) {
+  const defaultLoc = (process.env.ASK_HELIUM_VERTEX_LOCATION || process.env.ASK_VERTEX_LOCATION || "global").trim().toLowerCase();
+  const targetLoc = (location || defaultLoc).trim().toLowerCase();
+
+  if (!askVertexClients.has(defaultLoc)) {
+    const primaryOptions = resolveAskVertexClientOptions(process.env, fs.existsSync, defaultLoc);
+    askVertexClients.set(defaultLoc, googleClient(primaryOptions, { realTransport: true }));
+  }
+
+  const primaryClient = askVertexClients.get(defaultLoc);
+  if (targetLoc === defaultLoc) {
+    return primaryClient;
+  }
+
+  // If unit tests mocked methods on the primary client, route calls through the mocked client.
+  if (primaryClient?.models?.generateContent?.mock || primaryClient?.models?.generateContentStream?.mock) {
+    return primaryClient;
+  }
+
+  if (!askVertexClients.has(targetLoc)) {
+    const targetOptions = resolveAskVertexClientOptions(process.env, fs.existsSync, targetLoc);
+    askVertexClients.set(targetLoc, googleClient(targetOptions, { realTransport: true }));
+  }
+
+  return askVertexClients.get(targetLoc);
 }

@@ -534,6 +534,10 @@ export function createAskRunManager({
           entry.dispatchState = "dispatched";
           await flushSnapshot();
         },
+        setModel(nextModel) {
+          if (finished || TERMINAL_STATUSES.has(entry.status) || typeof nextModel !== "string" || !nextModel.trim()) return;
+          entry.model = nextModel.trim().slice(0, 100);
+        },
         updateStatus(stage, statusText = "") {
           if (finished || TERMINAL_STATUSES.has(entry.status)) return;
           entry.stage = String(stage || "running").slice(0, 60);
@@ -575,6 +579,7 @@ export function createAskRunManager({
           reply = "",
           interactionId = null,
           model: finalModel = entry.model,
+          fallbackFromModel = undefined,
           groundingMetadata = undefined,
           searchVerificationOffer = undefined,
           restrictedFeature = undefined,
@@ -604,6 +609,7 @@ export function createAskRunManager({
             reply: typeof reply === "string" ? reply : entry.partialContent,
             interactionId,
             model: entry.model,
+            ...(fallbackFromModel ? { fallbackFromModel } : {}),
             ...(groundingMetadata ? { groundingMetadata } : {}),
             ...(searchVerificationOffer !== undefined ? { searchVerificationOffer: Boolean(searchVerificationOffer) } : {}),
             ...(restrictedFeature ? { restrictedFeature: true } : {}),
