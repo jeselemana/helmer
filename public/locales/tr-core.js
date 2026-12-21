@@ -188,6 +188,8 @@ export default {
     "archive": "Arşiv",
     "planner": "Planner",
     "deepResearch": "Deep Research",
+    "agent": "Agent",
+    "soonBadge": "Yakında",
     "installApp": "Uygulamayı yükle",
     "whatsNew": "Yenilikler",
     "faq": "Sık sorulan sorular",
@@ -244,7 +246,272 @@ export default {
     "progressShowDetails": "Araştırma ayrıntılarını göster",
     "progressHideDetails": "Araştırma ayrıntılarını gizle",
     "navNewBadge": "Yeni",
-    "modelUpgradeNotice": "Deep Research artık GPT-6.2 Sol kullanıyor."
+    "modelUpgradeNotice": "Deep Research artık GPT-6.2 Sol kullanıyor.",
+    "deprecationNotice": "Deep Research yakında sonlandırılacaktır. Yeni \"Helmer Agent\" içinde tam otonom olarak çalışmaya devam edecektir. Öneri ve görüşleriniz bizim için her zaman önemlidir; {email} üzerinden Helmer ile iletişime geçerek düşüncelerinizi paylaşabilirsiniz. Henüz yeni başlıyoruz!"
+  },
+  "agent": {
+    "title": "Helmer Agent",
+    "navNewBadge": "Yeni",
+    "navBetaBadge": "Beta",
+    "zeroTitle": "Bugün neyi tamamlayalım?",
+    "zeroSubtitle": "Planlayın, yönlendirin ve sonuçları yönetin.",
+    "zeroCards": {
+      "planner": {
+        "title": "Görevler",
+        "fallback": "Öncelikleri belirle",
+        "fallbackPrompt": "Bugün için öncelikli görevlerimi belirle ve kısa bir plan çıkar",
+        "priorityCount": {
+          "one": "{count} öncelikli iş bekliyor",
+          "few": "{count} öncelikli iş bekliyor",
+          "many": "{count} öncelikli iş bekliyor",
+          "other": "{count} öncelikli iş bekliyor"
+        },
+        "priorityPrompt": "Öncelikli görevlerimi çıkar ve bugün için sıralı bir plan oluştur",
+        "openCount": {
+          "one": "{count} açık görev",
+          "few": "{count} açık görev",
+          "many": "{count} açık görev",
+          "other": "{count} açık görev"
+        },
+        "openPrompt": "Açık görevlerimi gözden geçir ve önceliklendir"
+      },
+      "research": {
+        "title": "Araştırma",
+        "fallback": "Yeni araştırma başlat",
+        "fallbackPrompt": "Bu hafta için güncel pazar araştırması başlat",
+        "topicSubtitle": "{topic} için yenilikler",
+        "topicPrompt": "{topic} hakkındaki güncel gelişmeleri araştır ve kısa bir özet çıkar"
+      },
+      "build": {
+        "title": "Brief'ler",
+        "fallback": "Mevcut işe devam et",
+        "fallbackPrompt": "Aktif brief'i gözden geçir ve sonraki adımları öner",
+        "continueBrief": "{name} işine devam et",
+        "continuePrompt": "{name} brief'ini gözden geçir ve iyileştirme önerileri sun"
+      }
+    },
+    "placeholder": "Görev yazın…",
+    "followUpPlaceholder": "Devamını yazın…",
+    "mobilePlaceholder": "Görev yazın…",
+    "mobileFollowUpPlaceholder": "Devamını yazın…",
+    "autoLabel": "Auto",
+    "autoTooltip": "Her adım için uygun model otomatik olarak seçilir.",
+    "send": "Başlat",
+    "stop": "Durdur",
+    "retry": "Tekrar dene",
+    "newTask": "Yeni iş",
+    "newChat": "Yeni sohbet",
+    "plusMenuLabel": "Daha fazla seçenek",
+    "directExecuted": "Doğrudan uygulandı",
+    "back": "Geri",
+    "copy": "Kopyala",
+    "copied": "Kopyalandı",
+    "starters": {
+      "roadmap": "Öncelikli görevlerimi listele ve yol haritası oluştur",
+      "research": "Bu hafta için pazar araştırması başlat",
+      "briefReview": "Aktif brief'i gözden geçir"
+    },
+    "status": {
+      "idle": "Hazır",
+      "working": "Çalışıyor",
+      "awaiting_approval": "Onay bekliyor",
+      "completed": "Tamamlandı",
+      "stopped": "Durduruldu",
+      "failed": "Hata"
+    },
+    "planTitle": "Uygulama planı",
+    "stepsTitle": "Etkinlik adımları",
+    "summaryTitle": "Özet",
+    "backgroundBadge": "Arka planda çalışıyor",
+    "workingHint": "Yanıt hazırlanıyor…",
+    "statusHints": {
+      "responding": "Yanıt hazırlanıyor…",
+      "readingHistory": "Sohbet geçmişine bakıyorum",
+      "usingPersonalization": "Kişiselleştirme kullanılıyor",
+      "readingPlanner": "Planner görevlerine bakıyorum",
+      "readingBuild": "Build brief'lerine bakıyorum",
+      "readingResearch": "Araştırma kayıtlarına bakıyorum"
+    },
+    "stepsCount": {
+      "one": "{count} adım",
+      "few": "{count} adım",
+      "many": "{count} adım",
+      "other": "{count} adım"
+    },
+    "stepsDone": {
+      "one": "{count} adım tamamlandı",
+      "few": "{count} adım tamamlandı",
+      "many": "{count} adım tamamlandı",
+      "other": "{count} adım tamamlandı"
+    },
+    "openActiveRun": "Aktif işe git",
+    "tools": {
+      "planner_read_tasks": "Planner görevlerine bakıldı",
+      "build_list_briefs": "Build brief listesi kontrol edildi",
+      "build_read_brief": "Build brief okundu",
+      "ask_read_history": "Sohbet geçmişi kontrol edildi",
+      "ask_read_personalization": "Kişiselleştirme kullanıldı",
+      "deep_research_start": "Pazar araştırması tamamlandı",
+      "deep_research_read": "Araştırma kayıtları okundu",
+      "planner_add_tasks": "Yeni Planner görevi önerildi",
+      "planner_update_task": "Planner görev güncellemesi önerildi",
+      "planner_delete_task": "Planner görevi silme önerildi",
+      "build_update_brief": "Build brief güncellemesi önerildi",
+      "count": {
+        "one": "{count} kayıt",
+        "few": "{count} kayıt",
+        "many": "{count} kayıt",
+        "other": "{count} kayıt"
+      },
+      "showDetails": "Ayrıntıları göster",
+      "hideDetails": "Ayrıntıları gizle",
+      "durationMs": "{ms} ms",
+      "durationSec": "{sec} sn"
+    },
+    "approvals": {
+      "badge": "Onay bekliyor",
+      "approvedBadge": "Onaylandı ve uygulandı",
+      "rejectedBadge": "Reddedildi",
+      "approve": "Onayla",
+      "reject": "Reddet",
+      "approving": "Uygulanıyor…",
+      "notePlaceholder": "İsteğe bağlı kısa not…",
+      "changesPreview": "Değişiklik önizlemesi",
+      "before": "Önce",
+      "after": "Sonra",
+      "newTaskLabel": "Eklenecek görev",
+      "removeTaskLabel": "Silinecek görev",
+      "priorityHigh": "Öncelikli",
+      "priorityNormal": "Standart",
+      "titles": {
+        "plannerAdd": "Planner'a {count} yeni görev eklensin mi?",
+        "plannerUpdate": "“{title}” görevi güncellensin mi?",
+        "plannerDelete": "“{title}” görevi silinsin mi?",
+        "briefUpdate": "“{title}” brief'inde {count} bölüm güncellensin mi?"
+      },
+      "fields": {
+        "title": "Başlık",
+        "brief": "Brief metni",
+        "summary": "Özet",
+        "timeframe": "Zaman aralığı",
+        "status": "Durum",
+        "priority": "Öncelik"
+      },
+      "approvedToast": "Değişiklik onaylandı ve uygulandı.",
+      "rejectedToast": "Önerilen değişiklik reddedildi."
+    },
+    "artifacts": {
+      "roadmap": "Yol haritası",
+      "task_summary": "Görev özeti",
+      "research_report": "Araştırma raporu",
+      "brief_review": "Brief incelemesi",
+      "highlights": "Temel bulgular",
+      "gaps": "Eksikler",
+      "recommendations": "Öneriler",
+      "sources": "Kaynaklar",
+      "openSource": "Kaynağı aç"
+    },
+    "activity": {
+      "title": "Activity",
+      "toggle": "Activity paneli",
+      "close": "Activity panelini kapat",
+      "liveSection": "Mevcut iş",
+      "historySection": "Geçmiş",
+      "searchPlaceholder": "Geçmişte ara…",
+      "emptyHistory": "Henüz kayıtlı iş yok.",
+      "emptySearch": "Eşleşen sonuç bulunamadı.",
+      "deleteThread": "Sil",
+      "deletedToast": "İş geçmişten silindi.",
+      "loading": "Yükleniyor…",
+      "openRun": "Aç",
+      "pendingCount": "{count} onay",
+      "backgroundActive": "{count} aktif",
+      "noLiveRun": "Aktif iş yok.",
+      "threadDefault": "Yeni iş",
+      "groups": {
+        "today": "Bugün",
+        "yesterday": "Dün",
+        "earlier": "Daha önce"
+      }
+    },
+    "connectors": {
+      "title": "İzinler ve Bağlantılar",
+      "subtitle": "Agent'ın Helmer içinde ve bağlı uygulamalarda erişim izinlerini yönetin.",
+      "backgroundNote": "Agent'da arka plan işlemleri varsayılan olarak etkindir.",
+      "openButton": "İzinler ve Bağlantılar",
+      "activeCount": "{active}/{total}",
+      "enabled": "Aktif",
+      "disabled": "Kapalı",
+      "comingSoon": "Yakında",
+      "sections": {
+        "helmer": "Helmer",
+        "thirdParty": "Üçüncü taraf"
+      },
+      "thirdParty": {
+        "github": {
+          "name": "GitHub",
+          "description": "Repoları, commit'leri, Issue ve PR'ları salt okunur olarak görüntülemek için."
+        },
+        "googleDrive": {
+          "name": "Google Drive",
+          "description": "Belgeleri, tabloları ve brief dosyalarını okumak için."
+        },
+        "microsoftWord": {
+          "name": "Microsoft Word",
+          "description": "Word belgelerini (.docx) okumak ve referans almak için."
+        },
+        "microsoftExcel": {
+          "name": "Microsoft Excel",
+          "description": "Tabloları ve yapılandırılmış verileri (.xlsx) okumak için."
+        }
+      },
+      "enableAction": "Etkinleştir",
+      "disableAction": "Devre dışı bırak",
+      "configureAction": "Ayarlar",
+      "accessToggle": "Modül erişimi",
+      "approvalTitle": "“Onay bekliyor” mekanizmasını kullan",
+      "approvalOnTitle": "Açık · Önerilen",
+      "approvalOnDesc": "Yazma ve düzenleme işlemlerinden önce sohbette onay kartı gösterilsin.",
+      "approvalOffTitle": "Kapalı · Doğrudan uygulama",
+      "approvalOffDesc": "Bu modüldeki işlemler ek onay beklemeden doğrudan uygulansın.",
+      "savedToast": "İzin ayarı güncellendi.",
+      "saveError": "İzin ayarı kaydedilemedi.",
+      "blockedNotice": "{names} şu anda kapalı. Bu işlem için Connectors bölümünden etkinleştirin.",
+      "items": {
+        "build": {
+          "name": "Build Access",
+          "description": "Brief'leri okumak ve izin verilirse düzenlemek."
+        },
+        "planner": {
+          "name": "Planner Access",
+          "description": "Görevleri okumak, oluşturmak ve güncellemek."
+        },
+        "research": {
+          "name": "Deep Research Access",
+          "description": "Araştırmaları başlatmak ve sonuçları almak."
+        },
+        "ask": {
+          "name": "Ask Access",
+          "description": "Ask sohbet geçmişini ve kişiselleştirme notlarını okumak."
+        }
+      }
+    },
+    "guest": {
+      "title": "Helmer Agent için giriş yapın",
+      "description": "Görev çalıştırma, onay kartları ve ayrı Activity geçmişi hesabınızla korunur.",
+      "action": "Giriş yap"
+    },
+    "personalizationGate": {
+      "title": "Kişiselleştirme gerekli",
+      "description": "Helmer Agent'ı kullanmak için Kişiselleştirme (Personalization) açık olmalıdır.",
+      "action": "Ayarlar / Kişiselleştirme"
+    },
+    "errors": {
+      "runFailed": "Çalıştırma sırasında bir hata oluştu. Tekrar deneyebilirsiniz.",
+      "stoppedMessage": "İşlem durduruldu. İstediğiniz zaman yeniden başlatabilirsiniz.",
+      "loadFailed": "Activity verileri yüklenemedi.",
+      "approvalFailed": "Bu karar uygulanamadı. Lütfen tekrar deneyin."
+    }
   },
   "profileMenu": {
     "ariaLabel": "Kullanıcı profili menüsü",

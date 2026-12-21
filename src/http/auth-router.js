@@ -332,7 +332,7 @@ async function startSession(req, res, authStore, user) {
   return sessionId;
 }
 
-export function createAuthRouter({ userRepository, authStore, emailService = undefined, strategyRepository = undefined, chatRepository = undefined, plannerRepository = undefined, aiLearningRepository = undefined, legacyAccountData = undefined, appUrl = undefined, telemetryService = undefined, cleanupQueue = null, researchJobStore = null, googleClient: customGoogleClient = null, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary, memoryImportRouteFn = undefined, hasActiveJobForOwner = (_ownerId) => false }) {
+export function createAuthRouter({ userRepository, authStore, emailService = undefined, strategyRepository = undefined, chatRepository = undefined, plannerRepository = undefined, aiLearningRepository = undefined, legacyAccountData = undefined, appUrl = undefined, telemetryService = undefined, cleanupQueue = null, researchJobStore = null, agentService = null, googleClient: customGoogleClient = null, turnstileSiteKey = undefined, turnstileSecretKey = undefined, turnstileFetcher = undefined, synthesizeMemorySummaryFn = synthesizeMemorySummary, memoryImportRouteFn = undefined, hasActiveJobForOwner = (_ownerId) => false }) {
   const memoryImportSecret = process.env.AUTH_SECRET || process.env.SESSION_SECRET || randomBytes(32);
   const telemetryRepository = telemetryService?.repository;
   const purgeExpired = () => userRepository.purgeExpiredAccounts({
@@ -345,6 +345,7 @@ export function createAuthRouter({ userRepository, authStore, emailService = und
     authStore,
     cleanupQueue,
     researchJobStore,
+    agentService,
   }).catch(() => {});
   // server.js loads dotenv after ESM imports have been evaluated. Resolve this
   // value when the router is created so the configured client ID is available.

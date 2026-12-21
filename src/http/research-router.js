@@ -40,7 +40,7 @@ export function createResearchRouter({ researchService, chatRepository = undefin
       const { chatId, strategyId, briefId, taskId, language, googleSearchEnabled } = parsed.data;
 
       if (chatId) {
-        const existingChat = await chatRepository.getById(chatId, req.ownerId);
+        const existingChat = await chatRepository.getById(chatId, req.ownerId, { scope: "ask" });
         if (!existingChat) {
           return res.status(404).json({
             error: "Söhbət tapılmadı və ya sizə aid deyil.",
@@ -60,7 +60,7 @@ export function createResearchRouter({ researchService, chatRepository = undefin
       if (req.securityContext) {
         req.securityContext.assertResources = async () => {
           const [authorizedChat, authorizedStrategy, authorizedBrief, authorizedTask] = await Promise.all([
-            chatId && chatRepository ? chatRepository.getById(chatId, req.ownerId, { coalesce: false }) : null,
+            chatId && chatRepository ? chatRepository.getById(chatId, req.ownerId, { coalesce: false, scope: "ask" }) : null,
             strategyId && strategyRepository ? strategyRepository.getById(strategyId, req.ownerId, { coalesce: false }) : null,
             briefId && strategyRepository ? strategyRepository.getById(briefId, req.ownerId, { coalesce: false }) : null,
             taskId && plannerRepository ? findPlannerTask(taskId, { coalesce: false }) : null,

@@ -570,7 +570,7 @@ export class FileUserRepository {
     });
   }
 
-  deleteUser(id, { strategyRepository = null, chatRepository = null, plannerRepository = null, legacyAccountData = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null } = {}) {
+  deleteUser(id, { strategyRepository = null, chatRepository = null, plannerRepository = null, legacyAccountData = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null, agentService = null } = {}) {
     return this.mutateUsers(async (store) => {
       const userExists = store.users.some((user) => user.id === id);
       if (!userExists) {
@@ -583,6 +583,7 @@ export class FileUserRepository {
       if (legacyAccountData?.deleteAllByOwner) await legacyAccountData.deleteAllByOwner(id);
       if (aiLearningRepository?.deleteAllByOwner) await aiLearningRepository.deleteAllByOwner(id);
       if (telemetryRepository?.deleteAllByOwner) await telemetryRepository.deleteAllByOwner(id);
+      if (agentService?.deleteAllByOwner) await agentService.deleteAllByOwner(id);
       if (authStore?.invalidateUserSessions) await authStore.invalidateUserSessions(id);
       if (cleanupQueue?.enqueue) {
         await cleanupQueue.enqueue(id, id, "owner");
@@ -600,7 +601,7 @@ export class FileUserRepository {
     });
   }
 
-  async purgeExpiredAccounts({ strategyRepository = null, chatRepository = null, plannerRepository = null, legacyAccountData = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null } = {}) {
+  async purgeExpiredAccounts({ strategyRepository = null, chatRepository = null, plannerRepository = null, legacyAccountData = null, aiLearningRepository = null, telemetryRepository = null, authStore = null, cleanupQueue = null, researchJobStore = null, agentService = null } = {}) {
     return this.mutateUsers(async (store) => {
       const now = new Date();
       const expiredUsers = store.users.filter((user) => {
@@ -628,6 +629,7 @@ export class FileUserRepository {
           if (legacyAccountData?.deleteAllByOwner) await legacyAccountData.deleteAllByOwner(userId);
           if (aiLearningRepository?.deleteAllByOwner) await aiLearningRepository.deleteAllByOwner(userId);
           if (telemetryRepository?.deleteAllByOwner) await telemetryRepository.deleteAllByOwner(userId);
+          if (agentService?.deleteAllByOwner) await agentService.deleteAllByOwner(userId);
           if (authStore?.invalidateUserSessions) await authStore.invalidateUserSessions(userId);
           if (cleanupQueue?.enqueue) {
             await cleanupQueue.enqueue(userId, userId, "owner");

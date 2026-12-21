@@ -36,7 +36,7 @@ declare module "*/auth.js?v=1.1" {
   export const initializeAuthentication: typeof import("../public/auth.js").initializeAuthentication
   export const logout: typeof import("../public/auth.js").logout
 }
-declare module "*/i18n.js?v=8.15" {
+declare module "*/i18n.js?v=8.16" {
   export const t: typeof import("../public/i18n.js").t
   export const getLanguage: typeof import("../public/i18n.js").getLanguage
   export const LANGUAGES: typeof import("../public/i18n.js").LANGUAGES
@@ -45,6 +45,10 @@ declare module "*/i18n.js?v=8.15" {
   export const localeFor: typeof import("../public/i18n.js").localeFor
   export const setLanguage: typeof import("../public/i18n.js").setLanguage
   export const formatDate: typeof import("../public/i18n.js").formatDate
+  export const formatTime: typeof import("../public/i18n.js").formatTime
   export const TRANSLATIONS: typeof import("../public/i18n.js").TRANSLATIONS
+}
+declare module "*/agent.js?v=1.1" {
+  export const createAgentWorkspace: typeof import("../public/agent.js").createAgentWorkspace
 }
 declare module "*/faq.js?locales" {}

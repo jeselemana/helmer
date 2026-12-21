@@ -188,6 +188,8 @@ export default {
     "archive": "Архив",
     "planner": "Planner",
     "deepResearch": "Deep Research",
+    "agent": "Agent",
+    "soonBadge": "Скоро",
     "installApp": "Установить приложение",
     "whatsNew": "Что нового",
     "faq": "Частые вопросы",
@@ -244,7 +246,272 @@ export default {
     "progressShowDetails": "Показать подробности исследования",
     "progressHideDetails": "Скрыть подробности исследования",
     "navNewBadge": "Новинка",
-    "modelUpgradeNotice": "Теперь Deep Research использует GPT-6.2 Sol."
+    "modelUpgradeNotice": "Теперь Deep Research использует GPT-6.2 Sol.",
+    "deprecationNotice": "Deep Research скоро будет прекращён. Он продолжит работать полностью автономно в составе нового «Helmer Agent». Ваши предложения и отзывы всегда важны для нас — вы можете поделиться своими мыслями, связавшись с Helmer по адресу {email}. Мы только начинаем!"
+  },
+  "agent": {
+    "title": "Helmer Agent",
+    "navNewBadge": "Новое",
+    "navBetaBadge": "Бета",
+    "zeroTitle": "Какую задачу выполним сегодня?",
+    "zeroSubtitle": "Планируйте, направляйте и управляйте результатами.",
+    "zeroCards": {
+      "planner": {
+        "title": "Задачи",
+        "fallback": "Определить приоритеты",
+        "fallbackPrompt": "Определи мои приоритетные задачи на сегодня и составь краткий план",
+        "priorityCount": {
+          "one": "Ожидает {count} приоритетная задача",
+          "few": "Ожидают {count} приоритетные задачи",
+          "many": "Ожидают {count} приоритетных задач",
+          "other": "Ожидают {count} приоритетной задачи"
+        },
+        "priorityPrompt": "Выпиши мои приоритетные задачи и составь последовательный план на сегодня",
+        "openCount": {
+          "one": "{count} открытая задача",
+          "few": "{count} открытые задачи",
+          "many": "{count} открытых задач",
+          "other": "{count} открытой задачи"
+        },
+        "openPrompt": "Просмотри мои открытые задачи и помоги расставить приоритеты"
+      },
+      "research": {
+        "title": "Исследование",
+        "fallback": "Начать новое исследование",
+        "fallbackPrompt": "Начни актуальное исследование рынка на эту неделю",
+        "topicSubtitle": "Обновления: {topic}",
+        "topicPrompt": "Изучи последние обновления по теме «{topic}» и подготовь краткую сводку"
+      },
+      "build": {
+        "title": "Брифы",
+        "fallback": "Продолжить текущую работу",
+        "fallbackPrompt": "Проверь мой активный бриф и предложи следующие шаги",
+        "continueBrief": "Продолжить {name}",
+        "continuePrompt": "Проверь бриф «{name}» и предложи конкретные улучшения"
+      }
+    },
+    "placeholder": "Опишите задачу…",
+    "followUpPlaceholder": "Напишите далее…",
+    "mobilePlaceholder": "Опишите задачу…",
+    "mobileFollowUpPlaceholder": "Напишите далее…",
+    "autoLabel": "Auto",
+    "autoTooltip": "Подходящая модель выбирается автоматически для каждого шага.",
+    "send": "Запустить",
+    "stop": "Остановить",
+    "retry": "Повторить",
+    "newTask": "Новая задача",
+    "newChat": "Новый чат",
+    "plusMenuLabel": "Дополнительные действия",
+    "directExecuted": "Выполнено напрямую",
+    "back": "Назад",
+    "copy": "Копировать",
+    "copied": "Скопировано",
+    "starters": {
+      "roadmap": "Выпиши приоритетные задачи и составь дорожную карту",
+      "research": "Запусти исследование рынка на эту неделю",
+      "briefReview": "Проверь активный бриф"
+    },
+    "status": {
+      "idle": "Готов",
+      "working": "Выполняется",
+      "awaiting_approval": "Ждёт подтверждения",
+      "completed": "Готово",
+      "stopped": "Остановлено",
+      "failed": "Ошибка"
+    },
+    "planTitle": "План выполнения",
+    "stepsTitle": "Шаги выполнения",
+    "summaryTitle": "Итог",
+    "backgroundBadge": "Работает в фоне",
+    "workingHint": "Готовлю ответ…",
+    "statusHints": {
+      "responding": "Готовлю ответ…",
+      "readingHistory": "Смотрю историю чатов",
+      "usingPersonalization": "Использую персонализацию",
+      "readingPlanner": "Смотрю задачи Planner",
+      "readingBuild": "Смотрю брифы Build",
+      "readingResearch": "Смотрю записи исследований"
+    },
+    "stepsCount": {
+      "one": "{count} шаг",
+      "few": "{count} шага",
+      "many": "{count} шагов",
+      "other": "{count} шагов"
+    },
+    "stepsDone": {
+      "one": "{count} шаг выполнен",
+      "few": "{count} шага выполнено",
+      "many": "{count} шагов выполнено",
+      "other": "{count} шагов выполнено"
+    },
+    "openActiveRun": "Перейти к активной задаче",
+    "tools": {
+      "planner_read_tasks": "Проверены задачи Planner",
+      "build_list_briefs": "Проверен список брифов Build",
+      "build_read_brief": "Прочитан бриф Build",
+      "ask_read_history": "Проверена история чатов",
+      "ask_read_personalization": "Использована персонализация",
+      "deep_research_start": "Исследование рынка завершено",
+      "deep_research_read": "Прочитаны записи исследований",
+      "planner_add_tasks": "Предложено добавить задачи в Planner",
+      "planner_update_task": "Предложено обновить задачу в Planner",
+      "planner_delete_task": "Предложено удалить задачу в Planner",
+      "build_update_brief": "Предложено обновить бриф Build",
+      "count": {
+        "one": "{count} запись",
+        "few": "{count} записи",
+        "many": "{count} записей",
+        "other": "{count} записи"
+      },
+      "showDetails": "Показать подробности",
+      "hideDetails": "Скрыть подробности",
+      "durationMs": "{ms} мс",
+      "durationSec": "{sec} с"
+    },
+    "approvals": {
+      "badge": "Ждёт подтверждения",
+      "approvedBadge": "Подтверждено и выполнено",
+      "rejectedBadge": "Отклонено",
+      "approve": "Подтвердить",
+      "reject": "Отклонить",
+      "approving": "Выполняется…",
+      "notePlaceholder": "Необязательный комментарий…",
+      "changesPreview": "Предпросмотр изменений",
+      "before": "Было",
+      "after": "Стало",
+      "newTaskLabel": "Новая задача",
+      "removeTaskLabel": "Удаляемая задача",
+      "priorityHigh": "Приоритет",
+      "priorityNormal": "Обычный",
+      "titles": {
+        "plannerAdd": "Добавить {count} новых задач в Planner?",
+        "plannerUpdate": "Обновить задачу «{title}»?",
+        "plannerDelete": "Удалить задачу «{title}»?",
+        "briefUpdate": "Обновить {count} разделов в «{title}»?"
+      },
+      "fields": {
+        "title": "Заголовок",
+        "brief": "Текст брифа",
+        "summary": "Итог",
+        "timeframe": "Срок",
+        "status": "Статус",
+        "priority": "Приоритет"
+      },
+      "approvedToast": "Изменение подтверждено и применено.",
+      "rejectedToast": "Предложенное изменение отклонено."
+    },
+    "artifacts": {
+      "roadmap": "Дорожная карта",
+      "task_summary": "Сводка задач",
+      "research_report": "Отчёт исследования",
+      "brief_review": "Обзор брифа",
+      "highlights": "Основные выводы",
+      "gaps": "Пробелы",
+      "recommendations": "Рекомендации",
+      "sources": "Источники",
+      "openSource": "Открыть источник"
+    },
+    "activity": {
+      "title": "Activity",
+      "toggle": "Панель Activity",
+      "close": "Закрыть панель Activity",
+      "liveSection": "Текущий запуск",
+      "historySection": "История",
+      "searchPlaceholder": "Поиск по истории…",
+      "emptyHistory": "Сохранённых задач пока нет.",
+      "emptySearch": "Совпадений не найдено.",
+      "deleteThread": "Удалить",
+      "deletedToast": "Задача удалена из Activity.",
+      "loading": "Загрузка…",
+      "openRun": "Открыть",
+      "pendingCount": "Ждёт: {count}",
+      "backgroundActive": "Активно: {count}",
+      "noLiveRun": "Нет активных запусков.",
+      "threadDefault": "Новая задача",
+      "groups": {
+        "today": "Сегодня",
+        "yesterday": "Вчера",
+        "earlier": "Ранее"
+      }
+    },
+    "connectors": {
+      "title": "Доступы и подключения",
+      "subtitle": "Управляйте доступом агента внутри Helmer и в подключённых приложениях.",
+      "backgroundNote": "Фоновые операции в Agent включены по умолчанию.",
+      "openButton": "Доступы и подключения",
+      "activeCount": "{active}/{total}",
+      "enabled": "Активно",
+      "disabled": "Отключено",
+      "comingSoon": "Скоро",
+      "sections": {
+        "helmer": "Helmer",
+        "thirdParty": "Сторонние"
+      },
+      "thirdParty": {
+        "github": {
+          "name": "GitHub",
+          "description": "Доступ только для чтения к репозиториям, коммитам, задачам и PR."
+        },
+        "googleDrive": {
+          "name": "Google Drive",
+          "description": "Чтение и использование документов, таблиц и файлов брифов."
+        },
+        "microsoftWord": {
+          "name": "Microsoft Word",
+          "description": "Чтение и ссылки на документы Word (.docx)."
+        },
+        "microsoftExcel": {
+          "name": "Microsoft Excel",
+          "description": "Чтение таблиц и структурированных данных (.xlsx)."
+        }
+      },
+      "enableAction": "Включить",
+      "disableAction": "Отключить",
+      "configureAction": "Настройки",
+      "accessToggle": "Доступ к модулю",
+      "approvalTitle": "Использовать подтверждение перед изменением",
+      "approvalOnTitle": "Включено · Рекомендуется",
+      "approvalOnDesc": "Показывать карточку подтверждения в чате перед записью или изменением.",
+      "approvalOffTitle": "Выключено · Прямое выполнение",
+      "approvalOffDesc": "Выполнять действия в этом модуле сразу без дополнительного подтверждения.",
+      "savedToast": "Настройка доступа обновлена.",
+      "saveError": "Не удалось сохранить настройку доступа.",
+      "blockedNotice": "{names} сейчас отключён. Включите доступ в разделе Connectors.",
+      "items": {
+        "build": {
+          "name": "Build Access",
+          "description": "Чтение брифов и редактирование разделов при наличии доступа."
+        },
+        "planner": {
+          "name": "Planner Access",
+          "description": "Чтение, создание и обновление задач."
+        },
+        "research": {
+          "name": "Deep Research Access",
+          "description": "Запуск исследований и получение результатов."
+        },
+        "ask": {
+          "name": "Ask Access",
+          "description": "Чтение истории Ask и заметок персонализации."
+        }
+      }
+    },
+    "guest": {
+      "title": "Войдите, чтобы использовать Helmer Agent",
+      "description": "Запуск задач, подтверждения и отдельная история Activity защищены вашим аккаунтом.",
+      "action": "Войти"
+    },
+    "personalizationGate": {
+      "title": "Требуется персонализация",
+      "description": "Чтобы использовать Helmer Agent, необходимо включить персонализацию.",
+      "action": "Открыть персонализацию"
+    },
+    "errors": {
+      "runFailed": "Во время выполнения произошла ошибка. Вы можете повторить попытку.",
+      "stoppedMessage": "Выполнение остановлено. Вы можете запустить задачу снова.",
+      "loadFailed": "Не удалось загрузить данные Activity.",
+      "approvalFailed": "Не удалось применить решение. Попробуйте снова."
+    }
   },
   "profileMenu": {
     "ariaLabel": "Меню профиля пользователя",

@@ -188,6 +188,8 @@ export default {
     "archive": "Archivo",
     "planner": "Planner",
     "deepResearch": "Deep Research",
+    "agent": "Agent",
+    "soonBadge": "Pronto",
     "installApp": "Instalar aplicación",
     "whatsNew": "Novedades",
     "faq": "Preguntas frecuentes",
@@ -244,7 +246,272 @@ export default {
     "progressShowDetails": "Mostrar detalles de la investigación",
     "progressHideDetails": "Ocultar detalles de la investigación",
     "navNewBadge": "Nuevo",
-    "modelUpgradeNotice": "Deep Research ahora usa GPT-6.2 Sol."
+    "modelUpgradeNotice": "Deep Research ahora usa GPT-6.2 Sol.",
+    "deprecationNotice": "Deep Research se descontinuará pronto. Seguirá funcionando de forma totalmente autónoma dentro del nuevo \"Helmer Agent\". Tus sugerencias y comentarios siempre nos interesan; puedes compartir tus ideas escribiendo a Helmer a través de {email}. ¡Esto recién empieza!"
+  },
+  "agent": {
+    "title": "Helmer Agent",
+    "navNewBadge": "Nuevo",
+    "navBetaBadge": "Beta",
+    "zeroTitle": "¿Qué resolvemos hoy?",
+    "zeroSubtitle": "Planifica, coordina y gestiona tus resultados.",
+    "zeroCards": {
+      "planner": {
+        "title": "Tareas",
+        "fallback": "Define tus prioridades",
+        "fallbackPrompt": "Define mis tareas prioritarias de hoy y arma un plan breve",
+        "priorityCount": {
+          "one": "{count} tarea prioritaria pendiente",
+          "few": "{count} tareas prioritarias pendientes",
+          "many": "{count} tareas prioritarias pendientes",
+          "other": "{count} tareas prioritarias pendientes"
+        },
+        "priorityPrompt": "Enumera mis tareas prioritarias y crea un plan ordenado para hoy",
+        "openCount": {
+          "one": "{count} tarea abierta",
+          "few": "{count} tareas abiertas",
+          "many": "{count} tareas abiertas",
+          "other": "{count} tareas abiertas"
+        },
+        "openPrompt": "Revisa mis tareas abiertas y ayúdame a priorizarlas"
+      },
+      "research": {
+        "title": "Investigación",
+        "fallback": "Iniciar nueva investigación",
+        "fallbackPrompt": "Inicia una investigación de mercado enfocada para esta semana",
+        "topicSubtitle": "Novedades de {topic}",
+        "topicPrompt": "Investiga las novedades recientes sobre {topic} y resume los puntos clave"
+      },
+      "build": {
+        "title": "Briefs",
+        "fallback": "Continuar trabajo actual",
+        "fallbackPrompt": "Revisa mi brief activo y sugiere los próximos pasos",
+        "continueBrief": "Continuar {name}",
+        "continuePrompt": "Revisa el brief {name} y propón mejoras concretas"
+      }
+    },
+    "placeholder": "Escribe una tarea…",
+    "followUpPlaceholder": "Escribe seguimiento…",
+    "mobilePlaceholder": "Escribe una tarea…",
+    "mobileFollowUpPlaceholder": "Escribe seguimiento…",
+    "autoLabel": "Auto",
+    "autoTooltip": "El modelo adecuado se elige automáticamente en cada paso.",
+    "send": "Ejecutar",
+    "stop": "Detener",
+    "retry": "Reintentar",
+    "newTask": "Nueva tarea",
+    "newChat": "Nuevo chat",
+    "plusMenuLabel": "Más opciones",
+    "directExecuted": "Aplicado directamente",
+    "back": "Atrás",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "starters": {
+      "roadmap": "Lista mis tareas prioritarias y crea una hoja de ruta",
+      "research": "Inicia una investigación de mercado para esta semana",
+      "briefReview": "Revisa mi brief activo"
+    },
+    "status": {
+      "idle": "Listo",
+      "working": "Trabajando",
+      "awaiting_approval": "Te necesita",
+      "completed": "Hecho",
+      "stopped": "Detenido",
+      "failed": "Error"
+    },
+    "planTitle": "Plan de ejecución",
+    "stepsTitle": "Pasos de actividad",
+    "summaryTitle": "Resumen",
+    "backgroundBadge": "En segundo plano",
+    "workingHint": "Preparando respuesta…",
+    "statusHints": {
+      "responding": "Preparando respuesta…",
+      "readingHistory": "Revisando tu historial de chats",
+      "usingPersonalization": "Usando tu personalización",
+      "readingPlanner": "Revisando tus tareas de Planner",
+      "readingBuild": "Revisando tus briefs de Build",
+      "readingResearch": "Revisando notas de investigación"
+    },
+    "stepsCount": {
+      "one": "{count} paso",
+      "few": "{count} pasos",
+      "many": "{count} pasos",
+      "other": "{count} pasos"
+    },
+    "stepsDone": {
+      "one": "{count} paso completado",
+      "few": "{count} pasos completados",
+      "many": "{count} pasos completados",
+      "other": "{count} pasos completados"
+    },
+    "openActiveRun": "Abrir ejecución activa",
+    "tools": {
+      "planner_read_tasks": "Tareas de Planner revisadas",
+      "build_list_briefs": "Lista de briefs revisada",
+      "build_read_brief": "Brief de Build leído",
+      "ask_read_history": "Historial de chats revisado",
+      "ask_read_personalization": "Personalización aplicada",
+      "deep_research_start": "Investigación de mercado completada",
+      "deep_research_read": "Registros de investigación leídos",
+      "planner_add_tasks": "Propuesta para añadir tareas en Planner",
+      "planner_update_task": "Propuesta para actualizar tarea en Planner",
+      "planner_delete_task": "Propuesta para eliminar tarea en Planner",
+      "build_update_brief": "Propuesta para actualizar brief en Build",
+      "count": {
+        "one": "{count} elemento",
+        "few": "{count} elementos",
+        "many": "{count} elementos",
+        "other": "{count} elementos"
+      },
+      "showDetails": "Mostrar detalles",
+      "hideDetails": "Ocultar detalles",
+      "durationMs": "{ms} ms",
+      "durationSec": "{sec} s"
+    },
+    "approvals": {
+      "badge": "Te necesita",
+      "approvedBadge": "Aprobado y aplicado",
+      "rejectedBadge": "Rechazado",
+      "approve": "Aprobar",
+      "reject": "Rechazar",
+      "approving": "Aplicando…",
+      "notePlaceholder": "Nota opcional…",
+      "changesPreview": "Vista previa de cambios",
+      "before": "Antes",
+      "after": "Después",
+      "newTaskLabel": "Tarea a añadir",
+      "removeTaskLabel": "Tarea a eliminar",
+      "priorityHigh": "Prioridad",
+      "priorityNormal": "Estándar",
+      "titles": {
+        "plannerAdd": "¿Añadir {count} tareas nuevas a Planner?",
+        "plannerUpdate": "¿Actualizar la tarea «{title}»?",
+        "plannerDelete": "¿Eliminar la tarea «{title}»?",
+        "briefUpdate": "¿Actualizar {count} secciones en «{title}»?"
+      },
+      "fields": {
+        "title": "Título",
+        "brief": "Brief",
+        "summary": "Resumen",
+        "timeframe": "Plazo",
+        "status": "Estado",
+        "priority": "Prioridad"
+      },
+      "approvedToast": "Cambio aprobado y aplicado.",
+      "rejectedToast": "Cambio propuesto rechazado."
+    },
+    "artifacts": {
+      "roadmap": "Hoja de ruta",
+      "task_summary": "Resumen de tareas",
+      "research_report": "Informe de investigación",
+      "brief_review": "Revisión de brief",
+      "highlights": "Hallazgos clave",
+      "gaps": "Vacíos detectados",
+      "recommendations": "Recomendaciones",
+      "sources": "Fuentes",
+      "openSource": "Abrir fuente"
+    },
+    "activity": {
+      "title": "Activity",
+      "toggle": "Panel de Activity",
+      "close": "Cerrar panel de Activity",
+      "liveSection": "Ejecución actual",
+      "historySection": "Historial",
+      "searchPlaceholder": "Buscar en el historial…",
+      "emptyHistory": "Aún no hay tareas guardadas.",
+      "emptySearch": "No se encontraron resultados.",
+      "deleteThread": "Eliminar",
+      "deletedToast": "Tarea eliminada de Activity.",
+      "loading": "Cargando…",
+      "openRun": "Abrir",
+      "pendingCount": "{count} pendiente",
+      "backgroundActive": "{count} activas",
+      "noLiveRun": "No hay ejecuciones activas.",
+      "threadDefault": "Nueva tarea",
+      "groups": {
+        "today": "Hoy",
+        "yesterday": "Ayer",
+        "earlier": "Anteriores"
+      }
+    },
+    "connectors": {
+      "title": "Permisos y conectores",
+      "subtitle": "Gestiona a qué puede acceder el agente en Helmer y en aplicaciones conectadas.",
+      "backgroundNote": "Las operaciones en segundo plano están activadas por defecto en Agent.",
+      "openButton": "Permisos y conectores",
+      "activeCount": "{active}/{total}",
+      "enabled": "Activo",
+      "disabled": "Desactivado",
+      "comingSoon": "Próximamente",
+      "sections": {
+        "helmer": "Helmer",
+        "thirdParty": "Terceros"
+      },
+      "thirdParty": {
+        "github": {
+          "name": "GitHub",
+          "description": "Acceso de solo lectura a repositorios, commits, issues y PRs."
+        },
+        "googleDrive": {
+          "name": "Google Drive",
+          "description": "Leer y consultar documentos, hojas y archivos de brief."
+        },
+        "microsoftWord": {
+          "name": "Microsoft Word",
+          "description": "Leer y referenciar documentos de Word (.docx)."
+        },
+        "microsoftExcel": {
+          "name": "Microsoft Excel",
+          "description": "Leer hojas de cálculo, tablas y datos estructurados (.xlsx)."
+        }
+      },
+      "enableAction": "Activar",
+      "disableAction": "Desactivar",
+      "configureAction": "Ajustes",
+      "accessToggle": "Acceso al módulo",
+      "approvalTitle": "Usar confirmación previa",
+      "approvalOnTitle": "Activado · Recomendado",
+      "approvalOnDesc": "Mostrar una tarjeta de aprobación antes de escribir o editar.",
+      "approvalOffTitle": "Desactivado · Ejecución directa",
+      "approvalOffDesc": "Ejecutar las acciones de este módulo directamente sin pedir confirmación.",
+      "savedToast": "Permiso actualizado.",
+      "saveError": "No se pudo guardar el permiso.",
+      "blockedNotice": "{names} está desactivado. Actívalo en Connectors para continuar.",
+      "items": {
+        "build": {
+          "name": "Build Access",
+          "description": "Leer briefs y editar secciones cuando esté permitido."
+        },
+        "planner": {
+          "name": "Planner Access",
+          "description": "Leer, crear y actualizar tareas."
+        },
+        "research": {
+          "name": "Deep Research Access",
+          "description": "Iniciar investigaciones y consultar resultados."
+        },
+        "ask": {
+          "name": "Ask Access",
+          "description": "Leer historial de Ask y notas de personalización."
+        }
+      }
+    },
+    "guest": {
+      "title": "Inicia sesión para usar Helmer Agent",
+      "description": "La ejecución de tareas, las aprobaciones y el historial aislado de Activity están protegidos por tu cuenta.",
+      "action": "Iniciar sesión"
+    },
+    "personalizationGate": {
+      "title": "Se requiere personalización",
+      "description": "La personalización debe estar activada para usar Helmer Agent.",
+      "action": "Abrir personalización"
+    },
+    "errors": {
+      "runFailed": "Ocurrió un error durante la ejecución. Puedes intentarlo de nuevo.",
+      "stoppedMessage": "La ejecución se detuvo. Puedes volver a iniciarla cuando quieras.",
+      "loadFailed": "No se pudieron cargar los datos de Activity.",
+      "approvalFailed": "No se pudo aplicar esta decisión. Inténtalo de nuevo."
+    }
   },
   "profileMenu": {
     "ariaLabel": "Menú del perfil de usuario",

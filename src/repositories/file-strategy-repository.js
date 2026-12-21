@@ -1212,6 +1212,113 @@ export class FileStrategyRepository {
   }
 
   /**
+   * Whitelisted update for Build brief/sections executed through Agent approval gate.
+   * Supports idempotent replay via clientSaveId and preserves tenant/core fields.
+   * @param {string} id
+   * @param {string} ownerId
+   * @param {{ title?: string, brief?: string, summary?: string, sectionUpdates?: Array<{ sectionId: string, title?: string, summary?: string, content?: string, bullets?: string[] }> }} patch
+   * @param {string} [changeRequest]
+   * @param {{ clientSaveId?: string | null }} [options]
+   * @returns {Promise<object | null>}
+   */
+  async updateBriefSections(id, ownerId, patch = {}, changeRequest = "Agent update", { clientSaveId = null } = {}) {
+    if (!id || !ownerId || !patch || typeof patch !== "object") return null;
+
+    const updatedRecord = await this.mutateTenant(ownerId, (records) => {
+      const index = records.findIndex((record) => record.id === id && record.ownerId === ownerId);
+      if (index === -1) return { records, result: null };
+
+      const record = records[index];
+      if (isExpiredGroundedStrategyRecord(record)) {
+        records.splice(index, 1);
+        return { records, result: null };
+      }
+      if (clientSaveId && (record.versions || []).some((v) => v.clientSaveId === clientSaveId)) {
+        return { records, result: record };
+      }
+
+      const now = new Date().toISOString();
+      const nextStrategy = record.strategy && typeof record.strategy === "object"
+        ? structuredClone(record.strategy)
+        : { title: record.title || "Untitled Strategy", summary: "", sections: [] };
+
+      const nextTitle = typeof patch.title === "string" && patch.title.trim()
+        ? patch.title.trim().slice(0, 300)
+        : record.title;
+      const nextBrief = typeof patch.brief === "string" && patch.brief.trim()
+        ? patch.brief.trim().slice(0, 8000)
+        : record.brief;
+
+      nextStrategy.title = nextTitle;
+      if (typeof patch.summary === "string" && patch.summary.trim()) {
+        nextStrategy.summary = patch.summary.trim().slice(0, 12000);
+      }
+
+      if (Array.isArray(patch.sectionUpdates) && patch.sectionUpdates.length > 0) {
+        const currentSections = Array.isArray(nextStrategy.sections) ? [...nextStrategy.sections] : [];
+        for (const update of patch.sectionUpdates) {
+          if (!update || typeof update.sectionId !== "string" || !update.sectionId.trim()) continue;
+          const sid = update.sectionId.trim().slice(0, 80);
+          const secIdx = currentSections.findIndex((s) => s && s.id === sid);
+          if (secIdx === -1) continue;
+          const existing = currentSections[secIdx];
+          currentSections[secIdx] = {
+            ...existing,
+            id: existing.id,
+            ...(typeof update.title === "string" && update.title.trim() ? { title: update.title.trim().slice(0, 300) } : {}),
+            ...(typeof update.summary === "string" ? { summary: update.summary.trim().slice(0, 800) } : {}),
+            ...(typeof update.content === "string" && update.content.trim() ? { content: update.content.trim().slice(0, 12000) } : {}),
+            ...(Array.isArray(update.bullets)
+              ? { bullets: update.bullets.map((b) => String(b || "").trim().slice(0, 3000)).filter(Boolean).slice(0, 12) }
+              : {}),
+          };
+        }
+        nextStrategy.sections = currentSections;
+      }
+
+      const isGrounded = isGroundedStrategyRecord(record);
+      const version = {
+        id: randomUUID(),
+        versionNumber: (record.versions || []).length + 1,
+        data: structuredClone(nextStrategy),
+        ...(isGrounded ? { searchGrounded: true } : {}),
+        changeRequest: String(changeRequest || "Agent update").trim().slice(0, 500),
+        clientSaveId: clientSaveId || null,
+        createdAt: now,
+      };
+
+      records[index] = {
+        ...record,
+        id: record.id,
+        ownerId: record.ownerId,
+        createdAt: record.createdAt,
+        title: nextTitle,
+        brief: nextBrief,
+        strategy: nextStrategy,
+        ...(isGrounded ? { searchGrounded: true } : {}),
+        status: "saved",
+        currentVersionId: version.id,
+        versions: [...(record.versions || []), version],
+        updatedAt: now,
+      };
+
+      if (isGrounded) {
+        rememberGroundedStrategyProvenance(ownerId, records[index], {
+          strategyId: id,
+          clientSaveId: clientSaveId || record.clientSaveId,
+        });
+      }
+
+      return { records, result: records[index] };
+    });
+
+    if (updatedRecord && isGroundedStrategyRecord(updatedRecord)) {
+      await this.persistOwnerProvenance(ownerId).catch(() => {});
+    }
+    return updatedRecord;
+  }
+
+  /**
    * Duplicate an existing strategy.
    * @param {string} id
    * @param {string} ownerId

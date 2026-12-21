@@ -1,0 +1,2397 @@
+/// <reference path="../types/browser.d.ts" />
+
+const SESSION_THREAD_KEY = "helmer_active_agent_thread";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONNECTOR_IDS = ["build", "planner", "ask"];
+
+function defaultConnectors() {
+  return {
+    build: { enabled: true, requireApproval: true },
+    planner: { enabled: true, requireApproval: true },
+    ask: { enabled: true, requireApproval: true },
+  };
+}
+
+function prefersReducedMotion() {
+  try {
+    return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
+  } catch {
+    return false;
+  }
+}
+
+function el(tag, className = "", text = undefined) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function createSvgIcon(paths, size = 16, viewBox = "0 0 24 24", strokeWidth = 1.75) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", viewBox);
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", String(strokeWidth));
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const spec of paths) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", spec.tag || "path");
+    for (const [k, v] of Object.entries(spec)) {
+      if (k !== "tag") node.setAttribute(k, String(v));
+    }
+    svg.appendChild(node);
+  }
+  return svg;
+}
+
+function safeExternalUrl(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function formatPluralKey(t, lang, baseKey, count) {
+  const safeCount = Number.isFinite(Number(count)) ? Number(count) : 0;
+  let form = "other";
+  try {
+    const rules = new Intl.PluralRules(lang || "az");
+    const cat = rules.select(safeCount);
+    if (["one", "few", "many", "other"].includes(cat)) form = cat;
+  } catch {}
+  return t(`${baseKey}.${form}`, { count: safeCount });
+}
+
+function getDateGroupKey(rawDate) {
+  if (!rawDate) return "earlier";
+  const d = new Date(rawDate);
+  if (Number.isNaN(d.getTime())) return "earlier";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+  const ts = d.getTime();
+  if (ts >= startOfToday) return "today";
+  if (ts >= startOfYesterday) return "yesterday";
+  return "earlier";
+}
+
+function moduleIcon(moduleName) {
+  if (moduleName === "planner") {
+    return createSvgIcon([
+      { tag: "rect", x: 3, y: 4, width: 18, height: 18, rx: 2 },
+      { d: "M8 2v4M16 2v4M3 10h18" },
+    ], 14);
+  }
+  if (moduleName === "build") {
+    return createSvgIcon([
+      { tag: "rect", x: 4, y: 3, width: 16, height: 18, rx: 2 },
+      { d: "M8 8h8M8 12h8M8 16h5" },
+    ], 14);
+  }
+  if (moduleName === "research") {
+    return createSvgIcon([
+      { tag: "circle", cx: 11, cy: 11, r: 7 },
+      { d: "m16.5 16.5 4 4" },
+    ], 14);
+  }
+  if (moduleName === "ask") {
+    return createSvgIcon([
+      { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" },
+    ], 14);
+  }
+  return createSvgIcon([{ tag: "polygon", points: "12 3 14.5 9.5 21 12 14.5 14.5 12 21 9.5 14.5 3 12 9.5 9.5" }], 14);
+}
+
+function cleanSingleLine(raw) {
+  return String(raw || "").replace(/\s+/g, " ").trim();
+}
+
+function cleanDisplayTitle(raw) {
+  return String(raw || "")
+    .replace(/\s*(?:…|\.{3,})\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const GENERIC_CHAT_TITLE_RE = /^(yeni söhbət|new chat|yeni sohbet|nuevo chat|новый чат|salam|hello|hi|merhaba|hola|привет|ask|helmer|deep research)$/i;
+
+/**
+ * Pure JSON-first builder for the 3 dynamic Helmer Agent Zero State cards.
+ * Zero model/API calls; strictly respects active connector permissions.
+ */
+export function buildDynamicZeroCards({
+  state = null,
+  connectors = null,
+  t,
+  lang = "az",
+}) {
+  const safeConnectors = connectors || defaultConnectors();
+  const plannerEnabled = safeConnectors.planner?.enabled !== false;
+  const researchEnabled = true;
+  const buildEnabled = safeConnectors.build?.enabled !== false;
+  const askEnabled = safeConnectors.ask?.enabled !== false;
+
+  // 1. Planner card
+  let plannerSubtitle = t("agent.zeroCards.planner.fallback");
+  let plannerPrompt = t("agent.zeroCards.planner.fallbackPrompt");
+  if (plannerEnabled && Array.isArray(state?.plannerTasks)) {
+    const openTasks = state.plannerTasks.filter((task) => task && !task.completed);
+    const priorityTasks = openTasks.filter((task) => task.isPriority === true || task.priority === "high");
+    if (priorityTasks.length > 0) {
+      plannerSubtitle = formatPluralKey(t, lang, "agent.zeroCards.planner.priorityCount", priorityTasks.length);
+      plannerPrompt = t("agent.zeroCards.planner.priorityPrompt");
+    } else if (openTasks.length > 0) {
+      plannerSubtitle = formatPluralKey(t, lang, "agent.zeroCards.planner.openCount", openTasks.length);
+      plannerPrompt = t("agent.zeroCards.planner.openPrompt");
+    }
+  }
+
+  // 2. Research card (topic from Ask chat title -> Personalization industry/brand -> Build brief)
+  let researchSubtitle = t("agent.zeroCards.research.fallback");
+  let researchPrompt = t("agent.zeroCards.research.fallbackPrompt");
+  if (researchEnabled) {
+    let topic = "";
+    if (askEnabled && Array.isArray(state?.savedChats)) {
+      const candidates = [...state.savedChats]
+        .filter((chat) => chat && typeof chat.title === "string" && chat.title.trim())
+        .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+      const useful = candidates.find((chat) => !GENERIC_CHAT_TITLE_RE.test(chat.title.trim()));
+      if (useful) topic = cleanSingleLine(useful.title);
+    }
+    if (!topic && askEnabled && state?.currentUser?.settings) {
+      const s = state.currentUser.settings;
+      const fromProfile = typeof s.industry === "string" && s.industry.trim()
+        ? s.industry.trim()
+        : (typeof s.brandName === "string" && s.brandName.trim() ? s.brandName.trim() : "");
+      if (fromProfile) topic = cleanSingleLine(fromProfile);
+    }
+    if (!topic && buildEnabled && Array.isArray(state?.savedStrategies)) {
+      const sortedBriefs = [...state.savedStrategies]
+        .filter((item) => item && (item.title || item.brief))
+        .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+      if (sortedBriefs[0]) topic = cleanSingleLine(sortedBriefs[0].title || sortedBriefs[0].brief);
+    }
+    if (topic) {
+      researchSubtitle = t("agent.zeroCards.research.topicSubtitle", { topic });
+      researchPrompt = t("agent.zeroCards.research.topicPrompt", { topic });
+    }
+  }
+
+  // 3. Build card
+  let buildSubtitle = t("agent.zeroCards.build.fallback");
+  let buildPrompt = t("agent.zeroCards.build.fallbackPrompt");
+  if (buildEnabled && Array.isArray(state?.savedStrategies)) {
+    const sortedBriefs = [...state.savedStrategies]
+      .filter((item) => item && (item.title || item.brief))
+      .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+    if (sortedBriefs[0]) {
+      const name = cleanSingleLine(sortedBriefs[0].title || sortedBriefs[0].brief);
+      if (name) {
+        buildSubtitle = t("agent.zeroCards.build.continueBrief", { name });
+        buildPrompt = t("agent.zeroCards.build.continuePrompt", { name });
+      }
+    }
+  }
+
+  return [
+    { id: "planner", title: t("agent.zeroCards.planner.title"), subtitle: plannerSubtitle, prompt: plannerPrompt },
+    { id: "research", title: t("agent.zeroCards.research.title"), subtitle: researchSubtitle, prompt: researchPrompt },
+    { id: "build", title: t("agent.zeroCards.build.title"), subtitle: buildSubtitle, prompt: buildPrompt },
+  ];
+}
+
+function zeroCardIcon(cardId) {
+  if (cardId === "planner") {
+    return createSvgIcon([{ d: "M4 7h16M4 12h12M4 17h8" }], 20, "0 0 24 24", 1.75);
+  }
+  if (cardId === "research") {
+    return createSvgIcon([
+      { tag: "circle", cx: 11, cy: 11, r: 7 },
+      { d: "m20 20-3.5-3.5" },
+    ], 20, "0 0 24 24", 1.75);
+  }
+  return createSvgIcon([
+    { tag: "rect", x: 5, y: 3, width: 14, height: 18, rx: 2.5 },
+    { d: "M9 8h6M9 12h6M9 16h3" },
+  ], 20, "0 0 24 24", 1.75);
+}
+
+/**
+ * Isolated Helmer Agent Workspace controller.
+ */
+export function createAgentWorkspace({
+  api,
+  t,
+  getLanguage,
+  formatDate,
+  formatTime,
+  showToast,
+  renderRichText,
+  isIdentityStale,
+  getState,
+  onMutationCommitted = (_payload) => {},
+  onStatusIndicatorChange = (_indicator) => {},
+  onFeedback = (_interactionId, _signal) => {},
+  openAuthModal = () => {},
+  openPersonalizationSettings = () => {},
+}) {
+  let rootContainer = null;
+  let threads = [];
+  let activeThreadId = null;
+  let activeThread = null;
+  let activeRuns = [];
+  let activityOpen = false;
+  let connectorsOpen = false;
+  let expandedConnectorId = null;
+  let plusMenuOpen = false;
+  let connectors = defaultConnectors();
+  let connectorsLoadedForUser = null;
+  let searchQuery = "";
+  let draft = "";
+  let submitting = false;
+  let loadingThread = false;
+  let lastError = null;
+  let streamController = null;
+  let streamRunId = null;
+  let pollTimer = null;
+  let animateDockEnter = false;
+  let animateZeroEnter = false;
+  let animateConnectorsEnter = false;
+  let ambientIntroStartedAt = 0;
+  let currentZeroCards = [];
+  const expandedRuns = new Set();
+  const expandedTools = new Set();
+  const seenBlocks = new Set();
+  const decidingActions = new Set();
+  const savingConnectors = new Set();
+  const notifiedDirectSteps = new Set();
+  const approvalNotes = new Map();
+  const runFeedback = new Map();
+
+  function refreshZeroCards() {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const grid = rootContainer.querySelector(".agent-zero-cards");
+    if (!grid) return;
+    const cards = buildDynamicZeroCards({
+      state: getState(),
+      connectors,
+      t,
+      lang: getLanguage(),
+    });
+    currentZeroCards = cards;
+    for (const card of cards) {
+      const node = grid.querySelector(`[data-agent-zero-card="${card.id}"]`);
+      if (!(node instanceof HTMLElement)) continue;
+      node.dataset.prompt = card.prompt;
+      const titleEl = node.querySelector(".agent-zero-card-title");
+      const subEl = node.querySelector(".agent-zero-card-subtitle");
+      if (titleEl && titleEl.textContent !== card.title) titleEl.textContent = card.title;
+      if (subEl && subEl.textContent !== card.subtitle) subEl.textContent = card.subtitle;
+    }
+  }
+
+  function setPlusMenuOpen(nextOpen) {
+    plusMenuOpen = Boolean(nextOpen);
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const popover = rootContainer.querySelector(".agent-plus-popover");
+    const trigger = rootContainer.querySelector(".agent-plus-btn");
+    if (popover instanceof HTMLElement) {
+      popover.classList.toggle("is-open", plusMenuOpen);
+      popover.setAttribute("aria-hidden", String(!plusMenuOpen));
+      if ("inert" in popover) popover.inert = !plusMenuOpen;
+    }
+    if (trigger instanceof HTMLElement) {
+      trigger.setAttribute("aria-expanded", String(plusMenuOpen));
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("click", (event) => {
+      if (!plusMenuOpen || !rootContainer) return;
+      const target = event.target;
+      if (target instanceof Node && !rootContainer.querySelector(".agent-plus-wrap")?.contains(target)) {
+        setPlusMenuOpen(false);
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        if (plusMenuOpen) setPlusMenuOpen(false);
+        else if (activityOpen) setActivityOpen(false);
+      }
+    });
+  }
+
+  function isPersonalizationEnabled() {
+    return getState()?.currentUser?.settings?.personalIntelligence === true;
+  }
+
+  function isMobileViewport() {
+    return typeof window !== "undefined" && window.innerWidth <= 767;
+  }
+
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      const mobileMq = window.matchMedia("(max-width: 767px)");
+      const onMobileChange = () => {
+        if (rootContainer && rootContainer.isConnected) repaint();
+      };
+      if (typeof mobileMq.addEventListener === "function") {
+        mobileMq.addEventListener("change", onMobileChange);
+      }
+    } catch {}
+  }
+
+  async function loadConnectors({ force = false } = {}) {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) {
+      connectors = defaultConnectors();
+      connectorsLoadedForUser = null;
+      return connectors;
+    }
+    if (!force && connectorsLoadedForUser === expectedUserId) return connectors;
+    try {
+      const data = await api("/api/agent/connectors");
+      if (isIdentityStale(epoch, expectedUserId)) return connectors;
+      if (data?.connectors && typeof data.connectors === "object") {
+        connectors = { ...defaultConnectors(), ...data.connectors };
+        connectorsLoadedForUser = expectedUserId;
+        repaint();
+      }
+    } catch {}
+    return connectors;
+  }
+
+  async function updateConnectorSetting(connectorId, patch) {
+    if (!CONNECTOR_IDS.includes(connectorId) || savingConnectors.has(connectorId)) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    const prev = { ...connectors[connectorId] };
+    connectors = {
+      ...connectors,
+      [connectorId]: {
+        enabled: typeof patch.enabled === "boolean" ? patch.enabled : prev.enabled,
+        requireApproval: typeof patch.requireApproval === "boolean" ? patch.requireApproval : prev.requireApproval,
+      },
+    };
+    savingConnectors.add(connectorId);
+    repaint();
+
+    try {
+      const res = await api(`/api/agent/connectors/${encodeURIComponent(connectorId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      if (res?.connectors && typeof res.connectors === "object") {
+        connectors = { ...defaultConnectors(), ...res.connectors };
+        connectorsLoadedForUser = expectedUserId;
+      }
+      showToast(t("agent.connectors.savedToast"), "success");
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        connectors = { ...connectors, [connectorId]: prev };
+        showToast(t("agent.connectors.saveError"), "error");
+      }
+    } finally {
+      savingConnectors.delete(connectorId);
+      repaint();
+    }
+  }
+
+  function openConnectors(focusConnectorId = null) {
+    setPlusMenuOpen(false);
+    setActivityOpen(false);
+    connectorsOpen = true;
+    animateConnectorsEnter = true;
+    if (focusConnectorId && CONNECTOR_IDS.includes(focusConnectorId)) {
+      expandedConnectorId = focusConnectorId;
+    }
+    void loadConnectors({ force: true });
+    repaint();
+  }
+
+  function closeConnectors() {
+    if (!connectorsOpen) return;
+    const doClose = () => {
+      connectorsOpen = false;
+      expandedConnectorId = null;
+      if (!activeThread) animateZeroEnter = true;
+      repaint();
+    };
+    if (prefersReducedMotion() || !rootContainer) {
+      doClose();
+      return;
+    }
+    const view = rootContainer.querySelector(".agent-connectors-view");
+    if (view instanceof HTMLElement) {
+      view.classList.add("is-exiting");
+      setTimeout(doClose, 175);
+    } else {
+      doClose();
+    }
+  }
+
+  function setActivityOpen(nextOpen) {
+    activityOpen = Boolean(nextOpen);
+    if (activityOpen) void loadThreads();
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const panel = rootContainer.querySelector(".agent-activity-panel");
+    const backdrop = rootContainer.querySelector(".agent-activity-backdrop");
+    const toggleBtn = rootContainer.querySelector("[data-agent-activity-toggle]");
+    if (panel instanceof HTMLElement) {
+      panel.classList.toggle("is-open", activityOpen);
+      panel.setAttribute("aria-hidden", String(!activityOpen));
+      if ("inert" in panel) panel.inert = !activityOpen;
+    }
+    if (backdrop instanceof HTMLElement) {
+      backdrop.classList.toggle("is-open", activityOpen);
+      backdrop.setAttribute("aria-hidden", String(!activityOpen));
+    }
+    if (toggleBtn instanceof HTMLElement) {
+      toggleBtn.classList.toggle("is-active", activityOpen);
+      toggleBtn.setAttribute("aria-expanded", String(activityOpen));
+    }
+  }
+
+  function markEntrance(node, key) {
+    if (!key) return node;
+    if (!seenBlocks.has(key)) {
+      seenBlocks.add(key);
+      node.classList.add("is-entering");
+    }
+    return node;
+  }
+
+  function isDesktop() {
+    return typeof window !== "undefined" && window.innerWidth > 960;
+  }
+
+  function rememberThread(threadId) {
+    const userId = getState()?.currentUser?.id || null;
+    try {
+      if (userId && threadId && UUID_RE.test(threadId)) {
+        sessionStorage.setItem(SESSION_THREAD_KEY, JSON.stringify({ ownerId: userId, threadId }));
+      } else {
+        sessionStorage.removeItem(SESSION_THREAD_KEY);
+      }
+    } catch {}
+  }
+
+  function stopLiveSync() {
+    if (streamController) {
+      try { streamController.abort(); } catch {}
+      streamController = null;
+      streamRunId = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function getIndicatorState() {
+    const hasAwaiting = activeRuns.some((r) => r?.status === "awaiting_approval");
+    const hasWorking = activeRuns.some((r) => r?.status === "working");
+    const status = hasAwaiting ? "awaiting_approval" : hasWorking ? "working" : "idle";
+    return { active: hasAwaiting || hasWorking, status, count: activeRuns.length };
+  }
+
+  function emitIndicator() {
+    try { onStatusIndicatorChange(getIndicatorState()); } catch {}
+  }
+
+  function getLatestRunFromThread() {
+    if (!activeThread || !Array.isArray(activeThread.messages)) return null;
+    for (let i = activeThread.messages.length - 1; i >= 0; i--) {
+      const m = activeThread.messages[i];
+      if (m?.type === "agent_run" && m?.agentRun) return m.agentRun;
+    }
+    return null;
+  }
+
+  function upsertRunSnapshot(updatedRun) {
+    if (!updatedRun?.runId) return;
+    const isActive = updatedRun.status === "working" || updatedRun.status === "awaiting_approval";
+    const others = activeRuns.filter((r) => r.runId !== updatedRun.runId);
+    activeRuns = isActive ? [updatedRun, ...others] : others;
+    emitIndicator();
+
+    if (activeThread && activeThread.id === updatedRun.threadId) {
+      const msgs = Array.isArray(activeThread.messages) ? [...activeThread.messages] : [];
+      const idx = msgs.findIndex((m) => m?.type === "agent_run" && m?.agentRunId === updatedRun.runId);
+      const nextMsg = {
+        role: "assistant",
+        type: "agent_run",
+        agentRunId: updatedRun.runId,
+        content: updatedRun.summary || "",
+        agentRun: updatedRun,
+      };
+      if (idx >= 0) msgs[idx] = { ...msgs[idx], ...nextMsg };
+      else msgs.push(nextMsg);
+      activeThread = {
+        ...activeThread,
+        status: updatedRun.status,
+        activeRunId: isActive ? updatedRun.runId : null,
+        pendingApprovalCount: (updatedRun.approvals || []).filter((a) => a.status === "pending").length,
+        messages: msgs,
+      };
+    }
+
+    if (Array.isArray(updatedRun.steps)) {
+      for (const step of updatedRun.steps) {
+        if (step?.autoExecuted && step.status === "done" && step.id && !notifiedDirectSteps.has(step.id)) {
+          notifiedDirectSteps.add(step.id);
+          try { onMutationCommitted({ toolName: step.toolName }); } catch {}
+        }
+      }
+    }
+
+    const threadIdx = threads.findIndex((item) => item.id === updatedRun.threadId);
+    if (threadIdx >= 0) {
+      const next = [...threads];
+      next[threadIdx] = {
+        ...next[threadIdx],
+        status: updatedRun.status,
+        activeRunId: isActive ? updatedRun.runId : null,
+        pendingApprovalCount: (updatedRun.approvals || []).filter((a) => a.status === "pending").length,
+        updatedAt: new Date(updatedRun.updatedAt || Date.now()).toISOString(),
+      };
+      threads = next;
+    }
+  }
+
+  function repaint() {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const activeEl = document.activeElement;
+    const focusKey = activeEl instanceof HTMLElement ? activeEl.getAttribute("data-agent-focus") : null;
+    const isTextControl = activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
+    const selectionStart = isTextControl ? activeEl.selectionStart : null;
+    const selectionEnd = isTextControl ? activeEl.selectionEnd : null;
+
+    const prevScroll = rootContainer.querySelector(".agent-scroll");
+    const prevScrollTop = prevScroll ? prevScroll.scrollTop : 0;
+    const wasNearBottom = prevScroll
+      ? prevScroll.scrollHeight - prevScroll.scrollTop - prevScroll.clientHeight < 56
+      : true;
+    const prevActivityBody = rootContainer.querySelector(".agent-activity-body");
+    const prevActivityScrollTop = prevActivityBody ? prevActivityBody.scrollTop : 0;
+
+    render(rootContainer);
+
+    const nextScroll = rootContainer.querySelector(".agent-scroll");
+    if (nextScroll) {
+      const latestRun = getLatestRunFromThread();
+      if (wasNearBottom && latestRun?.status === "working") {
+        nextScroll.scrollTop = nextScroll.scrollHeight;
+      } else {
+        nextScroll.scrollTop = prevScrollTop;
+      }
+    }
+    const nextActivityBody = rootContainer.querySelector(".agent-activity-body");
+    if (nextActivityBody) {
+      nextActivityBody.scrollTop = prevActivityScrollTop;
+    }
+    if (focusKey) {
+      const match = [...rootContainer.querySelectorAll("[data-agent-focus]")].find(
+        (node) => node.getAttribute("data-agent-focus") === focusKey
+      );
+      if (match instanceof HTMLElement) {
+        try {
+          match.focus({ preventScroll: true });
+        } catch {
+          match.focus();
+        }
+        if (
+          (match instanceof HTMLInputElement || match instanceof HTMLTextAreaElement) &&
+          typeof selectionStart === "number" &&
+          typeof selectionEnd === "number"
+        ) {
+          try {
+            match.setSelectionRange(selectionStart, selectionEnd);
+          } catch {}
+        }
+      }
+    }
+  }
+
+  function ensureStreamForRun(runId) {
+    if (!runId || !UUID_RE.test(runId) || streamRunId === runId) return;
+    stopLiveSync();
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId) return;
+
+    streamRunId = runId;
+    const controller = new AbortController();
+    streamController = controller;
+
+    const startPollingFallback = () => {
+      if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted || pollTimer) return;
+      pollTimer = setInterval(async () => {
+        if (isIdentityStale(epoch, expectedUserId)) {
+          stopLiveSync();
+          return;
+        }
+        try {
+          const data = await api(`/api/agent/runs/${encodeURIComponent(runId)}`, { signal: controller.signal });
+          if (isIdentityStale(epoch, expectedUserId)) return;
+          if (data?.run) {
+            upsertRunSnapshot(data.run);
+            repaint();
+            if (["completed", "stopped", "failed"].includes(data.run.status)) {
+              stopLiveSync();
+              void loadThreads();
+            }
+          }
+        } catch {}
+      }, 2200);
+    };
+
+    (async () => {
+      try {
+        const response = await fetch(`/api/agent/runs/${encodeURIComponent(runId)}/stream`, {
+          method: "GET",
+          signal: controller.signal,
+          headers: {
+            Accept: "text/event-stream",
+            "X-Helmer-Language": getLanguage(),
+          },
+        });
+        if (!response.ok || !response.body) {
+          startPollingFallback();
+          return;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (isIdentityStale(epoch, expectedUserId)) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+          for (const frame of frames) {
+            const line = frame.split("\n").find((l) => l.startsWith("data:"));
+            if (!line) continue;
+            const raw = line.slice(5).trim();
+            if (!raw) continue;
+            try {
+              const payload = JSON.parse(raw);
+              if (payload?.run) {
+                upsertRunSnapshot(payload.run);
+                repaint();
+                if (["done", "cancelled", "failed"].includes(payload.type)) {
+                  stopLiveSync();
+                  void loadThreads();
+                  return;
+                }
+              }
+            } catch {}
+          }
+        }
+      } catch (err) {
+        if (err?.name !== "AbortError" && !isIdentityStale(epoch, expectedUserId)) {
+          startPollingFallback();
+        }
+      }
+    })();
+  }
+
+  async function loadThreads() {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) {
+      threads = [];
+      repaint();
+      return [];
+    }
+    try {
+      const data = await api("/api/agent/threads");
+      if (isIdentityStale(epoch, expectedUserId)) return [];
+      threads = Array.isArray(data?.threads) ? data.threads : [];
+      const liveGroups = rootContainer?.querySelector(".agent-activity-panel .agent-history-groups");
+      if (activityOpen && liveGroups instanceof HTMLElement) {
+        renderHistoryRows(liveGroups);
+      } else if (!activityOpen) {
+        repaint();
+      }
+      return threads;
+    } catch {
+      return threads;
+    }
+  }
+
+  async function syncActiveRuns() {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) {
+      stopLiveSync();
+      activeRuns = [];
+      emitIndicator();
+      return [];
+    }
+    try {
+      const data = await api("/api/agent/runs/active");
+      if (isIdentityStale(epoch, expectedUserId)) return [];
+      activeRuns = Array.isArray(data?.runs) ? data.runs : [];
+      emitIndicator();
+      void loadConnectors();
+      repaint();
+      return activeRuns;
+    } catch {
+      return activeRuns;
+    }
+  }
+
+  async function openThread(threadId) {
+    if (!threadId || !UUID_RE.test(threadId)) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    stopLiveSync();
+    loadingThread = true;
+    connectorsOpen = false;
+    expandedConnectorId = null;
+    plusMenuOpen = false;
+    lastError = null;
+    activeThreadId = threadId;
+    seenBlocks.clear();
+    expandedRuns.clear();
+    expandedTools.clear();
+    rememberThread(threadId);
+    activityOpen = false;
+    repaint();
+
+    try {
+      const data = await api(`/api/agent/threads/${encodeURIComponent(threadId)}`);
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      loadingThread = false;
+      if (data?.thread) {
+        activeThread = data.thread;
+        const latest = getLatestRunFromThread();
+        if (latest && (latest.status === "working" || latest.status === "awaiting_approval")) {
+          ensureStreamForRun(latest.runId);
+        }
+      }
+      repaint();
+    } catch {
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      loadingThread = false;
+      lastError = t("agent.errors.loadFailed");
+      repaint();
+    }
+  }
+
+  function startNewThread() {
+    stopLiveSync();
+    activeThreadId = null;
+    activeThread = null;
+    connectorsOpen = false;
+    expandedConnectorId = null;
+    plusMenuOpen = false;
+    draft = "";
+    lastError = null;
+    expandedRuns.clear();
+    expandedTools.clear();
+    seenBlocks.clear();
+    ambientIntroStartedAt = 0;
+    rememberThread(null);
+    if (!isDesktop()) activityOpen = false;
+    repaint();
+  }
+
+  function startNewThreadAnimated() {
+    if ((!activeThread && !connectorsOpen) || prefersReducedMotion() || !rootContainer) {
+      startNewThread();
+      return;
+    }
+    setPlusMenuOpen(false);
+    setActivityOpen(false);
+    const exitingNodes = rootContainer.querySelectorAll(".agent-thread, .agent-connectors-view, .agent-composer-dock");
+    if (!exitingNodes.length) {
+      animateZeroEnter = true;
+      startNewThread();
+      return;
+    }
+    exitingNodes.forEach((node) => node.classList.add("is-exiting"));
+    setTimeout(() => {
+      animateZeroEnter = true;
+      startNewThread();
+    }, 175);
+  }
+
+  async function submitPrompt(rawText = draft) {
+    const prompt = String(rawText || "").trim();
+    if (!prompt || submitting) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId) {
+      openAuthModal();
+      return;
+    }
+    if (!isPersonalizationEnabled()) {
+      repaint();
+      return;
+    }
+
+    const wasZero = !activeThreadId;
+    submitting = true;
+    lastError = null;
+    draft = "";
+    if (wasZero) {
+      seenBlocks.clear();
+    }
+    repaint();
+
+    try {
+      const idempotencyKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID().replaceAll("-", "");
+      const payload = {
+        prompt,
+        mode: "auto",
+        language: getLanguage(),
+        ...(activeThreadId ? { threadId: activeThreadId } : {}),
+      };
+      const res = await api("/api/agent/runs", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify(payload),
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+
+      const threadId = res?.threadId;
+      const run = res?.run;
+      activeThreadId = threadId;
+      rememberThread(threadId);
+      const prevMsgs = activeThread?.id === threadId && Array.isArray(activeThread.messages)
+        ? [...activeThread.messages]
+        : [];
+      activeThread = {
+        id: threadId,
+        title: activeThread?.title || cleanSingleLine(prompt),
+        status: run?.status || "working",
+        activeRunId: run?.runId || null,
+        pendingApprovalCount: 0,
+        messages: [
+          ...prevMsgs,
+          { role: "user", content: prompt, createdAt: new Date().toISOString() },
+          ...(run ? [{ role: "assistant", type: "agent_run", agentRunId: run.runId, content: "", agentRun: run }] : []),
+        ],
+      };
+      submitting = false;
+      if (run) {
+        upsertRunSnapshot(run);
+        ensureStreamForRun(run.runId);
+      }
+      repaint();
+      void loadThreads();
+    } catch {
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      submitting = false;
+      draft = prompt;
+      lastError = t("agent.errors.runFailed");
+      repaint();
+    }
+  }
+
+  async function cancelActiveRun(runId) {
+    if (!runId || !UUID_RE.test(runId)) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId) return;
+
+    try {
+      const res = await api(`/api/agent/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: "POST",
+        body: "{}",
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      if (res?.run) upsertRunSnapshot(res.run);
+      stopLiveSync();
+      repaint();
+      void loadThreads();
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.errors.runFailed"), "error");
+      }
+    }
+  }
+
+  async function decideApproval(run, action, decision) {
+    if (!run?.runId || !action?.actionId || !action?.approvalToken) return;
+    if (decidingActions.has(action.actionId)) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId) return;
+
+    decidingActions.add(action.actionId);
+    repaint();
+
+    try {
+      const idempotencyKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID().replaceAll("-", "");
+      const note = String(approvalNotes.get(action.actionId) || "").trim();
+      const endpoint = `/api/agent/runs/${encodeURIComponent(run.runId)}/approvals/${encodeURIComponent(action.actionId)}/${decision}`;
+      const res = await api(endpoint, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          approvalToken: action.approvalToken,
+          ...(note ? { note } : {}),
+        }),
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      approvalNotes.delete(action.actionId);
+      if (res?.run) upsertRunSnapshot(res.run);
+      showToast(
+        t(decision === "approve" ? "agent.approvals.approvedToast" : "agent.approvals.rejectedToast"),
+        decision === "approve" ? "success" : "neutral"
+      );
+      if (decision === "approve") {
+        onMutationCommitted({ toolName: action.toolName });
+      }
+      void loadThreads();
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.errors.approvalFailed"), "error");
+      }
+    } finally {
+      decidingActions.delete(action.actionId);
+      repaint();
+    }
+  }
+
+  async function deleteThread(threadId, event) {
+    event?.stopPropagation();
+    if (!threadId || !UUID_RE.test(threadId)) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId) return;
+
+    try {
+      await api(`/api/agent/threads/${encodeURIComponent(threadId)}`, {
+        method: "DELETE",
+        body: "{}",
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      threads = threads.filter((item) => item.id !== threadId);
+      if (activeThreadId === threadId) {
+        stopLiveSync();
+        activeThreadId = null;
+        activeThread = null;
+        rememberThread(null);
+      }
+      showToast(t("agent.activity.deletedToast"), "neutral");
+      void syncActiveRuns();
+      repaint();
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.errors.loadFailed"), "error");
+      }
+    }
+  }
+
+  function clearUserState() {
+    stopLiveSync();
+    threads = [];
+    activeThreadId = null;
+    activeThread = null;
+    activeRuns = [];
+    searchQuery = "";
+    draft = "";
+    submitting = false;
+    loadingThread = false;
+    lastError = null;
+    expandedRuns.clear();
+    expandedTools.clear();
+    seenBlocks.clear();
+    decidingActions.clear();
+    savingConnectors.clear();
+    notifiedDirectSteps.clear();
+    approvalNotes.clear();
+    runFeedback.clear();
+    activityOpen = false;
+    connectorsOpen = false;
+    expandedConnectorId = null;
+    plusMenuOpen = false;
+    connectors = defaultConnectors();
+    connectorsLoadedForUser = null;
+    animateDockEnter = false;
+    animateZeroEnter = false;
+    animateConnectorsEnter = false;
+    ambientIntroStartedAt = 0;
+    try { sessionStorage.removeItem(SESSION_THREAD_KEY); } catch {}
+    emitIndicator();
+  }
+
+  function buildStatusPill(status) {
+    const safeStatus = ["idle", "working", "awaiting_approval", "completed", "stopped", "failed"].includes(status) ? status : "idle";
+    const pill = el("span", `agent-status-pill is-${safeStatus}`);
+    pill.append(el("span", "agent-status-dot"), el("span", "", t(`agent.status.${safeStatus}`)));
+    return pill;
+  }
+
+  function createAskStopSvg() {
+    return createSvgIcon([{ tag: "rect", x: 6, y: 6, width: 12, height: 12, rx: 2 }], 14, "0 0 24 24", 0);
+  }
+
+  function buildComposer({ isZeroState = false, activeRun = null } = {}) {
+    const isWorking = Boolean(activeRun && activeRun.status === "working");
+    const form = /** @type {HTMLFormElement} */ (el("form", "ask-composer agent-ask-composer"));
+    form.setAttribute("novalidate", "");
+
+    // Left + button (matches Ask .ask-composer-leading / .ask-context-trigger)
+    const composerLeading = el("div", "ask-composer-leading agent-plus-wrap");
+    const plusBtn = /** @type {HTMLButtonElement} */ (el("button", "ask-context-trigger agent-plus-btn"));
+    plusBtn.type = "button";
+    plusBtn.setAttribute("aria-haspopup", "menu");
+    plusBtn.setAttribute("aria-expanded", String(plusMenuOpen));
+    plusBtn.setAttribute("aria-label", t("agent.plusMenuLabel"));
+    plusBtn.title = t("agent.plusMenuLabel");
+    plusBtn.appendChild(createSvgIcon([{ d: "M12 5v14M5 12h14" }], 18, "0 0 24 24", 2));
+    plusBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setPlusMenuOpen(!plusMenuOpen);
+    });
+
+    const plusPopover = el("div", `agent-plus-popover${plusMenuOpen ? " is-open" : ""}`);
+    plusPopover.setAttribute("role", "menu");
+    plusPopover.setAttribute("aria-hidden", String(!plusMenuOpen));
+    if ("inert" in plusPopover) plusPopover.inert = !plusMenuOpen;
+
+    const activeCount = CONNECTOR_IDS.filter((id) => connectors[id]?.enabled).length;
+    const connectorsItem = /** @type {HTMLButtonElement} */ (el("button", "agent-plus-item"));
+    connectorsItem.type = "button";
+    connectorsItem.setAttribute("role", "menuitem");
+    const connIcon = el("span", "agent-plus-item-icon");
+    connIcon.appendChild(createSvgIcon([
+      { d: "M12 22v-5" },
+      { d: "M9 8V2M15 8V2" },
+      { d: "M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" },
+    ], 15));
+    const connLabel = el("span", "agent-plus-item-label", t("agent.connectors.openButton"));
+    const connCount = el("span", "agent-plus-item-count", t("agent.connectors.activeCount", { active: activeCount, total: CONNECTOR_IDS.length }));
+    connectorsItem.append(connIcon, connLabel, connCount);
+    connectorsItem.addEventListener("click", () => openConnectors());
+    plusPopover.appendChild(connectorsItem);
+    composerLeading.append(plusBtn, plusPopover);
+
+    const composerBody = el("div", "ask-composer-body");
+    const placeholderKey = isMobileViewport()
+      ? (isZeroState ? "agent.mobilePlaceholder" : "agent.mobileFollowUpPlaceholder")
+      : (isZeroState ? "agent.placeholder" : "agent.followUpPlaceholder");
+    const label = /** @type {HTMLLabelElement} */ (el("label", "sr-only", t(placeholderKey)));
+    const inputId = isZeroState ? "agentInputZero" : "agentInputActive";
+    label.htmlFor = inputId;
+
+    const inputWrap = el("div", "ask-input-wrap");
+    inputWrap.classList.toggle("has-value", Boolean(draft));
+
+    const textarea = /** @type {HTMLTextAreaElement} */ (el("textarea", "ask-input"));
+    textarea.id = inputId;
+    textarea.name = "message";
+    textarea.rows = 1;
+    textarea.maxLength = 8000;
+    textarea.setAttribute("data-agent-focus", "composer");
+    textarea.placeholder = t(placeholderKey);
+    textarea.setAttribute("aria-label", textarea.placeholder);
+    textarea.value = draft;
+
+    const autoResize = () => {
+      if (!textarea.value) {
+        textarea.style.height = "";
+        return;
+      }
+      const mobile = isMobileViewport();
+      const minH = mobile ? 40 : 38;
+      const maxH = mobile ? 144 : 160;
+      textarea.style.height = "auto";
+      textarea.style.height = `${Math.min(maxH, Math.max(minH, textarea.scrollHeight))}px`;
+    };
+    if (draft) {
+      queueMicrotask(autoResize);
+    }
+
+    const composerActions = el("div", "ask-composer-actions");
+
+    // Locked Auto selector — matches Ask's .ask-model-selector-trigger 1:1 (no dropdown, no effort slider).
+    const autoTrigger = el("div", "ask-model-selector-trigger agent-auto-pill");
+    autoTrigger.setAttribute("tabindex", "0");
+    autoTrigger.setAttribute("role", "note");
+    autoTrigger.setAttribute("aria-label", `${t("agent.autoLabel")} — ${t("agent.autoTooltip")}`);
+    autoTrigger.append(
+      el("span", "ask-model-name", t("agent.autoLabel")),
+      el("span", "agent-auto-tooltip", t("agent.autoTooltip"))
+    );
+
+    const submit = /** @type {HTMLButtonElement} */ (el("button", "ask-submit"));
+    submit.classList.toggle("is-stop", isWorking);
+    submit.classList.toggle("is-generating", isWorking);
+
+    if (isWorking) {
+      submit.type = "button";
+      submit.disabled = false;
+      submit.setAttribute("aria-label", t("agent.stop"));
+      submit.title = t("agent.stop");
+      const stopIcon = createAskStopSvg();
+      stopIcon.setAttribute("fill", "currentColor");
+      stopIcon.classList.add("ask-stop-icon");
+      submit.appendChild(stopIcon);
+      submit.addEventListener("click", () => void cancelActiveRun(activeRun.runId));
+    } else {
+      submit.type = "submit";
+      submit.disabled = submitting || !draft.trim();
+      submit.setAttribute("aria-label", t("agent.send"));
+      submit.title = t("agent.send");
+      submit.appendChild(el("span", "ask-submit-icon", "↑"));
+    }
+
+    textarea.addEventListener("input", () => {
+      draft = textarea.value;
+      inputWrap.classList.toggle("has-value", Boolean(draft));
+      if (!isWorking) {
+        submit.disabled = submitting || !draft.trim();
+      }
+      autoResize();
+    });
+
+    textarea.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        if (!submitting && textarea.value.trim()) {
+          void submitPrompt(textarea.value);
+        }
+      }
+    });
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!isWorking && !submitting && textarea.value.trim()) {
+        void submitPrompt(textarea.value);
+      }
+    });
+
+    inputWrap.appendChild(textarea);
+    composerBody.append(label, inputWrap);
+    composerActions.append(autoTrigger, submit);
+    form.append(composerLeading, composerBody, composerActions);
+    return form;
+  }
+
+  function buildConnectorsView() {
+    const view = el("section", `agent-connectors-view${animateConnectorsEnter ? " is-entering" : ""}`);
+    animateConnectorsEnter = false;
+    view.setAttribute("aria-label", t("agent.connectors.title"));
+
+    const head = el("div", "agent-connectors-head");
+    const backBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-ghost-btn agent-connectors-back"));
+    backBtn.type = "button";
+    backBtn.append(
+      createSvgIcon([{ d: "M19 12H5m6 6-6-6 6-6" }], 14),
+      el("span", "", t("agent.back"))
+    );
+    backBtn.addEventListener("click", closeConnectors);
+
+    head.append(
+      backBtn,
+      el("h2", "agent-connectors-title", t("agent.connectors.title")),
+      el("p", "agent-connectors-subtitle", t("agent.connectors.subtitle"))
+    );
+    view.appendChild(head);
+
+    const helmerSection = el("div", "agent-connectors-section");
+    helmerSection.appendChild(el("h3", "agent-section-label agent-connectors-section-label", t("agent.connectors.sections.helmer")));
+    const grid = el("div", "agent-connectors-grid agent-connectors-grid-3");
+
+    for (const id of CONNECTOR_IDS) {
+      const cfg = connectors[id] || { enabled: true, requireApproval: true };
+      const isExpanded = expandedConnectorId === id;
+      const isSaving = savingConnectors.has(id);
+
+      const item = el("div", `agent-connector-item${cfg.enabled ? " is-enabled" : " is-disabled"}${isExpanded ? " is-expanded" : ""}`);
+      const row = el("div", "agent-connector-row");
+
+      const left = el("div", "agent-connector-main");
+      const logo = /** @type {HTMLImageElement} */ (el("img", "brand-logo agent-connector-logo"));
+      logo.src = "/MarketifyAINewFavicon.png?v=4";
+      logo.alt = "Helmer";
+      logo.width = 36;
+      logo.height = 36;
+      logo.decoding = "async";
+
+      const copy = el("div", "agent-connector-copy");
+      const titleLine = el("div", "agent-connector-title-line");
+      titleLine.append(
+        el("span", "agent-connector-name", t(`agent.connectors.items.${id}.name`)),
+        el("span", `agent-connector-state ${cfg.enabled ? "is-on" : "is-off"}`, t(cfg.enabled ? "agent.connectors.enabled" : "agent.connectors.disabled"))
+      );
+      copy.append(
+        titleLine,
+        el("p", "agent-connector-desc", t(`agent.connectors.items.${id}.description`))
+      );
+      left.append(logo, copy);
+
+      const actionBtn = /** @type {HTMLButtonElement} */ (el("button", `agent-connector-action${cfg.enabled ? " is-active" : ""}`));
+      actionBtn.type = "button";
+      actionBtn.disabled = isSaving;
+      actionBtn.setAttribute("aria-expanded", String(isExpanded));
+      if (!cfg.enabled) {
+        actionBtn.setAttribute("aria-label", t("agent.connectors.enableAction"));
+        actionBtn.title = t("agent.connectors.enableAction");
+        actionBtn.appendChild(createSvgIcon([{ d: "M12 5v14M5 12h14" }], 16, "0 0 24 24", 2));
+        actionBtn.addEventListener("click", () => {
+          expandedConnectorId = id;
+          void updateConnectorSetting(id, { enabled: true });
+        });
+      } else {
+        actionBtn.setAttribute("aria-label", t("agent.connectors.configureAction"));
+        actionBtn.title = t("agent.connectors.configureAction");
+        actionBtn.appendChild(createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 15, "0 0 24 24", 2.1));
+        actionBtn.addEventListener("click", () => {
+          const nextOpen = expandedConnectorId !== id;
+          expandedConnectorId = nextOpen ? id : null;
+          item.classList.toggle("is-expanded", nextOpen);
+          actionBtn.setAttribute("aria-expanded", String(nextOpen));
+          if (nextOpen) {
+            for (const sibling of grid.querySelectorAll(".agent-connector-item.is-expanded")) {
+              if (sibling !== item) {
+                sibling.classList.remove("is-expanded");
+                sibling.querySelector(".agent-connector-action")?.setAttribute("aria-expanded", "false");
+              }
+            }
+          }
+        });
+      }
+
+      row.append(left, actionBtn);
+      item.appendChild(row);
+
+      // Smooth inline expandable permissions & "Needs you" approval gate selector
+      const accordion = el("div", "agent-accordion-panel");
+      const inner = el("div", "agent-accordion-inner");
+      const drawer = el("div", "agent-connector-settings");
+
+      const accessRow = el("div", "agent-connector-switch-row");
+      accessRow.appendChild(el("span", "agent-connector-setting-label", t("agent.connectors.accessToggle")));
+      const switchBtn = /** @type {HTMLButtonElement} */ (el("button", `agent-switch${cfg.enabled ? " is-on" : ""}`));
+      switchBtn.type = "button";
+      switchBtn.disabled = isSaving;
+      switchBtn.setAttribute("role", "switch");
+      switchBtn.setAttribute("aria-checked", String(cfg.enabled));
+      switchBtn.setAttribute("aria-label", t("agent.connectors.accessToggle"));
+      switchBtn.appendChild(el("span", "agent-switch-thumb"));
+      switchBtn.addEventListener("click", () => {
+        void updateConnectorSetting(id, { enabled: !cfg.enabled });
+      });
+      accessRow.appendChild(switchBtn);
+      drawer.appendChild(accessRow);
+
+      if (id !== "ask") {
+        const approvalSection = el("div", `agent-approval-choice-group${!cfg.enabled ? " is-muted" : ""}`);
+        approvalSection.setAttribute("role", "radiogroup");
+        approvalSection.setAttribute("aria-label", t("agent.connectors.approvalTitle"));
+        approvalSection.appendChild(el("div", "agent-connector-setting-heading", t("agent.connectors.approvalTitle")));
+
+        const buildChoice = (isRequire, titleKey, descKey) => {
+          const selected = cfg.requireApproval === isRequire;
+          const opt = /** @type {HTMLButtonElement} */ (el("button", `agent-choice-option${selected ? " is-selected" : ""}`));
+          opt.type = "button";
+          opt.disabled = isSaving || !cfg.enabled;
+          opt.setAttribute("role", "radio");
+          opt.setAttribute("aria-checked", String(selected));
+          const radioDot = el("span", "agent-choice-radio");
+          const optCopy = el("div", "agent-choice-copy");
+          optCopy.append(
+            el("span", "agent-choice-title", t(titleKey)),
+            el("span", "agent-choice-desc", t(descKey))
+          );
+          opt.append(radioDot, optCopy);
+          opt.addEventListener("click", () => {
+            if (cfg.requireApproval !== isRequire) {
+              void updateConnectorSetting(id, { requireApproval: isRequire });
+            }
+          });
+          return opt;
+        };
+
+        approvalSection.append(
+          buildChoice(true, "agent.connectors.approvalOnTitle", "agent.connectors.approvalOnDesc"),
+          buildChoice(false, "agent.connectors.approvalOffTitle", "agent.connectors.approvalOffDesc")
+        );
+        drawer.appendChild(approvalSection);
+      }
+
+      inner.appendChild(drawer);
+      accordion.appendChild(inner);
+      item.appendChild(accordion);
+      grid.appendChild(item);
+    }
+
+    helmerSection.appendChild(grid);
+    helmerSection.appendChild(el("p", "agent-connectors-note", t("agent.connectors.backgroundNote")));
+    view.appendChild(helmerSection);
+
+    // Section 2 — Third-party (informative disabled rows; no backend integration yet)
+    const thirdPartySection = el("div", "agent-connectors-section");
+    thirdPartySection.appendChild(el("h3", "agent-section-label agent-connectors-section-label", t("agent.connectors.sections.thirdParty")));
+    const thirdPartyGrid = el("div", "agent-connectors-grid");
+
+    const buildComingSoonRow = (key, iconSvg) => {
+      const card = el("div", "agent-connector-item is-coming-soon");
+      card.setAttribute("aria-disabled", "true");
+      const row = el("div", "agent-connector-row");
+      const left = el("div", "agent-connector-main");
+      const iconWrap = el("span", "agent-connector-external-icon");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(iconSvg);
+
+      const copy = el("div", "agent-connector-copy");
+      const titleLine = el("div", "agent-connector-title-line");
+      titleLine.appendChild(el("span", "agent-connector-name", t(`agent.connectors.thirdParty.${key}.name`)));
+      copy.append(
+        titleLine,
+        el("p", "agent-connector-desc", t(`agent.connectors.thirdParty.${key}.description`))
+      );
+      left.append(iconWrap, copy);
+
+      const soonPill = el("span", "agent-coming-soon-pill", t("agent.connectors.comingSoon"));
+      row.append(left, soonPill);
+      card.appendChild(row);
+      return card;
+    };
+
+    const makeBrandSvg = (viewBox, size = 22) => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", viewBox);
+      svg.setAttribute("width", String(size));
+      svg.setAttribute("height", String(size));
+      svg.setAttribute("aria-hidden", "true");
+      return svg;
+    };
+    const appendSvgEl = (parent, tag, attrs) => {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+      parent.appendChild(node);
+      return node;
+    };
+
+    // GitHub official mark
+    const githubSvg = makeBrandSvg("0 0 24 24", 21);
+    githubSvg.setAttribute("fill", "currentColor");
+    githubSvg.classList.add("agent-brand-github");
+    appendSvgEl(githubSvg, "path", {
+      d: "M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z",
+    });
+
+    // Google Drive official multi-color mark
+    const driveSvg = makeBrandSvg("0 0 87.3 78", 22);
+    appendSvgEl(driveSvg, "path", { d: "M6.6 66.85 10.45 73.5c.8 1.4 1.95 2.5 3.3 3.3L27.5 53H0c0 1.55.4 3.1 1.2 4.5z", fill: "#0066DA" });
+    appendSvgEl(driveSvg, "path", { d: "M43.65 25 29.9 1.2c-1.35.8-2.5 1.9-3.3 3.3L1.2 48.5A9.06 9.06 0 0 0 0 53h27.5z", fill: "#00AC47" });
+    appendSvgEl(driveSvg, "path", { d: "M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5z", fill: "#EA4335" });
+    appendSvgEl(driveSvg, "path", { d: "M43.65 25 57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z", fill: "#00832D" });
+    appendSvgEl(driveSvg, "path", { d: "M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z", fill: "#2684FC" });
+    appendSvgEl(driveSvg, "path", { d: "M73.4 26.5 60.7 4.5c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25 59.8 53h27.45c0-1.55-.4-3.1-1.2-4.5z", fill: "#FFBA00" });
+
+    // Microsoft Word official fluent mark
+    const wordSvg = makeBrandSvg("0 0 32 32", 22);
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 3, width: 20, height: 6.5, rx: 1.5, fill: "#41A5EE" });
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 9.5, width: 20, height: 6.5, fill: "#2B7CD3" });
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 16, width: 20, height: 6.5, fill: "#185ABD" });
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 22.5, width: 20, height: 6.5, rx: 1.5, fill: "#103F91" });
+    appendSvgEl(wordSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#185ABD" });
+    appendSvgEl(wordSvg, "path", { d: "M6.6 11.4h1.75l1.15 5.45 1.35-5.45h1.55l1.35 5.45 1.15-5.45h1.7l-1.95 8.95h-1.6l-1.42-5.4-1.42 5.4H8.6z", fill: "#FFFFFF" });
+
+    // Microsoft Excel official fluent mark
+    const excelSvg = makeBrandSvg("0 0 32 32", 22);
+    appendSvgEl(excelSvg, "path", { d: "M10.5 3h17A1.5 1.5 0 0 1 29 4.5V9.5H9V4.5A1.5 1.5 0 0 1 10.5 3Z", fill: "#21A366" });
+    appendSvgEl(excelSvg, "rect", { x: 19, y: 3, width: 10, height: 6.5, rx: 1.5, fill: "#33C481" });
+    appendSvgEl(excelSvg, "rect", { x: 9, y: 9.5, width: 10, height: 6.5, fill: "#107C41" });
+    appendSvgEl(excelSvg, "rect", { x: 19, y: 9.5, width: 10, height: 6.5, fill: "#21A366" });
+    appendSvgEl(excelSvg, "rect", { x: 9, y: 16, width: 10, height: 6.5, fill: "#185C37" });
+    appendSvgEl(excelSvg, "rect", { x: 19, y: 16, width: 10, height: 6.5, fill: "#107C41" });
+    appendSvgEl(excelSvg, "path", { d: "M9 22.5h20v5a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 9 27.5Z", fill: "#185C37" });
+    appendSvgEl(excelSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#107C41" });
+    appendSvgEl(excelSvg, "path", { d: "M7.2 11.4h1.95l1.35 2.75 1.35-2.75h1.9l-2.2 4.35 2.3 4.6h-1.95l-1.45-2.95-1.45 2.95H7.1l2.3-4.6z", fill: "#FFFFFF" });
+
+    thirdPartyGrid.append(
+      buildComingSoonRow("github", githubSvg),
+      buildComingSoonRow("googleDrive", driveSvg),
+      buildComingSoonRow("microsoftWord", wordSvg),
+      buildComingSoonRow("microsoftExcel", excelSvg)
+    );
+    thirdPartySection.appendChild(thirdPartyGrid);
+    view.appendChild(thirdPartySection);
+
+    return view;
+  }
+
+  function buildToolRow(step) {
+    const lang = getLanguage();
+    const hasDetail = Boolean(step.detail && String(step.detail).trim());
+    const isExpanded = hasDetail && expandedTools.has(step.id);
+    const wrap = el("div", `agent-tool-item${isExpanded ? " is-expanded" : ""}`);
+    const row = el("button", "agent-tool-row");
+    row.type = "button";
+    row.disabled = !hasDetail;
+    row.setAttribute("aria-expanded", String(isExpanded));
+
+    const iconWrap = el("span", "agent-tool-icon");
+    iconWrap.appendChild(moduleIcon(step.module));
+
+    const toolTitle = t(`agent.tools.${step.toolName}`);
+    const countLabel = step.count > 0 ? ` · ${formatPluralKey(t, lang, "agent.tools.count", step.count)}` : "";
+    const label = el("span", "agent-tool-label", `${toolTitle}${countLabel}`);
+
+    row.append(iconWrap, label);
+    if (hasDetail) {
+      const chevron = createSvgIcon([{ d: "m6 9 6 6 6-6" }], 13);
+      chevron.classList.add("agent-tool-chevron");
+      row.appendChild(chevron);
+      row.addEventListener("click", () => {
+        const nextOpen = !expandedTools.has(step.id);
+        if (nextOpen) expandedTools.add(step.id);
+        else expandedTools.delete(step.id);
+        wrap.classList.toggle("is-expanded", nextOpen);
+        row.setAttribute("aria-expanded", String(nextOpen));
+      });
+    }
+
+    wrap.appendChild(row);
+    if (hasDetail) {
+      const collapse = el("div", "agent-accordion-panel");
+      const inner = el("div", "agent-accordion-inner");
+      inner.appendChild(el("div", "agent-tool-detail", step.detail));
+      collapse.appendChild(inner);
+      wrap.appendChild(collapse);
+    }
+    return wrap;
+  }
+
+  function buildApprovalCard(run, action) {
+    const isPending = action.status === "pending";
+    const isBusy = decidingActions.has(action.actionId);
+    const card = el("section", `agent-approval-card is-${action.status}`);
+
+    const head = el("div", "agent-approval-head");
+    const title = el("h3", "agent-approval-title", t(action.titleKey, action.titleParams || {}));
+    const badge = isPending
+      ? buildStatusPill("awaiting_approval")
+      : action.status === "executed"
+        ? el("span", "agent-status-pill is-completed", t("agent.approvals.approvedBadge"))
+        : el("span", "agent-status-pill is-stopped", t("agent.approvals.rejectedBadge"));
+    head.append(title, badge);
+    card.appendChild(head);
+
+    if (action.preview) {
+      const previewLabel = el("div", "agent-section-label agent-preview-label", t("agent.approvals.changesPreview"));
+      card.appendChild(previewLabel);
+      const previewBox = el("div", "agent-approval-preview");
+      if (action.preview.kind === "planner_add" || action.preview.kind === "planner_delete") {
+        const isAdd = action.preview.kind === "planner_add";
+        const opTitle = t(isAdd ? "agent.approvals.newTaskLabel" : "agent.approvals.removeTaskLabel");
+        for (const item of action.preview.items || []) {
+          const row = el("div", "agent-preview-item");
+          const leftWrap = el("div", "agent-preview-item-main");
+          const opBadge = el("span", `agent-preview-op ${isAdd ? "is-add" : "is-delete"}`, isAdd ? "+" : "−");
+          opBadge.setAttribute("aria-label", opTitle);
+          opBadge.title = opTitle;
+          leftWrap.append(opBadge, el("span", "", item.title));
+          const tag = el(
+            "span",
+            `agent-preview-tag${item.priority === "high" ? " is-high" : ""}`,
+            item.timeframe || (item.priority === "high" ? t("agent.approvals.priorityHigh") : t("agent.approvals.priorityNormal"))
+          );
+          row.append(leftWrap, tag);
+          previewBox.appendChild(row);
+        }
+      } else if (action.preview.kind === "diff") {
+        for (const diff of action.preview.diffs || []) {
+          const row = el("div", "agent-diff-row");
+          const fieldName = ["title", "brief", "summary", "timeframe", "status", "priority"].includes(diff.field)
+            ? t(`agent.approvals.fields.${diff.field}`)
+            : diff.field;
+          row.appendChild(el("span", "agent-diff-field", fieldName));
+          const grid = el("div", "agent-diff-grid");
+          const beforeCell = el("div", "agent-diff-cell is-before");
+          beforeCell.append(el("span", "agent-diff-cell-label", t("agent.approvals.before")), document.createTextNode(diff.before || "—"));
+          const afterCell = el("div", "agent-diff-cell is-after");
+          afterCell.append(el("span", "agent-diff-cell-label", t("agent.approvals.after")), document.createTextNode(diff.after || "—"));
+          grid.append(beforeCell, afterCell);
+          row.appendChild(grid);
+          previewBox.appendChild(row);
+        }
+      }
+      card.appendChild(previewBox);
+    }
+
+    if (isPending && action.approvalToken) {
+      const noteInput = /** @type {HTMLInputElement} */ (el("input", "agent-approval-note"));
+      noteInput.type = "text";
+      noteInput.maxLength = 500;
+      noteInput.setAttribute("data-agent-focus", `approval-note:${action.actionId}`);
+      noteInput.placeholder = t("agent.approvals.notePlaceholder");
+      noteInput.setAttribute("aria-label", noteInput.placeholder);
+      noteInput.value = approvalNotes.get(action.actionId) || "";
+      noteInput.addEventListener("input", () => {
+        approvalNotes.set(action.actionId, noteInput.value);
+      });
+      card.appendChild(noteInput);
+
+      const actions = el("div", "agent-approval-actions");
+      const approveBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-pill-btn is-primary", isBusy ? t("agent.approvals.approving") : t("agent.approvals.approve")));
+      approveBtn.type = "button";
+      approveBtn.disabled = isBusy;
+      approveBtn.addEventListener("click", () => void decideApproval(run, action, "approve"));
+
+      const rejectBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-pill-btn", t("agent.approvals.reject")));
+      rejectBtn.type = "button";
+      rejectBtn.disabled = isBusy;
+      rejectBtn.addEventListener("click", () => void decideApproval(run, action, "reject"));
+
+      actions.append(approveBtn, rejectBtn);
+      card.appendChild(actions);
+    } else if (action.note) {
+      card.appendChild(el("div", "agent-activity-empty", action.note));
+    }
+
+    return card;
+  }
+
+  function formatArtifactAsText(artifact) {
+    const lines = [];
+    if (artifact.title) lines.push(artifact.title);
+    if (artifact.subtitle) lines.push(artifact.subtitle);
+    if (Array.isArray(artifact.metrics) && artifact.metrics.length > 0) {
+      lines.push("", ...artifact.metrics.map((m) => `- ${m.label}: ${m.value}`));
+    }
+    if (Array.isArray(artifact.phases) && artifact.phases.length > 0) {
+      for (const ph of artifact.phases) {
+        lines.push("", `${ph.phase}${ph.timeframe ? ` (${ph.timeframe})` : ""}`);
+        for (const item of ph.items || []) {
+          lines.push(`- ${item.title}${item.priority === "high" ? ` [${t("agent.approvals.priorityHigh")}]` : ""}`);
+        }
+      }
+    }
+    const pushSection = (items, labelKey) => {
+      if (!Array.isArray(items) || !items.length) return;
+      lines.push("", t(labelKey), ...items.map((text) => `- ${text}`));
+    };
+    pushSection(artifact.highlights, "agent.artifacts.highlights");
+    pushSection(artifact.gaps, "agent.artifacts.gaps");
+    pushSection(artifact.recommendations, "agent.artifacts.recommendations");
+    if (Array.isArray(artifact.sources) && artifact.sources.length > 0) {
+      const validSources = artifact.sources
+        .map((src) => {
+          const href = safeExternalUrl(src.url);
+          if (!href) return null;
+          return `- ${src.title || src.domain || href}: ${href}`;
+        })
+        .filter(Boolean);
+      if (validSources.length > 0) {
+        lines.push("", t("agent.artifacts.sources"), ...validSources);
+      }
+    }
+    return lines.join("\n").trim();
+  }
+
+  function buildArtifactCard(artifact) {
+    const block = el("article", "agent-result-block");
+    markEntrance(block, artifact.id ? `artifact:${artifact.id}` : null);
+
+    const head = el("div", "agent-result-head");
+    const copy = el("div", "agent-result-head-copy");
+    copy.append(
+      el("span", "agent-result-eyebrow", t(`agent.artifacts.${artifact.type}`)),
+      el("h3", "agent-result-title", artifact.title)
+    );
+    if (artifact.subtitle) {
+      copy.appendChild(el("p", "agent-result-subtitle", artifact.subtitle));
+    }
+
+    const copyBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-ghost-btn agent-artifact-copy-btn"));
+    copyBtn.type = "button";
+    const copyLabel = el("span", "", t("agent.copy"));
+    copyBtn.append(
+      createSvgIcon([
+        { tag: "rect", x: 9, y: 9, width: 13, height: 13, rx: 2 },
+        { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" },
+      ], 13),
+      copyLabel
+    );
+    copyBtn.addEventListener("click", async () => {
+      const text = formatArtifactAsText(artifact);
+      try {
+        await navigator.clipboard?.writeText(text);
+        copyLabel.textContent = t("agent.copied");
+        copyBtn.classList.add("is-copied");
+        setTimeout(() => {
+          copyLabel.textContent = t("agent.copy");
+          copyBtn.classList.remove("is-copied");
+        }, 1600);
+      } catch {
+        showToast(t("agent.errors.loadFailed"), "error");
+      }
+    });
+
+    head.append(copy, copyBtn);
+    block.appendChild(head);
+
+    // Lightweight inline typographic meta only if present — zero heavy KPI tiles.
+    if (Array.isArray(artifact.metrics) && artifact.metrics.length > 0) {
+      const inlineMeta = el(
+        "p",
+        "agent-result-inline-meta",
+        artifact.metrics.map((m) => `${m.label}: ${m.value}`).join("  ·  ")
+      );
+      block.appendChild(inlineMeta);
+    }
+
+    if (Array.isArray(artifact.phases) && artifact.phases.length > 0) {
+      const roadmap = el("ol", "agent-roadmap");
+      artifact.phases.forEach((ph, idx) => {
+        const phaseSection = el("li", "agent-roadmap-phase");
+        const pHead = el("div", "agent-roadmap-phase-head");
+        const leftHead = el("div", "agent-roadmap-phase-left");
+        leftHead.append(
+          el("span", "agent-roadmap-num", String(idx + 1)),
+          el("span", "agent-roadmap-phase-title", ph.phase)
+        );
+        pHead.appendChild(leftHead);
+        if (ph.timeframe) pHead.appendChild(el("span", "agent-roadmap-timeframe", ph.timeframe));
+        phaseSection.appendChild(pHead);
+
+        const list = el("ul", "agent-roadmap-items");
+        for (const item of ph.items || []) {
+          const li = el("li", "agent-roadmap-item");
+          li.appendChild(el("span", "agent-roadmap-item-text", item.title));
+          if (item.priority === "high") {
+            li.appendChild(el("span", "agent-priority-dot", t("agent.approvals.priorityHigh")));
+          }
+          list.appendChild(li);
+        }
+        phaseSection.appendChild(list);
+        roadmap.appendChild(phaseSection);
+      });
+      block.appendChild(roadmap);
+    }
+
+    const addBulletSection = (items, labelKey) => {
+      if (!Array.isArray(items) || !items.length) return;
+      const section = el("div", "agent-bullet-section");
+      section.appendChild(el("div", "agent-section-label", t(labelKey)));
+      const ul = el("ul", "agent-bullet-list");
+      for (const text of items) ul.appendChild(el("li", "", text));
+      section.appendChild(ul);
+      block.appendChild(section);
+    };
+
+    addBulletSection(artifact.highlights, "agent.artifacts.highlights");
+    addBulletSection(artifact.gaps, "agent.artifacts.gaps");
+    addBulletSection(artifact.recommendations, "agent.artifacts.recommendations");
+
+    if (Array.isArray(artifact.sources) && artifact.sources.length > 0) {
+      const section = el("div", "agent-bullet-section");
+      section.appendChild(el("div", "agent-section-label", t("agent.artifacts.sources")));
+      const row = el("div", "agent-sources-row");
+      for (const src of artifact.sources) {
+        const href = safeExternalUrl(src.url);
+        if (!href) continue;
+        const link = /** @type {HTMLAnchorElement} */ (el("a", "agent-source-pill", src.title || src.domain || href));
+        link.href = href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        row.appendChild(link);
+      }
+      if (row.childElementCount > 0) {
+        section.appendChild(row);
+        block.appendChild(section);
+      }
+    }
+
+    return block;
+  }
+
+  function formatRunAsCopyText(run) {
+    const parts = [];
+    if (Array.isArray(run.artifacts) && run.artifacts.length > 0) {
+      for (const artifact of run.artifacts) {
+        const text = formatArtifactAsText(artifact);
+        if (text) parts.push(text);
+      }
+    }
+    if (run.summary && run.summary.trim()) {
+      parts.push(run.summary.trim());
+    }
+    return parts.join("\n\n").trim();
+  }
+
+  function buildRunResponseActions(run) {
+    const copyText = formatRunAsCopyText(run);
+    if (!copyText) return null;
+
+    const actions = el("div", "ask-message-actions");
+    actions.setAttribute("aria-label", t("ui.responseActions"));
+
+    const makeCopyIcon = () => createSvgIcon([
+      { tag: "rect", width: 14, height: 14, x: 8, y: 8, rx: 2, ry: 2 },
+      { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" },
+    ], 16, "0 0 24 24", 1.85);
+
+    const makeCheckIcon = () => createSvgIcon([
+      { tag: "polyline", points: "20 6 9 17 4 12" },
+    ], 16, "0 0 24 24", 2.2);
+
+    const copyBtn = /** @type {HTMLButtonElement} */ (el("button", "ask-response-action ask-response-copy-btn"));
+    copyBtn.type = "button";
+    copyBtn.setAttribute("aria-label", t("ui.copyResponse"));
+    copyBtn.title = t("ui.copy");
+    copyBtn.appendChild(makeCopyIcon());
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard?.writeText(copyText);
+        if (run.interactionId) onFeedback(run.interactionId, { copied: true });
+        copyBtn.classList.add("is-copied");
+        copyBtn.title = t("ui.copied");
+        copyBtn.replaceChildren(makeCheckIcon());
+        setTimeout(() => {
+          copyBtn.classList.remove("is-copied");
+          copyBtn.title = t("ui.copy");
+          copyBtn.replaceChildren(makeCopyIcon());
+        }, 1800);
+      } catch {
+        showToast(t("agent.errors.loadFailed"), "error");
+      }
+    });
+
+    const currentVote = runFeedback.get(run.runId) || null;
+    const positiveBtn = /** @type {HTMLButtonElement} */ (
+      el("button", `ask-response-action ask-response-positive-btn${currentVote === "positive" ? " is-selected" : ""}`)
+    );
+    positiveBtn.type = "button";
+    positiveBtn.title = t("ui.helpfulResponse");
+    positiveBtn.setAttribute("aria-label", t("ui.helpfulResponse"));
+    positiveBtn.appendChild(createSvgIcon([
+      { d: "M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" },
+    ], 16, "0 0 24 24", 1.85));
+
+    const negativeBtn = /** @type {HTMLButtonElement} */ (
+      el("button", `ask-response-action ask-response-negative-btn${currentVote === "negative" ? " is-selected" : ""}`)
+    );
+    negativeBtn.type = "button";
+    negativeBtn.title = t("ui.unhelpfulResponse");
+    negativeBtn.setAttribute("aria-label", t("ui.unhelpfulResponse"));
+    negativeBtn.appendChild(createSvgIcon([
+      { d: "M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" },
+    ], 16, "0 0 24 24", 1.85));
+
+    positiveBtn.addEventListener("click", () => {
+      const next = runFeedback.get(run.runId) === "positive" ? null : "positive";
+      runFeedback.set(run.runId, next);
+      if (next && run.interactionId) {
+        onFeedback(run.interactionId, { explicitRating: "positive", accepted: true });
+      }
+      positiveBtn.classList.toggle("is-selected", next === "positive");
+      negativeBtn.classList.remove("is-selected");
+    });
+
+    negativeBtn.addEventListener("click", () => {
+      const next = runFeedback.get(run.runId) === "negative" ? null : "negative";
+      runFeedback.set(run.runId, next);
+      if (next && run.interactionId) {
+        onFeedback(run.interactionId, { explicitRating: "negative" });
+      }
+      negativeBtn.classList.toggle("is-selected", next === "negative");
+      positiveBtn.classList.remove("is-selected");
+    });
+
+    actions.append(copyBtn, positiveBtn, negativeBtn);
+    return actions;
+  }
+
+  function buildRunBlock(run) {
+    const lang = getLanguage();
+    const block = el("div", "agent-run-card");
+    markEntrance(block, run.runId ? `run:${run.runId}` : null);
+
+    const steps = Array.isArray(run.steps) ? run.steps : [];
+
+    // 1. Live single-line working indicator (shows context only when actually reading context)
+    if (run.status === "working") {
+      const liveRow = el("div", "agent-live-status");
+      const liveLeft = el("div", "agent-live-status-left");
+      const latestStep = steps.length > 0 ? steps[steps.length - 1] : null;
+      const hintText = run.statusHintKey && run.statusHintKey.startsWith("agent.statusHints.")
+        ? t(run.statusHintKey)
+        : "";
+      const liveText = (run.workingNote && run.workingNote.trim())
+        || (latestStep ? t(`agent.tools.${latestStep.toolName}`) : hintText || t("agent.statusHints.responding"));
+      liveLeft.append(
+        el("span", "agent-status-dot is-working"),
+        el("span", "agent-live-status-text", liveText)
+      );
+      const stopBtn = el("button", "agent-ghost-btn is-danger", t("agent.stop"));
+      stopBtn.type = "button";
+      stopBtn.addEventListener("click", () => void cancelActiveRun(run.runId));
+      liveRow.append(liveLeft, stopBtn);
+      block.appendChild(liveRow);
+    } else if (steps.length > 0) {
+      // 2. Collapsed-by-default thin disclosure row once finished or paused (only when context/tools ran)
+      const isExpanded = expandedRuns.has(run.runId);
+      const disclosure = el("div", `agent-steps-disclosure${isExpanded ? " is-expanded" : ""}`);
+      const trigger = el("button", "agent-steps-trigger");
+      trigger.type = "button";
+      trigger.setAttribute("aria-expanded", String(isExpanded));
+
+      const dotStatus = run.status === "awaiting_approval"
+        ? "awaiting_approval"
+        : run.status === "failed" || run.status === "stopped"
+          ? run.status
+          : "completed";
+      const labelText = steps.length === 1
+        ? t(`agent.tools.${steps[0].toolName}`)
+        : formatPluralKey(t, lang, "agent.stepsDone", steps.length);
+      const chevron = createSvgIcon([{ d: "m6 9 6 6 6-6" }], 13);
+      chevron.classList.add("agent-tool-chevron");
+
+      trigger.append(
+        el("span", `agent-status-dot is-${dotStatus}`),
+        el("span", "agent-steps-trigger-label", labelText),
+        chevron
+      );
+
+      trigger.addEventListener("click", () => {
+        const nextOpen = !expandedRuns.has(run.runId);
+        if (nextOpen) expandedRuns.add(run.runId);
+        else expandedRuns.delete(run.runId);
+        disclosure.classList.toggle("is-expanded", nextOpen);
+        trigger.setAttribute("aria-expanded", String(nextOpen));
+      });
+
+      const collapse = el("div", "agent-accordion-panel");
+      const inner = el("div", "agent-accordion-inner");
+      const list = el("div", "agent-tools-list");
+      for (const step of steps) list.appendChild(buildToolRow(step));
+      inner.appendChild(list);
+      collapse.appendChild(inner);
+
+      disclosure.append(trigger, collapse);
+      block.appendChild(disclosure);
+    }
+
+    // 3. Direct-executed mutations (when requireApproval is explicitly off)
+    const directSteps = steps.filter((s) => s?.autoExecuted && s.status === "done");
+    if (directSteps.length > 0) {
+      const directList = el("div", "agent-direct-actions");
+      for (const step of directSteps) {
+        const row = el("div", "agent-direct-action-row");
+        markEntrance(row, step.id ? `direct:${step.id}` : null);
+        const iconWrap = el("span", "agent-direct-check");
+        iconWrap.appendChild(createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 13, "0 0 24 24", 2.2));
+        const label = t(`agent.tools.${step.toolName}`);
+        const countPart = step.count > 0 ? ` · ${formatPluralKey(t, lang, "agent.tools.count", step.count)}` : "";
+        row.append(
+          iconWrap,
+          el("span", "agent-direct-action-text", `${label}${countPart}`),
+          el("span", "agent-direct-action-tag", t("agent.directExecuted"))
+        );
+        directList.appendChild(row);
+      }
+      block.appendChild(directList);
+    }
+
+    // 3b. Blocked connector notice with quick link to Connectors
+    const blockedIds = Array.isArray(run.blockedConnectors)
+      ? run.blockedConnectors.filter((id) => CONNECTOR_IDS.includes(id))
+      : [];
+    if (blockedIds.length > 0) {
+      const names = blockedIds.map((id) => t(`agent.connectors.items.${id}.name`)).join(", ");
+      const notice = el("div", "agent-connector-notice");
+      markEntrance(notice, run.runId ? `blocked:${run.runId}:${blockedIds.join(",")}` : null);
+      notice.appendChild(el("span", "agent-connector-notice-text", t("agent.connectors.blockedNotice", { names })));
+      const openConnBtn = el("button", "agent-pill-btn", t("agent.connectors.openButton"));
+      openConnBtn.type = "button";
+      openConnBtn.addEventListener("click", () => openConnectors(blockedIds[0]));
+      notice.appendChild(openConnBtn);
+      block.appendChild(notice);
+    }
+
+    // 4. Inline approval cards — the only distinct decision cards
+    if (Array.isArray(run.approvals) && run.approvals.length > 0) {
+      for (const action of run.approvals) {
+        const card = buildApprovalCard(run, action);
+        markEntrance(card, action.actionId ? `approval:${action.actionId}` : null);
+        block.appendChild(card);
+      }
+    }
+
+    // 4. Typography-first results
+    if (Array.isArray(run.artifacts) && run.artifacts.length > 0) {
+      const stack = el("div", "agent-artifacts-stack");
+      for (const artifact of run.artifacts) {
+        stack.appendChild(buildArtifactCard(artifact));
+      }
+      block.appendChild(stack);
+    }
+
+    // 5. Concise summary / next step (skip during active working read loop)
+    if (run.status !== "working" && run.summary && run.summary.trim()) {
+      const summaryWrap = el("div", "agent-summary-block");
+      markEntrance(summaryWrap, run.runId ? `summary:${run.runId}` : null);
+      summaryWrap.appendChild(renderRichText(run.summary));
+      block.appendChild(summaryWrap);
+    }
+
+    // 6. Ask-identical reaction icons (Copy, Like, Dislike) under completed responses
+    if (run.status !== "working") {
+      const responseActions = buildRunResponseActions(run);
+      if (responseActions) {
+        block.appendChild(responseActions);
+      }
+    }
+
+    if (run.status === "failed" || run.status === "stopped") {
+      const errCard = el("div", "agent-error-card");
+      errCard.appendChild(el("span", "", t(run.error?.messageKey || (run.status === "stopped" ? "agent.errors.stoppedMessage" : "agent.errors.runFailed"))));
+      const retryBtn = el("button", "agent-pill-btn", t("agent.retry"));
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", () => void submitPrompt(run.prompt));
+      errCard.appendChild(retryBtn);
+      block.appendChild(errCard);
+    }
+
+    return block;
+  }
+
+  function buildActivityPanel() {
+    const lang = getLanguage();
+    const panel = el("aside", `agent-activity-panel${activityOpen ? " is-open" : ""}`);
+    panel.setAttribute("aria-label", t("agent.activity.title"));
+    panel.setAttribute("aria-hidden", String(!activityOpen));
+    if ("inert" in panel) panel.inert = !activityOpen;
+
+    panel.appendChild(el("div", "agent-sheet-handle"));
+
+    const header = el("div", "agent-activity-header");
+    header.appendChild(el("h2", "agent-activity-title", t("agent.activity.title")));
+    const closeBtn = el("button", "agent-icon-btn agent-activity-close-btn");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", t("agent.activity.close"));
+    closeBtn.appendChild(createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 16, "0 0 24 24", 1.75));
+    closeBtn.addEventListener("click", () => setActivityOpen(false));
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
+
+    const body = el("div", "agent-activity-body");
+
+    // Active background runs (only render section when runs exist, keeping panel calm)
+    if (activeRuns.length > 0) {
+      const liveSection = el("div", "agent-activity-section");
+      liveSection.appendChild(el("div", "agent-section-label", t("agent.activity.liveSection")));
+      const liveList = el("div", "agent-history-list");
+      for (const run of activeRuns.slice(0, 4)) {
+        const row = el("div", `agent-history-item agent-live-row${run.threadId === activeThreadId ? " is-active" : ""}`);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.addEventListener("click", () => void openThread(run.threadId));
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            void openThread(run.threadId);
+          }
+        });
+        const dot = el("span", `agent-status-dot is-${run.status || "working"}`);
+        const copy = el("div", "agent-history-item-copy");
+        copy.appendChild(el("span", "agent-history-item-title", cleanDisplayTitle(run.prompt)));
+        const stepsCount = Array.isArray(run.steps) ? run.steps.length : 0;
+        const statusText = t(`agent.status.${run.status || "working"}`);
+        const metaParts = [statusText];
+        if (stepsCount > 0) metaParts.push(formatPluralKey(t, lang, "agent.stepsCount", stepsCount));
+        copy.appendChild(el("span", "agent-history-item-meta", metaParts.join(" · ")));
+        row.append(dot, copy);
+        liveList.appendChild(row);
+      }
+      liveSection.appendChild(liveList);
+      body.appendChild(liveSection);
+    }
+
+    // Isolated Agent History section with date groups
+    const histSection = el("div", "agent-activity-section");
+    const searchInput = /** @type {HTMLInputElement} */ (el("input", "agent-search-input"));
+    searchInput.type = "search";
+    searchInput.setAttribute("data-agent-focus", "activity-search");
+    searchInput.placeholder = t("agent.activity.searchPlaceholder");
+    searchInput.setAttribute("aria-label", searchInput.placeholder);
+    searchInput.value = searchQuery;
+    searchInput.addEventListener("input", () => {
+      searchQuery = searchInput.value;
+      renderHistoryRows(listWrap);
+    });
+    histSection.appendChild(searchInput);
+
+    const listWrap = el("div", "agent-history-groups");
+    renderHistoryRows(listWrap);
+    histSection.appendChild(listWrap);
+
+    body.appendChild(histSection);
+    panel.appendChild(body);
+    return panel;
+  }
+
+  function renderHistoryRows(listWrap) {
+    listWrap.replaceChildren();
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = q
+      ? threads.filter((item) => String(item.title || "").toLowerCase().includes(q))
+      : threads;
+
+    if (!filtered.length) {
+      listWrap.appendChild(el("div", "agent-activity-empty", t(q ? "agent.activity.emptySearch" : "agent.activity.emptyHistory")));
+      return;
+    }
+
+    const buckets = { today: [], yesterday: [], earlier: [] };
+    for (const item of filtered) {
+      const bucket = getDateGroupKey(item.updatedAt || item.createdAt);
+      buckets[bucket].push(item);
+    }
+
+    for (const key of ["today", "yesterday", "earlier"]) {
+      const items = buckets[key];
+      if (!items.length) continue;
+      const group = el("div", "agent-history-group");
+      group.appendChild(el("div", "agent-section-label agent-history-group-label", t(`agent.activity.groups.${key}`)));
+      const list = el("div", "agent-history-list");
+
+      for (const item of items) {
+        const row = el("div", `agent-history-item${item.id === activeThreadId ? " is-active" : ""}`);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.addEventListener("click", () => void openThread(item.id));
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            void openThread(item.id);
+          }
+        });
+
+        const dot = el("span", `agent-status-dot is-${item.status || "idle"}`);
+        const copy = el("div", "agent-history-item-copy");
+        copy.appendChild(el("span", "agent-history-item-title", cleanDisplayTitle(item.title) || t("agent.activity.threadDefault")));
+        const timeStr = item.updatedAt
+          ? (key === "earlier" ? formatDate(new Date(item.updatedAt)) : formatTime(new Date(item.updatedAt)))
+          : "";
+        const metaParts = [timeStr];
+        if (item.pendingApprovalCount > 0) metaParts.unshift(t("agent.activity.pendingCount", { count: item.pendingApprovalCount }));
+        copy.appendChild(el("span", "agent-history-item-meta", metaParts.filter(Boolean).join(" · ")));
+
+        const delBtn = el("button", "agent-history-delete");
+        delBtn.type = "button";
+        delBtn.setAttribute("aria-label", t("agent.activity.deleteThread"));
+        delBtn.append(
+          createSvgIcon([
+            { d: "M3 6h18" },
+            { d: "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" },
+            { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" },
+            { d: "M10 11v6M14 11v6" },
+          ], 14, "0 0 24 24", 1.5),
+          el("span", "agent-delete-tooltip", t("agent.activity.deleteThread"))
+        );
+        delBtn.addEventListener("click", (event) => void deleteThread(item.id, event));
+
+        row.append(dot, copy, delBtn);
+        list.appendChild(row);
+      }
+
+      group.appendChild(list);
+      listWrap.appendChild(group);
+    }
+  }
+
+  function render(container) {
+    rootContainer = container;
+    container.replaceChildren();
+
+    const state = getState();
+    const isGuest = !state?.currentUser;
+    const personalizationOff = !isGuest && !isPersonalizationEnabled();
+    const isMobile = isMobileViewport();
+    const activeMessages = Array.isArray(activeThread?.messages) ? activeThread.messages : [];
+    const isZeroState = !activeThread && !loadingThread && !connectorsOpen;
+    const hasRunWorkspace = !isGuest && !personalizationOff;
+
+    const containerClasses = ["workspace", "workspace-agent"];
+    if (hasRunWorkspace && isZeroState) containerClasses.push("is-empty");
+    else if (hasRunWorkspace && !connectorsOpen) containerClasses.push("has-messages");
+    container.className = containerClasses.join(" ");
+
+    const shellClasses = ["agent-shell"];
+    if (isMobile) {
+      shellClasses.push("ask-shell");
+      if (hasRunWorkspace && isZeroState) shellClasses.push("is-empty");
+      else if (hasRunWorkspace && !connectorsOpen) shellClasses.push("has-messages");
+    }
+    const shell = el("div", shellClasses.join(" "));
+    const main = el("div", "agent-main");
+
+    if (hasRunWorkspace && isZeroState) {
+      if (!ambientIntroStartedAt) {
+        ambientIntroStartedAt = Date.now();
+      }
+      const elapsed = Math.max(0, Date.now() - ambientIntroStartedAt);
+      const showIntro = elapsed < 2500 && !prefersReducedMotion();
+      const ambientStage = el("div", `agent-ambient-stage${showIntro ? " is-intro" : ""}`);
+      ambientStage.setAttribute("aria-hidden", "true");
+      if (showIntro && elapsed > 0) {
+        ambientStage.style.setProperty("--agent-ambient-offset", `${-elapsed}ms`);
+      }
+      const ambientGlow = el("div", "agent-ambient-glow");
+      const dotMatrix = el("div", "agent-dot-matrix");
+      ambientStage.append(ambientGlow, dotMatrix);
+      main.appendChild(ambientStage);
+    } else {
+      ambientIntroStartedAt = 0;
+    }
+
+    // Top bar: left (active run status / clean space) | center (H logo + Agent pill) | right (Activity)
+    const topbar = el("header", "agent-topbar");
+    const left = el("div", "agent-topbar-left");
+    if (hasRunWorkspace && activeThread) {
+      if (activeThread.title) {
+        left.appendChild(el("span", "agent-topbar-title", cleanDisplayTitle(activeThread.title)));
+      }
+      if (activeThread.status && activeThread.status !== "idle") {
+        left.appendChild(buildStatusPill(activeThread.status));
+      }
+    }
+    topbar.appendChild(left);
+
+    const brand = el("div", "agent-topbar-brand");
+    const srTitle = el("h1", "sr-only", t("agent.title"));
+    const logo = /** @type {HTMLImageElement} */ (el("img", "brand-logo agent-topbar-logo"));
+    logo.src = "/MarketifyAINewFavicon.png?v=4";
+    logo.alt = "Helmer";
+    logo.width = 44;
+    logo.height = 44;
+    logo.decoding = "async";
+    brand.append(srTitle, logo, el("span", "agent-topbar-pill", t("nav.agent")));
+    topbar.appendChild(brand);
+
+    const actions = el("div", "agent-topbar-actions");
+    if (hasRunWorkspace) {
+      if (activeThread || connectorsOpen) {
+        const newBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-icon-btn agent-new-chat-btn"));
+        newBtn.type = "button";
+        newBtn.setAttribute("aria-label", t("agent.newChat"));
+        newBtn.append(
+          createSvgIcon([
+            { d: "M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" },
+            { d: "M7 5a9 9 0 0 0-4 8 9 9 0 0 0 9 9 9 9 0 0 0 8.5-5" },
+          ], 17, "0 0 24 24", 1.75),
+          el("span", "agent-icon-tooltip", t("agent.newChat"))
+        );
+        newBtn.addEventListener("click", startNewThreadAnimated);
+        actions.appendChild(newBtn);
+      }
+
+      const actBtn = el("button", `agent-pill-btn agent-activity-toggle${activityOpen ? " is-active" : ""}`);
+      actBtn.type = "button";
+      actBtn.setAttribute("data-agent-activity-toggle", "true");
+      actBtn.setAttribute("aria-expanded", String(activityOpen));
+      actBtn.setAttribute("aria-label", t("agent.activity.title"));
+      actBtn.title = t("agent.activity.title");
+      actBtn.append(
+        createSvgIcon([{ tag: "circle", cx: 12, cy: 12, r: 9 }, { d: "M12 7v5l3 2" }], 14),
+        el("span", "agent-activity-btn-label", t("agent.activity.title"))
+      );
+      if (activeRuns.length > 0) {
+        actBtn.appendChild(el("span", "agent-activity-count", String(activeRuns.length)));
+      }
+      actBtn.addEventListener("click", () => setActivityOpen(!activityOpen));
+      actions.appendChild(actBtn);
+    }
+    topbar.appendChild(actions);
+    main.appendChild(topbar);
+
+    const scroll = el("div", "agent-scroll");
+
+    if (isGuest) {
+      const guestCard = el("div", "agent-guest-card");
+      guestCard.append(
+        el("h2", "", t("agent.guest.title")),
+        el("p", "", t("agent.guest.description"))
+      );
+      const cta = el("button", "agent-pill-btn is-primary", t("agent.guest.action"));
+      cta.type = "button";
+      cta.addEventListener("click", openAuthModal);
+      guestCard.appendChild(cta);
+      scroll.appendChild(guestCard);
+      main.appendChild(scroll);
+      shell.appendChild(main);
+      container.appendChild(shell);
+      return;
+    }
+
+    if (personalizationOff) {
+      stopLiveSync();
+      const gate = el("div", "agent-personalization-gate");
+      gate.setAttribute("role", "region");
+      gate.setAttribute("aria-label", t("agent.personalizationGate.title"));
+      gate.append(
+        el("h2", "agent-personalization-gate-title", t("agent.personalizationGate.title")),
+        el("p", "agent-personalization-gate-desc", t("agent.personalizationGate.description"))
+      );
+      const settingsBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-pill-btn is-primary agent-personalization-gate-btn", t("agent.personalizationGate.action")));
+      settingsBtn.type = "button";
+      settingsBtn.addEventListener("click", openPersonalizationSettings);
+      gate.appendChild(settingsBtn);
+      scroll.appendChild(gate);
+      main.appendChild(scroll);
+      shell.appendChild(main);
+      container.appendChild(shell);
+      return;
+    }
+
+    if (connectorsOpen) {
+      scroll.appendChild(buildConnectorsView());
+    } else if (loadingThread) {
+      scroll.appendChild(el("div", "agent-activity-empty", t("agent.activity.loading")));
+    } else if (isZeroState) {
+      const zero = el("div", `agent-zero-state${animateZeroEnter ? " is-entering" : ""}`);
+      animateZeroEnter = false;
+      zero.append(
+        el("h2", "agent-zero-heading", t("agent.zeroTitle")),
+        el("p", "agent-zero-subtitle", t("agent.zeroSubtitle"))
+      );
+
+      const cards = buildDynamicZeroCards({
+        state,
+        connectors,
+        t,
+        lang: getLanguage(),
+      });
+      currentZeroCards = cards;
+      const grid = el("div", "agent-zero-cards");
+      cards.forEach((card) => {
+        const cardBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-zero-card"));
+        cardBtn.type = "button";
+        cardBtn.setAttribute("data-agent-zero-card", card.id);
+        cardBtn.dataset.prompt = card.prompt;
+        const iconWrap = el("span", "agent-zero-card-icon");
+        iconWrap.appendChild(zeroCardIcon(card.id));
+        cardBtn.append(
+          iconWrap,
+          el("span", "agent-zero-card-title", card.title),
+          el("span", "agent-zero-card-subtitle", card.subtitle)
+        );
+        cardBtn.addEventListener("click", () => {
+          const latestCard = currentZeroCards.find((item) => item.id === card.id);
+          void submitPrompt(latestCard?.prompt || cardBtn.dataset.prompt || card.prompt);
+        });
+        grid.appendChild(cardBtn);
+      });
+      zero.appendChild(grid);
+
+      if (lastError) {
+        const err = el("div", "agent-error-card");
+        err.style.marginTop = "16px";
+        err.style.width = "100%";
+        err.appendChild(el("span", "", lastError));
+        zero.appendChild(err);
+      }
+
+      if (activeRuns.length > 0) {
+        const resumeBtn = el("button", "agent-pill-btn", `${t("agent.openActiveRun")} (${activeRuns.length})`);
+        resumeBtn.type = "button";
+        resumeBtn.style.marginTop = "20px";
+        resumeBtn.addEventListener("click", () => void openThread(activeRuns[0].threadId));
+        zero.appendChild(resumeBtn);
+      }
+
+      scroll.appendChild(zero);
+    } else {
+      const threadWrap = el("div", "agent-thread");
+      activeMessages.forEach((msg, idx) => {
+        if (msg.role === "user") {
+          const reqEl = el("div", "agent-user-request", msg.content);
+          markEntrance(reqEl, `user:${activeThread?.id || "new"}:${idx}`);
+          threadWrap.appendChild(reqEl);
+        } else if (msg.type === "agent_run" && msg.agentRun) {
+          threadWrap.appendChild(buildRunBlock(msg.agentRun));
+        }
+      });
+      if (lastError) {
+        const err = el("div", "agent-error-card");
+        err.appendChild(el("span", "", lastError));
+        threadWrap.appendChild(err);
+      }
+      scroll.appendChild(threadWrap);
+    }
+
+    main.appendChild(scroll);
+
+    if (!loadingThread && !connectorsOpen) {
+      const dock = el("div", `${isMobile ? "ask-composer-area " : ""}agent-composer-dock${animateDockEnter ? " is-entering" : ""}`);
+      animateDockEnter = false;
+      const dockInner = el("div", "agent-composer-dock-inner");
+      dockInner.appendChild(buildComposer({ isZeroState, activeRun: isZeroState ? null : getLatestRunFromThread() }));
+      dock.appendChild(dockInner);
+      main.appendChild(dock);
+    }
+
+    shell.appendChild(main);
+
+    const backdrop = el("div", `agent-activity-backdrop${activityOpen ? " is-open" : ""}`);
+    backdrop.setAttribute("aria-hidden", String(!activityOpen));
+    backdrop.addEventListener("click", () => setActivityOpen(false));
+    shell.appendChild(backdrop);
+    shell.appendChild(buildActivityPanel());
+
+    container.appendChild(shell);
+  }
+
+  return {
+    render,
+    loadThreads,
+    syncActiveRuns,
+    refreshZeroCards,
+    openThread,
+    startNewThread,
+    clearUserState,
+    getIndicatorState,
+    hasActiveThread() { return Boolean(activeThreadId); },
+    getSavedSessionThread() {
+      try {
+        const raw = sessionStorage.getItem(SESSION_THREAD_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return parsed?.ownerId === getState()?.currentUser?.id && UUID_RE.test(parsed?.threadId || "") ? parsed.threadId : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}

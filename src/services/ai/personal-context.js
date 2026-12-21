@@ -231,7 +231,7 @@ export function syncCachedTenantChats(ownerId, rawChats) {
   if (!cached) return;
   cached.allChats = Array.isArray(rawChats)
     ? rawChats
-        .filter((c) => c && !c.deleted && c.ownerId === ownerId && Array.isArray(c.messages))
+        .filter((c) => c && !c.deleted && c.scope !== "agent" && c.ownerId === ownerId && Array.isArray(c.messages))
         .sort((a, b) => String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || "")))
         .slice(0, MAX_INDEXED_CHATS)
     : [];
@@ -264,7 +264,7 @@ async function loadTenantContextData(ownerId, chatRepository, strategyRepository
 
   const allChats = Array.isArray(rawChats)
     ? rawChats
-        .filter((c) => c && !c.deleted && c.ownerId === ownerId && Array.isArray(c.messages))
+        .filter((c) => c && !c.deleted && c.scope !== "agent" && c.ownerId === ownerId && Array.isArray(c.messages))
         .sort((a, b) => String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || "")))
         .slice(0, MAX_INDEXED_CHATS)
     : [];

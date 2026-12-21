@@ -19,6 +19,10 @@ import { scanRedisKeys } from "../services/security/leader-lock.js";
 
 import { isWithinGroundedRetention, isGroundedAssistantMessage, pruneExpiredGroundedResults } from "../services/ai/grounded-chat-retention.js";
 
+export function normalizeChatScope(record) {
+  return record?.scope === "agent" ? "agent" : "ask";
+}
+
 export class FileChatRepository {
   /**
    * @param {string} filePath - Path to chats.json or chats directory
@@ -779,17 +783,34 @@ export class FileChatRepository {
    * @param {string} ownerId
    * @returns {Promise<any[]>}
    */
-  async list(ownerId) {
+  async list(ownerId, { scope = "ask" } = {}) {
     if (!ownerId) return [];
     const records = await this.readTenant(ownerId, { clone: false });
     return records
-      .filter((record) => record.ownerId === ownerId)
+      .filter((record) => record.ownerId === ownerId && (scope === "all" || normalizeChatScope(record) === scope))
       .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
       .map(({ messages, ...record }) => {
         const msgs = Array.isArray(messages) ? messages : [];
         const isResearch = msgs.some((m) => m && (m.type === "research" || m.jobId));
         const isResearchOnly = isResearch && !msgs.some((m) => m && m.role === "assistant" && m.type !== "research" && !m.jobId);
         const latestResearch = isResearch ? msgs.slice().reverse().find((m) => m && (m.type === "research" || m.jobId)) : null;
+        if (normalizeChatScope(record) === "agent") {
+          const agentMeta = record.agentMeta && typeof record.agentMeta === "object" ? record.agentMeta : {};
+          return {
+            ...structuredClone(record),
+            scope: "agent",
+            messageCount: msgs.length,
+            lastMessage: msgs.at(-1)?.content?.slice(0, 100) || "",
+            isResearch: false,
+            isResearchOnly: false,
+            researchStatus: null,
+            agentStatus: agentMeta.status || "idle",
+            activeRunId: agentMeta.activeRunId || null,
+            pendingApprovalCount: Number(agentMeta.pendingApprovalCount || 0),
+            stepCount: Number(agentMeta.stepCount || 0),
+            artifactCount: Number(agentMeta.artifactCount || 0),
+          };
+        }
         return {
           ...structuredClone(record),
           messageCount: msgs.length,
@@ -805,12 +826,18 @@ export class FileChatRepository {
    * Get single chat by ID and ownerId.
    * @param {string} id
    * @param {string} ownerId
+   * @param {{ scope?: "ask" | "agent" | "all", coalesce?: boolean, syncMirrors?: boolean }} [options]
    * @returns {Promise<any | null>}
    */
   async getById(id, ownerId, options = {}) {
     if (!id || !ownerId) return null;
-    const records = await this.readTenant(ownerId, { clone: false, ...options });
-    const found = records.find((record) => record.id === id && record.ownerId === ownerId) || null;
+    const { scope = undefined, ...readOptions } = options;
+    const records = await this.readTenant(ownerId, { clone: false, ...readOptions });
+    const found = records.find((record) => {
+      if (record.id !== id || record.ownerId !== ownerId) return false;
+      if ((scope === "ask" || scope === "agent") && normalizeChatScope(record) !== scope) return false;
+      return true;
+    }) || null;
     return found ? structuredClone(found) : null;
   }
 
@@ -964,17 +991,21 @@ export class FileChatRepository {
   /**
    * Save or update a chat for a tenant.
    */
-  async saveChat({ id = undefined, ownerId, title = undefined, messages = undefined, appendMessages = undefined, strategyId = undefined, briefId = undefined, taskId = undefined, mustExist = false, expectedRevision = null, onCommitted = null }) {
+  async saveChat({ id = undefined, ownerId, title = undefined, messages = undefined, appendMessages = undefined, strategyId = undefined, briefId = undefined, taskId = undefined, scope = undefined, agentMeta = undefined, mustExist = false, expectedRevision = null, onCommitted = null }) {
     if (!ownerId) throw new Error("ownerId is required to save chat");
     await this.ensureMigrated();
     const isCloud = this.cloud ?? isR2Configured();
+    const targetScope = scope === "agent" ? "agent" : (scope === "ask" ? "ask" : undefined);
 
     return this.mutateTenant(ownerId, async (records) => {
       const now = new Date().toISOString();
       const existingIndex = id ? records.findIndex((r) => r.id === id && r.ownerId === ownerId) : -1;
-      if (existingIndex < 0) guestQuota(records, ownerId, 10, 1);
+      if (existingIndex < 0 && targetScope !== "agent") guestQuota(records, ownerId, 10, 1);
       if (existingIndex >= 0 && !guestVisible(records[existingIndex], ownerId)) throw Object.assign(new Error("Conversation expired"), { status: 404 });
       if (existingIndex >= 0 && records[existingIndex].deleted) throw Object.assign(new Error("Conversation removed"), { status: 404, code: "NOT_FOUND" });
+      if (existingIndex >= 0 && targetScope && normalizeChatScope(records[existingIndex]) !== targetScope) {
+        throw Object.assign(new Error("Conversation not found"), { status: 404, code: "NOT_FOUND" });
+      }
       if (existingIndex >= 0 && expectedRevision !== null && (records[existingIndex].revision || 1) !== expectedRevision) {
         throw Object.assign(new Error("Conversation changed"), {
           status: 409,
@@ -992,6 +1023,9 @@ export class FileChatRepository {
           const currentMsgs = records[existingIndex].messages || [];
           finalMessages = [...currentMsgs, ...appendMessages];
         }
+        const mergedAgentMeta = agentMeta !== undefined
+          ? { ...(records[existingIndex].agentMeta && typeof records[existingIndex].agentMeta === "object" ? records[existingIndex].agentMeta : {}), ...agentMeta }
+          : records[existingIndex].agentMeta;
         records[existingIndex] = {
           ...records[existingIndex],
           revision: (records[existingIndex].revision || 1) + 1,
@@ -1000,6 +1034,8 @@ export class FileChatRepository {
           strategyId: strategyId !== undefined ? strategyId : records[existingIndex].strategyId,
           briefId: briefId !== undefined ? briefId : (records[existingIndex].briefId ?? null),
           taskId: taskId !== undefined ? taskId : records[existingIndex].taskId,
+          ...(records[existingIndex].scope === "agent" ? { scope: "agent" } : {}),
+          ...(mergedAgentMeta !== undefined ? { agentMeta: mergedAgentMeta } : {}),
           updatedAt: now,
         };
         pruneExpiredGroundedResults(records[existingIndex]);
@@ -1031,13 +1067,15 @@ export class FileChatRepository {
         strategyId: strategyId || null,
         briefId: briefId || null,
         taskId: taskId || null,
+        ...(targetScope === "agent" ? { scope: "agent" } : {}),
+        ...(agentMeta !== undefined ? { agentMeta: structuredClone(agentMeta) } : {}),
         createdAt: now,
         updatedAt: now,
       };
       pruneExpiredGroundedResults(newRecord);
       records.push(newRecord);
       return { updated: records, result: newRecord };
-    }, { syncContextCache: true, onCommitted });
+    }, { syncContextCache: targetScope !== "agent", onCommitted });
   }
 
   /**
@@ -1071,13 +1109,19 @@ export class FileChatRepository {
     });
   }
 
-  async delete(id, ownerId) {
+  async delete(id, ownerId, { scope = undefined } = {}) {
     if (!id || !ownerId) return false;
     await this.ensureMigrated();
+    const targetScope = scope === "agent" || scope === "ask" ? scope : undefined;
 
     return this.mutateTenant(ownerId, async (records) => {
-      const chat = records.find((record) => record.id === id && record.ownerId === ownerId && !record.deleted);
-      if (chat && this.artifactRepository) {
+      const chat = records.find((record) => {
+        if (record.id !== id || record.ownerId !== ownerId || record.deleted) return false;
+        if (targetScope && normalizeChatScope(record) !== targetScope) return false;
+        return true;
+      });
+      if (!chat) return { updated: records, result: false };
+      if (this.artifactRepository) {
         if (this.cleanupQueue) {
           if (typeof this.cleanupQueue.enqueueChat === 'function') await this.cleanupQueue.enqueueChat(chat);
           else if (typeof this.cleanupQueue.enqueue === 'function') await this.cleanupQueue.enqueue(chat.ownerId, chat.id, 'chat', { messages: chat.messages || [] });
@@ -1086,11 +1130,8 @@ export class FileChatRepository {
         }
       }
       const filtered = records.filter((r) => !(r.id === id && r.ownerId === ownerId));
-      if (chat) {
-        filtered.push({ id, ownerId, deleted: true, deletedAt: new Date().toISOString(), messages: [] });
-        return { updated: filtered, result: true };
-      }
-      return { updated: records, result: false };
+      filtered.push({ id, ownerId, deleted: true, deletedAt: new Date().toISOString(), messages: [], ...(chat.scope === "agent" ? { scope: "agent" } : {}) });
+      return { updated: filtered, result: true };
     });
   }
 

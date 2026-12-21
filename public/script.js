@@ -5,13 +5,15 @@ import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, cancelGoogleOneTap, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
+import { createAgentWorkspace } from "./agent.js?v=1.1";
 import {
   t,
   getLanguage, LANGUAGES, nextLanguage, isLanguage, localeFor,
   setLanguage,
   formatDate as i18nFormatDate,
+  formatTime as i18nFormatTime,
   TRANSLATIONS,
-} from "./i18n.js?v=8.15";
+} from "./i18n.js?v=8.16";
 
 
 const workspaceRoot = /** @type {HTMLElement | null} */ (document.querySelector("#workspace"));
@@ -41,6 +43,8 @@ const strategiesNav = /** @type {HTMLButtonElement | null} */ (document.querySel
 const plannerNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#plannerNav"));
 const deepResearchNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#deepResearchNav"));
 const railDeepResearchButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railDeepResearchButton"));
+const agentNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#agentNav"));
+const railAgentButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railAgentButton"));
 const installAppNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#installAppNav"));
 const whatsNewNav = /** @type {HTMLButtonElement | null} */ (document.querySelector("#whatsNewNav"));
 const railInstallAppButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#railInstallAppButton"));
@@ -4065,16 +4069,18 @@ function syncLanguageControls() {
 
 function syncNav() {
   const isBuild = state.mode === "build";
-  const nonHomeViews = ["list", "settings", "planner", "limits", "deep-research"];
+  const nonHomeViews = ["list", "settings", "planner", "limits", "deep-research", "agent"];
   const isSplitNewChat = Boolean(splitWorkspace.state.open && state.view === "home");
   homeNav.classList.toggle("is-active", !nonHomeViews.includes(state.view) && !isSplitNewChat);
   strategiesNav.classList.toggle("is-active", state.view === "list");
   plannerNav?.classList.toggle("is-active", state.view === "planner");
   deepResearchNav?.classList.toggle("is-active", state.view === "deep-research");
+  agentNav?.classList.toggle("is-active", state.view === "agent");
   railHomeButton.classList.toggle("is-active", !nonHomeViews.includes(state.view) && !isSplitNewChat);
   railStrategiesButton.classList.toggle("is-active", state.view === "list");
   railPlannerButton?.classList.toggle("is-active", state.view === "planner");
   railDeepResearchButton?.classList.toggle("is-active", state.view === "deep-research");
+  railAgentButton?.classList.toggle("is-active", state.view === "agent");
 
   if (isSplitNewChat) {
     railHomeButton.setAttribute("data-tooltip", `${t("split.railNewChat")}${shortcutSuffix("⌘ 1", "Ctrl 1")}`);
@@ -4096,6 +4102,10 @@ function syncNav() {
   if (railDeepResearchButton) {
     railDeepResearchButton.setAttribute("data-tooltip", t("nav.deepResearch"));
     railDeepResearchButton.setAttribute("aria-label", t("nav.deepResearch"));
+  }
+  if (railAgentButton) {
+    railAgentButton.setAttribute("data-tooltip", t("agent.title"));
+    railAgentButton.setAttribute("aria-label", t("agent.title"));
   }
   if (railInstallAppButton) {
     railInstallAppButton.setAttribute("data-tooltip", t("nav.installApp"));
@@ -4171,15 +4181,29 @@ function syncNav() {
   if (deepResearchNewBadge) {
     deepResearchNewBadge.textContent = t("deepResearch.navNewBadge");
   }
+  const agentLabel = agentNav?.querySelector("span:first-of-type");
+  if (agentLabel) {
+    agentLabel.textContent = t("nav.agent");
+  }
+  const agentNewBadge = /** @type {HTMLSpanElement | null} */ (document.querySelector("#agentNewBadge"));
+  if (agentNewBadge) {
+    agentNewBadge.textContent = t("agent.navNewBadge");
+  }
+  const agentBetaBadge = /** @type {HTMLSpanElement | null} */ (document.querySelector("#agentBetaBadge"));
+  if (agentBetaBadge) {
+    agentBetaBadge.textContent = t("agent.navBetaBadge");
+  }
+  syncAgentIndicators(agentWorkspace?.getIndicatorState?.());
 
   // Minimalist lock indicators for guests on restricted navigation items (in sidebar)
   const isGuest = !state.currentUser;
   strategiesNav.classList.toggle("is-guest-locked", isGuest);
   plannerNav?.classList.toggle("is-guest-locked", isGuest);
   deepResearchNav?.classList.toggle("is-guest-locked", isGuest);
+  agentNav?.classList.toggle("is-guest-locked", isGuest);
 
   // Ensure rail buttons do not show lock indicators
-  for (const btn of [railStrategiesButton, railPlannerButton, railDeepResearchButton]) {
+  for (const btn of [railStrategiesButton, railPlannerButton, railDeepResearchButton, railAgentButton]) {
     btn?.classList.remove("is-guest-locked");
     btn?.querySelector(".guest-lock-indicator")?.remove();
   }
@@ -4199,6 +4223,7 @@ function syncNav() {
   updateNavLock(strategiesNav);
   updateNavLock(plannerNav);
   updateNavLock(deepResearchNav);
+  updateNavLock(agentNav);
 
   // Hide count indicators for guest users in sidebar, show for authenticated users
   if (strategyCount) {
@@ -4475,7 +4500,79 @@ async function setAutoSaveStrategies(enabled) {
 }
 
 const DEEP_RESEARCH_ROUTE_PATH = "/deep-research";
+const AGENT_ROUTE_PATH = "/agent";
 let isHandlingPopstate = false;
+
+function syncAgentIndicators(indicator) {
+  const navDot = /** @type {HTMLSpanElement | null} */ (document.querySelector("#navAgentStatusDot"));
+  const railDot = /** @type {HTMLSpanElement | null} */ (document.querySelector("#railAgentIndicator"));
+  const active = Boolean(indicator?.active && state.currentUser && state.currentUser.settings?.personalIntelligence === true);
+  const status = indicator?.status || "idle";
+  for (const dot of [navDot, railDot]) {
+    if (!dot) continue;
+    dot.hidden = !active;
+    dot.classList.toggle("is-working", status === "working");
+    dot.classList.toggle("is-awaiting_approval", status === "awaiting_approval");
+  }
+}
+
+const agentWorkspace = createAgentWorkspace({
+  api,
+  t,
+  getLanguage,
+  formatDate: i18nFormatDate,
+  formatTime: i18nFormatTime,
+  showToast,
+  renderRichText: renderAskRichText,
+  isIdentityStale,
+  getState: () => state,
+  onMutationCommitted: ({ toolName }) => {
+    if (toolName && toolName.startsWith("planner_")) {
+      void loadPlannerTasks();
+    } else if (toolName && toolName.startsWith("build_")) {
+      void loadSavedStrategies();
+    }
+  },
+  onStatusIndicatorChange: (indicator) => syncAgentIndicators(indicator),
+  onFeedback: (interactionId, signal) => {
+    void recordLearningSignal(interactionId, signal);
+  },
+  openAuthModal: () => {
+    window.location.href = "/login?next=/agent";
+  },
+  openPersonalizationSettings: () => {
+    openSettings("experience");
+  },
+});
+
+function navigateToAgent({ replaceRoute = false, resetThread = false } = {}) {
+  clearInterval(progressTimer);
+  state.view = "agent";
+  if (resetThread) {
+    agentWorkspace.startNewThread();
+  }
+  syncWorkspaceRoute("agent", { replace: replaceRoute });
+  syncMode();
+  syncNav();
+  renderRecentList();
+  render();
+  closeSidebar();
+  if (state.currentUser && state.currentUser.settings?.personalIntelligence === true) {
+    void agentWorkspace.loadThreads();
+    void agentWorkspace.syncActiveRuns();
+    if (!state.plannerTasksLoaded) void loadPlannerTasks();
+    if (!state.savedStrategiesLoaded) void loadSavedStrategies();
+    if (!state.savedChats?.length) void loadSavedChats();
+    if (!resetThread && !agentWorkspace.hasActiveThread()) {
+      const saved = agentWorkspace.getSavedSessionThread();
+      if (saved) void agentWorkspace.openThread(saved);
+    }
+  }
+}
+
+function renderAgentWorkspace() {
+  agentWorkspace.render(workspaceRoot);
+}
 
 function getDeepResearchIconSvg(size = 22) {
   return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.065 12.493-6.18 1.318a.934.934 0 0 1-1.108-.702l-.537-2.15a1.07 1.07 0 0 1 .691-1.265l13.504-4.44"/><path d="m13.56 11.747 4.332-.924"/><path d="m16 21-3.105-6.21"/><path d="M16.485 5.94a2 2 0 0 1 1.455-2.425l1.09-.272a1 1 0 0 1 1.212.727l1.515 6.06a1 1 0 0 1-.727 1.213l-1.09.272a2 2 0 0 1-2.425-1.455z"/><path d="m6.158 8.633 1.114 4.456"/><path d="m8 21 3.105-6.21"/><circle cx="12" cy="13" r="2"/></svg>`;
@@ -4528,7 +4625,15 @@ function syncWorkspaceRoute(view, { replace = false } = {}) {
     }
     return;
   }
-  if (currentPath === DEEP_RESEARCH_ROUTE_PATH) {
+  if (view === "agent") {
+    if (currentPath !== AGENT_ROUTE_PATH) {
+      cancelGoogleOneTap();
+      const method = replace ? "replaceState" : "pushState";
+      window.history[method]({ view: "agent" }, "", AGENT_ROUTE_PATH);
+    }
+    return;
+  }
+  if (currentPath === DEEP_RESEARCH_ROUTE_PATH || currentPath === AGENT_ROUTE_PATH) {
     const method = replace ? "replaceState" : "pushState";
     window.history[method]({ view }, "", "/");
   } else if (view !== "settings" && settingsTabFromLocation()) {
@@ -4539,7 +4644,7 @@ function syncWorkspaceRoute(view, { replace = false } = {}) {
 function settingsTabFromLocation() {
   const params = new URLSearchParams(window.location.search);
   const view = params.get("view");
-  if (view === "limits" || view === "deep-research" || window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) return null;
+  if (view === "limits" || view === "deep-research" || view === "agent" || window.location.pathname === DEEP_RESEARCH_ROUTE_PATH || window.location.pathname === AGENT_ROUTE_PATH) return null;
   if (view !== "settings" && view !== "profile" && !["/settings", "/profile"].includes(window.location.pathname)) return null;
   const tab = params.get("tab");
   return isRailSettingsTab(tab) ? tab : "account";
@@ -5666,6 +5771,7 @@ function renderWorkspaceView({ scrollToSavedAsk = false } = {}) {
   if (state.view === "limits") return renderLimitsView();
   if (state.view === "list") return renderStrategyList();
   if (state.view === "deep-research") return renderDeepResearch();
+  if (state.view === "agent") return renderAgentWorkspace();
   if (state.mode === "ask") return renderAsk({ scrollToSavedAsk });
   return renderBuildWorkspace();
 }
@@ -7738,6 +7844,31 @@ function dismissDeepResearchModelNotice() {
   } catch { }
 }
 
+function createDeepResearchDeprecationNoticeCard() {
+  const card = element("div", "dr-deprecation-notice-card");
+  card.setAttribute("role", "status");
+
+  const icon = element("span", "dr-deprecation-notice-icon");
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+
+  const supportEmail = "support@helmeros.com";
+  const template = t("deepResearch.deprecationNotice");
+  const text = element("p", "dr-deprecation-notice-text");
+  const parts = template.split("{email}");
+  parts.forEach((part, index) => {
+    if (part) text.appendChild(document.createTextNode(part));
+    if (index < parts.length - 1) {
+      const link = element("a", "dr-deprecation-notice-link", supportEmail);
+      link.href = `mailto:${supportEmail}`;
+      text.appendChild(link);
+    }
+  });
+
+  card.append(icon, text);
+  return card;
+}
+
 function createDeepResearchModelNoticeCard(isEn) {
   if (isDeepResearchModelNoticeDismissed()) return null;
 
@@ -8679,10 +8810,7 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     composerArea.append(form);
   }
   if (isDeepResearch && !isChatActive) {
-    const modelNoticeCard = createDeepResearchModelNoticeCard(isEn);
-    if (modelNoticeCard) {
-      composerArea.append(modelNoticeCard);
-    }
+    composerArea.append(createDeepResearchDeprecationNoticeCard());
   }
   if (isDeepResearch && !isChatActive && state.currentUser) {
     composerArea.append(renderDeepResearchHistorySection(isEn));
@@ -16041,6 +16169,7 @@ async function loadSavedStrategies() {
     }
     renderRecentList();
     if (state.view === "list") renderStrategyList();
+    else if (state.view === "agent" && typeof agentWorkspace !== "undefined" && typeof agentWorkspace?.refreshZeroCards === "function") agentWorkspace.refreshZeroCards();
     else if (state.view === "workspace" && state.mode === "ask" && (state.askStrategyId || state.askBriefId) && !state.askLoading) render();
     else if ((state.view === "home" || state.view === "workspace") && state.mode === "ask" && state.askSubMode !== "deep-research" && !state.askMessages.length && !state.askLoading && !state.askDraft) render();
     const railPopover = /** @type {HTMLElement | null} */ (document.querySelector("#railArchivePopover"));
@@ -16080,6 +16209,8 @@ async function loadSavedChats() {
     renderRecentList();
     if (state.view === "deep-research" && !state.deepResearchMessages.length && !state.deepResearchLoading) {
       render();
+    } else if (state.view === "agent" && typeof agentWorkspace !== "undefined" && typeof agentWorkspace?.refreshZeroCards === "function") {
+      agentWorkspace.refreshZeroCards();
     } else if ((state.view === "home" || state.view === "workspace") && state.mode === "ask" && state.askSubMode !== "deep-research" && !state.askMessages.length && !state.askLoading && !state.askDraft) {
       render();
     }
@@ -17137,6 +17268,9 @@ function clearUserScopedWorkspaceState() {
   if (typeof splitResumingBuildId !== "undefined") splitResumingBuildId = null;
   if (typeof splitArchiveOpenSequence !== "undefined") splitArchiveOpenSequence++;
   try { sessionStorage.removeItem(SPLIT_CHECKPOINT_KEY); } catch {}
+  if (typeof agentWorkspace !== "undefined" && typeof agentWorkspace?.clearUserState === "function") {
+    agentWorkspace.clearUserState();
+  }
   state.askFileReadController?.abort();
   state.askFileReadController = null;
   closeSearchModal();
@@ -17380,6 +17514,13 @@ function updateWorkspaceIdentity(user) {
   const settingsProfile = workspaceRoot.querySelector(".settings-profile");
   if (settingsProfile) updateSettingsProfile(settingsProfile);
   backgroundJobs = loadBackgroundJobs();
+  if (user && typeof agentWorkspace !== "undefined" && typeof agentWorkspace?.syncActiveRuns === "function") {
+    if (user.settings?.personalIntelligence === true) {
+      void agentWorkspace.syncActiveRuns();
+    } else if (typeof agentWorkspace.clearUserState === "function") {
+      agentWorkspace.clearUserState();
+    }
+  }
   if (!user) {
     workspaceAvatar.textContent = "H";
     railWorkspaceAvatar.textContent = "H";
@@ -20049,7 +20190,9 @@ async function loadPlannerTasks() {
     updatePlannerBadge();
     checkAndShowPlannerVisitNotification();
     if (state.view === "planner") notifyPlanner();
-    else if ((state.view === "home" || state.view === "workspace") && state.mode === "ask" && !state.askLoading && (state.askTaskId || (state.askSubMode !== "deep-research" && !state.askMessages.length && !state.askDraft))) {
+    else if (state.view === "agent" && typeof agentWorkspace !== "undefined" && typeof agentWorkspace?.refreshZeroCards === "function") {
+      agentWorkspace.refreshZeroCards();
+    } else if ((state.view === "home" || state.view === "workspace") && state.mode === "ask" && !state.askLoading && (state.askTaskId || (state.askSubMode !== "deep-research" && !state.askMessages.length && !state.askDraft))) {
       render();
     }
   } catch (error) {
@@ -23278,6 +23421,20 @@ deepResearchNav?.addEventListener("click", () => {
     navigateToDeepResearch();
   }
 });
+agentNav?.addEventListener("click", () => {
+  if (state.view === "agent" && agentWorkspace.hasActiveThread()) {
+    navigateToAgent({ resetThread: true });
+  } else {
+    navigateToAgent();
+  }
+});
+railAgentButton?.addEventListener("click", () => {
+  if (state.view === "agent" && agentWorkspace.hasActiveThread()) {
+    navigateToAgent({ resetThread: true });
+  } else {
+    navigateToAgent();
+  }
+});
 const navMoreToggleBtn = document.querySelector("#navMoreToggle");
 const navMoreMenuEl = /** @type {HTMLElement | null} */ (document.querySelector("#navMoreMenu"));
 navMoreToggleBtn?.addEventListener("click", () => {
@@ -23792,13 +23949,19 @@ window.addEventListener("popstate", (event) => {
     const tab = settingsTabFromLocation();
     if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
       state.view = "deep-research";
+    } else if (window.location.pathname === AGENT_ROUTE_PATH) {
+      state.view = "agent";
+      if (state.currentUser && state.currentUser.settings?.personalIntelligence === true) {
+        void agentWorkspace.loadThreads();
+        void agentWorkspace.syncActiveRuns();
+      }
     } else if (tab) {
       restoreSettingsLocation(tab, event.state?.settingsPreviousView);
     } else if (isSettingsRailActive() || event.state?.settingsReturnView) {
       const view = event.state?.settingsReturnView;
       if (view === "settings") restoreSettingsLocation("account");
       else state.view = view || "home";
-    } else if (state.view === "deep-research") {
+    } else if (state.view === "deep-research" || state.view === "agent") {
       state.view = "home";
     }
     renderRecentList();
@@ -23813,6 +23976,8 @@ if (!new Set(["/login", "/signin", "/signup", "/register", "/forgot-password", "
   const tab = settingsTabFromLocation();
   if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
     state.view = "deep-research";
+  } else if (window.location.pathname === AGENT_ROUTE_PATH) {
+    state.view = "agent";
   } else if (tab) {
     restoreSettingsLocation(tab, window.history.state?.settingsPreviousView);
   } else if (window.location.pathname === "/profile" || window.location.pathname === "/settings") {
@@ -23857,10 +24022,12 @@ initializeAuthentication(async (user) => {
   const settingsTab = settingsTabFromLocation();
   if (settingsTab) {
     restoreSettingsLocation(settingsTab, state.previousView);
-  } else if (["limits", "settings", "deep-research"].includes(requestedView)) {
+  } else if (["limits", "settings", "deep-research", "agent"].includes(requestedView)) {
     state.view = requestedView;
   } else if (window.location.pathname === DEEP_RESEARCH_ROUTE_PATH) {
     state.view = "deep-research";
+  } else if (window.location.pathname === AGENT_ROUTE_PATH) {
+    state.view = "agent";
   } else if (requestedView === "profile" || window.location.pathname === "/profile" || window.location.pathname === "/settings") {
     state.view = "settings";
     const requestedTab = params.get("tab");
@@ -23898,6 +24065,17 @@ initializeAuthentication(async (user) => {
   }
   if (user) {
     resumeBackgroundJobs();
+    if (user.settings?.personalIntelligence === true) {
+      void agentWorkspace.syncActiveRuns();
+      if (state.view === "agent") {
+        void agentWorkspace.loadThreads();
+        if (!state.plannerTasksLoaded) void loadPlannerTasks();
+        if (!state.savedStrategiesLoaded) void loadSavedStrategies();
+        if (!state.savedChats?.length) void loadSavedChats();
+        const savedAgentThread = agentWorkspace.getSavedSessionThread();
+        if (savedAgentThread) void agentWorkspace.openThread(savedAgentThread);
+      }
+    }
     checkAndShowPlannerVisitNotification();
   }
   setupRailArchiveHover();

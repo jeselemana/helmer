@@ -72,6 +72,8 @@ import { ArtifactRepository } from "./src/repositories/artifact-repository.js";
 import { createAskExecutionGuard } from "./src/http/ask-execution-guard.js";
 import { DistributedResearchService as ResearchService } from "./src/services/ai/distributed-research.js";
 import { createResearchRouter } from "./src/http/research-router.js";
+import { createAgentService } from "./src/services/ai/agent-service.js";
+import { createAgentRouter } from "./src/http/agent-router.js";
 import { createSplitViewRouter, guardSplitAsk } from "./src/http/split-view-router.js";
 import { createSplitView } from "./src/services/ai/split-view.js";
 import { LOCAL_ORIGIN } from "./src/services/security/local-runtime.js";
@@ -417,7 +419,7 @@ async function syncAllStores() {
   }
 
   await refreshAdminIdentities();
-  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
+  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore, agentService: agentAccountCleanup }).catch(() => {});
   guestRetention.prune().catch(() => {});
   strategyRepository.pruneInactiveGroundedData().catch(() => {});
   chatRepository.pruneInactiveGroundedData().catch(() => {});
@@ -431,7 +433,7 @@ const hourlyMaintenanceTimer = setInterval(() => {
     ttlMs: 10 * 60 * 1000,
     fn: async () => {
       await refreshAdminIdentities().catch(() => {});
-      await userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore }).catch(() => {});
+      await userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore, agentService: agentAccountCleanup }).catch(() => {});
       await guestRetention.prune().catch(() => {});
       await strategyRepository.pruneInactiveGroundedData().catch(() => {});
       await chatRepository.pruneInactiveGroundedData().catch(() => {});
@@ -472,7 +474,7 @@ app.use((req, res, next) => {
   }
   return next();
 });
-app.use(['/api/ask', '/api/strategy'], (_req, res, next) => {
+app.use(['/api/ask', '/api/strategy', '/api/agent'], (_req, res, next) => {
   res.setHeader('Cache-Control', 'private, no-store');
   next();
 });
@@ -606,6 +608,9 @@ app.get(
   askRateLimit(120, 60_000, "bg-limits-status"),
   createBackgroundLimitStatusHandler({ backgroundExecutionLimiter }),
 );
+const agentAccountCleanup = {
+  deleteAllByOwner: (ownerId) => agentService?.deleteAllByOwner?.(ownerId),
+};
 app.use("/api/auth", createAuthRouter({
   userRepository,
   authStore,
@@ -619,6 +624,7 @@ app.use("/api/auth", createAuthRouter({
   telemetryService,
   cleanupQueue,
   researchJobStore,
+  agentService: agentAccountCleanup,
   hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId),
 }));
 
@@ -890,11 +896,12 @@ app.get("/api/usage/stats", async (req, res, next) => {
   } catch (error) { next(error); }
 }, async (req, res) => {
   try {
-    const [strategies, chats, tasks] = await Promise.all([
+    const [strategies, rawChats, tasks] = await Promise.all([
       strategyRepository.readAll(req.ownerId).catch(() => []),
       chatRepository.readAll(req.ownerId).catch(() => []),
       plannerRepository.list(req.ownerId).catch(() => []),
     ]);
+    const chats = (rawChats || []).filter((c) => (c?.scope || "ask") !== "agent");
 
     const rawTzOffset = Number.parseInt(req.query.tzOffset, 10);
     const tzOffsetMinutes = Number.isFinite(rawTzOffset) ? Math.max(-840, Math.min(840, rawTzOffset)) : 0;
@@ -1055,7 +1062,7 @@ app.get("/api/ask/chats/:id", async (req, res) => {
       return res.status(400).json({ error: "Söhbət ID-si düzgün deyil.", code: "VALIDATION_ERROR" });
     }
     const [chat, activeRun, latestRun] = await Promise.all([
-      chatRepository.getById(id, req.ownerId),
+      chatRepository.getById(id, req.ownerId, { scope: "ask" }),
       askRunManager.getActiveRunForChat(req.ownerId, id),
       askRunManager.getLatestTerminalRunForChat?.(req.ownerId, id) || Promise.resolve(null),
     ]);
@@ -1074,7 +1081,7 @@ app.delete("/api/ask/chats/:id", async (req, res) => {
     if (!/^[0-9a-f-]{36}$/i.test(id)) {
       return res.status(400).json({ error: "Söhbət ID-si düzgün deyil.", code: "VALIDATION_ERROR" });
     }
-    const ok = await chatRepository.delete(id, req.ownerId);
+    const ok = await chatRepository.delete(id, req.ownerId, { scope: "ask" });
     return res.json({ ok, cleanupPending: ok && await cleanupQueue.pending(req.ownerId, id) });
   } catch (error) {
     console.error("Ask chat delete error:", { code: publicAskErrorCode(error) });
@@ -1202,6 +1209,28 @@ app.use("/api/ask/research", requireAuth, createResearchRouter({
   researchService, chatRepository, strategyRepository, plannerRepository, authStore, redis,
   rateLimit: askRateLimit(20),
   readRateLimit: askRateLimit(120, 60000, "research-read"),
+}));
+const agentService = createAgentService({
+  buildJobStore,
+  chatRepository,
+  plannerRepository,
+  strategyRepository,
+  researchService,
+  redis,
+  pubsubHub,
+  privacyPolicy,
+  aiPolicy,
+  learningLoop,
+  telemetryService,
+});
+app.use("/api/agent", createAgentRouter({
+  agentService,
+  authStore,
+  userRepository,
+  redis,
+  readRateLimit: createCrudRateLimit("agent-read", 120, 60),
+  writeRateLimit: createCrudRateLimit("agent-write", 60, 60),
+  runRateLimit: askRateLimit(30, 10 * 60 * 1000, "agent-run"),
 }));
 app.get("/api/ask/runs/active", askRateLimit(120, 60000, "ask-runs-read"), async (req, res) => {
   try {
@@ -1413,6 +1442,7 @@ async function startServer() {
     const askShutdown = askRunManager.shutdown({ drainMs: 3500 }).catch(error => console.error('Ask shutdown failed', { code: error?.code }));
     const strategyShutdown = strategyRouter.shutdown?.({ commitGraceMs: 4500, abortGraceMs: 3000 }).catch(error => console.error('Strategy shutdown failed', { code: error?.code })) || Promise.resolve();
     const researchShutdown = researchService.shutdown({ drainMs: 4500 }).catch(error => console.error('Research shutdown failed', { code: error?.code }));
+    const agentShutdown = agentService.shutdown({ drainMs: 3500 }).catch(error => console.error('Agent shutdown failed', { code: error?.code }));
     const splitShutdown = Promise.resolve().then(() => splitView.shutdown?.()).catch(() => {});
     const cleanupShutdown = cleanupQueue.shutdown?.({ drainMs: 1500 }).catch(() => {}) || Promise.resolve();
     const emailShutdown = emailService.drain?.(1500).catch(() => {}) || Promise.resolve();
@@ -1420,7 +1450,7 @@ async function startServer() {
     const finishExit = async () => {
       if (exitStarted) return;
       exitStarted = true;
-      await Promise.allSettled([askShutdown, strategyShutdown, researchShutdown, splitShutdown, cleanupShutdown, emailShutdown]);
+      await Promise.allSettled([askShutdown, strategyShutdown, researchShutdown, agentShutdown, splitShutdown, cleanupShutdown, emailShutdown]);
       await pubsubHub.shutdown().catch(() => {});
       if (redis?.isOpen) {
         await Promise.race([

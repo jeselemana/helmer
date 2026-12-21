@@ -55,6 +55,7 @@
     <link rel="stylesheet" href="/theme.css?v=1.1" />
     <link rel="stylesheet" href="/planner.css?v=2.9" />
   <link rel="stylesheet" href="/navigation.css?v=4.1" />
+    <link rel="stylesheet" href="/agent.css?v=1.1" />
   </head>
   <body>
     <a class="skip-link" href="#workspace">Əsas hissəyə keç</a>
@@ -91,6 +92,12 @@
           </button>
           <button class="rail-button" id="railDeepResearchButton" type="button" aria-label="Dərin Araşdırma" data-tooltip="Dərin Araşdırma">
             <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.065 12.493-6.18 1.318a.934.934 0 0 1-1.108-.702l-.537-2.15a1.07 1.07 0 0 1 .691-1.265l13.504-4.44"/><path d="m13.56 11.747 4.332-.924"/><path d="m16 21-3.105-6.21"/><path d="M16.485 5.94a2 2 0 0 1 1.455-2.425l1.09-.272a1 1 0 0 1 1.212.727l1.515 6.06a1 1 0 0 1-.727 1.213l-1.09.272a2 2 0 0 1-2.425-1.455z"/><path d="m6.158 8.633 1.114 4.456"/><path d="m8 21 3.105-6.21"/><circle cx="12" cy="13" r="2"/></svg>
+          </button>
+          <button class="rail-button" id="railAgentButton" type="button" aria-label="Helmer Agent" data-tooltip="Helmer Agent">
+            <svg class="nav-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="miter" aria-hidden="true">
+              <polygon points="12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4"/>
+            </svg>
+            <span class="rail-agent-indicator" id="railAgentIndicator" hidden aria-hidden="true"></span>
           </button>
           <span class="rail-divider" aria-hidden="true"></span>
           <button class="rail-button" id="railWhatsNewButton" type="button" aria-label="Yeniliklər" data-tooltip="Yeniliklər"><svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -219,6 +226,17 @@
             </svg>
             <span>Dərin Araşdırma</span>
             <span class="nav-new-badge" id="deepResearchNewBadge">Yeni</span>
+          </button>
+          <button class="nav-item" id="agentNav" type="button">
+            <svg class="nav-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="miter" aria-hidden="true">
+              <polygon points="12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4"/>
+            </svg>
+            <span>Agent</span>
+            <span class="nav-agent-badges">
+              <span class="nav-new-badge" id="agentNewBadge">Yeni</span>
+              <span class="nav-beta-badge" id="agentBetaBadge">Beta</span>
+            </span>
+            <span class="nav-agent-status-dot" id="navAgentStatusDot" hidden aria-hidden="true"></span>
           </button>
           <div class="nav-more-group" id="navMoreGroup">
             <button class="nav-item nav-more-toggle" id="navMoreToggle" type="button" aria-expanded="false" aria-controls="navMoreMenu">

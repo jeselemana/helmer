@@ -240,7 +240,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
       let effectiveTaskId = taskId;
       req.securityContext.assertResources = async () => {
         const [authorizedChat, authorizedStrategy, authorizedBrief, authorizedTask, authorizedSplit] = await Promise.all([
-          chatId ? chatRepository.getById(chatId, req.ownerId, { coalesce: true }) : null,
+          chatId ? chatRepository.getById(chatId, req.ownerId, { coalesce: true, scope: "ask" }) : null,
           effectiveStrategyId ? strategyRepository?.getById(effectiveStrategyId, req.ownerId, { coalesce: true }) : null,
           effectiveBriefId ? strategyRepository?.getById(effectiveBriefId, req.ownerId, { coalesce: true }) : null,
           effectiveTaskId ? findPlannerTask(effectiveTaskId, { coalesce: true }) : null,
@@ -369,7 +369,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         preparedUploadOutcome,
       ] = await Promise.all([
         chatId
-          ? chatRepository.getById(chatId, req.ownerId)
+          ? chatRepository.getById(chatId, req.ownerId, { scope: "ask" })
           : Promise.resolve(null),
         earlyStrategyId && strategyRepository
           ? strategyRepository.getById(earlyStrategyId, req.ownerId)
@@ -763,7 +763,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
         let savedChat;
         try {
           savedChat = await chatRepository.saveChat({
-            id: chatId || allocatedChatId || undefined, mustExist: Boolean(chatId),
+            id: chatId || allocatedChatId || undefined, mustExist: Boolean(chatId), scope: "ask",
             expectedRevision: existingChat?.revision || (chatId ? 1 : null), ownerId: req.ownerId,
             messages: prepareMessagesForStorage(updatedMessages), strategyId: effectiveStrategyId || null, briefId: effectiveBriefId || null, taskId: effectiveTaskId || null,
             onCommitted: async (committedChat) => {
