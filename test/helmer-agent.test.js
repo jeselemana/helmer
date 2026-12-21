@@ -2126,8 +2126,11 @@ test("17. P1 #5, #6, #7, #9 & P2 #10-14: connector cleanup, Ask research isolati
   assert.match(agentJs, /cleanDisplayTitle\(item\.title\)/);
   assert.doesNotMatch(agentJs, /newBtn\.title\s*=/);
   assert.match(agentCss, /\.workspace\.workspace-agent:has\(\.ask-shell\.is-empty\)/);
-  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.1"/);
-  assert.match(indexHtml, /href="\/agent\.css\?v=1\.1"/);
+  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.2"/);
+  assert.match(indexHtml, /href="\/agent\.css\?v=1\.2"/);
+  assert.doesNotMatch(agentJs, /agent-ghost-btn is-danger/);
+  assert.match(agentJs, /agent-zero-cards-wrap/);
+  assert.match(agentCss, /\.agent-zero-state\.is-typing \.agent-zero-cards-wrap/);
 });
 
 test("18. Release-gate fixes: deleteAllByOwner prevents active-run resurrection via _tombstone, and same-turn dual deep_research_start pins 2nd call to Vertex", async (t) => {

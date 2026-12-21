@@ -48,7 +48,7 @@ declare module "*/i18n.js?v=8.16" {
   export const formatTime: typeof import("../public/i18n.js").formatTime
   export const TRANSLATIONS: typeof import("../public/i18n.js").TRANSLATIONS
 }
-declare module "*/agent.js?v=1.1" {
+declare module "*/agent.js?v=1.2" {
   export const createAgentWorkspace: typeof import("../public/agent.js").createAgentWorkspace
 }
 declare module "*/faq.js?locales" {}

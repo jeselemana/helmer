@@ -5,7 +5,7 @@ import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, cancelGoogleOneTap, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
-import { createAgentWorkspace } from "./agent.js?v=1.1";
+import { createAgentWorkspace } from "./agent.js?v=1.2";
 import {
   t,
   getLanguage, LANGUAGES, nextLanguage, isLanguage, localeFor,

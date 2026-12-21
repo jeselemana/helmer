@@ -858,13 +858,53 @@ export function createAgentWorkspace({
       return;
     }
 
-    const wasZero = !activeThreadId;
+    const prevThreadId = activeThreadId;
+    const prevThread = activeThread;
+    const wasZero = !prevThreadId;
+    const optimisticRunId = `optimistic-${crypto.randomUUID()}`;
+    const optimisticThreadId = prevThreadId || `optimistic-thread-${crypto.randomUUID()}`;
+    const existingMsgs = prevThread?.id === prevThreadId && Array.isArray(prevThread.messages)
+      ? [...prevThread.messages]
+      : [];
+    const nowIso = new Date().toISOString();
+    const optimisticRun = {
+      runId: optimisticRunId,
+      threadId: optimisticThreadId,
+      status: "working",
+      statusHintKey: "agent.statusHints.responding",
+      workingNote: "",
+      steps: [],
+      approvals: [],
+      artifacts: [],
+      summary: "",
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
     submitting = true;
     lastError = null;
     draft = "";
+    connectorsOpen = false;
+    expandedConnectorId = null;
+    plusMenuOpen = false;
+    activityOpen = false;
+    loadingThread = false;
     if (wasZero) {
       seenBlocks.clear();
     }
+    activeThreadId = optimisticThreadId;
+    activeThread = {
+      id: optimisticThreadId,
+      title: prevThread?.title || cleanSingleLine(prompt),
+      status: "working",
+      activeRunId: optimisticRunId,
+      pendingApprovalCount: prevThread?.pendingApprovalCount || 0,
+      messages: [
+        ...existingMsgs,
+        { role: "user", content: prompt, createdAt: nowIso },
+        { role: "assistant", type: "agent_run", agentRunId: optimisticRunId, content: "", agentRun: optimisticRun },
+      ],
+    };
     repaint();
 
     try {
@@ -873,7 +913,7 @@ export function createAgentWorkspace({
         prompt,
         mode: "auto",
         language: getLanguage(),
-        ...(activeThreadId ? { threadId: activeThreadId } : {}),
+        ...(prevThreadId && UUID_RE.test(prevThreadId) ? { threadId: prevThreadId } : {}),
       };
       const res = await api("/api/agent/runs", {
         method: "POST",
@@ -882,22 +922,19 @@ export function createAgentWorkspace({
       });
       if (isIdentityStale(epoch, expectedUserId)) return;
 
-      const threadId = res?.threadId;
+      const threadId = res?.threadId || res?.run?.threadId || prevThreadId;
       const run = res?.run;
       activeThreadId = threadId;
       rememberThread(threadId);
-      const prevMsgs = activeThread?.id === threadId && Array.isArray(activeThread.messages)
-        ? [...activeThread.messages]
-        : [];
       activeThread = {
         id: threadId,
-        title: activeThread?.title || cleanSingleLine(prompt),
+        title: prevThread?.title || cleanSingleLine(prompt),
         status: run?.status || "working",
         activeRunId: run?.runId || null,
         pendingApprovalCount: 0,
         messages: [
-          ...prevMsgs,
-          { role: "user", content: prompt, createdAt: new Date().toISOString() },
+          ...existingMsgs,
+          { role: "user", content: prompt, createdAt: nowIso },
           ...(run ? [{ role: "assistant", type: "agent_run", agentRunId: run.runId, content: "", agentRun: run }] : []),
         ],
       };
@@ -911,6 +948,8 @@ export function createAgentWorkspace({
     } catch {
       if (isIdentityStale(epoch, expectedUserId)) return;
       submitting = false;
+      activeThreadId = prevThreadId;
+      activeThread = prevThread;
       draft = prompt;
       lastError = t("agent.errors.runFailed");
       repaint();
@@ -1154,15 +1193,18 @@ export function createAgentWorkspace({
     submit.classList.toggle("is-generating", isWorking);
 
     if (isWorking) {
+      const canCancel = Boolean(activeRun?.runId && UUID_RE.test(activeRun.runId));
       submit.type = "button";
-      submit.disabled = false;
+      submit.disabled = !canCancel;
       submit.setAttribute("aria-label", t("agent.stop"));
       submit.title = t("agent.stop");
       const stopIcon = createAskStopSvg();
       stopIcon.setAttribute("fill", "currentColor");
       stopIcon.classList.add("ask-stop-icon");
       submit.appendChild(stopIcon);
-      submit.addEventListener("click", () => void cancelActiveRun(activeRun.runId));
+      submit.addEventListener("click", () => {
+        if (canCancel) void cancelActiveRun(activeRun.runId);
+      });
     } else {
       submit.type = "submit";
       submit.disabled = submitting || !draft.trim();
@@ -1173,9 +1215,19 @@ export function createAgentWorkspace({
 
     textarea.addEventListener("input", () => {
       draft = textarea.value;
+      const isTyping = draft.trim().length > 0;
       inputWrap.classList.toggle("has-value", Boolean(draft));
       if (!isWorking) {
-        submit.disabled = submitting || !draft.trim();
+        submit.disabled = submitting || !isTyping;
+      }
+      const zeroEl = rootContainer?.querySelector(".agent-zero-state");
+      if (zeroEl instanceof HTMLElement) {
+        zeroEl.classList.toggle("is-typing", isTyping);
+        const cardsWrap = zeroEl.querySelector(".agent-zero-cards-wrap");
+        if (cardsWrap instanceof HTMLElement) {
+          cardsWrap.setAttribute("aria-hidden", String(isTyping));
+          if ("inert" in cardsWrap) cardsWrap.inert = isTyping;
+        }
       }
       autoResize();
     });
@@ -1854,10 +1906,7 @@ export function createAgentWorkspace({
         el("span", "agent-status-dot is-working"),
         el("span", "agent-live-status-text", liveText)
       );
-      const stopBtn = el("button", "agent-ghost-btn is-danger", t("agent.stop"));
-      stopBtn.type = "button";
-      stopBtn.addEventListener("click", () => void cancelActiveRun(run.runId));
-      liveRow.append(liveLeft, stopBtn);
+      liveRow.appendChild(liveLeft);
       block.appendChild(liveRow);
     } else if (steps.length > 0) {
       // 2. Collapsed-by-default thin disclosure row once finished or paused (only when context/tools ran)
@@ -2281,7 +2330,8 @@ export function createAgentWorkspace({
     } else if (loadingThread) {
       scroll.appendChild(el("div", "agent-activity-empty", t("agent.activity.loading")));
     } else if (isZeroState) {
-      const zero = el("div", `agent-zero-state${animateZeroEnter ? " is-entering" : ""}`);
+      const isTyping = draft.trim().length > 0;
+      const zero = el("div", `agent-zero-state${animateZeroEnter ? " is-entering" : ""}${isTyping ? " is-typing" : ""}`);
       animateZeroEnter = false;
       zero.append(
         el("h2", "agent-zero-heading", t("agent.zeroTitle")),
@@ -2295,6 +2345,9 @@ export function createAgentWorkspace({
         lang: getLanguage(),
       });
       currentZeroCards = cards;
+      const cardsWrap = el("div", "agent-zero-cards-wrap");
+      cardsWrap.setAttribute("aria-hidden", String(isTyping));
+      if ("inert" in cardsWrap) cardsWrap.inert = isTyping;
       const grid = el("div", "agent-zero-cards");
       cards.forEach((card) => {
         const cardBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-zero-card"));
@@ -2314,7 +2367,8 @@ export function createAgentWorkspace({
         });
         grid.appendChild(cardBtn);
       });
-      zero.appendChild(grid);
+      cardsWrap.appendChild(grid);
+      zero.appendChild(cardsWrap);
 
       if (lastError) {
         const err = el("div", "agent-error-card");
