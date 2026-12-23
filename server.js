@@ -74,6 +74,9 @@ import { DistributedResearchService as ResearchService } from "./src/services/ai
 import { createResearchRouter } from "./src/http/research-router.js";
 import { createAgentService } from "./src/services/ai/agent-service.js";
 import { createAgentRouter } from "./src/http/agent-router.js";
+import { createGitHubConnector } from "./src/services/connectors/github-connector.js";
+import { createGoogleDriveConnector } from "./src/services/connectors/google-drive-connector.js";
+import { createConnectorsRouter } from "./src/http/connectors-router.js";
 import { createSplitViewRouter, guardSplitAsk } from "./src/http/split-view-router.js";
 import { createSplitView } from "./src/services/ai/split-view.js";
 import { LOCAL_ORIGIN } from "./src/services/security/local-runtime.js";
@@ -187,7 +190,7 @@ app.use((req, res, next) => {
     "Permissions-Policy": "camera=(), geolocation=(), microphone=()",
     "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
     "Cross-Origin-Resource-Policy": "same-origin",
-    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://accounts.google.com https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; img-src 'self' data: https://*.googleusercontent.com https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://challenges.cloudflare.com https://cloudflareinsights.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://accounts.google.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://accounts.google.com https://apis.google.com https://www.gstatic.com https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style https://apis.google.com; img-src 'self' data: https://*.googleusercontent.com https://lh3.googleusercontent.com https://*.gstatic.com; connect-src 'self' https://accounts.google.com https://apis.google.com https://docs.google.com https://www.googleapis.com https://challenges.cloudflare.com https://cloudflareinsights.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://accounts.google.com https://docs.google.com https://drive.google.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
   });
   next();
 });
@@ -474,7 +477,7 @@ app.use((req, res, next) => {
   }
   return next();
 });
-app.use(['/api/ask', '/api/strategy', '/api/agent'], (_req, res, next) => {
+app.use(['/api/ask', '/api/strategy', '/api/agent', '/api/connectors'], (_req, res, next) => {
   res.setHeader('Cache-Control', 'private, no-store');
   next();
 });
@@ -609,7 +612,13 @@ app.get(
   createBackgroundLimitStatusHandler({ backgroundExecutionLimiter }),
 );
 const agentAccountCleanup = {
-  deleteAllByOwner: (ownerId) => agentService?.deleteAllByOwner?.(ownerId),
+  deleteAllByOwner: async (ownerId) => {
+    await Promise.allSettled([
+      agentService?.deleteAllByOwner?.(ownerId),
+      githubConnector?.deleteAllByOwner?.(ownerId),
+      googleDriveConnector?.deleteAllByOwner?.(ownerId),
+    ]);
+  },
 };
 app.use("/api/auth", createAuthRouter({
   userRepository,
@@ -1210,12 +1219,23 @@ app.use("/api/ask/research", requireAuth, createResearchRouter({
   rateLimit: askRateLimit(20),
   readRateLimit: askRateLimit(120, 60000, "research-read"),
 }));
+const githubConnector = createGitHubConnector({
+  buildJobStore,
+  redis,
+});
+const googleDriveConnector = createGoogleDriveConnector({
+  buildJobStore,
+  redis,
+  authStore,
+});
 const agentService = createAgentService({
   buildJobStore,
   chatRepository,
   plannerRepository,
   strategyRepository,
   researchService,
+  githubConnector,
+  googleDriveConnector,
   redis,
   pubsubHub,
   privacyPolicy,
@@ -1231,6 +1251,13 @@ app.use("/api/agent", createAgentRouter({
   readRateLimit: createCrudRateLimit("agent-read", 120, 60),
   writeRateLimit: createCrudRateLimit("agent-write", 60, 60),
   runRateLimit: askRateLimit(30, 10 * 60 * 1000, "agent-run"),
+}));
+app.use("/api/connectors", createConnectorsRouter({
+  githubConnector,
+  googleDriveConnector,
+  authStore,
+  readRateLimit: createCrudRateLimit("connectors-read", 120, 60),
+  writeRateLimit: createCrudRateLimit("connectors-write", 30, 60),
 }));
 app.get("/api/ask/runs/active", askRateLimit(120, 60000, "ask-runs-read"), async (req, res) => {
   try {

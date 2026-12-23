@@ -582,6 +582,7 @@ export function createAskRunManager({
           fallbackFromModel = undefined,
           groundingMetadata = undefined,
           searchVerificationOffer = undefined,
+          agentHandoff = undefined,
           restrictedFeature = undefined,
         } = {}) {
           if (TERMINAL_STATUSES.has(entry.status)) return;
@@ -612,6 +613,7 @@ export function createAskRunManager({
             ...(fallbackFromModel ? { fallbackFromModel } : {}),
             ...(groundingMetadata ? { groundingMetadata } : {}),
             ...(searchVerificationOffer !== undefined ? { searchVerificationOffer: Boolean(searchVerificationOffer) } : {}),
+            ...(agentHandoff ? { agentHandoff } : {}),
             ...(restrictedFeature ? { restrictedFeature: true } : {}),
             sequence: entry.sequence,
           });

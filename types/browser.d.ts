@@ -20,13 +20,19 @@ interface Window {
     remove(id: string): void
     getResponse(id: string): string
   }
-  google?: { accounts: { id: {
-    initialize(config: object): void
-    renderButton(container: HTMLElement, options: object): void
-    prompt(listener?: (notification: {isNotDisplayed?(): boolean, isSkippedMoment?(): boolean, isDismissedMoment?(): boolean}) => void): void
-    cancel(): void
-    disableAutoSelect(): void
-  } } }
+  gapi?: {
+    load(api: string, options: object): void
+  }
+  google?: {
+    accounts: { id: {
+      initialize(config: object): void
+      renderButton(container: HTMLElement, options: object): void
+      prompt(listener?: (notification: {isNotDisplayed?(): boolean, isSkippedMoment?(): boolean, isDismissedMoment?(): boolean}) => void): void
+      cancel(): void
+      disableAutoSelect(): void
+    } }
+    picker?: any
+  }
 }
 
 // Cache-busted browser imports have the same exports as the source modules.
@@ -48,7 +54,7 @@ declare module "*/i18n.js?v=8.16" {
   export const formatTime: typeof import("../public/i18n.js").formatTime
   export const TRANSLATIONS: typeof import("../public/i18n.js").TRANSLATIONS
 }
-declare module "*/agent.js?v=1.2" {
+declare module "*/agent.js?v=1.3" {
   export const createAgentWorkspace: typeof import("../public/agent.js").createAgentWorkspace
 }
 declare module "*/faq.js?locales" {}

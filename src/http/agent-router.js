@@ -13,11 +13,22 @@ const MAX_AGENT_STREAMS = 64;
 const MAX_AGENT_STREAMS_PER_OWNER = 4;
 const MAX_STREAM_DURATION_MS = 12 * 60 * 1000;
 
+const ConnectorContextSchema = z.object({
+  githubRepo: z.object({
+    owner: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/),
+    name: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/).refine((v) => v !== "." && v !== ".."),
+  }).strict().optional(),
+  driveFileIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{10,128}$/)).min(1).max(20).optional(),
+}).strict();
+
 export const CreateAgentRunSchema = z.object({
   prompt: z.string().trim().min(1).max(12000),
   threadId: z.string().regex(UUID_RE).nullable().optional(),
   mode: z.literal("auto").optional(),
   language: z.enum(LANGUAGES).optional(),
+  connectors: z.array(z.enum(["github", "google-drive"])).max(4).optional(),
+  continuationOfRunId: z.string().regex(UUID_RE).optional(),
+  connectorContext: ConnectorContextSchema.optional(),
 }).strict();
 
 export const ApprovalDecisionSchema = z.object({
@@ -56,6 +67,11 @@ function sanitizeAgentErrorMessage(code) {
     APPROVAL_TOKEN_INVALID: "Təsdiq kodu doğrulanmadı.",
     APPROVAL_ALREADY_DECIDED: "Bu əməliyyat üzrə artıq qərar verilib.",
     CONNECTOR_DISABLED: "Bu modul hazırda Connectors bölməsində deaktivdir.",
+    GITHUB_NOT_CONNECTED: "GitHub hesabı qoşulmayıb. Connectors bölməsindən qoşun.",
+    GITHUB_INSTALLATION_REVOKED: "GitHub bağlantısının icazəsi ləğv edilib. Yenidən qoşulun.",
+    GITHUB_REPO_NOT_AUTHORIZED: "Bu repozitoriyaya giriş icazəsi yoxdur.",
+    GOOGLE_DRIVE_NOT_CONNECTED: "Google Drive hesabı qoşulmayıb. Connectors bölməsindən qoşun.",
+    GOOGLE_DRIVE_NEEDS_REAUTH: "Google Drive bağlantısının icazəsi yenilənməlidir. Yenidən qoşulun.",
     PERSONALIZATION_REQUIRED: "Helmer Agent-dən istifadə etmək üçün Fərdiləşdirmə (Personalization) aktiv olmalıdır.",
     EXECUTION_BUSY: "Hazırda paralel Agent icraları limitinə çatılıb. Mövcud işin bitməsini gözləyin.",
     IDEMPOTENCY_CONFLICT: "Eyni sorğu açarı fərqli məzmunla göndərilib.",
@@ -213,11 +229,17 @@ export function createAgentRouter({
         ownerId: req.user?.id,
         authVersion: req.user?.authVersion || 1,
       };
+      const requestedConnectors = Array.isArray(parsed.data.connectors)
+        ? [...new Set(parsed.data.connectors)]
+        : [];
       const result = await agentService.startRun({
         ownerId: req.ownerId,
         prompt: parsed.data.prompt,
         threadId: parsed.data.threadId || null,
         language: resolveRequestLanguage(req, parsed.data.language),
+        connectors: requestedConnectors,
+        continuationOfRunId: parsed.data.continuationOfRunId || null,
+        connectorContext: parsed.data.connectorContext || null,
         idempotencyKey,
         user: req.user,
         sessionId: req.auth?.sessionId || null,

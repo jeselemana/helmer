@@ -7096,13 +7096,100 @@ html.dark .ask-search-verify-btn.is-loading,
   color: var(--text-secondary);
 }
 
+/* Gemini-style Ask -> Helmer Agent handoff block */
+.ask-agent-handoff-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding-bottom: 6px;
+}
+
+.ask-agent-handoff-text {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.ask-agent-handoff-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-self: flex-end;
+}
+
+.ask-agent-handoff-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(17, 24, 39, 0.10);
+  background: rgba(17, 24, 39, 0.05);
+  color: #111827;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.ask-agent-handoff-btn:hover:not(:disabled) {
+  background: rgba(17, 24, 39, 0.09);
+  border-color: rgba(17, 24, 39, 0.16);
+}
+
+.ask-agent-handoff-btn:active:not(:disabled) {
+  background: rgba(17, 24, 39, 0.12);
+}
+
+.ask-agent-handoff-btn:focus-visible {
+  outline: 2px solid var(--accent, #4f6ee8);
+  outline-offset: 2px;
+}
+
+.ask-agent-handoff-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: currentColor;
+}
+
+:root[data-theme="dark"] .ask-agent-handoff-btn,
+[data-theme="dark"] .ask-agent-handoff-btn,
+html.dark .ask-agent-handoff-btn,
+.dark .ask-agent-handoff-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #f4f4f5;
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .ask-agent-handoff-btn:hover:not(:disabled),
+[data-theme="dark"] .ask-agent-handoff-btn:hover:not(:disabled),
+html.dark .ask-agent-handoff-btn:hover:not(:disabled),
+.dark .ask-agent-handoff-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ask-search-verify-btn,
-  .ask-search-verify-wrap.is-ask .ask-search-verify-btn {
+  .ask-search-verify-wrap.is-ask .ask-search-verify-btn,
+  .ask-agent-handoff-btn {
     transition: none;
   }
 
-  .ask-search-verify-wrap.is-ask .ask-search-verify-btn:active:not(:disabled) {
+  .ask-search-verify-wrap.is-ask .ask-search-verify-btn:active:not(:disabled),
+  .ask-agent-handoff-btn:active:not(:disabled) {
     transform: none;
   }
 

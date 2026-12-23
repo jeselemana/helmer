@@ -83,6 +83,7 @@ export function resolveAgentAutoRoute({
   modulesInvolved = [],
   stage = "plan",
   hasMultiModuleIntent = false,
+  isConnectorDiscoveryTurn = false,
 } = {}) {
   const cleanPrompt = String(prompt || "").trim();
   const promptLen = cleanPrompt.length;
@@ -116,7 +117,17 @@ export function resolveAgentAutoRoute({
   if (stage === "research") complexityScore += 2;
   if (stage === "synthesize" && toolCount >= 2) complexityScore += 1;
 
-  const isHighVolumeOrComplex = Boolean(
+  // Keep intermediate connector discovery/tool-call turns on fast gemini-helium unless the task
+  // itself is genuinely strategic, extreme-depth, multi-module, or exceeds 28K chars.
+  const holdOnHeliumForDiscovery = Boolean(
+    isConnectorDiscoveryTurn &&
+    !extremeDepth &&
+    !strategicSignal &&
+    uniqueModules.size < 2 &&
+    contextChars < 28000
+  );
+
+  const isHighVolumeOrComplex = !holdOnHeliumForDiscovery && Boolean(
     contextChars >= 6000 ||
     historyCount >= 12 ||
     uniqueModules.size >= 2 ||

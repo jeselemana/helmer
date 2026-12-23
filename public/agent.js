@@ -1,8 +1,49 @@
 /// <reference path="../types/browser.d.ts" />
 
 const SESSION_THREAD_KEY = "helmer_active_agent_thread";
+const SESSION_PENDING_CONNECTOR_KEY = "helmer_agent_pending_connector_run";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONNECTOR_IDS = ["build", "planner", "ask"];
+const THIRD_PARTY_CONNECTORS = Object.freeze([
+  { id: "github", i18nKey: "github", brandKey: "github", active: true },
+  { id: "google-drive", i18nKey: "googleDrive", brandKey: "googleDrive", active: true },
+  { id: "microsoftWord", i18nKey: "microsoftWord", brandKey: "microsoftWord", active: false },
+  { id: "microsoftExcel", i18nKey: "microsoftExcel", brandKey: "microsoftExcel", active: false },
+]);
+const EXTERNAL_CONNECTOR_IDS = Object.freeze(["github", "google-drive"]);
+const GITHUB_REPO_SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,120}$/;
+
+function sanitizeCodingAgentHandoffClient(raw, usedConnectors) {
+  if (!Array.isArray(usedConnectors) || !usedConnectors.includes("github")) return null;
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.kind !== "coding_prompt" || raw.connector !== "github") return null;
+  const summary = String(raw.summary || "")
+    .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  if (!summary) return null;
+  const rawRepo = typeof raw.repo === "string"
+    ? raw.repo.replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, "").trim()
+    : "";
+  const repo = rawRepo && !rawRepo.includes("..") && GITHUB_REPO_SLUG_RE.test(rawRepo) ? rawRepo : null;
+  return {
+    kind: "coding_prompt",
+    connector: "github",
+    repo,
+    summary,
+  };
+}
+const GOOGLE_DRIVE_ALLOWED_PICKER_MIMES = [
+  "application/vnd.google-apps.document",
+  "application/vnd.google-apps.spreadsheet",
+  "application/pdf",
+  "text/plain",
+  "text/csv",
+  "text/markdown",
+].join(",");
+const MENTION_QUERY_RE = /(?:^|\s)@([^\s@]{0,24})$/;
+let gapiLoadPromise = null;
 
 function defaultConnectors() {
   return {
@@ -10,6 +51,165 @@ function defaultConnectors() {
     planner: { enabled: true, requireApproval: true },
     ask: { enabled: true, requireApproval: true },
   };
+}
+
+function defaultGithubStatus() {
+  return {
+    configured: false,
+    status: "disconnected",
+    connected: false,
+    accountLogin: null,
+    accountType: null,
+    repositorySelection: null,
+    connectedAt: null,
+  };
+}
+
+function defaultGoogleDriveStatus() {
+  return {
+    configured: false,
+    pickerConfigured: false,
+    status: "disconnected",
+    connected: false,
+    connectedAt: null,
+    accountEmail: null,
+  };
+}
+
+function loadGooglePickerApi() {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return Promise.reject(new Error("Picker unavailable"));
+  }
+  if (window.google?.picker) {
+    return Promise.resolve(window.google.picker);
+  }
+  if (gapiLoadPromise) return gapiLoadPromise;
+  gapiLoadPromise = new Promise((resolve, reject) => {
+    const loadPickerModule = () => {
+      if (!window.gapi || typeof window.gapi.load !== "function") {
+        gapiLoadPromise = null;
+        reject(new Error("Google API loader unavailable"));
+        return;
+      }
+      window.gapi.load("picker", {
+        callback: () => {
+          if (window.google?.picker) {
+            resolve(window.google.picker);
+          } else {
+            gapiLoadPromise = null;
+            reject(new Error("Google Picker module unavailable"));
+          }
+        },
+        onerror: () => {
+          gapiLoadPromise = null;
+          reject(new Error("Failed to load Google Picker"));
+        },
+        timeout: 12000,
+        ontimeout: () => {
+          gapiLoadPromise = null;
+          reject(new Error("Google Picker load timed out"));
+        },
+      });
+    };
+
+    if (window.gapi && typeof window.gapi.load === "function") {
+      loadPickerModule();
+      return;
+    }
+
+    const existing = document.querySelector('script[src="https://apis.google.com/js/api.js"]');
+    if (existing) {
+      existing.addEventListener("load", loadPickerModule, { once: true });
+      existing.addEventListener("error", () => {
+        gapiLoadPromise = null;
+        reject(new Error("Failed to load Google API script"));
+      }, { once: true });
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://apis.google.com/js/api.js";
+    script.async = true;
+    script.defer = true;
+    script.addEventListener("load", loadPickerModule, { once: true });
+    script.addEventListener("error", () => {
+      gapiLoadPromise = null;
+      reject(new Error("Failed to load Google API script"));
+    }, { once: true });
+    document.head.appendChild(script);
+  });
+  return gapiLoadPromise;
+}
+
+function driveMimeBadgeLabel(mimeType) {
+  if (mimeType === "application/vnd.google-apps.document") return "DOCS";
+  if (mimeType === "application/vnd.google-apps.spreadsheet") return "SHEETS";
+  if (mimeType === "application/pdf") return "PDF";
+  if (mimeType === "text/csv") return "CSV";
+  if (mimeType === "text/markdown") return "MD";
+  return "TXT";
+}
+
+function createThirdPartyBrandSvg(key, size = 21) {
+  const makeBrandSvg = (viewBox, iconSize) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", viewBox);
+    svg.setAttribute("width", String(iconSize));
+    svg.setAttribute("height", String(iconSize));
+    svg.setAttribute("aria-hidden", "true");
+    return svg;
+  };
+  const appendSvgEl = (parent, tag, attrs) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    parent.appendChild(node);
+    return node;
+  };
+
+  if (key === "github") {
+    const githubSvg = makeBrandSvg("0 0 24 24", size);
+    githubSvg.setAttribute("fill", "currentColor");
+    githubSvg.classList.add("agent-brand-github");
+    appendSvgEl(githubSvg, "path", {
+      d: "M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z",
+    });
+    return githubSvg;
+  }
+
+  if (key === "googleDrive" || key === "google-drive") {
+    const driveSvg = makeBrandSvg("0 0 87.3 78", size);
+    driveSvg.classList.add("agent-brand-google-drive");
+    appendSvgEl(driveSvg, "path", { d: "M6.6 66.85 10.45 73.5c.8 1.4 1.95 2.5 3.3 3.3L27.5 53H0c0 1.55.4 3.1 1.2 4.5z", fill: "#0066DA" });
+    appendSvgEl(driveSvg, "path", { d: "M43.65 25 29.9 1.2c-1.35.8-2.5 1.9-3.3 3.3L1.2 48.5A9.06 9.06 0 0 0 0 53h27.5z", fill: "#00AC47" });
+    appendSvgEl(driveSvg, "path", { d: "M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5z", fill: "#EA4335" });
+    appendSvgEl(driveSvg, "path", { d: "M43.65 25 57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z", fill: "#00832D" });
+    appendSvgEl(driveSvg, "path", { d: "M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z", fill: "#2684FC" });
+    appendSvgEl(driveSvg, "path", { d: "M73.4 26.5 60.7 4.5c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25 59.8 53h27.45c0-1.55-.4-3.1-1.2-4.5z", fill: "#FFBA00" });
+    return driveSvg;
+  }
+
+  if (key === "microsoftWord") {
+    const wordSvg = makeBrandSvg("0 0 32 32", size);
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 3, width: 20, height: 6.5, rx: 1.5, fill: "#41A5EE" });
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 9.5, width: 20, height: 6.5, fill: "#2B7CD3" });
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 16, width: 20, height: 6.5, fill: "#185ABD" });
+    appendSvgEl(wordSvg, "rect", { x: 9, y: 22.5, width: 20, height: 6.5, rx: 1.5, fill: "#103F91" });
+    appendSvgEl(wordSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#185ABD" });
+    appendSvgEl(wordSvg, "path", { d: "M6.6 11.4h1.75l1.15 5.45 1.35-5.45h1.55l1.35 5.45 1.15-5.45h1.7l-1.95 8.95h-1.6l-1.42-5.4-1.42 5.4H8.6z", fill: "#FFFFFF" });
+    return wordSvg;
+  }
+
+  const excelSvg = makeBrandSvg("0 0 32 32", size);
+  appendSvgEl(excelSvg, "path", { d: "M10.5 3h17A1.5 1.5 0 0 1 29 4.5V9.5H9V4.5A1.5 1.5 0 0 1 10.5 3Z", fill: "#21A366" });
+  appendSvgEl(excelSvg, "rect", { x: 19, y: 3, width: 10, height: 6.5, rx: 1.5, fill: "#33C481" });
+  appendSvgEl(excelSvg, "rect", { x: 9, y: 9.5, width: 10, height: 6.5, fill: "#107C41" });
+  appendSvgEl(excelSvg, "rect", { x: 19, y: 9.5, width: 10, height: 6.5, fill: "#21A366" });
+  appendSvgEl(excelSvg, "rect", { x: 9, y: 16, width: 10, height: 6.5, fill: "#185C37" });
+  appendSvgEl(excelSvg, "rect", { x: 19, y: 16, width: 10, height: 6.5, fill: "#107C41" });
+  appendSvgEl(excelSvg, "path", { d: "M9 22.5h20v5a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 9 27.5Z", fill: "#185C37" });
+  appendSvgEl(excelSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#107C41" });
+  appendSvgEl(excelSvg, "path", { d: "M7.2 11.4h1.95l1.35 2.75 1.35-2.75h1.9l-2.2 4.35 2.3 4.6h-1.95l-1.45-2.95-1.45 2.95H7.1l2.3-4.6z", fill: "#FFFFFF" });
+  return excelSvg;
 }
 
 function prefersReducedMotion() {
@@ -255,6 +455,28 @@ export function createAgentWorkspace({
   let plusMenuOpen = false;
   let connectors = defaultConnectors();
   let connectorsLoadedForUser = null;
+  let githubStatus = defaultGithubStatus();
+  let githubStatusLoadedForUser = null;
+  let githubBusy = false;
+  let githubConnecting = false;
+  let googleDriveStatus = defaultGoogleDriveStatus();
+  let googleDriveStatusLoadedForUser = null;
+  let googleDriveBusy = false;
+  let googleDriveConnecting = false;
+  let googleDriveFiles = [];
+  let googleDriveFilesLoading = false;
+  let googleDriveModalOpen = false;
+  let googleDrivePickerBusy = false;
+  const googleDriveRemovingFileIds = new Set();
+  const selectedConnectors = new Set();
+  const inlineRepoFilterByRun = new Map();
+  let inlineActionBusyRunId = null;
+  const inlineActionErrorByRun = new Map();
+  let mentionMenuOpen = false;
+  let mentionQuery = "";
+  let mentionStartIndex = -1;
+  let mentionActiveIndex = 0;
+  let openConnectedAppRunId = null;
   let searchQuery = "";
   let draft = "";
   let submitting = false;
@@ -276,6 +498,7 @@ export function createAgentWorkspace({
   const notifiedDirectSteps = new Set();
   const approvalNotes = new Map();
   const runFeedback = new Map();
+  const codingHandoffStates = new Map();
 
   function refreshZeroCards() {
     if (!rootContainer || !rootContainer.isConnected) return;
@@ -316,18 +539,216 @@ export function createAgentWorkspace({
 
   if (typeof document !== "undefined") {
     document.addEventListener("click", (event) => {
-      if (!plusMenuOpen || !rootContainer) return;
       const target = event.target;
-      if (target instanceof Node && !rootContainer.querySelector(".agent-plus-wrap")?.contains(target)) {
+      if (plusMenuOpen && rootContainer && target instanceof Node && !rootContainer.querySelector(".agent-plus-wrap")?.contains(target)) {
         setPlusMenuOpen(false);
+      }
+      if (openConnectedAppRunId && rootContainer && target instanceof Node && !rootContainer.querySelector(".agent-connected-apps-wrap.is-open")?.contains(target)) {
+        setOpenConnectedAppRun(null);
+      }
+      if (mentionMenuOpen && rootContainer && target instanceof Node && !rootContainer.querySelector(".agent-ask-composer")?.contains(target)) {
+        closeMentionMenu();
       }
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
-        if (plusMenuOpen) setPlusMenuOpen(false);
+        if (googleDriveModalOpen) closeGoogleDriveManageModal();
+        else if (mentionMenuOpen) closeMentionMenu();
+        else if (openConnectedAppRunId) setOpenConnectedAppRun(null);
+        else if (plusMenuOpen) setPlusMenuOpen(false);
         else if (activityOpen) setActivityOpen(false);
       }
     });
+  }
+
+  function setOpenConnectedAppRun(runId) {
+    openConnectedAppRunId = runId || null;
+    if (!rootContainer || !rootContainer.isConnected) return;
+    rootContainer.querySelectorAll(".agent-connected-apps-wrap").forEach((wrap) => {
+      if (!(wrap instanceof HTMLElement)) return;
+      const isOpen = Boolean(openConnectedAppRunId && wrap.dataset.runId === openConnectedAppRunId);
+      wrap.classList.toggle("is-open", isOpen);
+      const trigger = wrap.querySelector(".agent-connected-apps-trigger");
+      const popover = wrap.querySelector(".agent-connected-apps-popover");
+      if (trigger instanceof HTMLElement) trigger.setAttribute("aria-expanded", String(isOpen));
+      if (popover instanceof HTMLElement) {
+        popover.setAttribute("aria-hidden", String(!isOpen));
+        if ("inert" in popover) popover.inert = !isOpen;
+      }
+    });
+  }
+
+  function getFilteredMentionItems(query = mentionQuery) {
+    const q = String(query || "").trim().toLowerCase();
+    if (!q) return [...THIRD_PARTY_CONNECTORS];
+    return THIRD_PARTY_CONNECTORS.filter((item) => {
+      const i18nKey = item.i18nKey || item.id;
+      const name = t(`agent.connectors.thirdParty.${i18nKey}.name`).toLowerCase();
+      return name.includes(q) || item.id.toLowerCase().includes(q) || i18nKey.toLowerCase().includes(q);
+    });
+  }
+
+  function closeMentionMenu() {
+    mentionMenuOpen = false;
+    mentionQuery = "";
+    mentionStartIndex = -1;
+    mentionActiveIndex = 0;
+    if (!rootContainer) return;
+    const menu = rootContainer.querySelector(".agent-mention-menu");
+    if (menu instanceof HTMLElement) {
+      menu.classList.remove("is-open");
+      menu.setAttribute("aria-hidden", "true");
+      if ("inert" in menu) menu.inert = true;
+      menu.replaceChildren();
+    }
+  }
+
+  function renderMentionMenuInPlace(menuEl, textarea) {
+    if (!(menuEl instanceof HTMLElement)) return;
+    if (!mentionMenuOpen) {
+      menuEl.classList.remove("is-open");
+      menuEl.setAttribute("aria-hidden", "true");
+      if ("inert" in menuEl) menuEl.inert = true;
+      menuEl.replaceChildren();
+      return;
+    }
+    const items = getFilteredMentionItems(mentionQuery);
+    if (items.length === 0) {
+      closeMentionMenu();
+      return;
+    }
+    if (mentionActiveIndex < 0 || mentionActiveIndex >= items.length || !items[mentionActiveIndex]?.active) {
+      const firstActive = items.findIndex((i) => i.active);
+      mentionActiveIndex = firstActive >= 0 ? firstActive : -1;
+    }
+
+    menuEl.replaceChildren();
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      const i18nKey = item.i18nKey || item.id;
+      const btn = /** @type {HTMLButtonElement} */ (el("button", `agent-mention-item${item.active ? "" : " is-disabled"}${idx === mentionActiveIndex ? " is-active" : ""}`));
+      btn.type = "button";
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(idx === mentionActiveIndex));
+      if (!item.active) {
+        btn.disabled = true;
+        btn.setAttribute("aria-disabled", "true");
+      }
+
+      const iconWrap = el("span", "agent-mention-item-icon");
+      iconWrap.appendChild(createThirdPartyBrandSvg(item.brandKey || item.id, 17));
+      const label = el("span", "agent-mention-item-name", t(`agent.connectors.thirdParty.${i18nKey}.name`));
+      btn.append(iconWrap, label);
+
+      if (!item.active) {
+        btn.appendChild(el("span", "agent-coming-soon-pill agent-mention-meta", t("agent.connectors.comingSoon")));
+      } else if (item.id === "github") {
+        const statusText = githubStatus.status === "connected" || githubStatus.connected
+          ? (githubStatus.accountLogin ? `@${githubStatus.accountLogin}` : t("agent.connectors.connected"))
+          : (githubStatus.status === "needs_reauth"
+            ? t("agent.connectors.needsReauth")
+            : t("agent.connectors.connectHint"));
+        btn.appendChild(el("span", `agent-mention-status${githubStatus.connected ? " is-connected" : ""}`, statusText));
+      } else if (item.id === "google-drive") {
+        const statusText = googleDriveStatus.status === "connected"
+          ? (googleDriveStatus.accountEmail || t("agent.connectors.connected"))
+          : (googleDriveStatus.status === "needs_reauth"
+            ? t("agent.connectors.needsReauth")
+            : t("agent.connectors.connectHint"));
+        btn.appendChild(el("span", `agent-mention-status${googleDriveStatus.status === "connected" ? " is-connected" : ""}`, statusText));
+      }
+
+      if (item.active) {
+        btn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+        });
+        btn.addEventListener("click", () => {
+          selectMentionItem(item, textarea);
+        });
+      }
+      menuEl.appendChild(btn);
+    }
+
+    menuEl.classList.add("is-open");
+    menuEl.setAttribute("aria-hidden", "false");
+    if ("inert" in menuEl) menuEl.inert = false;
+  }
+
+  function stripMentionToken(textarea) {
+    const val = textarea.value;
+    const cursor = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
+    if (mentionStartIndex < 0 || mentionStartIndex >= cursor) return val;
+    const before = val.slice(0, mentionStartIndex);
+    const after = val.slice(cursor);
+    const nextVal = `${before}${after}`.replace(/  +/g, " ");
+    textarea.value = nextVal;
+    draft = nextVal;
+    const nextCursor = Math.min(nextVal.length, before.length);
+    try { textarea.setSelectionRange(nextCursor, nextCursor); } catch {}
+    return nextVal;
+  }
+
+  function renderComposerConnectorsInPlace(stripEl) {
+    if (!(stripEl instanceof HTMLElement)) return;
+    stripEl.replaceChildren();
+    if (selectedConnectors.size === 0) {
+      stripEl.hidden = true;
+      return;
+    }
+    stripEl.hidden = false;
+    for (const id of selectedConnectors) {
+      if (!EXTERNAL_CONNECTOR_IDS.includes(id)) continue;
+      const meta = THIRD_PARTY_CONNECTORS.find((item) => item.id === id);
+      const i18nKey = meta?.i18nKey || id;
+      const chip = el("span", "agent-composer-connector-chip");
+      const iconWrap = el("span", "agent-composer-connector-chip-icon");
+      iconWrap.appendChild(createThirdPartyBrandSvg(meta?.brandKey || id, 13));
+      const name = t(`agent.connectors.thirdParty.${i18nKey}.name`);
+      const removeBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-composer-connector-remove"));
+      removeBtn.type = "button";
+      removeBtn.setAttribute("aria-label", t("agent.connectors.removeConnector", { name }));
+      removeBtn.appendChild(createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 11, "0 0 24 24", 2));
+      removeBtn.addEventListener("click", () => {
+        selectedConnectors.delete(id);
+        renderComposerConnectorsInPlace(stripEl);
+      });
+      chip.append(iconWrap, el("span", "", name), removeBtn);
+      stripEl.appendChild(chip);
+    }
+  }
+
+  function selectMentionItem(item, textarea) {
+    if (!item || !item.active) return;
+    stripMentionToken(textarea);
+    closeMentionMenu();
+    selectedConnectors.add(item.id);
+    const stripEl = rootContainer?.querySelector(".agent-composer-connectors");
+    renderComposerConnectorsInPlace(stripEl);
+    textarea?.focus();
+    if (item.id === "github") void loadGithubStatus();
+    if (item.id === "google-drive") void loadGoogleDriveStatus();
+  }
+
+  function syncMentionFromTextarea(textarea, menuEl) {
+    const cursor = typeof textarea.selectionStart === "number" ? textarea.selectionStart : textarea.value.length;
+    const beforeCursor = textarea.value.slice(0, cursor);
+    const match = beforeCursor.match(MENTION_QUERY_RE);
+    if (!match) {
+      if (mentionMenuOpen) closeMentionMenu();
+      return;
+    }
+    const query = match[1] || "";
+    const atIndex = beforeCursor.lastIndexOf("@");
+    mentionStartIndex = atIndex;
+    mentionQuery = query;
+    mentionMenuOpen = true;
+    const items = getFilteredMentionItems(query);
+    if (!items.some((_, idx) => idx === mentionActiveIndex && items[idx]?.active)) {
+      mentionActiveIndex = items.findIndex((i) => i.active);
+    }
+    renderMentionMenuInPlace(menuEl, textarea);
+    void loadGithubStatus();
+    void loadGoogleDriveStatus();
   }
 
   function isPersonalizationEnabled() {
@@ -412,15 +833,425 @@ export function createAgentWorkspace({
     }
   }
 
+  async function loadGithubStatus({ force = false } = {}) {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) {
+      githubStatus = defaultGithubStatus();
+      githubStatusLoadedForUser = null;
+      selectedConnectors.clear();
+      return githubStatus;
+    }
+    if (!force && githubStatusLoadedForUser === expectedUserId) return githubStatus;
+    try {
+      const data = await api("/api/connectors/github/status");
+      if (isIdentityStale(epoch, expectedUserId)) return githubStatus;
+      if (data && typeof data === "object") {
+        const status = data.status === "connected" || data.status === "needs_reauth"
+          ? data.status
+          : (data.connected ? "connected" : "disconnected");
+        githubStatus = {
+          configured: Boolean(data.configured),
+          status,
+          connected: status === "connected",
+          accountLogin: typeof data.accountLogin === "string" ? data.accountLogin : null,
+          accountType: typeof data.accountType === "string" ? data.accountType : null,
+          repositorySelection: typeof data.repositorySelection === "string" ? data.repositorySelection : null,
+          connectedAt: typeof data.connectedAt === "string" ? data.connectedAt : null,
+        };
+        githubStatusLoadedForUser = expectedUserId;
+        if (!githubStatus.connected) selectedConnectors.delete("github");
+        if (mentionMenuOpen && rootContainer) {
+          const menuEl = rootContainer.querySelector(".agent-mention-menu");
+          const textarea = /** @type {HTMLTextAreaElement | null} */ (rootContainer.querySelector("textarea.ask-input"));
+          if (menuEl && textarea) renderMentionMenuInPlace(menuEl, textarea);
+        } else if (connectorsOpen) {
+          repaint();
+        }
+      }
+    } catch {}
+    return githubStatus;
+  }
+
+  async function disconnectGithub() {
+    if (githubBusy) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+    githubBusy = true;
+    repaint();
+    try {
+      await api("/api/connectors/github/disconnect", {
+        method: "POST",
+        body: "{}",
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      githubStatus = { ...defaultGithubStatus(), configured: githubStatus.configured };
+      githubStatusLoadedForUser = expectedUserId;
+      selectedConnectors.delete("github");
+      showToast(t("agent.connectors.githubDisconnectedToast"), "neutral");
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.connectors.githubDisconnectError"), "error");
+      }
+    } finally {
+      githubBusy = false;
+      repaint();
+    }
+  }
+
+  function savePendingConnectorRun(payload) {
+    try {
+      sessionStorage.setItem(SESSION_PENDING_CONNECTOR_KEY, JSON.stringify(payload));
+    } catch {}
+  }
+
+  function consumePendingConnectorRun(expectedOwnerId) {
+    try {
+      const raw = sessionStorage.getItem(SESSION_PENDING_CONNECTOR_KEY);
+      sessionStorage.removeItem(SESSION_PENDING_CONNECTOR_KEY);
+      if (!raw || !expectedOwnerId) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.ownerId !== expectedOwnerId || typeof parsed.prompt !== "string" || !parsed.prompt.trim()) {
+        return null;
+      }
+      return {
+        prompt: parsed.prompt.trim(),
+        connectors: Array.isArray(parsed.connectors)
+          ? parsed.connectors.filter((id) => EXTERNAL_CONNECTOR_IDS.includes(id))
+          : [],
+        threadId: parsed.threadId && UUID_RE.test(parsed.threadId) ? parsed.threadId : null,
+      };
+    } catch {
+      try { sessionStorage.removeItem(SESSION_PENDING_CONNECTOR_KEY); } catch {}
+      return null;
+    }
+  }
+
+  function startInlineConnectorOAuth(connectorId, run, { manage = false } = {}) {
+    const userId = getState()?.currentUser?.id || null;
+    if (!userId || !EXTERNAL_CONNECTOR_IDS.includes(connectorId)) return;
+    if (connectorId === "github" && githubConnecting) return;
+    if (connectorId === "google-drive" && googleDriveConnecting) return;
+    if (connectorId === "github") githubConnecting = true;
+    if (connectorId === "google-drive") googleDriveConnecting = true;
+    repaint();
+    const connectorsList = Array.isArray(run?.requestedConnectors) && run.requestedConnectors.length > 0
+      ? [...new Set(run.requestedConnectors.filter((id) => EXTERNAL_CONNECTOR_IDS.includes(id)))]
+      : [connectorId];
+    savePendingConnectorRun({
+      ownerId: userId,
+      prompt: String(run?.prompt || "").trim(),
+      connectors: connectorsList,
+      threadId: activeThreadId && UUID_RE.test(activeThreadId) ? activeThreadId : null,
+    });
+    window.location.href = `/api/connectors/${connectorId}/connect?from=chat${manage ? "&manage=1" : ""}`;
+  }
+
+  function handleConnectorCallback(ghStatus, gdriveStatus = null, { openConnectorsPanel = true } = {}) {
+    const state = getState();
+    const expectedUserId = state.currentUser?.id || null;
+    if (!openConnectorsPanel) {
+      connectorsOpen = false;
+      const isGdrive = gdriveStatus === "connected" || gdriveStatus === "error";
+      const connected = isGdrive ? gdriveStatus === "connected" : ghStatus === "connected";
+      if (isGdrive) {
+        showToast(t(connected ? "agent.connectors.googleDriveConnectedToast" : "agent.connectors.googleDriveConnectError"), connected ? "success" : "error");
+      } else {
+        showToast(t(connected ? "agent.connectors.githubConnectedToast" : "agent.connectors.githubConnectError"), connected ? "success" : "error");
+      }
+      const pending = consumePendingConnectorRun(expectedUserId);
+      const epoch = state.identityEpoch;
+      void (async () => {
+        await Promise.allSettled([
+          loadGithubStatus({ force: true }),
+          loadGoogleDriveStatus({ force: true }),
+        ]);
+        if (isIdentityStale(epoch, expectedUserId)) return;
+        if (connected && pending) {
+          if (pending.threadId) {
+            await openThread(pending.threadId);
+            if (isIdentityStale(epoch, expectedUserId)) return;
+          }
+          await submitPrompt(pending.prompt, { connectorsOverride: pending.connectors });
+        } else {
+          repaint();
+        }
+      })();
+      return;
+    }
+
+    if (gdriveStatus === "connected" || gdriveStatus === "error") {
+      openConnectors("google-drive");
+      if (gdriveStatus === "connected") {
+        showToast(t("agent.connectors.googleDriveConnectedToast"), "success");
+      } else {
+        showToast(t("agent.connectors.googleDriveConnectError"), "error");
+      }
+      return;
+    }
+    openConnectors("github");
+    if (ghStatus === "connected") {
+      showToast(t("agent.connectors.githubConnectedToast"), "success");
+    } else if (ghStatus === "error") {
+      showToast(t("agent.connectors.githubConnectError"), "error");
+    }
+  }
+
+  async function loadGoogleDriveStatus({ force = false } = {}) {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) {
+      googleDriveStatus = defaultGoogleDriveStatus();
+      googleDriveStatusLoadedForUser = null;
+      selectedConnectors.delete("google-drive");
+      return googleDriveStatus;
+    }
+    if (!force && googleDriveStatusLoadedForUser === expectedUserId) return googleDriveStatus;
+    try {
+      const data = await api("/api/connectors/google-drive/status");
+      if (isIdentityStale(epoch, expectedUserId)) return googleDriveStatus;
+      if (data && typeof data === "object") {
+        const status = data.status === "connected" || data.status === "needs_reauth"
+          ? data.status
+          : "disconnected";
+        googleDriveStatus = {
+          configured: Boolean(data.configured),
+          pickerConfigured: Boolean(data.pickerConfigured),
+          status,
+          connected: status === "connected",
+          connectedAt: typeof data.connectedAt === "string" ? data.connectedAt : null,
+          accountEmail: typeof data.accountEmail === "string" ? data.accountEmail : null,
+        };
+        googleDriveStatusLoadedForUser = expectedUserId;
+        if (status !== "connected") selectedConnectors.delete("google-drive");
+        if (mentionMenuOpen && rootContainer) {
+          const menuEl = rootContainer.querySelector(".agent-mention-menu");
+          const textarea = /** @type {HTMLTextAreaElement | null} */ (rootContainer.querySelector("textarea.ask-input"));
+          if (menuEl && textarea) renderMentionMenuInPlace(menuEl, textarea);
+        } else if (connectorsOpen) {
+          repaint();
+        }
+      }
+    } catch {}
+    return googleDriveStatus;
+  }
+
+  async function loadGoogleDriveFiles() {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return [];
+    googleDriveFilesLoading = true;
+    repaint();
+    try {
+      const data = await api("/api/connectors/google-drive/files");
+      if (isIdentityStale(epoch, expectedUserId)) return [];
+      googleDriveFiles = Array.isArray(data?.files) ? data.files : [];
+      return googleDriveFiles;
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.connectors.googleDriveFilesError"), "error");
+      }
+      return googleDriveFiles;
+    } finally {
+      googleDriveFilesLoading = false;
+      repaint();
+    }
+  }
+
+  function openGoogleDriveManageModal() {
+    googleDriveModalOpen = true;
+    repaint();
+    void loadGoogleDriveFiles();
+  }
+
+  function closeGoogleDriveManageModal() {
+    if (!googleDriveModalOpen) return;
+    googleDriveModalOpen = false;
+    repaint();
+  }
+
+  function driveFileErrorMessage(err) {
+    const code = typeof err?.code === "string" ? err.code : "";
+    if (code === "FILE_TOO_LARGE") return t("agent.connectors.googleDriveFileTooLargeError");
+    if (code === "UNSUPPORTED_FILE_TYPE") return t("agent.connectors.googleDriveUnsupportedFileError");
+    return t("agent.connectors.googleDriveFilesError");
+  }
+
+  async function openGoogleDrivePicker() {
+    if (googleDrivePickerBusy || googleDriveStatus.status !== "connected") return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    googleDrivePickerBusy = true;
+    repaint();
+    try {
+      const tokenPayload = await api("/api/connectors/google-drive/picker-token");
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      const ephemeralAccessToken = typeof tokenPayload?.accessToken === "string" ? tokenPayload.accessToken : "";
+      const developerKey = typeof tokenPayload?.developerKey === "string" ? tokenPayload.developerKey : "";
+      const appId = typeof tokenPayload?.appId === "string" ? tokenPayload.appId : "";
+      if (!ephemeralAccessToken || !developerKey) {
+        throw new Error("Picker token payload incomplete");
+      }
+
+      const pickerApi = await loadGooglePickerApi();
+      if (isIdentityStale(epoch, expectedUserId)) return;
+
+      const view = new pickerApi.DocsView(pickerApi.ViewId.DOCS);
+      view.setMimeTypes(GOOGLE_DRIVE_ALLOWED_PICKER_MIMES);
+      if (typeof view.setIncludeFolders === "function") view.setIncludeFolders(false);
+      if (typeof view.setSelectFolderEnabled === "function") view.setSelectFolderEnabled(false);
+
+      const builder = new pickerApi.PickerBuilder()
+        .addView(view)
+        .enableFeature(pickerApi.Feature.MULTISELECT_ENABLED)
+        .setOAuthToken(ephemeralAccessToken)
+        .setDeveloperKey(developerKey)
+        .setOrigin(`${window.location.protocol}//${window.location.host}`)
+        .setLocale(getLanguage() || "en")
+        .setCallback(async (data) => {
+          if (isIdentityStale(epoch, expectedUserId)) return;
+          if (!data || data.action !== pickerApi.Action.PICKED) return;
+          const docs = Array.isArray(data.docs) ? data.docs : [];
+          const pickedFiles = docs
+            .map((doc) => ({
+              fileId: typeof doc?.id === "string" ? doc.id.trim() : "",
+              name: typeof doc?.name === "string" ? doc.name.trim().slice(0, 255) : "",
+              mimeType: typeof doc?.mimeType === "string" ? doc.mimeType.trim() : "",
+            }))
+            .filter((f) => f.fileId && f.name && f.mimeType);
+          if (!pickedFiles.length) return;
+          try {
+            const res = await api("/api/connectors/google-drive/files", {
+              method: "POST",
+              body: JSON.stringify({ files: pickedFiles }),
+            });
+            if (isIdentityStale(epoch, expectedUserId)) return;
+            if (Array.isArray(res?.files)) {
+              googleDriveFiles = res.files;
+            } else {
+              await loadGoogleDriveFiles();
+            }
+            showToast(t("agent.connectors.googleDriveFilesAddedToast"), "success");
+            repaint();
+          } catch (uploadErr) {
+            if (!isIdentityStale(epoch, expectedUserId)) {
+              showToast(driveFileErrorMessage(uploadErr), "error");
+            }
+          }
+        });
+
+      if (appId && typeof builder.setAppId === "function") {
+        builder.setAppId(appId);
+      }
+
+      const picker = builder.build();
+      picker.setVisible(true);
+    } catch (err) {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        if (err?.code === "GOOGLE_DRIVE_NEEDS_REAUTH") {
+          googleDriveStatus = { ...googleDriveStatus, status: "needs_reauth", connected: false };
+          selectedConnectors.delete("google-drive");
+          showToast(t("agent.connectors.googleDriveNeedsReauthHint"), "error");
+        } else {
+          showToast(t("agent.connectors.googleDrivePickerError"), "error");
+        }
+      }
+    } finally {
+      googleDrivePickerBusy = false;
+      repaint();
+    }
+  }
+
+  async function removeGoogleDriveFile(fileId) {
+    if (!fileId || googleDriveRemovingFileIds.has(fileId)) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    googleDriveRemovingFileIds.add(fileId);
+    repaint();
+    try {
+      const res = await api(`/api/connectors/google-drive/files/${encodeURIComponent(fileId)}`, {
+        method: "DELETE",
+        body: "{}",
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      if (Array.isArray(res?.files)) {
+        googleDriveFiles = res.files;
+      } else {
+        googleDriveFiles = googleDriveFiles.filter((f) => f.fileId !== fileId);
+      }
+      showToast(t("agent.connectors.googleDriveFileRemovedToast"), "neutral");
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.connectors.googleDriveFilesError"), "error");
+      }
+    } finally {
+      googleDriveRemovingFileIds.delete(fileId);
+      repaint();
+    }
+  }
+
+  async function disconnectGoogleDrive() {
+    if (googleDriveBusy) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    googleDriveBusy = true;
+    repaint();
+    try {
+      await api("/api/connectors/google-drive", {
+        method: "DELETE",
+        body: "{}",
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      googleDriveStatus = {
+        ...defaultGoogleDriveStatus(),
+        configured: googleDriveStatus.configured,
+        pickerConfigured: googleDriveStatus.pickerConfigured,
+      };
+      googleDriveStatusLoadedForUser = expectedUserId;
+      googleDriveFiles = [];
+      googleDriveModalOpen = false;
+      selectedConnectors.delete("google-drive");
+      showToast(t("agent.connectors.googleDriveDisconnectedToast"), "neutral");
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.connectors.googleDriveDisconnectError"), "error");
+      }
+    } finally {
+      googleDriveBusy = false;
+      repaint();
+    }
+  }
+
   function openConnectors(focusConnectorId = null) {
     setPlusMenuOpen(false);
     setActivityOpen(false);
+    closeMentionMenu();
     connectorsOpen = true;
     animateConnectorsEnter = true;
     if (focusConnectorId && CONNECTOR_IDS.includes(focusConnectorId)) {
       expandedConnectorId = focusConnectorId;
     }
     void loadConnectors({ force: true });
+    void loadGithubStatus({ force: true });
+    void loadGoogleDriveStatus({ force: true }).then((st) => {
+      if (st?.status === "connected" && connectorsOpen) {
+        void loadGoogleDriveFiles();
+      }
+    });
     repaint();
   }
 
@@ -843,7 +1674,262 @@ export function createAgentWorkspace({
     }, 175);
   }
 
-  async function submitPrompt(rawText = draft) {
+  async function triggerInlineGoogleDrivePicker(run) {
+    if (!run || inlineActionBusyRunId) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    inlineActionBusyRunId = run.runId;
+    inlineActionErrorByRun.delete(run.runId);
+    repaint();
+    let pickerOpened = false;
+    try {
+      const tokenPayload = await api("/api/connectors/google-drive/picker-token");
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      const ephemeralAccessToken = typeof tokenPayload?.accessToken === "string" ? tokenPayload.accessToken : "";
+      const developerKey = typeof tokenPayload?.developerKey === "string" ? tokenPayload.developerKey : "";
+      const appId = typeof tokenPayload?.appId === "string" ? tokenPayload.appId : "";
+      if (!ephemeralAccessToken || !developerKey) {
+        throw new Error("Picker token payload incomplete");
+      }
+
+      const pickerApi = await loadGooglePickerApi();
+      if (isIdentityStale(epoch, expectedUserId)) return;
+
+      const view = new pickerApi.DocsView(pickerApi.ViewId.DOCS);
+      view.setMimeTypes(GOOGLE_DRIVE_ALLOWED_PICKER_MIMES);
+      if (typeof view.setIncludeFolders === "function") view.setIncludeFolders(false);
+      if (typeof view.setSelectFolderEnabled === "function") view.setSelectFolderEnabled(false);
+
+      const builder = new pickerApi.PickerBuilder()
+        .addView(view)
+        .enableFeature(pickerApi.Feature.MULTISELECT_ENABLED)
+        .setOAuthToken(ephemeralAccessToken)
+        .setDeveloperKey(developerKey)
+        .setOrigin(`${window.location.protocol}//${window.location.host}`)
+        .setLocale(getLanguage() || "en")
+        .setCallback(async (data) => {
+          if (isIdentityStale(epoch, expectedUserId)) return;
+          if (!data || data.action === pickerApi.Action.CANCEL) {
+            if (inlineActionBusyRunId === run.runId) {
+              inlineActionBusyRunId = null;
+              repaint();
+            }
+            return;
+          }
+          if (data.action !== pickerApi.Action.PICKED) return;
+          const docs = Array.isArray(data.docs) ? data.docs : [];
+          const pickedFiles = docs
+            .map((doc) => ({
+              fileId: typeof doc?.id === "string" ? doc.id.trim() : "",
+              name: typeof doc?.name === "string" ? doc.name.trim().slice(0, 255) : "",
+              mimeType: typeof doc?.mimeType === "string" ? doc.mimeType.trim() : "",
+            }))
+            .filter((f) => f.fileId && f.name && f.mimeType);
+          if (!pickedFiles.length) {
+            if (inlineActionBusyRunId === run.runId) {
+              inlineActionBusyRunId = null;
+              repaint();
+            }
+            return;
+          }
+          try {
+            const res = await api("/api/connectors/google-drive/files", {
+              method: "POST",
+              body: JSON.stringify({ files: pickedFiles }),
+            });
+            if (isIdentityStale(epoch, expectedUserId)) return;
+            const added = Array.isArray(res?.added) && res.added.length > 0 ? res.added : pickedFiles;
+            if (Array.isArray(res?.files)) {
+              googleDriveFiles = res.files;
+            }
+            const nextAction = {
+              ...(run.connectorAction || { connector: "google-drive", kind: "select_files" }),
+              status: "selected",
+              selectedLabels: added.map((f) => f.name).filter(Boolean),
+            };
+            upsertRunSnapshot({ ...run, connectorAction: nextAction });
+            repaint();
+
+            const connectorsList = Array.isArray(run.requestedConnectors) && run.requestedConnectors.length > 0
+              ? run.requestedConnectors
+              : ["google-drive"];
+            await submitPrompt(run.prompt, {
+              connectorsOverride: connectorsList,
+              continuationOfRunId: UUID_RE.test(run.runId) ? run.runId : null,
+              connectorContext: { driveFileIds: added.map((f) => f.fileId) },
+              skipUserBubble: true,
+            });
+          } catch (uploadErr) {
+            if (!isIdentityStale(epoch, expectedUserId)) {
+              const msg = driveFileErrorMessage(uploadErr);
+              inlineActionErrorByRun.set(run.runId, msg);
+              showToast(msg, "error");
+              repaint();
+            }
+          } finally {
+            if (!isIdentityStale(epoch, expectedUserId) && inlineActionBusyRunId === run.runId) {
+              inlineActionBusyRunId = null;
+              repaint();
+            }
+          }
+        });
+
+      if (appId && typeof builder.setAppId === "function") {
+        builder.setAppId(appId);
+      }
+      const picker = builder.build();
+      picker.setVisible(true);
+      pickerOpened = true;
+    } catch (err) {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        if (err?.code === "GOOGLE_DRIVE_NEEDS_REAUTH") {
+          googleDriveStatus = { ...googleDriveStatus, status: "needs_reauth", connected: false };
+          upsertRunSnapshot({
+            ...run,
+            connectorAction: {
+              connector: "google-drive",
+              kind: "reconnect",
+              status: "pending",
+              selectedLabels: [],
+            },
+          });
+        } else {
+          inlineActionErrorByRun.set(run.runId, t("agent.connectors.googleDrivePickerError"));
+          showToast(t("agent.connectors.googleDrivePickerError"), "error");
+        }
+      }
+    } finally {
+      if (!pickerOpened) {
+        inlineActionBusyRunId = null;
+        repaint();
+      }
+    }
+  }
+
+  async function selectInlineGoogleDriveFile(run, file) {
+    if (!run || !file?.fileId || inlineActionBusyRunId) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    inlineActionBusyRunId = run.runId;
+    inlineActionErrorByRun.delete(run.runId);
+    const label = String(file.name || file.fileId).trim().slice(0, 180);
+    upsertRunSnapshot({
+      ...run,
+      connectorAction: {
+        ...(run.connectorAction || { connector: "google-drive", kind: "choose_files" }),
+        status: "selected",
+        selectedLabels: [label],
+      },
+    });
+    repaint();
+    try {
+      const connectorsList = Array.isArray(run.requestedConnectors) && run.requestedConnectors.length > 0
+        ? run.requestedConnectors
+        : ["google-drive"];
+      await submitPrompt(run.prompt, {
+        connectorsOverride: connectorsList,
+        continuationOfRunId: UUID_RE.test(run.runId) ? run.runId : null,
+        connectorContext: { driveFileIds: [file.fileId] },
+        skipUserBubble: true,
+      });
+    } finally {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        inlineActionBusyRunId = null;
+        repaint();
+      }
+    }
+  }
+
+  async function selectInlineGithubRepo(run, repo) {
+    if (!run || !repo?.owner || !repo?.name || inlineActionBusyRunId) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+
+    inlineActionBusyRunId = run.runId;
+    inlineActionErrorByRun.delete(run.runId);
+    const label = repo.fullName || `${repo.owner}/${repo.name}`;
+    upsertRunSnapshot({
+      ...run,
+      connectorAction: {
+        ...(run.connectorAction || { connector: "github", kind: "select_repo" }),
+        status: "selected",
+        selectedLabels: [label],
+      },
+    });
+    repaint();
+    try {
+      const connectorsList = Array.isArray(run.requestedConnectors) && run.requestedConnectors.length > 0
+        ? run.requestedConnectors
+        : ["github"];
+      await submitPrompt(run.prompt, {
+        connectorsOverride: connectorsList,
+        continuationOfRunId: UUID_RE.test(run.runId) ? run.runId : null,
+        connectorContext: { githubRepo: { owner: repo.owner, name: repo.name } },
+        skipUserBubble: true,
+      });
+    } finally {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        inlineActionBusyRunId = null;
+        repaint();
+      }
+    }
+  }
+
+  function appendInlineConnectRun(prompt, requestedConnectors, connectorId, kind, { prevThread, prevThreadId, existingMsgs, nowIso }) {
+    const localRunId = `inline-${crypto.randomUUID()}`;
+    const localThreadId = prevThreadId || `inline-thread-${crypto.randomUUID()}`;
+    const localRun = {
+      runId: localRunId,
+      threadId: localThreadId,
+      status: "completed",
+      prompt,
+      requestedConnectors,
+      usedConnectors: [],
+      steps: [],
+      approvals: [],
+      artifacts: [],
+      summary: "",
+      connectorAction: {
+        connector: connectorId,
+        kind,
+        status: "pending",
+        selectedLabels: [],
+      },
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    activeThreadId = localThreadId;
+    activeThread = {
+      id: localThreadId,
+      title: prevThread?.title || cleanSingleLine(prompt),
+      status: "completed",
+      activeRunId: null,
+      pendingApprovalCount: prevThread?.pendingApprovalCount || 0,
+      messages: [
+        ...existingMsgs,
+        { role: "user", content: prompt, createdAt: nowIso },
+        { role: "assistant", type: "agent_run", agentRunId: localRunId, content: "", agentRun: localRun },
+      ],
+    };
+    submitting = false;
+    repaint();
+  }
+
+  async function submitPrompt(rawText = draft, options = {}) {
+    const {
+      connectorsOverride = null,
+      continuationOfRunId = null,
+      connectorContext = null,
+      skipUserBubble = false,
+    } = options || {};
     const prompt = String(rawText || "").trim();
     if (!prompt || submitting) return;
     const state = getState();
@@ -861,21 +1947,85 @@ export function createAgentWorkspace({
     const prevThreadId = activeThreadId;
     const prevThread = activeThread;
     const wasZero = !prevThreadId;
-    const optimisticRunId = `optimistic-${crypto.randomUUID()}`;
-    const optimisticThreadId = prevThreadId || `optimistic-thread-${crypto.randomUUID()}`;
     const existingMsgs = prevThread?.id === prevThreadId && Array.isArray(prevThread.messages)
       ? [...prevThread.messages]
       : [];
     const nowIso = new Date().toISOString();
+
+    const requestedExternal = Array.isArray(connectorsOverride)
+      ? [...new Set(connectorsOverride.filter((id) => EXTERNAL_CONNECTOR_IDS.includes(id)))]
+      : [...selectedConnectors].filter((id) => EXTERNAL_CONNECTOR_IDS.includes(id));
+
+    const prevSelectedConnectors = [...selectedConnectors];
+    if (!Array.isArray(connectorsOverride)) {
+      selectedConnectors.clear();
+    }
+    closeMentionMenu();
+
+    // Ensure connector statuses are loaded in parallel before deciding inline Connect card vs run start.
+    const statusLoads = [];
+    if (requestedExternal.includes("github") && githubStatusLoadedForUser !== expectedUserId) {
+      statusLoads.push(loadGithubStatus());
+    }
+    if (requestedExternal.includes("google-drive") && googleDriveStatusLoadedForUser !== expectedUserId) {
+      statusLoads.push(loadGoogleDriveStatus());
+    }
+    if (statusLoads.length > 0) {
+      await Promise.allSettled(statusLoads);
+      if (isIdentityStale(epoch, expectedUserId)) return;
+    }
+
+    if (requestedExternal.includes("google-drive") && googleDriveStatus.status !== "connected") {
+      draft = "";
+      connectorsOpen = false;
+      expandedConnectorId = null;
+      plusMenuOpen = false;
+      activityOpen = false;
+      loadingThread = false;
+      lastError = null;
+      appendInlineConnectRun(
+        prompt,
+        requestedExternal,
+        "google-drive",
+        googleDriveStatus.status === "needs_reauth" ? "reconnect" : "connect",
+        { prevThread, prevThreadId, existingMsgs, nowIso }
+      );
+      return;
+    }
+    if (requestedExternal.includes("github") && !githubStatus.connected) {
+      draft = "";
+      connectorsOpen = false;
+      expandedConnectorId = null;
+      plusMenuOpen = false;
+      activityOpen = false;
+      loadingThread = false;
+      lastError = null;
+      appendInlineConnectRun(
+        prompt,
+        requestedExternal,
+        "github",
+        githubStatus.status === "needs_reauth" ? "reconnect" : "connect",
+        { prevThread, prevThreadId, existingMsgs, nowIso }
+      );
+      return;
+    }
+
+    const optimisticRunId = `optimistic-${crypto.randomUUID()}`;
+    const optimisticThreadId = prevThreadId || `optimistic-thread-${crypto.randomUUID()}`;
     const optimisticRun = {
       runId: optimisticRunId,
       threadId: optimisticThreadId,
       status: "working",
-      statusHintKey: "agent.statusHints.responding",
+      statusHintKey: requestedExternal.includes("google-drive")
+        ? "agent.statusHints.readingGoogleDrive"
+        : (requestedExternal.includes("github") ? "agent.statusHints.readingGithub" : "agent.statusHints.responding"),
       workingNote: "",
       steps: [],
       approvals: [],
       artifacts: [],
+      requestedConnectors: requestedExternal,
+      usedConnectors: [],
+      connectorAction: null,
       summary: "",
       startedAt: Date.now(),
       updatedAt: Date.now(),
@@ -883,7 +2033,7 @@ export function createAgentWorkspace({
 
     submitting = true;
     lastError = null;
-    draft = "";
+    if (!skipUserBubble) draft = "";
     connectorsOpen = false;
     expandedConnectorId = null;
     plusMenuOpen = false;
@@ -901,7 +2051,7 @@ export function createAgentWorkspace({
       pendingApprovalCount: prevThread?.pendingApprovalCount || 0,
       messages: [
         ...existingMsgs,
-        { role: "user", content: prompt, createdAt: nowIso },
+        ...(skipUserBubble ? [] : [{ role: "user", content: prompt, createdAt: nowIso }]),
         { role: "assistant", type: "agent_run", agentRunId: optimisticRunId, content: "", agentRun: optimisticRun },
       ],
     };
@@ -914,6 +2064,9 @@ export function createAgentWorkspace({
         mode: "auto",
         language: getLanguage(),
         ...(prevThreadId && UUID_RE.test(prevThreadId) ? { threadId: prevThreadId } : {}),
+        ...(requestedExternal.length > 0 ? { connectors: requestedExternal } : {}),
+        ...(continuationOfRunId && UUID_RE.test(continuationOfRunId) ? { continuationOfRunId } : {}),
+        ...(connectorContext ? { connectorContext } : {}),
       };
       const res = await api("/api/agent/runs", {
         method: "POST",
@@ -934,23 +2087,53 @@ export function createAgentWorkspace({
         pendingApprovalCount: 0,
         messages: [
           ...existingMsgs,
-          { role: "user", content: prompt, createdAt: nowIso },
+          ...(skipUserBubble ? [] : [{ role: "user", content: prompt, createdAt: nowIso }]),
           ...(run ? [{ role: "assistant", type: "agent_run", agentRunId: run.runId, content: "", agentRun: run }] : []),
         ],
       };
       submitting = false;
       if (run) {
         upsertRunSnapshot(run);
-        ensureStreamForRun(run.runId);
+        if (run.status === "working" || run.status === "awaiting_approval") {
+          ensureStreamForRun(run.runId);
+        }
       }
       repaint();
       void loadThreads();
-    } catch {
+    } catch (err) {
       if (isIdentityStale(epoch, expectedUserId)) return;
+      const code = typeof err?.code === "string" ? err.code : "";
+      if (code === "GOOGLE_DRIVE_NOT_CONNECTED" || code === "GOOGLE_DRIVE_NEEDS_REAUTH") {
+        const isReauth = code === "GOOGLE_DRIVE_NEEDS_REAUTH";
+        googleDriveStatus = { ...googleDriveStatus, status: isReauth ? "needs_reauth" : "disconnected", connected: false };
+        appendInlineConnectRun(
+          prompt,
+          requestedExternal,
+          "google-drive",
+          isReauth ? "reconnect" : "connect",
+          { prevThread, prevThreadId, existingMsgs, nowIso }
+        );
+        return;
+      }
+      if (code === "GITHUB_NOT_CONNECTED" || code === "GITHUB_INSTALLATION_REVOKED") {
+        const isReauth = code === "GITHUB_INSTALLATION_REVOKED";
+        githubStatus = { ...githubStatus, status: isReauth ? "needs_reauth" : "disconnected", connected: false, accountLogin: isReauth ? githubStatus.accountLogin : null };
+        appendInlineConnectRun(
+          prompt,
+          requestedExternal,
+          "github",
+          isReauth ? "reconnect" : "connect",
+          { prevThread, prevThreadId, existingMsgs, nowIso }
+        );
+        return;
+      }
       submitting = false;
       activeThreadId = prevThreadId;
       activeThread = prevThread;
-      draft = prompt;
+      if (!skipUserBubble) draft = prompt;
+      if (!Array.isArray(connectorsOverride)) {
+        for (const id of prevSelectedConnectors) selectedConnectors.add(id);
+      }
       lastError = t("agent.errors.runFailed");
       repaint();
     }
@@ -1074,17 +2257,41 @@ export function createAgentWorkspace({
     notifiedDirectSteps.clear();
     approvalNotes.clear();
     runFeedback.clear();
+    codingHandoffStates.clear();
     activityOpen = false;
     connectorsOpen = false;
     expandedConnectorId = null;
     plusMenuOpen = false;
     connectors = defaultConnectors();
     connectorsLoadedForUser = null;
+    githubStatus = defaultGithubStatus();
+    githubStatusLoadedForUser = null;
+    githubBusy = false;
+    githubConnecting = false;
+    googleDriveStatus = defaultGoogleDriveStatus();
+    googleDriveStatusLoadedForUser = null;
+    googleDriveBusy = false;
+    googleDriveConnecting = false;
+    googleDriveFiles = [];
+    googleDriveFilesLoading = false;
+    googleDriveModalOpen = false;
+    googleDrivePickerBusy = false;
+    googleDriveRemovingFileIds.clear();
+    selectedConnectors.clear();
+    inlineRepoFilterByRun.clear();
+    inlineActionBusyRunId = null;
+    inlineActionErrorByRun.clear();
+    mentionMenuOpen = false;
+    mentionQuery = "";
+    mentionStartIndex = -1;
+    mentionActiveIndex = 0;
+    openConnectedAppRunId = null;
     animateDockEnter = false;
     animateZeroEnter = false;
     animateConnectorsEnter = false;
     ambientIntroStartedAt = 0;
     try { sessionStorage.removeItem(SESSION_THREAD_KEY); } catch {}
+    try { sessionStorage.removeItem(SESSION_PENDING_CONNECTOR_KEY); } catch {}
     emitIndicator();
   }
 
@@ -1141,6 +2348,15 @@ export function createAgentWorkspace({
     composerLeading.append(plusBtn, plusPopover);
 
     const composerBody = el("div", "ask-composer-body");
+    const connectorsStrip = el("div", "agent-composer-connectors");
+    renderComposerConnectorsInPlace(connectorsStrip);
+
+    const mentionMenu = el("div", "agent-mention-menu");
+    mentionMenu.setAttribute("role", "listbox");
+    mentionMenu.setAttribute("aria-label", t("agent.connectors.mentionMenuLabel"));
+    mentionMenu.setAttribute("aria-hidden", "true");
+    if ("inert" in mentionMenu) mentionMenu.inert = true;
+
     const placeholderKey = isMobileViewport()
       ? (isZeroState ? "agent.mobilePlaceholder" : "agent.mobileFollowUpPlaceholder")
       : (isZeroState ? "agent.placeholder" : "agent.followUpPlaceholder");
@@ -1230,9 +2446,60 @@ export function createAgentWorkspace({
         }
       }
       autoResize();
+      syncMentionFromTextarea(textarea, mentionMenu);
+    });
+
+    textarea.addEventListener("click", () => {
+      syncMentionFromTextarea(textarea, mentionMenu);
+    });
+
+    textarea.addEventListener("keyup", (event) => {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+        syncMentionFromTextarea(textarea, mentionMenu);
+      }
     });
 
     textarea.addEventListener("keydown", (event) => {
+      if (mentionMenuOpen) {
+        const items = getFilteredMentionItems(mentionQuery);
+        const selectableIndices = items
+          .map((item, idx) => (item.active ? idx : -1))
+          .filter((idx) => idx >= 0);
+
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeMentionMenu();
+          return;
+        }
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          if (selectableIndices.length > 0) {
+            const pos = selectableIndices.indexOf(mentionActiveIndex);
+            mentionActiveIndex = selectableIndices[(pos + 1) % selectableIndices.length];
+            renderMentionMenuInPlace(mentionMenu, textarea);
+          }
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          if (selectableIndices.length > 0) {
+            const pos = selectableIndices.indexOf(mentionActiveIndex);
+            mentionActiveIndex = selectableIndices[(pos - 1 + selectableIndices.length) % selectableIndices.length];
+            renderMentionMenuInPlace(mentionMenu, textarea);
+          }
+          return;
+        }
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+          event.preventDefault();
+          const chosen = items[mentionActiveIndex];
+          if (chosen && chosen.active) {
+            selectMentionItem(chosen, textarea);
+          } else {
+            closeMentionMenu();
+          }
+          return;
+        }
+      }
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         if (!submitting && textarea.value.trim()) {
@@ -1249,9 +2516,9 @@ export function createAgentWorkspace({
     });
 
     inputWrap.appendChild(textarea);
-    composerBody.append(label, inputWrap);
+    composerBody.append(connectorsStrip, label, inputWrap);
     composerActions.append(autoTrigger, submit);
-    form.append(composerLeading, composerBody, composerActions);
+    form.append(mentionMenu, composerLeading, composerBody, composerActions);
     return form;
   }
 
@@ -1437,67 +2704,325 @@ export function createAgentWorkspace({
       return card;
     };
 
-    const makeBrandSvg = (viewBox, size = 22) => {
-      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.setAttribute("viewBox", viewBox);
-      svg.setAttribute("width", String(size));
-      svg.setAttribute("height", String(size));
-      svg.setAttribute("aria-hidden", "true");
-      return svg;
+    const buildGithubConnectorRow = () => {
+      const isConnected = githubStatus.status === "connected" || githubStatus.connected;
+      const needsReauth = githubStatus.status === "needs_reauth";
+      const card = el(
+        "div",
+        `agent-connector-item agent-connector-github${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
+      );
+      card.setAttribute("data-connector-id", "github");
+      const row = el("div", "agent-connector-row");
+      const left = el("div", "agent-connector-main");
+      const iconWrap = el("span", "agent-connector-external-icon");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(createThirdPartyBrandSvg("github", 21));
+
+      const copy = el("div", "agent-connector-copy");
+      const titleLine = el("div", "agent-connector-title-line");
+      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.github.name")));
+      const stateLabel = isConnected
+        ? (githubStatus.accountLogin ? `${t("agent.connectors.connected")} · @${githubStatus.accountLogin}` : t("agent.connectors.connected"))
+        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
+      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
+      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
+      copy.append(
+        titleLine,
+        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.github.description"))
+      );
+      const metaRow = el("div", "agent-connector-meta-row");
+      metaRow.appendChild(el("span", "agent-connector-readonly-badge", t("agent.connectors.readOnlyBadge")));
+      if (isConnected) {
+        if (githubStatus.repositorySelection === "all" || githubStatus.repositorySelection === "selected") {
+          metaRow.appendChild(el(
+            "span",
+            "agent-connector-meta-text",
+            t(githubStatus.repositorySelection === "all" ? "agent.connectors.githubScopeAll" : "agent.connectors.githubScopeSelected")
+          ));
+        }
+        const manageReposLink = /** @type {HTMLAnchorElement} */ (el(
+          "a",
+          "agent-connector-manage-link",
+          t("agent.connectors.manageReposAction")
+        ));
+        manageReposLink.href = "/api/connectors/github/connect?manage=1";
+        metaRow.appendChild(manageReposLink);
+      }
+      copy.appendChild(metaRow);
+      left.append(iconWrap, copy);
+
+      const actionWrap = el("div", "agent-connector-actions-group");
+      if (needsReauth) {
+        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn is-primary",
+          t("agent.connectors.reconnectAction")
+        ));
+        reconnectBtn.type = "button";
+        reconnectBtn.disabled = githubBusy || githubConnecting;
+        reconnectBtn.addEventListener("click", () => {
+          if (githubConnecting) return;
+          githubConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/github/connect";
+        });
+        const discBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn",
+          t("agent.connectors.disconnectAction")
+        ));
+        discBtn.type = "button";
+        discBtn.disabled = githubBusy || githubConnecting;
+        discBtn.addEventListener("click", () => void disconnectGithub());
+        actionWrap.append(reconnectBtn, discBtn);
+      } else {
+        const actionBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          `agent-pill-btn agent-connector-connect-btn${isConnected ? "" : " is-primary"}`,
+          t(isConnected ? "agent.connectors.disconnectAction" : "agent.connectors.connectAction")
+        ));
+        actionBtn.type = "button";
+        actionBtn.disabled = githubBusy || githubConnecting;
+        actionBtn.addEventListener("click", () => {
+          if (isConnected) {
+            void disconnectGithub();
+          } else if (!githubConnecting) {
+            githubConnecting = true;
+            repaint();
+            window.location.href = "/api/connectors/github/connect";
+          }
+        });
+        actionWrap.appendChild(actionBtn);
+      }
+
+      row.append(left, actionWrap);
+      card.appendChild(row);
+      return card;
     };
-    const appendSvgEl = (parent, tag, attrs) => {
-      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
-      parent.appendChild(node);
-      return node;
+
+    const buildGoogleDriveConnectorRow = () => {
+      const isConnected = googleDriveStatus.status === "connected";
+      const needsReauth = googleDriveStatus.status === "needs_reauth";
+      const card = el(
+        "div",
+        `agent-connector-item agent-connector-google-drive${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
+      );
+      card.setAttribute("data-connector-id", "google-drive");
+      const row = el("div", "agent-connector-row");
+      const left = el("div", "agent-connector-main");
+      const iconWrap = el("span", "agent-connector-external-icon");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(createThirdPartyBrandSvg("google-drive", 22));
+
+      const copy = el("div", "agent-connector-copy");
+      const titleLine = el("div", "agent-connector-title-line");
+      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.googleDrive.name")));
+      const stateLabel = isConnected
+        ? (googleDriveStatus.accountEmail
+          ? `${t("agent.connectors.connected")} · ${googleDriveStatus.accountEmail}`
+          : t("agent.connectors.connected"))
+        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
+      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
+      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
+      copy.append(
+        titleLine,
+        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.googleDrive.description"))
+      );
+      const driveMetaRow = el("div", "agent-connector-meta-row");
+      driveMetaRow.appendChild(el("span", "agent-connector-readonly-badge", t("agent.connectors.readOnlyBadge")));
+      if (isConnected) {
+        driveMetaRow.appendChild(el(
+          "span",
+          "agent-connector-meta-text",
+          formatPluralKey(t, getLanguage(), "agent.connectors.googleDriveFilesCount", googleDriveFiles.length)
+        ));
+      }
+      copy.appendChild(driveMetaRow);
+      left.append(iconWrap, copy);
+
+      const actionWrap = el("div", "agent-connector-actions-group");
+      if (isConnected) {
+        const manageBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn",
+          t("agent.connectors.manageAction")
+        ));
+        manageBtn.type = "button";
+        manageBtn.disabled = googleDriveBusy;
+        manageBtn.addEventListener("click", () => openGoogleDriveManageModal());
+        actionWrap.appendChild(manageBtn);
+      } else if (needsReauth) {
+        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn is-primary",
+          t("agent.connectors.reconnectAction")
+        ));
+        reconnectBtn.type = "button";
+        reconnectBtn.disabled = googleDriveBusy || googleDriveConnecting;
+        reconnectBtn.addEventListener("click", () => {
+          if (googleDriveConnecting) return;
+          googleDriveConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/google-drive/connect";
+        });
+        const manageBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn",
+          t("agent.connectors.manageAction")
+        ));
+        manageBtn.type = "button";
+        manageBtn.disabled = googleDriveBusy || googleDriveConnecting;
+        manageBtn.addEventListener("click", () => openGoogleDriveManageModal());
+        actionWrap.append(reconnectBtn, manageBtn);
+      } else {
+        const connectBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn is-primary",
+          t("agent.connectors.connectAction")
+        ));
+        connectBtn.type = "button";
+        connectBtn.disabled = googleDriveBusy || googleDriveConnecting;
+        connectBtn.addEventListener("click", () => {
+          if (googleDriveConnecting) return;
+          googleDriveConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/google-drive/connect";
+        });
+        actionWrap.appendChild(connectBtn);
+      }
+
+      row.append(left, actionWrap);
+      card.appendChild(row);
+      return card;
     };
 
-    // GitHub official mark
-    const githubSvg = makeBrandSvg("0 0 24 24", 21);
-    githubSvg.setAttribute("fill", "currentColor");
-    githubSvg.classList.add("agent-brand-github");
-    appendSvgEl(githubSvg, "path", {
-      d: "M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z",
-    });
+    const buildGoogleDriveManageModal = () => {
+      const overlay = el("div", "agent-gdrive-modal-backdrop");
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-label", t("agent.connectors.googleDriveManageTitle"));
+      overlay.addEventListener("click", (event) => {
+        if (event.target === overlay) closeGoogleDriveManageModal();
+      });
 
-    // Google Drive official multi-color mark
-    const driveSvg = makeBrandSvg("0 0 87.3 78", 22);
-    appendSvgEl(driveSvg, "path", { d: "M6.6 66.85 10.45 73.5c.8 1.4 1.95 2.5 3.3 3.3L27.5 53H0c0 1.55.4 3.1 1.2 4.5z", fill: "#0066DA" });
-    appendSvgEl(driveSvg, "path", { d: "M43.65 25 29.9 1.2c-1.35.8-2.5 1.9-3.3 3.3L1.2 48.5A9.06 9.06 0 0 0 0 53h27.5z", fill: "#00AC47" });
-    appendSvgEl(driveSvg, "path", { d: "M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5z", fill: "#EA4335" });
-    appendSvgEl(driveSvg, "path", { d: "M43.65 25 57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z", fill: "#00832D" });
-    appendSvgEl(driveSvg, "path", { d: "M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z", fill: "#2684FC" });
-    appendSvgEl(driveSvg, "path", { d: "M73.4 26.5 60.7 4.5c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25 59.8 53h27.45c0-1.55-.4-3.1-1.2-4.5z", fill: "#FFBA00" });
+      const dialog = el("div", "agent-gdrive-modal");
 
-    // Microsoft Word official fluent mark
-    const wordSvg = makeBrandSvg("0 0 32 32", 22);
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 3, width: 20, height: 6.5, rx: 1.5, fill: "#41A5EE" });
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 9.5, width: 20, height: 6.5, fill: "#2B7CD3" });
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 16, width: 20, height: 6.5, fill: "#185ABD" });
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 22.5, width: 20, height: 6.5, rx: 1.5, fill: "#103F91" });
-    appendSvgEl(wordSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#185ABD" });
-    appendSvgEl(wordSvg, "path", { d: "M6.6 11.4h1.75l1.15 5.45 1.35-5.45h1.55l1.35 5.45 1.15-5.45h1.7l-1.95 8.95h-1.6l-1.42-5.4-1.42 5.4H8.6z", fill: "#FFFFFF" });
+      const head = el("div", "agent-gdrive-modal-head");
+      const titleGroup = el("div", "agent-gdrive-modal-title-group");
+      const iconWrap = el("span", "agent-connector-external-icon agent-gdrive-modal-icon");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(createThirdPartyBrandSvg("google-drive", 20));
+      const titleText = el("div", "agent-gdrive-modal-title-copy");
+      titleText.appendChild(el("h3", "agent-gdrive-modal-title", t("agent.connectors.googleDriveManageTitle")));
+      if (googleDriveStatus.accountEmail) {
+        titleText.appendChild(el("p", "agent-gdrive-modal-email", googleDriveStatus.accountEmail));
+      }
+      titleGroup.append(iconWrap, titleText);
 
-    // Microsoft Excel official fluent mark
-    const excelSvg = makeBrandSvg("0 0 32 32", 22);
-    appendSvgEl(excelSvg, "path", { d: "M10.5 3h17A1.5 1.5 0 0 1 29 4.5V9.5H9V4.5A1.5 1.5 0 0 1 10.5 3Z", fill: "#21A366" });
-    appendSvgEl(excelSvg, "rect", { x: 19, y: 3, width: 10, height: 6.5, rx: 1.5, fill: "#33C481" });
-    appendSvgEl(excelSvg, "rect", { x: 9, y: 9.5, width: 10, height: 6.5, fill: "#107C41" });
-    appendSvgEl(excelSvg, "rect", { x: 19, y: 9.5, width: 10, height: 6.5, fill: "#21A366" });
-    appendSvgEl(excelSvg, "rect", { x: 9, y: 16, width: 10, height: 6.5, fill: "#185C37" });
-    appendSvgEl(excelSvg, "rect", { x: 19, y: 16, width: 10, height: 6.5, fill: "#107C41" });
-    appendSvgEl(excelSvg, "path", { d: "M9 22.5h20v5a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 9 27.5Z", fill: "#185C37" });
-    appendSvgEl(excelSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#107C41" });
-    appendSvgEl(excelSvg, "path", { d: "M7.2 11.4h1.95l1.35 2.75 1.35-2.75h1.9l-2.2 4.35 2.3 4.6h-1.95l-1.45-2.95-1.45 2.95H7.1l2.3-4.6z", fill: "#FFFFFF" });
+      const closeBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-icon-btn"));
+      closeBtn.type = "button";
+      closeBtn.setAttribute("aria-label", t("agent.connectors.closeModal"));
+      closeBtn.appendChild(createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 16, "0 0 24 24", 1.75));
+      closeBtn.addEventListener("click", closeGoogleDriveManageModal);
+      head.append(titleGroup, closeBtn);
+      dialog.appendChild(head);
+
+      const body = el("div", "agent-gdrive-modal-body");
+      body.appendChild(el("p", "agent-gdrive-modal-subtitle", t("agent.connectors.googleDriveManageSubtitle")));
+
+      if (googleDriveStatus.status === "needs_reauth") {
+        const warnBox = el("div", "agent-gdrive-reauth-banner");
+        warnBox.appendChild(el("span", "", t("agent.connectors.googleDriveNeedsReauthHint")));
+        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn is-primary",
+          t("agent.connectors.reconnectAction")
+        ));
+        reconnectBtn.type = "button";
+        reconnectBtn.addEventListener("click", () => {
+          window.location.href = "/api/connectors/google-drive/connect";
+        });
+        warnBox.appendChild(reconnectBtn);
+        body.appendChild(warnBox);
+      } else {
+        const toolbar = el("div", "agent-gdrive-modal-toolbar");
+        toolbar.appendChild(el("span", "agent-section-label agent-gdrive-files-heading", t("agent.connectors.googleDriveSelectedFiles")));
+        const addBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn is-primary agent-gdrive-add-btn",
+          googleDrivePickerBusy ? t("agent.connectors.googleDriveAddingFiles") : t("agent.connectors.googleDriveAddFiles")
+        ));
+        addBtn.type = "button";
+        addBtn.disabled = googleDrivePickerBusy || googleDriveBusy;
+        addBtn.addEventListener("click", () => void openGoogleDrivePicker());
+        toolbar.appendChild(addBtn);
+        body.appendChild(toolbar);
+      }
+
+      const filesContainer = el("div", "agent-gdrive-files-list");
+      if (googleDriveFilesLoading && googleDriveFiles.length === 0) {
+        filesContainer.appendChild(el("p", "agent-gdrive-files-empty", t("agent.connectors.googleDriveLoadingFiles")));
+      } else if (googleDriveFiles.length === 0) {
+        filesContainer.appendChild(el("p", "agent-gdrive-files-empty", t("agent.connectors.googleDriveNoFiles")));
+      } else {
+        for (const file of googleDriveFiles) {
+          const item = el("div", "agent-gdrive-file-row");
+          item.dataset.fileId = file.fileId;
+          const badge = el("span", "agent-gdrive-file-badge", driveMimeBadgeLabel(file.mimeType));
+          const nameEl = el("span", "agent-gdrive-file-name", file.name);
+          const removeBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-icon-btn agent-gdrive-file-remove"));
+          removeBtn.type = "button";
+          removeBtn.disabled = googleDriveRemovingFileIds.has(file.fileId) || googleDriveBusy;
+          removeBtn.setAttribute("aria-label", t("agent.connectors.googleDriveRemoveFile", { name: file.name }));
+          removeBtn.title = t("agent.connectors.googleDriveRemoveFile", { name: file.name });
+          removeBtn.appendChild(createSvgIcon([
+            { d: "M3 6h18" },
+            { d: "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" },
+            { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" },
+          ], 14, "0 0 24 24", 1.65));
+          removeBtn.addEventListener("click", () => void removeGoogleDriveFile(file.fileId));
+          item.append(badge, nameEl, removeBtn);
+          filesContainer.appendChild(item);
+        }
+      }
+      body.appendChild(filesContainer);
+      dialog.appendChild(body);
+
+      const footer = el("div", "agent-gdrive-modal-footer");
+      const disconnectBtn = /** @type {HTMLButtonElement} */ (el(
+        "button",
+        "agent-pill-btn is-danger",
+        t("agent.connectors.disconnectAction")
+      ));
+      disconnectBtn.type = "button";
+      disconnectBtn.disabled = googleDriveBusy;
+      disconnectBtn.addEventListener("click", () => void disconnectGoogleDrive());
+      const doneBtn = /** @type {HTMLButtonElement} */ (el(
+        "button",
+        "agent-pill-btn",
+        t("agent.connectors.closeModal")
+      ));
+      doneBtn.type = "button";
+      doneBtn.addEventListener("click", closeGoogleDriveManageModal);
+      footer.append(disconnectBtn, doneBtn);
+      dialog.appendChild(footer);
+
+      overlay.appendChild(dialog);
+      return overlay;
+    };
 
     thirdPartyGrid.append(
-      buildComingSoonRow("github", githubSvg),
-      buildComingSoonRow("googleDrive", driveSvg),
-      buildComingSoonRow("microsoftWord", wordSvg),
-      buildComingSoonRow("microsoftExcel", excelSvg)
+      buildGithubConnectorRow(),
+      buildGoogleDriveConnectorRow(),
+      buildComingSoonRow("microsoftWord", createThirdPartyBrandSvg("microsoftWord", 22)),
+      buildComingSoonRow("microsoftExcel", createThirdPartyBrandSvg("microsoftExcel", 22))
     );
     thirdPartySection.appendChild(thirdPartyGrid);
+    thirdPartySection.appendChild(el("p", "agent-connectors-note", t("agent.connectors.privacyNote")));
     view.appendChild(thirdPartySection);
+    if (googleDriveModalOpen) {
+      view.appendChild(buildGoogleDriveManageModal());
+    }
 
     return view;
   }
@@ -1885,12 +3410,260 @@ export function createAgentWorkspace({
     return actions;
   }
 
+  function buildInlineConnectorActionCard(run) {
+    const action = run?.connectorAction;
+    if (!action || !EXTERNAL_CONNECTOR_IDS.includes(action.connector)) return null;
+    const isSelected = action.status === "selected";
+    const isDrive = action.connector === "google-drive";
+    const isBusy = inlineActionBusyRunId === run.runId;
+    const errorMsg = inlineActionErrorByRun.get(run.runId) || "";
+
+    if (isSelected) {
+      const chip = el("div", "agent-inline-connector-card is-selected");
+      const iconWrap = el("span", "agent-inline-connector-icon");
+      iconWrap.appendChild(createThirdPartyBrandSvg(action.connector, 14));
+      const checkWrap = el("span", "agent-inline-connector-check");
+      checkWrap.appendChild(createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 13, "0 0 24 24", 2.2));
+      const labels = Array.isArray(action.selectedLabels) ? action.selectedLabels : [];
+      const text = isDrive
+        ? (labels.length === 1
+          ? t("agent.connectors.inline.driveFilesSelected", { names: labels[0] })
+          : labels.length > 1
+            ? t("agent.connectors.inline.driveFilesSelectedCount", { count: labels.length })
+            : t("agent.connectors.inline.driveFilesSelected", { names: t("agent.connectors.thirdParty.googleDrive.name") }))
+        : t("agent.connectors.inline.githubRepoSelected", { repo: labels[0] || "" });
+      chip.append(iconWrap, el("span", "agent-inline-connector-selected-text", text), checkWrap);
+      return chip;
+    }
+
+    const card = el("div", `agent-inline-connector-card is-kind-${action.kind}`);
+    const head = el("div", "agent-inline-connector-head");
+    const left = el("div", "agent-inline-connector-main");
+    const iconWrap = el("span", "agent-inline-connector-icon");
+    iconWrap.appendChild(createThirdPartyBrandSvg(action.connector, 16));
+    const copy = el("div", "agent-inline-connector-copy");
+
+    if (action.kind === "choose_files") {
+      const titleEl = el("span", "agent-inline-connector-title", t("agent.connectors.inline.chooseDriveFileQuestion"));
+      copy.appendChild(titleEl);
+      left.append(iconWrap, copy);
+      head.appendChild(left);
+      card.appendChild(head);
+
+      const grid = el("div", "agent-inline-drive-grid");
+      const files = Array.isArray(action.files) ? action.files : [];
+      for (const file of files.slice(0, 20)) {
+        if (!file || typeof file.fileId !== "string" || typeof file.name !== "string") continue;
+        const tile = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-drive-tile"));
+        tile.type = "button";
+        tile.disabled = isBusy;
+        tile.title = file.name;
+        const nameEl = el("span", "agent-inline-drive-tile-name", file.name);
+        const kindEl = el("span", "agent-inline-drive-tile-kind", driveMimeBadgeLabel(file.mimeType));
+        tile.append(nameEl, kindEl);
+        tile.addEventListener("click", () => void selectInlineGoogleDriveFile(run, file));
+        grid.appendChild(tile);
+      }
+
+      const addTile = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-drive-tile is-add"));
+      addTile.type = "button";
+      addTile.disabled = isBusy;
+      const addAria = t("agent.connectors.inline.addDriveFileTileAria");
+      addTile.setAttribute("aria-label", addAria);
+      addTile.title = addAria;
+      const plusWrap = el("span", "agent-inline-drive-add-plus");
+      plusWrap.appendChild(createSvgIcon([{ d: "M12 5v14" }, { d: "M5 12h14" }], 20, "0 0 24 24", 2));
+      const addLabel = el("span", "agent-inline-drive-add-label", t("agent.connectors.inline.addDriveFileTileLabel"));
+      addTile.append(plusWrap, addLabel);
+      addTile.addEventListener("click", () => void triggerInlineGoogleDrivePicker(run));
+      grid.appendChild(addTile);
+
+      card.appendChild(grid);
+      if (errorMsg) {
+        card.appendChild(el("p", "agent-inline-connector-error", errorMsg));
+      }
+      return card;
+    }
+
+    let titleKey = "";
+    let descKey = "";
+    if (action.kind === "connect" && isDrive) {
+      titleKey = "agent.connectors.inline.connectGoogleDriveTitle";
+      descKey = "agent.connectors.inline.connectGoogleDriveDesc";
+    } else if (action.kind === "reconnect" && isDrive) {
+      titleKey = "agent.connectors.inline.reconnectGoogleDriveTitle";
+      descKey = "agent.connectors.inline.reconnectGoogleDriveDesc";
+    } else if (action.kind === "connect" && !isDrive) {
+      titleKey = "agent.connectors.inline.connectGithubTitle";
+      descKey = "agent.connectors.inline.connectGithubDesc";
+    } else if (action.kind === "reconnect" && !isDrive) {
+      titleKey = "agent.connectors.inline.reconnectGithubTitle";
+      descKey = "agent.connectors.inline.reconnectGithubDesc";
+    } else if (action.kind === "select_files") {
+      titleKey = "agent.connectors.inline.selectDriveFilesTitle";
+      descKey = "agent.connectors.inline.selectDriveFilesDesc";
+    } else if (action.kind === "select_repo") {
+      titleKey = "agent.connectors.inline.selectGithubRepoTitle";
+      descKey = "agent.connectors.inline.selectGithubRepoDesc";
+    }
+
+    copy.append(
+      el("span", "agent-inline-connector-title", t(titleKey)),
+      el("p", "agent-inline-connector-desc", t(descKey))
+    );
+    left.append(iconWrap, copy);
+    head.appendChild(left);
+
+    if (action.kind === "connect" || action.kind === "reconnect") {
+      const btnKey = isDrive
+        ? (action.kind === "reconnect" ? "agent.connectors.inline.reconnectGoogleDriveBtn" : "agent.connectors.inline.connectGoogleDriveBtn")
+        : (action.kind === "reconnect" ? "agent.connectors.inline.reconnectGithubBtn" : "agent.connectors.inline.connectGithubBtn");
+      const btn = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-connector-btn is-primary", t(btnKey)));
+      btn.type = "button";
+      btn.disabled = isDrive ? googleDriveConnecting : githubConnecting;
+      btn.addEventListener("click", () => startInlineConnectorOAuth(action.connector, run));
+      head.appendChild(btn);
+      card.appendChild(head);
+      return card;
+    }
+
+    if (action.kind === "select_files") {
+      const btn = /** @type {HTMLButtonElement} */ (el(
+        "button",
+        "agent-inline-connector-btn is-primary",
+        t(isBusy ? "agent.connectors.inline.selectingDriveFilesBtn" : "agent.connectors.inline.selectDriveFilesBtn")
+      ));
+      btn.type = "button";
+      btn.disabled = isBusy;
+      btn.addEventListener("click", () => void triggerInlineGoogleDrivePicker(run));
+      head.appendChild(btn);
+      card.appendChild(head);
+      if (errorMsg) {
+        card.appendChild(el("p", "agent-inline-connector-error", errorMsg));
+      }
+      return card;
+    }
+
+    card.appendChild(head);
+    const repos = Array.isArray(action.repositories) ? action.repositories : [];
+    if (repos.length === 0) {
+      const emptyWrap = el("div", "agent-inline-repo-empty");
+      emptyWrap.appendChild(el("span", "", t("agent.connectors.inline.selectGithubRepoEmpty")));
+      const updateBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-connector-btn", t("agent.connectors.inline.selectGithubRepoUpdateAccess")));
+      updateBtn.type = "button";
+      updateBtn.disabled = githubConnecting;
+      updateBtn.addEventListener("click", () => startInlineConnectorOAuth("github", run, { manage: true }));
+      emptyWrap.appendChild(updateBtn);
+      card.appendChild(emptyWrap);
+      return card;
+    }
+
+    const listEl = el("div", "agent-inline-repo-list");
+    const renderRows = (filterText) => {
+      listEl.replaceChildren();
+      const q = String(filterText || "").trim().toLowerCase();
+      const filtered = q ? repos.filter((r) => String(r.fullName || "").toLowerCase().includes(q)) : repos;
+      for (const repo of filtered.slice(0, 12)) {
+        const rowBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-repo-row"));
+        rowBtn.type = "button";
+        rowBtn.disabled = isBusy;
+        rowBtn.appendChild(el("span", "agent-inline-repo-name", repo.fullName || `${repo.owner}/${repo.name}`));
+        const meta = repo.language || (repo.private ? t("agent.connectors.inline.githubRepoPrivate") : "");
+        if (meta) rowBtn.appendChild(el("span", "agent-inline-repo-meta", meta));
+        rowBtn.addEventListener("click", () => void selectInlineGithubRepo(run, repo));
+        listEl.appendChild(rowBtn);
+      }
+    };
+
+    if (repos.length > 5) {
+      const filterInput = /** @type {HTMLInputElement} */ (el("input", "agent-inline-repo-filter"));
+      filterInput.type = "search";
+      filterInput.placeholder = t("agent.connectors.inline.selectGithubRepoFilter");
+      filterInput.setAttribute("aria-label", filterInput.placeholder);
+      const initial = inlineRepoFilterByRun.get(run.runId) || "";
+      filterInput.value = initial;
+      filterInput.addEventListener("input", () => {
+        inlineRepoFilterByRun.set(run.runId, filterInput.value);
+        renderRows(filterInput.value);
+      });
+      card.appendChild(filterInput);
+      renderRows(initial);
+    } else {
+      renderRows("");
+    }
+    card.appendChild(listEl);
+    return card;
+  }
+
+  async function triggerCodingAgentHandoff(run, handoff) {
+    const runId = run?.runId;
+    if (!runId || submitting) return;
+    const currentState = codingHandoffStates.get(runId);
+    if (currentState === "busy" || currentState === "completed") return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId) {
+      openAuthModal();
+      return;
+    }
+
+    codingHandoffStates.set(runId, "busy");
+    repaint();
+
+    const followUpPrompt = handoff.repo
+      ? t("agent.codingHandoff.promptWithRepo", { repo: handoff.repo, summary: handoff.summary })
+      : t("agent.codingHandoff.promptWithoutRepo", { summary: handoff.summary });
+
+    await submitPrompt(followUpPrompt, { connectorsOverride: [] });
+    if (isIdentityStale(epoch, expectedUserId)) return;
+
+    if (lastError) {
+      codingHandoffStates.delete(runId);
+    } else {
+      codingHandoffStates.set(runId, "completed");
+    }
+    repaint();
+  }
+
+  function buildCodingAgentHandoffBar(run) {
+    if (!run || run.status !== "completed") return null;
+    const handoff = sanitizeCodingAgentHandoffClient(run.codingAgentHandoff, run.usedConnectors);
+    if (!handoff) return null;
+
+    const handoffState = codingHandoffStates.get(run.runId) || "idle";
+    const isBusy = handoffState === "busy";
+    const isDone = handoffState === "completed";
+
+    const bar = el("div", `agent-coding-handoff${isDone ? " is-completed" : ""}${isBusy ? " is-busy" : ""}`);
+    bar.dataset.runId = run.runId || "";
+    const text = el("p", "agent-coding-handoff-text", t("agent.codingHandoff.question"));
+    const btn = /** @type {HTMLButtonElement} */ (el(
+      "button",
+      `agent-coding-handoff-btn${isBusy ? " is-busy" : ""}`,
+      t("agent.codingHandoff.confirm")
+    ));
+    btn.type = "button";
+    btn.disabled = isBusy || isDone;
+    if (isBusy || isDone) btn.setAttribute("aria-disabled", "true");
+    if (isBusy) btn.setAttribute("aria-busy", "true");
+    btn.addEventListener("click", () => {
+      void triggerCodingAgentHandoff(run, handoff);
+    });
+    bar.append(text, btn);
+    return bar;
+  }
+
   function buildRunBlock(run) {
     const lang = getLanguage();
     const block = el("div", "agent-run-card");
     markEntrance(block, run.runId ? `run:${run.runId}` : null);
 
     const steps = Array.isArray(run.steps) ? run.steps : [];
+    const visibleCompletedSteps = steps.filter((s) => s?.module !== "github" && s?.module !== "google-drive");
+    const usedConnectors = Array.isArray(run.usedConnectors)
+      ? [...new Set(run.usedConnectors.filter((id) => EXTERNAL_CONNECTOR_IDS.includes(id)))]
+      : [];
 
     // 1. Live single-line working indicator (shows context only when actually reading context)
     if (run.status === "working") {
@@ -1908,8 +3681,46 @@ export function createAgentWorkspace({
       );
       liveRow.appendChild(liveLeft);
       block.appendChild(liveRow);
-    } else if (steps.length > 0) {
-      // 2. Collapsed-by-default thin disclosure row once finished or paused (only when context/tools ran)
+    } else if (usedConnectors.length > 0) {
+      // Minimal single-line indicator above the assistant message; popover contains ONLY connector logo(s).
+      const isOpen = openConnectedAppRunId === run.runId;
+      const wrap = el("div", `agent-connected-apps-wrap${isOpen ? " is-open" : ""}`);
+      wrap.dataset.runId = run.runId || "";
+      const trigger = /** @type {HTMLButtonElement} */ (el(
+        "button",
+        "agent-connected-apps-trigger",
+        formatPluralKey(t, lang, "agent.connectors.connectedApps", usedConnectors.length)
+      ));
+      trigger.type = "button";
+      trigger.setAttribute("aria-expanded", String(isOpen));
+      trigger.setAttribute("aria-haspopup", "true");
+      trigger.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setOpenConnectedAppRun(openConnectedAppRunId === run.runId ? null : run.runId);
+      });
+
+      const popover = el("div", "agent-connected-apps-popover");
+      popover.setAttribute("role", "dialog");
+      popover.setAttribute("aria-label", t("agent.connectors.connectedAppsMenuLabel"));
+      popover.setAttribute("aria-hidden", String(!isOpen));
+      if ("inert" in popover) popover.inert = !isOpen;
+      for (const id of usedConnectors) {
+        const meta = THIRD_PARTY_CONNECTORS.find((item) => item.id === id);
+        const name = t(`agent.connectors.thirdParty.${meta?.i18nKey || id}.name`);
+        const logoWrap = el("span", "agent-connected-apps-logo");
+        logoWrap.setAttribute("role", "img");
+        logoWrap.setAttribute("aria-label", name);
+        logoWrap.title = name;
+        logoWrap.appendChild(createThirdPartyBrandSvg(id, 18));
+        popover.appendChild(logoWrap);
+      }
+
+      wrap.append(trigger, popover);
+      block.appendChild(wrap);
+    }
+
+    if (run.status !== "working" && visibleCompletedSteps.length > 0) {
+      // 2. Collapsed-by-default thin disclosure row once finished or paused (non-GitHub steps only)
       const isExpanded = expandedRuns.has(run.runId);
       const disclosure = el("div", `agent-steps-disclosure${isExpanded ? " is-expanded" : ""}`);
       const trigger = el("button", "agent-steps-trigger");
@@ -1921,9 +3732,9 @@ export function createAgentWorkspace({
         : run.status === "failed" || run.status === "stopped"
           ? run.status
           : "completed";
-      const labelText = steps.length === 1
-        ? t(`agent.tools.${steps[0].toolName}`)
-        : formatPluralKey(t, lang, "agent.stepsDone", steps.length);
+      const labelText = visibleCompletedSteps.length === 1
+        ? t(`agent.tools.${visibleCompletedSteps[0].toolName}`)
+        : formatPluralKey(t, lang, "agent.stepsDone", visibleCompletedSteps.length);
       const chevron = createSvgIcon([{ d: "m6 9 6 6 6-6" }], 13);
       chevron.classList.add("agent-tool-chevron");
 
@@ -1944,7 +3755,7 @@ export function createAgentWorkspace({
       const collapse = el("div", "agent-accordion-panel");
       const inner = el("div", "agent-accordion-inner");
       const list = el("div", "agent-tools-list");
-      for (const step of steps) list.appendChild(buildToolRow(step));
+      for (const step of visibleCompletedSteps) list.appendChild(buildToolRow(step));
       inner.appendChild(list);
       collapse.appendChild(inner);
 
@@ -2007,6 +3818,12 @@ export function createAgentWorkspace({
       block.appendChild(stack);
     }
 
+    // 4b. Inline connector action card (Connect / Select files / Select repo)
+    if (run.status !== "working" && run.connectorAction) {
+      const inlineCard = buildInlineConnectorActionCard(run);
+      if (inlineCard) block.appendChild(inlineCard);
+    }
+
     // 5. Concise summary / next step (skip during active working read loop)
     if (run.status !== "working" && run.summary && run.summary.trim()) {
       const summaryWrap = el("div", "agent-summary-block");
@@ -2016,11 +3833,17 @@ export function createAgentWorkspace({
     }
 
     // 6. Ask-identical reaction icons (Copy, Like, Dislike) under completed responses
-    if (run.status !== "working") {
+    if (run.status !== "working" && (!run.connectorAction || (run.summary && run.summary.trim()) || (Array.isArray(run.artifacts) && run.artifacts.length > 0))) {
       const responseActions = buildRunResponseActions(run);
       if (responseActions) {
         block.appendChild(responseActions);
       }
+    }
+
+    // 6b. Minimal GitHub serious code-issue handoff bar directly beneath the assistant message
+    const handoffBar = buildCodingAgentHandoffBar(run);
+    if (handoffBar) {
+      block.appendChild(handoffBar);
     }
 
     if (run.status === "failed" || run.status === "stopped") {
@@ -2348,26 +4171,49 @@ export function createAgentWorkspace({
       const cardsWrap = el("div", "agent-zero-cards-wrap");
       cardsWrap.setAttribute("aria-hidden", String(isTyping));
       if ("inert" in cardsWrap) cardsWrap.inert = isTyping;
+      const cardsInner = el("div", "agent-zero-cards-inner");
       const grid = el("div", "agent-zero-cards");
-      cards.forEach((card) => {
+      const appsCard = {
+        id: "apps",
+        title: t("agent.zeroAppsCardTitle"),
+        subtitle: new Intl.ListFormat(getLanguage()).format([
+          t("agent.connectors.thirdParty.github.name"),
+          t("agent.connectors.thirdParty.googleDrive.name"),
+        ]),
+      };
+      for (const card of [...cards, appsCard]) {
         const cardBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-zero-card"));
         cardBtn.type = "button";
         cardBtn.setAttribute("data-agent-zero-card", card.id);
-        cardBtn.dataset.prompt = card.prompt;
         const iconWrap = el("span", "agent-zero-card-icon");
-        iconWrap.appendChild(zeroCardIcon(card.id));
+        if (card.id === "apps") {
+          iconWrap.classList.add("agent-zero-card-app-logos");
+          iconWrap.setAttribute("aria-hidden", "true");
+          iconWrap.append(
+            createThirdPartyBrandSvg("github", 16),
+            createThirdPartyBrandSvg("googleDrive", 16)
+          );
+        } else {
+          iconWrap.appendChild(zeroCardIcon(card.id));
+        }
         cardBtn.append(
           iconWrap,
           el("span", "agent-zero-card-title", card.title),
           el("span", "agent-zero-card-subtitle", card.subtitle)
         );
-        cardBtn.addEventListener("click", () => {
-          const latestCard = currentZeroCards.find((item) => item.id === card.id);
-          void submitPrompt(latestCard?.prompt || cardBtn.dataset.prompt || card.prompt);
-        });
+        if ("prompt" in card) {
+          cardBtn.dataset.prompt = card.prompt;
+          cardBtn.addEventListener("click", () => {
+            const latestCard = currentZeroCards.find((item) => item.id === card.id);
+            void submitPrompt(latestCard?.prompt || cardBtn.dataset.prompt || card.prompt);
+          });
+        } else {
+          cardBtn.addEventListener("click", () => openConnectors());
+        }
         grid.appendChild(cardBtn);
-      });
-      cardsWrap.appendChild(grid);
+      }
+      cardsInner.appendChild(grid);
+      cardsWrap.appendChild(cardsInner);
       zero.appendChild(cardsWrap);
 
       if (lastError) {
@@ -2413,6 +4259,9 @@ export function createAgentWorkspace({
       animateDockEnter = false;
       const dockInner = el("div", "agent-composer-dock-inner");
       dockInner.appendChild(buildComposer({ isZeroState, activeRun: isZeroState ? null : getLatestRunFromThread() }));
+      const composerMeta = el("div", "ask-composer-meta");
+      composerMeta.appendChild(el("p", "ask-disclaimer", t("ui.agentCanMakeMistakes")));
+      dockInner.appendChild(composerMeta);
       dock.appendChild(dockInner);
       main.appendChild(dock);
     }
@@ -2431,10 +4280,15 @@ export function createAgentWorkspace({
   return {
     render,
     loadThreads,
+    loadGithubStatus,
+    loadGoogleDriveStatus,
     syncActiveRuns,
     refreshZeroCards,
     openThread,
+    openConnectors,
+    handleConnectorCallback,
     startNewThread,
+    submitPrompt,
     clearUserState,
     getIndicatorState,
     hasActiveThread() { return Boolean(activeThreadId); },

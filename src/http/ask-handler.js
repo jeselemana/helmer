@@ -17,6 +17,7 @@ import { createAskTransport, PUBLIC_ERROR_MESSAGES } from './ask-transport.js';
 import { askRequestSchema } from './ask-request.js';
 import { CreateResearchJobSchema } from '../services/ai/research-service.js';
 import { hasGroundedAssistantHistory } from '../services/ai/search-router.js';
+import { detectAskAgentHandoff } from '../services/ai/ask-agent-handoff.js';
 import { buildAskPrompt, detectGuestFunctionalRestriction } from '../services/ai/prompts.js';
 import { assertCachedFileReference, prepareUploadedContext } from '../services/artifacts/upload-context.js';
 import { geminiFileCache } from '../services/ai/gemini-file-cache.js';
@@ -452,6 +453,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
               if (stored.searchGrounded !== undefined) message.searchGrounded = stored.searchGrounded;
               if (stored.groundingActive !== undefined) message.groundingActive = stored.groundingActive;
               if (stored.searchVerificationOffer !== undefined) message.searchVerificationOffer = stored.searchVerificationOffer;
+              if (stored.agentHandoff !== undefined) message.agentHandoff = stored.agentHandoff;
             }
           });
         }
@@ -709,7 +711,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
 
       // One durable completion path for JSON, SSE and exact guest notices.
       // Never emit done before the authorized, revision-checked commit and replay record.
-      const complete = async (reply, groundingMetadata, { restrictedFeature = false, notice = false, grounded = false, searchVerificationOffer = false, truncated = false, finishReason = null, webSearch = null, model: completedModel = selectedAskModel, fallbackFromModel = undefined } = {}) => {
+      const complete = async (reply, groundingMetadata, { restrictedFeature = false, notice = false, grounded = false, searchVerificationOffer = false, agentHandoff = null, truncated = false, finishReason = null, webSearch = null, model: completedModel = selectedAskModel, fallbackFromModel = undefined } = {}) => {
         const finalModel = completedModel || selectedAskModel;
         const now = Date.now();
         const groundedAt = grounded ? new Date(Math.min(now, ...groundedHistoryDates)).toISOString() : undefined;
@@ -719,6 +721,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           interactionId: learningInteractionId, groundingMetadata, createdAt: new Date(now).toISOString(),
           ...(grounded ? { searchGrounded: true, groundedAt } : {}),
           ...(searchVerificationOffer ? { searchVerificationOffer: true } : {}),
+          ...(agentHandoff ? { agentHandoff } : {}),
           ...(webSearch ? { webSearch } : {}),
           ...(replaceAssistantIndex !== undefined ? {
             previousResponse: {
@@ -747,6 +750,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           ...(activeRunId ? { runId: activeRunId } : {}),
           ...(restrictedFeature ? { restrictedFeature: true } : {}),
           searchVerificationOffer,
+          ...(agentHandoff ? { agentHandoff } : {}),
           ...(truncated ? { truncated: true } : {}),
           ...(finishReason ? { finishReason } : {}),
         });
@@ -793,6 +797,7 @@ export function createAskHandler({ chatRepository, strategyRepository, plannerRe
           ...(fallbackFromModel ? { fallbackFromModel } : {}),
           groundingMetadata,
           searchVerificationOffer,
+          ...(agentHandoff ? { agentHandoff } : {}),
           restrictedFeature,
         });
         transport.signal.throwIfAborted();
@@ -970,6 +975,14 @@ ${req.splitBuildContext}
       learningContext.searchGrounded = groundingActive;
       const searchVerificationOffer = !requireGrounding && !mandatorySearch && !actuallyGrounded &&
         enableSearch && generated.searchVerificationOffer === true;
+      const agentHandoff = detectAskAgentHandoff({
+        prompt: lastUserMessageText,
+        isGuest,
+        restrictedFeature: false,
+        hasStrategyContext: Boolean(effectiveStrategyId),
+        hasBriefContext: Boolean(effectiveBriefId),
+        hasTaskContext: Boolean(effectiveTaskId),
+      });
       const resolvedModel = generated.model || activeModel;
       const fallbackFromModel = generated.fallbackFromModel === ASK_HELIUM_MODEL ? ASK_HELIUM_MODEL : undefined;
       learningModel = resolvedModel;
@@ -977,6 +990,7 @@ ${req.splitBuildContext}
       await complete(reply, sanitizedGrounding, {
         grounded: groundingActive,
         searchVerificationOffer,
+        agentHandoff,
         truncated: Boolean(generated.truncated),
         finishReason: generated.finishReason || null,
         webSearch: generated.webSearch,

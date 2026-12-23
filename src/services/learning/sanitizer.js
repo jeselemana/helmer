@@ -5,6 +5,8 @@ const RULES = Object.freeze([
   { type: "jwt_token", pattern: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, replacement: "[REDACTED_TOKEN]" },
   { type: "openai_key", pattern: /\bsk-[A-Za-z0-9_-]{16,}\b/g, replacement: "[REDACTED_API_KEY]" },
   { type: "google_api_key", pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g, replacement: "[REDACTED_API_KEY]" },
+  { type: "google_access_token", pattern: /\bya29\.[A-Za-z0-9._-]{20,}\b/g, replacement: "[REDACTED_TOKEN]" },
+  { type: "google_refresh_token", pattern: /\b1\/\/[A-Za-z0-9._-]{20,}\b/g, replacement: "[REDACTED_TOKEN]" },
   { type: "github_token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{50,})\b/g, replacement: "[REDACTED_API_KEY]" },
   { type: "aws_access_key", pattern: /\bAKIA[0-9A-Z]{16}\b/g, replacement: "[REDACTED_API_KEY]" },
   { type: "slack_token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replacement: "[REDACTED_API_KEY]" },

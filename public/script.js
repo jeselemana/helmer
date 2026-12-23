@@ -5,7 +5,7 @@ import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, cancelGoogleOneTap, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
-import { createAgentWorkspace } from "./agent.js?v=1.2";
+import { createAgentWorkspace } from "./agent.js?v=1.3";
 import {
   t,
   getLanguage, LANGUAGES, nextLanguage, isLanguage, localeFor,
@@ -4545,10 +4545,12 @@ const agentWorkspace = createAgentWorkspace({
   },
 });
 
-function navigateToAgent({ replaceRoute = false, resetThread = false } = {}) {
+function navigateToAgent({ replaceRoute = false, resetThread = false, autoPrompt = "" } = {}) {
   clearInterval(progressTimer);
+  const trimmedPrompt = typeof autoPrompt === "string" ? autoPrompt.trim() : "";
+  const shouldResetThread = Boolean(resetThread || trimmedPrompt);
   state.view = "agent";
-  if (resetThread) {
+  if (shouldResetThread) {
     agentWorkspace.startNewThread();
   }
   syncWorkspaceRoute("agent", { replace: replaceRoute });
@@ -4559,14 +4561,19 @@ function navigateToAgent({ replaceRoute = false, resetThread = false } = {}) {
   closeSidebar();
   if (state.currentUser && state.currentUser.settings?.personalIntelligence === true) {
     void agentWorkspace.loadThreads();
+    void agentWorkspace.loadGithubStatus();
+    void agentWorkspace.loadGoogleDriveStatus();
     void agentWorkspace.syncActiveRuns();
     if (!state.plannerTasksLoaded) void loadPlannerTasks();
     if (!state.savedStrategiesLoaded) void loadSavedStrategies();
     if (!state.savedChats?.length) void loadSavedChats();
-    if (!resetThread && !agentWorkspace.hasActiveThread()) {
+    if (!shouldResetThread && !agentWorkspace.hasActiveThread()) {
       const saved = agentWorkspace.getSavedSessionThread();
       if (saved) void agentWorkspace.openThread(saved);
     }
+  }
+  if (trimmedPrompt) {
+    void agentWorkspace.submitPrompt(trimmedPrompt);
   }
 }
 
@@ -8169,6 +8176,9 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
           if (shouldShowAskSearchVerifyButton(message, messageIndex, conv.messages)) {
             content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, conv.surface));
           }
+          if (shouldShowAskAgentHandoff(message, conv.surface)) {
+            content.appendChild(createAskAgentHandoffPrompt(message));
+          }
           const fallbackNotice = createAskFallbackNoticeCard(message);
           if (fallbackNotice) content.appendChild(fallbackNotice);
           content.appendChild(createAskMessageActions(message, messageIndex, isEn));
@@ -9064,6 +9074,43 @@ function createAskSearchVerifyPrompt(message, messageIndex, isEn, surface = "ask
     btn.addEventListener("click", () => confirmAskWebSearch(messageIndex, surface));
   }
   wrap.appendChild(btn);
+  return wrap;
+}
+
+function getAskAgentHandoffText(reason) {
+  if (reason === "planner") return t("ui.agentHandoffPlanner");
+  if (reason === "build") return t("ui.agentHandoffBuild");
+  if (reason === "research") return t("ui.agentHandoffResearch");
+  return t("ui.agentHandoffWorkspace");
+}
+
+function shouldShowAskAgentHandoff(message, surface = "ask") {
+  if (surface !== "ask" || !state.currentUser) return false;
+  if (!message || message.role !== "assistant" || message.isStreaming || message.type === "research") return false;
+  const handoff = message.agentHandoff;
+  return Boolean(handoff && typeof handoff.prompt === "string" && handoff.prompt.trim());
+}
+
+function createAskAgentHandoffPrompt(message) {
+  const handoff = message.agentHandoff;
+  const wrap = element("div", "ask-agent-handoff-wrap");
+  wrap.appendChild(element("p", "ask-agent-handoff-text", getAskAgentHandoffText(handoff.reason)));
+  const actionsRow = element("div", "ask-agent-handoff-actions");
+  const btn = element("button", "ask-agent-handoff-btn");
+  btn.type = "button";
+  btn.setAttribute("aria-label", t("ui.agentHandoffRunInAgent"));
+  const iconWrap = element("span", "ask-agent-handoff-icon");
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v7a3 3 0 0 0 3 3h11"/><path d="m15 10 4 4-4 4"/></svg>';
+  const label = element("span", "ask-agent-handoff-label", t("ui.yes"));
+  btn.append(iconWrap, label);
+  btn.addEventListener("click", () => {
+    const promptText = String(handoff?.prompt || "").trim();
+    if (!promptText) return;
+    navigateToAgent({ resetThread: true, autoPrompt: promptText });
+  });
+  actionsRow.appendChild(btn);
+  wrap.appendChild(actionsRow);
   return wrap;
 }
 
@@ -10392,14 +10439,18 @@ function finalizeStreamingAskMessageDom(message, messageIndex, mobileRow = null)
     if (!content) return;
     content.querySelector(".ask-thinking")?.remove();
     content.querySelector(".ask-search-verify-wrap")?.remove();
+    content.querySelector(".ask-agent-handoff-wrap")?.remove();
     content.querySelector(".ask-model-fallback-notice")?.remove();
     if (row.classList.contains("strategy-ask-message") && !content.querySelector(".ask-grounding-container") && message.type !== "research" && message.groundingMetadata) {
       const chips = renderAskSourceChips(message.groundingMetadata);
       if (chips) content.appendChild(chips);
     }
+    const verifySurface = row.classList.contains("strategy-ask-message") ? "strategy" : "ask";
     if (shouldShowAskSearchVerifyButton(message, messageIndex, state.askMessages)) {
-      const verifySurface = row.classList.contains("strategy-ask-message") ? "strategy" : "ask";
       content.appendChild(createAskSearchVerifyPrompt(message, messageIndex, isEn, verifySurface));
+    }
+    if (typeof shouldShowAskAgentHandoff === "function" && typeof createAskAgentHandoffPrompt === "function" && shouldShowAskAgentHandoff(message, verifySurface)) {
+      content.appendChild(createAskAgentHandoffPrompt(message));
     }
     const fallbackNotice = typeof createAskFallbackNoticeCard === "function" ? createAskFallbackNoticeCard(message) : null;
     if (fallbackNotice) content.appendChild(fallbackNotice);
@@ -10764,6 +10815,9 @@ async function thinkDeeperWithHigh(messageIndex) {
           if (data.searchVerificationOffer !== undefined) {
             assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
           }
+          if (data.agentHandoff !== undefined) {
+            assistantMsg.agentHandoff = data.agentHandoff || null;
+          }
           if (data.model) assistantMsg.model = data.model;
           if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
           else delete assistantMsg.fallbackFromModel;
@@ -10798,6 +10852,9 @@ async function thinkDeeperWithHigh(messageIndex) {
       }
       if (data.searchVerificationOffer !== undefined) {
         assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
+      }
+      if (data.agentHandoff !== undefined) {
+        assistantMsg.agentHandoff = data.agentHandoff || null;
       }
       assistantMsg.isStreaming = false;
       rememberSavedAskChat(data.chat);
@@ -11753,6 +11810,9 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
           if (data.searchVerificationOffer !== undefined) {
             assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
           }
+          if (data.agentHandoff !== undefined) {
+            assistantMsg.agentHandoff = data.agentHandoff || null;
+          }
           if (data.model) assistantMsg.model = data.model;
           if (data.fallbackFromModel) assistantMsg.fallbackFromModel = data.fallbackFromModel;
           else delete assistantMsg.fallbackFromModel;
@@ -11818,6 +11878,9 @@ async function submitAskMessage(message, attachedFile = null, { preserveWhitespa
       }
       if (data.searchVerificationOffer !== undefined) {
         assistantMsg.searchVerificationOffer = Boolean(data.searchVerificationOffer);
+      }
+      if (data.agentHandoff !== undefined) {
+        assistantMsg.agentHandoff = data.agentHandoff || null;
       }
       assistantMsg.isStreaming = false;
       rememberSavedAskChat(data.chat);
@@ -16322,6 +16385,9 @@ async function connectToActiveAskRunStream(chatId, run, epoch, expectedUserId, {
           if (data.model) targetMsg.model = data.model;
           if (data.fallbackFromModel) targetMsg.fallbackFromModel = data.fallbackFromModel;
           else delete targetMsg.fallbackFromModel;
+          if (data.agentHandoff !== undefined) {
+            targetMsg.agentHandoff = data.agentHandoff || null;
+          }
         }
         state.askError = "";
         render();
@@ -24069,11 +24135,27 @@ initializeAuthentication(async (user) => {
       void agentWorkspace.syncActiveRuns();
       if (state.view === "agent") {
         void agentWorkspace.loadThreads();
+        void agentWorkspace.loadGithubStatus();
+        void agentWorkspace.loadGoogleDriveStatus();
         if (!state.plannerTasksLoaded) void loadPlannerTasks();
         if (!state.savedStrategiesLoaded) void loadSavedStrategies();
         if (!state.savedChats?.length) void loadSavedChats();
-        const savedAgentThread = agentWorkspace.getSavedSessionThread();
-        if (savedAgentThread) void agentWorkspace.openThread(savedAgentThread);
+        const ghCallback = params.get("github");
+        const gdriveCallback = params.get("gdrive");
+        const openConnectorsParam = params.get("connectors") === "1";
+        if (
+          openConnectorsParam ||
+          ghCallback === "connected" ||
+          ghCallback === "error" ||
+          gdriveCallback === "connected" ||
+          gdriveCallback === "error"
+        ) {
+          window.history.replaceState(window.history.state, "", AGENT_ROUTE_PATH);
+          agentWorkspace.handleConnectorCallback(ghCallback, gdriveCallback, { openConnectorsPanel: openConnectorsParam });
+        } else {
+          const savedAgentThread = agentWorkspace.getSavedSessionThread();
+          if (savedAgentThread) void agentWorkspace.openThread(savedAgentThread);
+        }
       }
     }
     checkAndShowPlannerVisitNotification();

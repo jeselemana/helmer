@@ -22,7 +22,7 @@ import {
   resolveAgentAutoRoute,
   resolveAgentFallbackRoute,
 } from "../src/services/ai/agent-routing.js";
-import { createAgentService, planLocalAgentContext } from "../src/services/ai/agent-service.js";
+import { createAgentService, planLocalAgentContext, sanitizeCodingAgentHandoff } from "../src/services/ai/agent-service.js";
 import { createAgentRouter } from "../src/http/agent-router.js";
 import { LANGUAGES, TRANSLATIONS } from "../public/i18n.js";
 
@@ -1598,8 +1598,8 @@ test("13. Dynamic Zero State cards use Personal Intelligence JSON, respect disab
   assert.match(agentJsSrc, /agent\.connectors\.sections\.helmer/);
   assert.match(agentJsSrc, /agent\.connectors\.sections\.thirdParty/);
   assert.match(agentJsSrc, /is-coming-soon/);
-  assert.match(agentJsSrc, /buildComingSoonRow\("github"/);
-  assert.match(agentJsSrc, /buildComingSoonRow\("googleDrive"/);
+  assert.match(agentJsSrc, /buildGithubConnectorRow\(\)/);
+  assert.match(agentJsSrc, /buildGoogleDriveConnectorRow\(\)/);
   assert.match(agentJsSrc, /buildComingSoonRow\("microsoftWord"/);
   assert.match(agentJsSrc, /buildComingSoonRow\("microsoftExcel"/);
   assert.match(i18nJs, /backgroundNote:\s*"Agent-də arxa fon əməliyyatları default olaraq aktivdir\."/);
@@ -2126,11 +2126,14 @@ test("17. P1 #5, #6, #7, #9 & P2 #10-14: connector cleanup, Ask research isolati
   assert.match(agentJs, /cleanDisplayTitle\(item\.title\)/);
   assert.doesNotMatch(agentJs, /newBtn\.title\s*=/);
   assert.match(agentCss, /\.workspace\.workspace-agent:has\(\.ask-shell\.is-empty\)/);
-  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.2"/);
+  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.3"/);
   assert.match(indexHtml, /href="\/agent\.css\?v=1\.2"/);
   assert.doesNotMatch(agentJs, /agent-ghost-btn is-danger/);
   assert.match(agentJs, /agent-zero-cards-wrap/);
+  assert.match(agentJs, /\[\.\.\.cards, appsCard\]/);
+  assert.match(agentJs, /agent\.zeroAppsCardTitle/);
   assert.match(agentCss, /\.agent-zero-state\.is-typing \.agent-zero-cards-wrap/);
+  assert.match(agentCss, /\.agent-zero-card:focus-visible/);
 });
 
 test("18. Release-gate fixes: deleteAllByOwner prevents active-run resurrection via _tombstone, and same-turn dual deep_research_start pins 2nd call to Vertex", async (t) => {
@@ -2268,4 +2271,643 @@ test("18. Release-gate fixes: deleteAllByOwner prevents active-run resurrection 
   assert.equal(dualDone.status, "completed");
   assert.equal(vertexSearchCalls, 2);
   assert.equal(openaiCalls, 0);
+});
+
+test("Agent auto-routes Azerbaijani suffixed GitHub queries without @ and blocks conceptual definitions", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-az-autoroute-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const ownerId = randomUUID();
+  const user = {
+    id: ownerId,
+    email: "az-auto@example.com",
+    emailVerifiedAt: new Date().toISOString(),
+    status: "active",
+    authVersion: 1,
+    privacyEpoch: 0,
+    settings: { personalIntelligence: true, modelImprovement: true, language: "az" },
+  };
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const plannerRepo = new FilePlannerRepository(path.join(dir, "planner.json"), null, { cloud: false });
+  const strategyRepo = new FileStrategyRepository(path.join(dir, "strategies.json"), null, { cloud: false });
+  const store = new DurableStore(path.join(dir, "jobs"), { cloud: false, prefix: "build-jobs-v1", scoped: true });
+
+  const listCommitsCalls = [];
+  const listReposCalls = [];
+  const githubConnector = {
+    isConfigured: () => true,
+    getStatus: async () => ({ configured: true, status: "connected", connected: true, accountLogin: "acme" }),
+    isConnected: async () => true,
+    getCachedRepos: async () => [{ owner: "acme", name: "helmer", fullName: "acme/helmer" }],
+    listRepos: async () => {
+      listReposCalls.push(1);
+      return {
+        totalCount: 1,
+        repositories: [{ owner: "acme", name: "helmer", fullName: "acme/helmer", private: true, defaultBranch: "main" }],
+      };
+    },
+    listCommits: async (_ownerId, args) => {
+      listCommitsCalls.push(args);
+      return {
+        commits: [{ sha: "abc1234", message: "fix: routing", author: "dev", date: "2026-12-23T15:00:00Z" }],
+      };
+    },
+  };
+
+  const turnLog = [];
+  const service = createAgentService({
+    buildJobStore: store,
+    chatRepository: chatRepo,
+    plannerRepository: plannerRepo,
+    strategyRepository: strategyRepo,
+    githubConnector,
+    approvalSecret: "test-az-autoroute-secret-123456",
+    getVertexClientFn: () => ({
+      models: {
+        generateContent: async (req) => {
+          const sys = String(req?.config?.systemInstruction || "");
+          const schemaStr = JSON.stringify(req?.config?.responseSchema || {});
+          const hasGithubSystem = sys.includes("GitHub Connector");
+          const hasGithubSchema = schemaStr.includes("github_list_commits");
+          const promptText = String(req?.contents?.[0]?.parts?.[0]?.text || "");
+          turnLog.push({ hasGithubSystem, hasGithubSchema, promptText });
+
+          if (hasGithubSystem && !promptText.includes("fix: routing") && req?.contents?.length === 1) {
+            return {
+              text: JSON.stringify(makeAgentTurn({
+                plan: ["List commits"],
+                toolCalls: [{
+                  name: "github_list_commits",
+                  statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                  tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                  briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                  repoOwner: "acme", repoName: "helmer", repoPath: null, repoRef: null, githubState: null, perPage: 5,
+                }],
+                summary: "",
+                done: false,
+              })),
+            };
+          }
+          return {
+            text: JSON.stringify(makeAgentTurn({
+              plan: ["Answer"],
+              toolCalls: [],
+              summary: "Hazırdır.",
+              done: true,
+            })),
+          };
+        },
+      },
+    }),
+  });
+  t.after(() => service.shutdown());
+
+  // Positive AZ prompts without @
+  for (const [idx, prompt] of [
+    "Son commit-lərə bax",
+    "Son commit nədir?",
+    "Git tarixçəsini yoxla",
+    "Repodakı son dəyişiklikləri göstər",
+  ].entries()) {
+    const startIdx = turnLog.length;
+    const commitsBefore = listCommitsCalls.length;
+    const started = await service.startRun({
+      ownerId,
+      prompt,
+      connectors: [],
+      idempotencyKey: `idem-az-pos-0000000${idx}`,
+      language: "az",
+      user,
+    });
+    const done = await waitForRunStatus(service, ownerId, started.run.runId, "completed");
+    assert.equal(done.status, "completed", `Run failed for: ${prompt}`);
+    assert.deepEqual(done.usedConnectors, ["github"], `Expected github used for: ${prompt}`);
+    assert.ok(turnLog[startIdx]?.hasGithubSystem, `Expected GitHub system addendum for: ${prompt}`);
+    assert.ok(turnLog[startIdx]?.hasGithubSchema, `Expected GitHub tool schema for: ${prompt}`);
+    assert.ok(listCommitsCalls.length > commitsBefore, `Expected github_list_commits called for: ${prompt}`);
+  }
+
+  // Negative conceptual AZ prompts without @
+  for (const [idx, prompt] of [
+    "GitHub nədir?",
+    "git commit nə işə yarayır?",
+  ].entries()) {
+    const startIdx = turnLog.length;
+    const commitsBefore = listCommitsCalls.length;
+    const reposBefore = listReposCalls.length;
+    const started = await service.startRun({
+      ownerId,
+      prompt,
+      connectors: [],
+      idempotencyKey: `idem-az-neg-0000000${idx}`,
+      language: "az",
+      user,
+    });
+    const done = await waitForRunStatus(service, ownerId, started.run.runId, "completed");
+    assert.equal(done.status, "completed", `Run failed for: ${prompt}`);
+    assert.deepEqual(done.usedConnectors, [], `Expected NO connectors for: ${prompt}`);
+    assert.equal(turnLog[startIdx]?.hasGithubSystem, false, `Did not expect GitHub system addendum for: ${prompt}`);
+    assert.equal(turnLog[startIdx]?.hasGithubSchema, false, `Did not expect GitHub tool schema for: ${prompt}`);
+    assert.equal(listCommitsCalls.length, commitsBefore);
+    assert.equal(listReposCalls.length, reposBefore);
+  }
+});
+
+test("Agent auto-routed Google Drive with >=1 files returns zero-LLM choose_files card and scopes continuation reads", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-drive-auto-choose-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const ownerId = randomUUID();
+  const user = {
+    id: ownerId,
+    email: "drive-choose@example.com",
+    emailVerifiedAt: new Date().toISOString(),
+    status: "active",
+    authVersion: 1,
+    privacyEpoch: 0,
+    settings: { personalIntelligence: true, modelImprovement: true, language: "az" },
+  };
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const plannerRepo = new FilePlannerRepository(path.join(dir, "planner.json"), null, { cloud: false });
+  const strategyRepo = new FileStrategyRepository(path.join(dir, "strategies.json"), null, { cloud: false });
+  const store = new DurableStore(path.join(dir, "jobs"), { cloud: false, prefix: "build-jobs-v1", scoped: true });
+
+  const readIds = [];
+  const googleDriveConnector = {
+    isConfigured: () => true,
+    isConnected: async () => true,
+    getStatus: async () => ({ configured: true, status: "connected", connected: true, accountEmail: "u@example.com" }),
+    listAuthorizedFiles: async () => ({
+      count: 2,
+      files: [
+        { fileId: "auto_drv_file_001", name: "Roadmap.docx", mimeType: "application/vnd.google-apps.document" },
+        { fileId: "auto_drv_file_002", name: "Forecast.xlsx", mimeType: "application/vnd.google-apps.spreadsheet" },
+      ],
+    }),
+    readDriveFileContent: async (_ownerId, fileId) => {
+      readIds.push(fileId);
+      return { fileId, name: "Roadmap.docx", content: "Roadmap content" };
+    },
+  };
+
+  let llmCalls = 0;
+  const service = createAgentService({
+    buildJobStore: store,
+    chatRepository: chatRepo,
+    plannerRepository: plannerRepo,
+    strategyRepository: strategyRepo,
+    googleDriveConnector,
+    approvalSecret: "test-drive-auto-choose-secret-123",
+    getVertexClientFn: () => ({
+      models: {
+        generateContent: async () => {
+          llmCalls += 1;
+          if (llmCalls === 1) {
+            return {
+              text: JSON.stringify(makeAgentTurn({
+                plan: ["Read both files"],
+                toolCalls: [
+                  {
+                    name: "google_drive_read_file",
+                    statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                    tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                    briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                    driveFileId: "auto_drv_file_001",
+                  },
+                  {
+                    name: "google_drive_read_file",
+                    statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                    tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                    briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                    driveFileId: "auto_drv_file_002",
+                  },
+                ],
+                summary: "",
+                done: false,
+              })),
+            };
+          }
+          return { text: JSON.stringify(makeAgentTurn({ plan: ["Done"], toolCalls: [], summary: "Hazırdır.", done: true })) };
+        },
+      },
+    }),
+  });
+  t.after(() => service.shutdown());
+
+  // Auto-routed Drive query without @ and without driveFileIds -> zero-LLM choose_files card
+  const first = await service.startRun({
+    ownerId,
+    prompt: "Google Drive-dakı sənədimi oxu",
+    connectors: [],
+    idempotencyKey: "idem-auto-choose-0001",
+    language: "az",
+    user,
+  });
+  const firstDone = await waitForRunStatus(service, ownerId, first.run.runId, "completed");
+  assert.equal(llmCalls, 0);
+  assert.equal(firstDone.connectorAction?.connector, "google-drive");
+  assert.equal(firstDone.connectorAction?.kind, "choose_files");
+  assert.equal(firstDone.connectorAction?.files?.length, 2);
+
+  // Continuation selecting only auto_drv_file_001 scopes reads strictly to auto_drv_file_001
+  const cont = await service.startRun({
+    ownerId,
+    prompt: "Google Drive-dakı sənədimi oxu",
+    threadId: first.threadId,
+    continuationOfRunId: first.run.runId,
+    connectorContext: { driveFileIds: ["auto_drv_file_001"] },
+    connectors: ["google-drive"],
+    idempotencyKey: "idem-auto-choose-0002",
+    language: "az",
+    user,
+  });
+  const contDone = await waitForRunStatus(service, ownerId, cont.run.runId, "completed");
+  assert.equal(contDone.status, "completed");
+  assert.deepEqual(readIds, ["auto_drv_file_001"]);
+  assert.ok(contDone.steps.some((s) => s.toolName === "google_drive_read_file" && s.status === "blocked"));
+});
+
+test("GitHub coding-agent handoff: strict 2-condition backend gate, sanitization, UI click/passive state, 5-lang parity, and zero innerHTML", async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-coding-handoff-"));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  const buildJobStore = new DurableStore(tmpDir, { cloud: false, scoped: true });
+  const chatRepo = new FileChatRepository(path.join(tmpDir, "chats.json"), null, { cloud: false });
+  await chatRepo.ensure();
+  const ownerId = randomUUID();
+  const user = {
+    id: ownerId,
+    email: "handoff@example.com",
+    emailVerifiedAt: new Date().toISOString(),
+    status: "active",
+    authVersion: 1,
+    privacyEpoch: 0,
+    settings: { personalIntelligence: true, modelImprovement: true, language: "az" },
+  };
+
+  let scenario = "serious_bug";
+  let turnNum = 0;
+  let readShouldFail = false;
+
+  const githubConnector = {
+    isConfigured: () => true,
+    isConnected: async () => true,
+    getStatus: async () => ({ configured: true, status: "connected", connected: true, accountLogin: "octo" }),
+    listRepos: async () => ({
+      totalCount: 1,
+      repositories: [{ owner: "acme", name: "helmer", fullName: "acme/helmer", private: true, defaultBranch: "main" }],
+    }),
+    readFile: async () => {
+      if (readShouldFail) {
+        throw Object.assign(new Error("GitHub unavailable"), { code: "GITHUB_API_ERROR", status: 502 });
+      }
+      return {
+        type: "file",
+        path: "src/auth.js",
+        content: "export function verify(a, b) { return a == b; }",
+        truncated: false,
+      };
+    },
+  };
+
+  const service = createAgentService({
+    buildJobStore,
+    chatRepository: chatRepo,
+    githubConnector,
+    approvalSecret: "test-coding-handoff-secret-123456",
+    getVertexClientFn: () => ({
+      models: {
+        generateContent: async (req) => {
+          turnNum += 1;
+          const sys = String(req?.config?.systemInstruction || "");
+          if (scenario === "serious_bug") {
+            assert.match(sys, /codingPromptSuggested/);
+            if (turnNum === 1) {
+              return {
+                text: JSON.stringify({
+                  plan: ["Read src/auth.js"],
+                  toolCalls: [{
+                    name: "github_read_file",
+                    statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                    tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                    briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                    repoOwner: "acme", repoName: "helmer", repoPath: "src/auth.js", repoRef: null, githubState: null, perPage: null,
+                  }],
+                  artifacts: [],
+                  summary: "",
+                  done: false,
+                  codingPromptSuggested: false,
+                  codingPromptSummary: null,
+                }),
+              };
+            }
+            return {
+              text: JSON.stringify({
+                plan: ["Report bug"],
+                toolCalls: [],
+                artifacts: [],
+                summary: "src/auth.js daxilində zəif müqayisə (`==`) aşkarlandı.",
+                done: true,
+                codingPromptSuggested: true,
+                codingPromptSummary: "Auth check uses loose equality\n\u0007\u202Eallowing bypass " + "x".repeat(260),
+              }),
+            };
+          }
+          if (scenario === "normal_summary") {
+            if (turnNum === 1) {
+              return {
+                text: JSON.stringify({
+                  plan: ["List repos"],
+                  toolCalls: [{
+                    name: "github_list_repos",
+                    statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                    tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                    briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                    repoOwner: null, repoName: null, repoPath: null, repoRef: null, githubState: null, perPage: 10,
+                  }],
+                  artifacts: [],
+                  summary: "",
+                  done: false,
+                  codingPromptSuggested: false,
+                  codingPromptSummary: null,
+                }),
+              };
+            }
+            return {
+              text: JSON.stringify({
+                plan: ["Summarize"],
+                toolCalls: [],
+                artifacts: [],
+                summary: "Reponun ümumi strukturu hazırdır: acme/helmer.",
+                done: true,
+                codingPromptSuggested: false,
+                codingPromptSummary: null,
+              }),
+            };
+          }
+          if (scenario === "github_failed_no_used") {
+            if (turnNum === 1) {
+              return {
+                text: JSON.stringify({
+                  plan: ["Attempt read"],
+                  toolCalls: [{
+                    name: "github_read_file",
+                    statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                    tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                    briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                    repoOwner: "acme", repoName: "helmer", repoPath: "src/auth.js", repoRef: null, githubState: null, perPage: null,
+                  }],
+                  artifacts: [],
+                  summary: "",
+                  done: false,
+                  codingPromptSuggested: false,
+                  codingPromptSummary: null,
+                }),
+              };
+            }
+            return {
+              text: JSON.stringify({
+                plan: ["Report failure"],
+                toolCalls: [],
+                artifacts: [],
+                summary: "Fayl oxuna bilmədi, amma bug ola bilər.",
+                done: true,
+                codingPromptSuggested: true,
+                codingPromptSummary: "Should never appear when GitHub call failed",
+              }),
+            };
+          }
+          // no_github: non-GitHub run uses AgentModelTurnSchema (no handoff possible)
+          return {
+            text: JSON.stringify({
+              plan: ["Answer"],
+              toolCalls: [],
+              artifacts: [],
+              summary: "Ümumi cavab.",
+              done: true,
+            }),
+          };
+        },
+      },
+    }),
+  });
+  t.after(() => service.shutdown());
+
+  // 1) GitHub used + serious code issue -> codingAgentHandoff returned & sanitized
+  const bugStart = await service.startRun({
+    ownerId,
+    prompt: "Check src/auth.js for security bugs",
+    connectors: ["github"],
+    idempotencyKey: "idem-handoff-bug-0001",
+    language: "az",
+    user,
+  });
+  const bugDone = await waitForRunStatus(service, ownerId, bugStart.run.runId, "completed");
+  assert.ok(bugDone.usedConnectors.includes("github"));
+  assert.ok(bugDone.codingAgentHandoff);
+  assert.equal(bugDone.codingAgentHandoff.kind, "coding_prompt");
+  assert.equal(bugDone.codingAgentHandoff.connector, "github");
+  assert.equal(bugDone.codingAgentHandoff.repo, "acme/helmer");
+  assert.ok(bugDone.codingAgentHandoff.summary.length <= 240);
+  assert.doesNotMatch(bugDone.codingAgentHandoff.summary, /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/);
+
+  // Persisted across getThread reload
+  const reloadedThread = await service.getThread(ownerId, bugStart.threadId);
+  const reloadedRunMsg = reloadedThread?.messages?.find((m) => m.agentRunId === bugStart.run.runId);
+  assert.deepEqual(reloadedRunMsg?.agentRun?.codingAgentHandoff, bugDone.codingAgentHandoff);
+
+  // 2) GitHub used + normal summary -> NO handoff
+  scenario = "normal_summary";
+  turnNum = 0;
+  const sumStart = await service.startRun({
+    ownerId,
+    prompt: "List my GitHub repos",
+    connectors: ["github"],
+    idempotencyKey: "idem-handoff-sum-0001",
+    language: "az",
+    user,
+  });
+  const sumDone = await waitForRunStatus(service, ownerId, sumStart.run.runId, "completed");
+  assert.ok(sumDone.usedConnectors.includes("github"));
+  assert.equal(sumDone.codingAgentHandoff, null);
+
+  // 3a) GitHub enabled, tool FAILED (usedConnectors does not include "github") even if model suggests codingPromptSuggested: true -> NO handoff
+  scenario = "github_failed_no_used";
+  turnNum = 0;
+  readShouldFail = true;
+  const ghFailStart = await service.startRun({
+    ownerId,
+    prompt: "Check src/auth.js for bugs",
+    connectors: ["github"],
+    idempotencyKey: "idem-handoff-ghfail-0001",
+    language: "az",
+    user,
+  });
+  const ghFailDone = await waitForRunStatus(service, ownerId, ghFailStart.run.runId, "completed");
+  assert.equal(ghFailDone.usedConnectors.includes("github"), false);
+  assert.equal(ghFailDone.codingAgentHandoff, null);
+  readShouldFail = false;
+
+  // 3b) GitHub NOT used -> NO handoff
+  scenario = "no_github";
+  turnNum = 0;
+  const noGhStart = await service.startRun({
+    ownerId,
+    prompt: "Give me a quick general tip",
+    connectors: [],
+    idempotencyKey: "idem-handoff-nogh-0001",
+    language: "az",
+    user,
+  });
+  const noGhDone = await waitForRunStatus(service, ownerId, noGhStart.run.runId, "completed");
+  assert.equal(noGhDone.usedConnectors.includes("github"), false);
+  assert.equal(noGhDone.codingAgentHandoff, null);
+
+  // Direct sanitizer checks against invalid repo traversal & empty summary
+  assert.equal(sanitizeCodingAgentHandoff({ kind: "coding_prompt", connector: "github", repo: "../etc/passwd", summary: "Bug" })?.repo, null);
+  assert.equal(sanitizeCodingAgentHandoff({ kind: "coding_prompt", connector: "github", repo: "acme/repo", summary: "\u0000\n  " }), null);
+
+  // 4) 5-language exact parity (Bəli / Yes / Evet / Sí / Да)
+  const expectedConfirm = { az: "Bəli", en: "Yes", tr: "Evet", es: "Sí", ru: "Да" };
+  assert.equal(
+    TRANSLATIONS.az.agent.codingHandoff.question,
+    "Bu problemin həlli üçün kodlaşdırma agentinə əmr hazırlamağımı istəyirsən?"
+  );
+  for (const lang of LANGUAGES) {
+    assert.equal(TRANSLATIONS[lang].agent.codingHandoff.confirm, expectedConfirm[lang], lang);
+    assert.ok(TRANSLATIONS[lang].agent.codingHandoff.question.trim().length > 0, lang);
+    assert.match(TRANSLATIONS[lang].agent.codingHandoff.promptWithRepo, /\{repo\}/, lang);
+    assert.match(TRANSLATIONS[lang].agent.codingHandoff.promptWithRepo, /\{summary\}/, lang);
+    assert.match(TRANSLATIONS[lang].agent.codingHandoff.promptWithoutRepo, /\{summary\}/, lang);
+  }
+
+  // 5) Zero innerHTML / insertAdjacentHTML / outerHTML / dangerouslySetInnerHTML in public/agent.js
+  const agentJsSrc = await fs.readFile(path.join(process.cwd(), "public/agent.js"), "utf8");
+  assert.equal(/innerHTML|insertAdjacentHTML|outerHTML|dangerouslySetInnerHTML/.test(agentJsSrc), false);
+
+  // 6) Frontend JSDOM: render handoff bar, click sends follow-up in same thread, transitions to passive disabled state
+  const { JSDOM } = await import("jsdom");
+  const { createAgentWorkspace } = await import("../public/agent.js");
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost" });
+  const savedGlobals = ["window", "document", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement", "Node", "Event", "CustomEvent", "sessionStorage", "localStorage", "requestAnimationFrame"];
+  const prevDesc = savedGlobals.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  try {
+    for (const k of savedGlobals) {
+      Object.defineProperty(globalThis, k, {
+        value: k === "requestAnimationFrame" ? (cb) => setTimeout(cb, 0) : dom.window[k],
+        configurable: true,
+      });
+    }
+    const postCalls = [];
+    const threadId = randomUUID();
+    const runWithHandoff = {
+      ...bugDone,
+      threadId,
+      codingAgentHandoff: {
+        kind: "coding_prompt",
+        connector: "github",
+        repo: "acme/helmer",
+        summary: "Auth check bypass <img src=x onerror=alert(1)>",
+      },
+    };
+    const mockApi = async (url, init = {}) => {
+      if (url === "/api/agent/runs" && init.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}"));
+        postCalls.push(body);
+        return {
+          threadId,
+          run: {
+            runId: randomUUID(),
+            threadId,
+            status: "completed",
+            mode: "auto",
+            prompt: body.prompt,
+            usedConnectors: [],
+            steps: [],
+            approvals: [],
+            artifacts: [],
+            codingAgentHandoff: null,
+            summary: "Ready-to-paste coding prompt prepared.",
+            startedAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        };
+      }
+      if (url.startsWith(`/api/agent/threads/${threadId}`)) {
+        return {
+          thread: {
+            id: threadId,
+            title: "Auth review",
+            status: "completed",
+            messages: [
+              { role: "user", content: "Check src/auth.js", createdAt: new Date().toISOString() },
+              { role: "assistant", type: "agent_run", agentRunId: runWithHandoff.runId, content: runWithHandoff.summary, agentRun: runWithHandoff },
+            ],
+          },
+        };
+      }
+      if (url === "/api/agent/threads") return { threads: [] };
+      if (url === "/api/agent/runs/active") return { runs: [] };
+      if (url === "/api/agent/connectors") return { connectors: {} };
+      return {};
+    };
+    const tFn = (key, params = {}) => {
+      const val = key.split(".").reduce((node, p) => node?.[p], TRANSLATIONS.az);
+      if (typeof val !== "string") return key;
+      return val.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? `{${k}}`));
+    };
+    const workspace = createAgentWorkspace({
+      api: mockApi,
+      t: tFn,
+      getLanguage: () => "az",
+      formatDate: (d) => String(d),
+      formatTime: (d) => String(d),
+      showToast: () => {},
+      renderRichText: (text) => {
+        const div = dom.window.document.createElement("div");
+        div.textContent = text;
+        return div;
+      },
+      isIdentityStale: () => false,
+      getState: () => ({ identityEpoch: 1, currentUser: user }),
+    });
+    const root = dom.window.document.getElementById("root");
+    workspace.render(root);
+    await workspace.openThread(threadId);
+
+    const bar = root.querySelector(".agent-coding-handoff");
+    assert.ok(bar, "Expected coding handoff bar to render");
+    const qText = bar.querySelector(".agent-coding-handoff-text");
+    assert.equal(qText?.textContent, "Bu problemin həlli üçün kodlaşdırma agentinə əmr hazırlamağımı istəyirsən?");
+    const btn = bar.querySelector(".agent-coding-handoff-btn");
+    assert.equal(btn?.textContent, "Bəli");
+    assert.equal(btn?.disabled, false);
+    // XSS payload must never create injected elements
+    assert.equal(bar.querySelectorAll("img").length, 0);
+
+    // Click triggers follow-up in the same thread and becomes passive/disabled
+    btn.click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(postCalls.length, 1);
+    assert.equal(postCalls[0].threadId, threadId);
+    assert.match(postCalls[0].prompt, /acme\/helmer/);
+    assert.match(postCalls[0].prompt, /Antigravity\/Codex/);
+
+    const updatedBar = root.querySelector(".agent-coding-handoff");
+    assert.ok(updatedBar?.classList.contains("is-completed"));
+    const updatedBtn = updatedBar?.querySelector(".agent-coding-handoff-btn");
+    assert.equal(updatedBtn?.disabled, true);
+    assert.equal(updatedBtn?.getAttribute("aria-disabled"), "true");
+
+    // Second click must be ignored
+    updatedBtn?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(postCalls.length, 1);
+  } finally {
+    for (const [k, d] of prevDesc) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
 });

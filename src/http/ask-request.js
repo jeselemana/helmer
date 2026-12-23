@@ -28,6 +28,10 @@ const researchSourceHistory = z.object({
   snippet: historyText.optional(), verified: z.boolean().optional(),
   isHighSignal: z.boolean().optional(), score: z.number().finite().optional(),
 }).strict();
+const agentHandoffHistory = z.object({
+  prompt: z.string().min(1).max(10000),
+  reason: z.enum(["planner", "build", "research", "workspace"]),
+}).strict();
 
 
 // Persisted source provenance always comes from the server.
@@ -43,6 +47,7 @@ export const askRequestSchema = z.object({
     sources: z.array(researchSourceHistory).max(64).optional(), query: z.string().max(10000).optional(), error: z.string().max(2000).optional(),
     searchGrounded: z.boolean().optional(), groundingActive: z.boolean().optional(), verifiedResearchSources: z.boolean().optional(),
     searchVerificationOffer: z.boolean().optional(), searchVerificationResolved: z.boolean().optional(),
+    agentHandoff: agentHandoffHistory.nullable().optional(),
     updatedAt: z.string().max(100).optional(), id: uuid.optional(),
   }).strict()).min(1).max(200),
   model: z.string().max(100).optional(), mode: z.enum(["ask", "research"]).optional(), thinkingLevel: z.enum(["none", "low", "medium", "high", "off", "auto"]).optional(),
