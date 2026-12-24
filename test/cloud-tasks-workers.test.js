@@ -23,7 +23,11 @@ import { ResearchService } from "../src/services/ai/research-service.js";
 import { DistributedResearchService } from "../src/services/ai/distributed-research.js";
 import { createBuildWorker } from "../src/services/ai/build-worker.js";
 import { createStrategyRouter, strategyErrorHandler } from "../src/http/strategy-router.js";
+import { createResearchRouter } from "../src/http/research-router.js";
 import { createAgentRouter } from "../src/http/agent-router.js";
+import { AiPolicy } from "../src/services/security/ai-policy.js";
+import { executionContext } from "../src/services/security/privacy-policy.js";
+import { BUILD_RESEARCH_BARRIER } from "../src/services/security/owner-execution-lease.js";
 import { FileStrategyRepository } from "../src/repositories/file-strategy-repository.js";
 import { FileChatRepository } from "../src/repositories/file-chat-repository.js";
 import { DurableStore } from "../src/services/security/durable-store.js";
@@ -1884,4 +1888,286 @@ test("20. Deep Research pending cloud_tasks cold-start promote stops heartbeat a
   });
   assert.equal(compOutcome.outcome, "completed");
   assert.equal(completionHooksFinished, true, "completionPending must await recordCompletion before returning");
+});
+
+function createLaneAwareFakeRedis() {
+  const base = createFakeRedis();
+  const store = base._rawStore;
+  const origEval = base.eval.bind(base);
+
+  base.eval = async (script, opts = {}) => {
+    const { keys = [], arguments: args = [] } = opts;
+    if (script.includes("redis.call('set',KEYS[1],ARGV[2],'EX',900)")) {
+      if (store.get(keys[0]) !== args[0]) return 0;
+      store.set(keys[0], args[1]);
+      return 1;
+    }
+    // Rate limit script in AiPolicy
+    if (script.includes("security:rate") || script.includes("tonumber(redis.call('get',k) or '0')")) {
+      for (const k of keys) {
+        const next = Number(store.get(k) || "0") + 1;
+        store.set(k, String(next));
+      }
+      return 1;
+    }
+    // acquireLaneOwnerLease
+    if (script.includes("laneIndex") && script.includes("return 'OK'")) {
+      const [ownerKey, researchKey, buildKey] = keys;
+      const [lane, token] = args;
+      const idxKey = lane === "research" ? researchKey : buildKey;
+      const otherKey = lane === "research" ? buildKey : researchKey;
+      if (store.get(idxKey)) return "SAME_LANE_BUSY";
+      const owner = store.get(ownerKey);
+      const otherVal = store.get(otherKey);
+      if (!owner) {
+        store.set(idxKey, token);
+        store.set(ownerKey, token);
+        return "OK";
+      }
+      if (otherVal && (owner === otherVal || owner === BUILD_RESEARCH_BARRIER)) {
+        store.set(idxKey, token);
+        store.set(ownerKey, BUILD_RESEARCH_BARRIER);
+        return "OK";
+      }
+      return "BUSY";
+    }
+    // isLaneOwnerLeaseOwned
+    if (script.includes("laneIndex") && script.includes("if laneVal ~= ARGV[2] then return 0 end")) {
+      const [ownerKey, researchKey, buildKey] = keys;
+      const [lane, token, barrier] = args;
+      const idxKey = lane === "research" ? researchKey : buildKey;
+      const owner = store.get(ownerKey);
+      return store.get(idxKey) === token && (owner === token || owner === barrier) ? 1 : 0;
+    }
+    // renewLaneOwnerLease
+    if (script.includes("laneIndex") && script.includes("pexpire")) {
+      const [ownerKey, researchKey, buildKey] = keys;
+      const [lane, token, _ms, barrier] = args;
+      const idxKey = lane === "research" ? researchKey : buildKey;
+      const owner = store.get(ownerKey);
+      return store.get(idxKey) === token && (owner === token || owner === barrier) ? 1 : 0;
+    }
+    // releaseLaneOwnerLease
+    if (script.includes("laneIndex") && script.includes("redis.call('del', KEYS[idx])")) {
+      const [ownerKey, researchKey, buildKey] = keys;
+      const [lane, token, _askBarrier, _leaseMs, barrier] = args;
+      const idxKey = lane === "research" ? researchKey : buildKey;
+      const otherKey = lane === "research" ? buildKey : researchKey;
+      if (store.get(idxKey) !== token) return 0;
+      store.delete(idxKey);
+      const owner = store.get(ownerKey);
+      const otherVal = store.get(otherKey);
+      if (otherVal) {
+        if (owner === token || owner === barrier) store.set(ownerKey, otherVal);
+        return 1;
+      }
+      if (owner === token || owner === barrier) store.delete(ownerKey);
+      return 1;
+    }
+    return origEval(script, opts);
+  };
+  return base;
+}
+
+test("21. Deep Research AiPolicy Cloud Tasks handoff returns 202 (no AbortError), releases research lane lease, and persists completed idempotency state", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-res-handoff-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createLaneAwareFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const researchJobStore = new ResearchJobStore(path.join(dir, "research-jobs-v1"), { cloud: false });
+  const ownerId = randomUUID();
+  const user = { id: ownerId, email: "handoff@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1, settings: { modelImprovement: false } };
+
+  let enqueuedPayload = null;
+  let leaseWasFreeDuringWorker = false;
+  const aiPolicy = new AiPolicy({
+    redis,
+    env: { ...process.env, NODE_ENV: "test", SESSION_SECRET: "test-secret-0123456789" },
+    allowParallelBuildAndResearch: true,
+  });
+
+  const svc = new DistributedResearchService({
+    jobStore: researchJobStore,
+    chatRepository: chatRepo,
+    redis,
+    openAIClient: { responses: { create: async () => ({ output_text: "ok", output: [] }) } },
+    cloudTasks: {
+      isEnabled: () => true,
+      enqueueResearchTask: async (args) => {
+        enqueuedPayload = args;
+        return { ok: true };
+      },
+    },
+    recoveryIntervalMs: 60_000,
+  });
+  t.after(() => svc.shutdown({ drainMs: 50 }));
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = user;
+    req.ownerId = ownerId;
+    req.auth = { user };
+    req.securityContext = { ownerId, userId: ownerId, sessionId: "sess-1" };
+    next();
+  });
+  app.use(aiPolicy.middleware());
+  app.use((req, _res, next) => executionContext.run(req.securityContext, next));
+  app.use("/api/ask/research", createResearchRouter({
+    researchService: svc,
+    chatRepository: chatRepo,
+    redis,
+  }));
+
+  const { baseUrl } = await startTestApp(t, app, "/");
+  const idemKey = `research-handoff-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const res = await fetch(`${baseUrl}/api/ask/research`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": idemKey,
+    },
+    body: JSON.stringify({ prompt: "2025 Kubernetes cost trends", language: "az" }),
+  });
+
+  const body = await res.json();
+  assert.equal(res.status, 202, `Expected 202 but got ${res.status}: ${JSON.stringify(body)}`);
+  assert.equal(body.status, "pending");
+  assert.ok(enqueuedPayload?.jobId);
+
+  // Immediately after 202, the research lane lease must be free in Redis (not held by the API request).
+  assert.equal(await redis.get(`security:owner-execution:${ownerId}:research`), null);
+  assert.equal(await redis.get(`security:owner-execution:${ownerId}`), null);
+
+  // Verify Redis idempotency record was persisted as completed (202), not started.
+  const reqRecords = [...redis._rawStore.entries()].filter(([k]) => k.startsWith("security:request:"));
+  assert.equal(reqRecords.length, 1);
+  const parsedReq = JSON.parse(reqRecords[0][1]);
+  assert.equal(parsedReq.state, "completed");
+  assert.equal(parsedReq.result?.status, 202);
+
+  // Worker can acquire the research lane lease immediately on first attempt.
+  const { acquireOwnerExecutionLease } = await import("../src/services/security/owner-execution-lease.js");
+  const workerLease = await acquireOwnerExecutionLease(redis, ownerId, new AbortController(), { lane: "research" });
+  leaseWasFreeDuringWorker = Boolean(workerLease);
+  await workerLease.release();
+  assert.equal(leaseWasFreeDuringWorker, true);
+});
+
+test("22. Build AiPolicy Cloud Tasks handoff releases build lane lease while SSE stays open so worker completes without lease_busy", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-build-handoff-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createLaneAwareFakeRedis();
+  const repo = new FileStrategyRepository(path.join(dir, "strategies.json"), null);
+  const buildJobStore = new DurableStore(path.join(dir, "build-jobs-v1"), { cloud: false });
+  const ownerId = randomUUID();
+  const user = { id: ownerId, email: "build-handoff@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1, settings: { modelImprovement: false, autoSaveStrategies: true } };
+  const buildId = `build-handoff-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+  let capturedTask = null;
+  let enqueueResolved = false;
+  let workerOutcome = null;
+  let streamSignalAbortedAfterEnqueue = null;
+  let buildLeaseDuringOpenStream = "unset";
+
+  const aiPolicy = new AiPolicy({
+    redis,
+    env: { ...process.env, NODE_ENV: "test", SESSION_SECRET: "test-secret-0123456789" },
+    allowParallelBuildAndResearch: true,
+  });
+
+  const buildWorker = createBuildWorker({
+    repository: repo,
+    learningLoop: null,
+    options: {
+      redis,
+      buildJobStore,
+      detachBuildOnDisconnect: true,
+      userRepository: { findById: async () => user },
+      cloudTasks: {
+        isEnabled: () => true,
+        enqueueBuildTask: async (args) => {
+          capturedTask = args;
+          setImmediate(() => { enqueueResolved = true; });
+          return { ok: true };
+        },
+      },
+      generationServices: {
+        generateStrategy: async (payload) => strategyFixture({ title: payload.brief.slice(0, 40) }),
+        refineStrategy: async (payload) => payload.strategy,
+        assessBrief: async () => ({ ready: true }),
+      },
+    },
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = user;
+    req.ownerId = ownerId;
+    req.auth = { user };
+    req.securityContext = { ownerId, userId: ownerId, sessionId: "sess-build-1" };
+    next();
+  });
+  app.use(aiPolicy.middleware());
+  app.post("/api/strategy/generate-stream", async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.flushHeaders?.();
+    res.write(": stream-open\n\n");
+    const workerTrigger = setInterval(() => {
+      if (!enqueueResolved || !capturedTask) return;
+      clearInterval(workerTrigger);
+      buildLeaseDuringOpenStream = redis._rawStore.get(`security:owner-execution:${ownerId}:build`) || null;
+      streamSignalAbortedAfterEnqueue = req.securityContext?.signal?.aborted;
+      void buildWorker.executeBuildJob({
+        ownerId: capturedTask.ownerId,
+        buildId: capturedTask.buildId,
+        jobType: capturedTask.jobType,
+        revisionKey: capturedTask.revisionKey,
+        attemptId: randomUUID(),
+        isFinalAttempt: true,
+      }).then((out) => {
+        workerOutcome = out;
+      });
+    }, 25);
+    workerTrigger.unref?.();
+    try {
+      const tracked = await buildWorker.dispatchCloudTasksBuild({
+        ownerId: req.ownerId,
+        payload: req.body,
+        user: req.user,
+        req,
+        language: "az",
+        modelImprovement: false,
+      });
+      res.end(`data: ${JSON.stringify({ done: true, savedId: tracked.savedRecord?.id || null })}\n\n`);
+    } catch (err) {
+      res.end(`data: ${JSON.stringify({ error: err?.code || "ERROR" })}\n\n`);
+    } finally {
+      clearInterval(workerTrigger);
+    }
+  });
+
+  const { baseUrl } = await startTestApp(t, app, "/");
+  const res = await fetch(`${baseUrl}/api/strategy/generate-stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": buildId,
+    },
+    body: JSON.stringify({
+      idempotencyKey: buildId,
+      brief: "Bakıda kiçik çay evi açılışı üçün qısa plan. Büdcə 4000 AZN.",
+      answers: [],
+      assumptions: [],
+      language: "az",
+      autoSave: true,
+    }),
+  });
+  assert.equal(res.status, 200);
+  const sseText = await res.text();
+  assert.match(sseText, /"done":true/);
+  assert.equal(buildLeaseDuringOpenStream, null, "Build lane lease must be released while SSE stream stays open");
+  assert.equal(streamSignalAbortedAfterEnqueue, false, "req.securityContext.signal must NOT abort during open SSE handoff");
+  assert.equal(workerOutcome?.outcome, "completed", "Cloud Tasks worker must complete on attempt 1 without lease_busy");
 });

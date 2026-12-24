@@ -393,6 +393,13 @@ export function createInternalTasksRouter({
 
         const outcome = result?.outcome || "completed";
         if (outcome === "lease_busy") {
+          console.warn("[InternalTasks] Executor hit busy lease", {
+            scope,
+            resourceId,
+            taskName: telemetry.taskName,
+            retryCount: telemetry.retryCount,
+            reason: "lease_busy",
+          });
           res.setHeader("Retry-After", "45");
           if (shuttingDownNow()) res.setHeader("Connection", "close");
           res.status(503).json({ ok: false, retry: true, reason: "lease_busy" });
@@ -400,6 +407,13 @@ export function createInternalTasksRouter({
           return;
         }
         if ((outcome === "retry" || outcome === "lease_lost") && !isFinalAttempt) {
+          console.warn("[InternalTasks] Scheduling task retry", {
+            scope,
+            resourceId,
+            taskName: telemetry.taskName,
+            retryCount: telemetry.retryCount,
+            reason: result?.code || "transient_error",
+          });
           res.setHeader("Retry-After", "30");
           if (shuttingDownNow()) res.setHeader("Connection", "close");
           res.status(503).json({

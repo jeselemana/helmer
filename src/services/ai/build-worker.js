@@ -2158,9 +2158,23 @@ export function createBuildWorker({
         ownerLease = await acquireOwnerExecutionLease(redis, ownerId, masterAbortController, { lane: "build" });
       } catch (leaseErr) {
         if (leaseErr?.code === "EXECUTION_BUSY" || leaseErr?.code === "BUILD_ALREADY_RUNNING" || leaseErr?.status === 429) {
-          return { outcome: "lease_busy" };
+          if (!masterAbortController.signal.aborted) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            if (!masterAbortController.signal.aborted) {
+              try {
+                ownerLease = await acquireOwnerExecutionLease(redis, ownerId, masterAbortController, { lane: "build" });
+              } catch (retryErr) {
+                if (retryErr?.code === "EXECUTION_BUSY" || retryErr?.code === "BUILD_ALREADY_RUNNING" || retryErr?.status === 429) {
+                  return { outcome: "lease_busy" };
+                }
+                throw retryErr;
+              }
+            }
+          }
+          if (!ownerLease) return { outcome: "lease_busy" };
+        } else {
+          throw leaseErr;
         }
-        throw leaseErr;
       }
 
       const locksDir = repository?.strategiesDir
@@ -2620,7 +2634,9 @@ export function createBuildWorker({
       }
 
       // Release the HTTP admission lease so the Cloud Tasks worker can acquire the Build lane lease.
-      if (req?.securityContext && !req.securityContext.mutationCommitted) {
+      if (typeof req?.securityContext?.releaseExecutionLeaseForCloudTasks === "function") {
+        await req.securityContext.releaseExecutionLeaseForCloudTasks().catch(() => {});
+      } else if (req?.securityContext && !req.securityContext.mutationCommitted) {
         req.securityContext.isBackgroundJob = false;
         req.securityContext.detachedBackground = false;
       }

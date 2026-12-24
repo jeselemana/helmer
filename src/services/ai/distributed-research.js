@@ -268,10 +268,14 @@ export class DistributedResearchService extends ResearchService {
           createdJob.detachLease?.();
           this.activeJobs.delete(result.jobId);
         }
-        if (request && !request.mutationPending && !request.mutationCommitted) {
-          request.isBackgroundJob = false;
+        if (typeof request?.releaseExecutionLeaseForCloudTasks === 'function') {
+          await request.releaseExecutionLeaseForCloudTasks();
+        } else {
+          if (request && !request.mutationPending && !request.mutationCommitted) {
+            request.isBackgroundJob = false;
+          }
+          await lease?.release?.();
         }
-        await lease?.release?.();
       }
       return result;
     } catch (error) {
@@ -400,9 +404,23 @@ export class DistributedResearchService extends ResearchService {
         lease = await acquireOwnerExecutionLease(this.redis, ownerId, controller, { lane: 'research' });
       } catch (leaseErr) {
         if (leaseErr?.code === 'EXECUTION_BUSY' || leaseErr?.status === 429) {
-          return { outcome: 'lease_busy' };
+          if (!controller.signal.aborted) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            if (!controller.signal.aborted) {
+              try {
+                lease = await acquireOwnerExecutionLease(this.redis, ownerId, controller, { lane: 'research' });
+              } catch (retryErr) {
+                if (retryErr?.code === 'EXECUTION_BUSY' || retryErr?.status === 429) {
+                  return { outcome: 'lease_busy' };
+                }
+                throw retryErr;
+              }
+            }
+          }
+          if (!lease) return { outcome: 'lease_busy' };
+        } else {
+          throw leaseErr;
         }
-        throw leaseErr;
       }
 
       const job = {
