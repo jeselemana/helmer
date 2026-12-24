@@ -6510,11 +6510,41 @@ body:has(.workspace.workspace-agent:not([hidden])) #appShell > .app-main {
 
 /* Mobile (<= 767px): zero overlap between hamburger, H/Agent logo, and Activity button */
 @media (max-width: 767px) {
-  .workspace.workspace-agent .agent-topbar {
+  .workspace.workspace-agent .agent-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    touch-action: pan-y;
+    scroll-behavior: auto;
+  }
+
+  .workspace.workspace-agent .agent-zero-state {
+    justify-content: flex-start;
+    min-height: auto;
+    padding: 16px 0 24px;
+  }
+
+  .workspace.workspace-agent .agent-topbar,
+  .workspace.workspace-agent.is-empty .agent-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 45;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    padding: max(8px, env(safe-area-inset-top, 0px)) 12px 8px;
+    padding: max(10px, env(safe-area-inset-top, 0px)) 14px 10px;
     gap: 8px;
     min-height: 56px;
+    background: var(--bg-canvas);
+    border-bottom: 1px solid transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    pointer-events: auto;
+  }
+
+  .workspace.workspace-agent:not(.is-empty) .agent-topbar {
+    border-bottom-color: var(--border-subtle);
   }
 
   .workspace.workspace-agent .agent-topbar-left {
@@ -6531,19 +6561,42 @@ body:has(.workspace.workspace-agent:not([hidden])) #appShell > .app-main {
   }
 
   .workspace.workspace-agent .agent-topbar-brand {
+    position: relative;
+    z-index: 2;
     justify-self: center;
   }
 
+  .workspace.workspace-agent .agent-topbar-logo {
+    position: relative;
+    z-index: 1;
+  }
+
   .workspace.workspace-agent .agent-topbar-actions {
+    position: relative;
+    z-index: 2;
     justify-self: end;
     gap: 6px;
   }
 
   .workspace.workspace-agent .agent-sb-menu-btn {
+    position: relative;
+    z-index: 2;
     width: 40px;
     height: 40px;
     min-width: 40px;
     min-height: 40px;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .workspace.workspace-agent .agent-composer-dock,
+  .workspace.workspace-agent .agent-mobile-bottom {
+    position: sticky;
+    bottom: 0;
+    z-index: 20;
+    flex: 0 0 auto;
+    background: var(--bg-canvas);
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
   }
 }
 

@@ -4350,8 +4350,7 @@ function syncMode() {
   document.body.dataset.isChatActive = String(isChatActive);
 
   if (mobileWorkspaceNav) {
-    const isAgentView = state.view === "agent" || Boolean(document.querySelector(".workspace.workspace-agent:not([hidden])"));
-    mobileWorkspaceNav.hidden = !isHome || isAgentView || splitWorkspace.state.open;
+    mobileWorkspaceNav.hidden = !isHome || state.view === "agent" || splitWorkspace.state.open;
     mobileWorkspaceNav.dataset.mode = state.mode;
     for (const item of /** @type {NodeListOf<HTMLElement>} */ (mobileWorkspaceNav.querySelectorAll("[data-workspace-mode]"))) {
       if (item.dataset.workspaceMode === state.mode) item.setAttribute("aria-current", "page");

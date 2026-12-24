@@ -1770,7 +1770,9 @@ export function createAgentWorkspace({
     const nextScroll = rootContainer.querySelector(".agent-scroll");
     if (nextScroll) {
       const latestRun = getLatestRunFromThread();
-      if (wasNearBottom && latestRun?.status === "working") {
+      if (rootContainer.classList.contains("is-empty")) {
+        nextScroll.scrollTop = 0;
+      } else if (wasNearBottom && latestRun?.status === "working") {
         nextScroll.scrollTop = nextScroll.scrollHeight;
       } else {
         nextScroll.scrollTop = prevScrollTop;
