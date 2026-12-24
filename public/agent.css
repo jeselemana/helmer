@@ -3947,6 +3947,10 @@ html.dark .workspace.workspace-agent.is-empty .agent-dot-matrix {
 
 /* 1:1 Ask Mobile Layout Foundation (<= 767px) */
 @media (max-width: 767px) {
+  body:has(.workspace.workspace-agent:not([hidden])) .mobile-workspace-nav {
+    display: none !important;
+  }
+
   body:has(.workspace.workspace-agent:not([hidden])) .mobile-header {
     position: fixed;
     top: 0;
