@@ -758,7 +758,7 @@ test("MEDIUM-11: clearUserScopedWorkspaceState closes all overlays", async () =>
 
 test("LOW-1..LOW-10: Turnstile production, admin ID-only RBAC, per-account rate limits, error hygiene, planner update whitelist, and upload/CSV hardening", async (t) => {
   // LOW-1: activeGenerations immediate cleanup on settlement
-  const stratRouterSrc = await fs.readFile(path.join(process.cwd(), "src/http/strategy-router.js"), "utf8");
+  const stratRouterSrc = await fs.readFile(path.join(process.cwd(), "src/services/ai/build-worker.js"), "utf8");
   const activeGenStart = stratRouterSrc.indexOf("activeGenerations.set(requestKey, entry);");
   const activeGenEnd = stratRouterSrc.indexOf("return generationPromise;", activeGenStart);
   assert.ok(activeGenStart > 0 && activeGenEnd > activeGenStart);

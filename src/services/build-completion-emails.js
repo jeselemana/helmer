@@ -53,6 +53,32 @@ export class BuildCompletionEmails {
     this.wake();
   }
 
+  // Awaitable single-attempt delivery for Cloud Tasks workers (under --cpu-throttling).
+  // Errors never propagate or affect Build status/quota; retryable failures remain indexed.
+  async deliverNow(event) {
+    try {
+      await this.index(event);
+      if (!accountId.test(event?.ownerId) || !uuid.test(event?.savedId) ||
+          !/^[A-Za-z0-9_-]{16,100}$/.test(event?.idempotencyKey)) return false;
+      const jobHash = hash(`${event.ownerId}:${event.idempotencyKey}`);
+      const key = `${ACTIVE}${hash(event.ownerId)}/${jobHash}`;
+      await this.process({
+        key,
+        value: {
+          ownerId: event.ownerId,
+          jobHash,
+          savedId: event.savedId,
+          execution: event.execution,
+          createdAt: this.now(),
+        },
+      });
+      return true;
+    } catch {
+      console.warn("Build email immediate delivery deferred");
+      return false;
+    }
+  }
+
   // Recover a crash between the Archive commit and the completed checkpoint.
   // A committing job only counts as complete with the same generated Archive
   // record, matching generation-status reconciliation. Never derive a name from its brief.

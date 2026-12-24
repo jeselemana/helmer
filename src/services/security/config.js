@@ -1,3 +1,5 @@
+import { validateCloudTasksConfig } from '../infra/cloud-tasks.js';
+
 function parsePositiveSafeInt(raw, name) {
   if (!/^[1-9][0-9]*$/.test(String(raw)) || !Number.isSafeInteger(Number(raw))) {
     throw new Error(`${name} must be a positive safe integer`);
@@ -41,6 +43,7 @@ export function validateSecurityConfig(env = process.env) {
   guestAskIpPerMinuteLimit(env);
   guestBuildPerMinuteLimit(env);
   guestBuildIpPerMinuteLimit(env);
+  validateCloudTasksConfig(env);
   if (env.REQUIRE_REDIS === 'true' && !env.REDIS_URL?.trim()) {
     throw new Error('REDIS_URL is required when REQUIRE_REDIS is enabled');
   }

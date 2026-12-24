@@ -314,6 +314,8 @@ export default {
     },
     "status": {
       "idle": "Готов",
+      "queued": "В очереди",
+      "retry_pending": "Повторный запуск",
       "working": "Выполняется",
       "awaiting_approval": "Ждёт подтверждения",
       "completed": "Готово",

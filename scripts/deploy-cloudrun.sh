@@ -32,13 +32,58 @@ if [[ ! "$PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,61}[a-z0-9]$ ]]; then
   exit 1
 fi
 
-# Attached service account uses ADC; no downloaded service-account keys.
-SERVICE_ACCOUNT="${CLOUD_RUN_SERVICE_ACCOUNT:-helmer-runtime@${PROJECT_ID}.iam.gserviceaccount.com}"
-if [[ ! "$SERVICE_ACCOUNT" =~ ^[a-zA-Z0-9._-]+@${PROJECT_ID}\.iam\.gserviceaccount\.com$ ]]; then
-  echo "Invalid Cloud Run service account."
-  exit 1
-fi
-gcloud iam service-accounts describe "$SERVICE_ACCOUNT" --project "$PROJECT_ID" >/dev/null
+# Attached service account uses ADC; discover per region dynamically instead of hardcoding.
+TARGET_REGIONS=("us-central1" "europe-west3")
+SA_PATTERN='^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.gserviceaccount\.com$'
+
+resolve_region_service_account() {
+  local region="$1"
+  local override=""
+  if [[ "$region" =~ ^europe- ]]; then
+    override="${EU_CLOUD_RUN_SERVICE_ACCOUNT:-}"
+  else
+    override="${US_CLOUD_RUN_SERVICE_ACCOUNT:-}"
+  fi
+  if [[ -n "$override" ]]; then
+    echo "$override"
+    return 0
+  fi
+  if [[ -n "${CLOUD_RUN_SERVICE_ACCOUNT:-}" ]]; then
+    echo "$CLOUD_RUN_SERVICE_ACCOUNT"
+    return 0
+  fi
+  local discovered=""
+  discovered="$(gcloud run services describe "${SERVICE_NAME}" \
+    --project "${PROJECT_ID}" \
+    --region "${region}" \
+    --format='value(spec.template.spec.serviceAccountName)' 2>/dev/null || true)"
+  if [[ -n "$discovered" ]]; then
+    echo "$discovered"
+    return 0
+  fi
+  local project_number=""
+  project_number="$(gcloud projects describe "${PROJECT_ID}" \
+    --format='value(projectNumber)' 2>/dev/null || true)"
+  if [[ "$project_number" =~ ^[0-9]+$ ]]; then
+    echo "${project_number}-compute@developer.gserviceaccount.com"
+    return 0
+  fi
+  return 0
+}
+
+US_SERVICE_ACCOUNT="$(resolve_region_service_account "us-central1")"
+EU_SERVICE_ACCOUNT="$(resolve_region_service_account "europe-west3")"
+
+for pair in "us-central1:${US_SERVICE_ACCOUNT}" "europe-west3:${EU_SERVICE_ACCOUNT}"; do
+  chk_region="${pair%%:*}"
+  chk_sa="${pair#*:}"
+  if [[ -z "$chk_sa" || ! "$chk_sa" =~ $SA_PATTERN ]]; then
+    echo "❌ Xəta: ${chk_region} üçün Cloud Run runtime service account tapılmadı və ya yanlış formatdadır. Mövcud servis yoxdursa CLOUD_RUN_SERVICE_ACCOUNT təyin edin."
+    exit 1
+  fi
+  gcloud iam service-accounts describe "$chk_sa" --project "$PROJECT_ID" >/dev/null
+  echo "✅ ${chk_region} runtime SA: ${chk_sa}"
+done
 
 echo "Layihə: ${PROJECT_ID}"
 echo "Servis: ${SERVICE_NAME}"
@@ -48,41 +93,69 @@ echo "=== 2. Təmiz Docker Image Build (Google Cloud Build vasitəsilə) ==="
 # Lokal Docker tələb olunmur, birbaşa GCP Cloud Build üzərində təmiz build olunur
 gcloud builds submit --tag "${IMAGE_NAME}" .
 
-# Per-region capacity defaults for instance-based autonomous execution
-US_MIN_INSTANCES="${US_MIN_INSTANCES:-1}"
+# Per-region capacity & billing defaults (phased Cloud Tasks rollout)
+US_MIN_INSTANCES="${US_MIN_INSTANCES:-0}"
 EU_MIN_INSTANCES="${EU_MIN_INSTANCES:-0}"
 MAX_INSTANCES="${MAX_INSTANCES:-10}"
 CONTAINER_CONCURRENCY="${CONTAINER_CONCURRENCY:-30}"
+# Phase A default: --no-cpu-throttling; Phase B switch: CPU_THROTTLING_FLAG=--cpu-throttling
+CPU_THROTTLING_FLAG="${CPU_THROTTLING_FLAG:---no-cpu-throttling}"
+if [[ "$CPU_THROTTLING_FLAG" != "--no-cpu-throttling" && "$CPU_THROTTLING_FLAG" != "--cpu-throttling" ]]; then
+  echo "❌ Xəta: CPU_THROTTLING_FLAG yalnız '--no-cpu-throttling' və ya '--cpu-throttling' ola bilər."
+  exit 1
+fi
+
+CLOUD_TASKS_ENABLED="${CLOUD_TASKS_ENABLED:-}"
+CLOUD_TASKS_QUEUE="${CLOUD_TASKS_QUEUE:-helmer-background-tasks}"
+INTERNAL_TASK_OIDC_EMAIL="${INTERNAL_TASK_OIDC_EMAIL:-helmer-tasks-invoker@${PROJECT_ID}.iam.gserviceaccount.com}"
+INTERNAL_TASK_MAX_ATTEMPTS="${INTERNAL_TASK_MAX_ATTEMPTS:-3}"
 
 # Regions to deploy
-TARGET_REGIONS=("us-central1" "europe-west3")
 for REGION in "${TARGET_REGIONS[@]}"; do
   LOCATION="global"
   MIN_INSTANCES="${US_MIN_INSTANCES}"
+  REGION_SERVICE_ACCOUNT="${US_SERVICE_ACCOUNT}"
+  REGION_TASK_BASE_URL="${US_INTERNAL_TASK_BASE_URL:-${INTERNAL_TASK_BASE_URL:-}}"
   if [[ "$REGION" =~ ^europe- ]]; then
     MIN_INSTANCES="${EU_MIN_INSTANCES}"
+    REGION_SERVICE_ACCOUNT="${EU_SERVICE_ACCOUNT}"
+    REGION_TASK_BASE_URL="${EU_INTERNAL_TASK_BASE_URL:-${INTERNAL_TASK_BASE_URL:-}}"
   fi
-  echo "=== 3. Cloud Run Deploy: ${REGION} (vertex: ${LOCATION}, min=${MIN_INSTANCES}, max=${MAX_INSTANCES}) ==="
+  ENV_VARS="NODE_ENV=production##REQUIRE_REDIS=true##ENABLE_BUILD_ADAPTIVE_ROUTING=true##HELMER_SPLIT_VIEW=true##GEMINI_USE_VERTEX=true##GOOGLE_CLOUD_PROJECT=${PROJECT_ID}##GOOGLE_CLOUD_LOCATION=${LOCATION}##BUILD_VERTEX_LOCATION=${LOCATION}##GOOGLE_CLOUD_REGION=${REGION}"
+  if [[ "$CLOUD_TASKS_ENABLED" == "true" ]]; then
+    if [[ -z "$REGION_TASK_BASE_URL" ]]; then
+      REGION_TASK_BASE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"
+    fi
+    REGION_TASK_BASE_URL="${REGION_TASK_BASE_URL%/}"
+    if [[ ! "$REGION_TASK_BASE_URL" =~ ^https:// ]]; then
+      echo "❌ Xəta: ${REGION} üçün INTERNAL_TASK_BASE_URL (https://*.run.app) tapılmadı."
+      exit 1
+    fi
+    ENV_VARS="${ENV_VARS}##CLOUD_TASKS_ENABLED=true##CLOUD_TASKS_QUEUE=${CLOUD_TASKS_QUEUE}##CLOUD_TASKS_LOCATION=${REGION}##INTERNAL_TASK_BASE_URL=${REGION_TASK_BASE_URL}##INTERNAL_TASK_OIDC_EMAIL=${INTERNAL_TASK_OIDC_EMAIL}##INTERNAL_TASK_MAX_ATTEMPTS=${INTERNAL_TASK_MAX_ATTEMPTS}"
+  elif [[ "$CLOUD_TASKS_ENABLED" == "false" ]]; then
+    ENV_VARS="${ENV_VARS}##CLOUD_TASKS_ENABLED=false"
+  fi
+  echo "=== 3. Cloud Run Deploy: ${REGION} (vertex: ${LOCATION}, sa=${REGION_SERVICE_ACCOUNT}, min=${MIN_INSTANCES}, max=${MAX_INSTANCES}, cpu=${CPU_THROTTLING_FLAG}, tasks=${CLOUD_TASKS_ENABLED:-unchanged}) ==="
   gcloud run deploy "${SERVICE_NAME}" \
     --image "${IMAGE_NAME}" \
     --platform managed \
     --project "${PROJECT_ID}" \
     --region "${REGION}" \
-    --service-account "${SERVICE_ACCOUNT}" \
+    --service-account "${REGION_SERVICE_ACCOUNT}" \
     --allow-unauthenticated \
     --port 8080 \
     --timeout 3600 \
     --memory 2Gi \
     --cpu 2 \
     --concurrency "${CONTAINER_CONCURRENCY}" \
-    --no-cpu-throttling \
+    "${CPU_THROTTLING_FLAG}" \
     --cpu-boost \
     --min-instances "${MIN_INSTANCES}" \
     --max-instances "${MAX_INSTANCES}" \
     --startup-probe="httpGet.path=/api/health,httpGet.port=8080,initialDelaySeconds=5,periodSeconds=10,timeoutSeconds=5,failureThreshold=6" \
     --readiness-probe="httpGet.path=/ready,httpGet.port=8080,periodSeconds=10,timeoutSeconds=5,failureThreshold=3" \
     --liveness-probe="httpGet.path=/live,httpGet.port=8080,periodSeconds=20,timeoutSeconds=5,failureThreshold=3" \
-    --update-env-vars "^##^NODE_ENV=production##REQUIRE_REDIS=true##ENABLE_BUILD_ADAPTIVE_ROUTING=true##HELMER_SPLIT_VIEW=true##GEMINI_USE_VERTEX=true##GOOGLE_CLOUD_PROJECT=${PROJECT_ID}##GOOGLE_CLOUD_LOCATION=${LOCATION}##BUILD_VERTEX_LOCATION=${LOCATION}##GOOGLE_CLOUD_REGION=${REGION}"
+    --update-env-vars "^##^${ENV_VARS}"
   echo "✅ ${REGION} deploy uğurla tamamlandı!"
 done
 

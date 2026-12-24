@@ -60,6 +60,17 @@ const AGENT_MAX_WEB_SEARCH_CALLS_PER_RUN = 3;
 const AGENT_CANCEL_CHANNEL = "helmer:agent-cancel:events:v1";
 const agentEventsChannel = (runId) => `helmer:agent-events:v1:${runId}`;
 const TERMINAL_RUN_STATUSES = new Set(["completed", "stopped", "failed"]);
+const ACTIVE_WORKING_STATUSES = new Set(["working", "queued", "retry_pending"]);
+const AGENT_QUEUE_EXPIRY_MS = 20 * 60 * 1000;
+const AGENT_TRANSIENT_CODES = new Set([
+  "SERVER_SHUTDOWN",
+  "TASK_CLIENT_DISCONNECTED",
+  "EXECUTION_UNAVAILABLE",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+]);
 
 export const AGENT_TOOL_NAMES = Object.freeze([
   "planner_read_tasks",
@@ -1269,7 +1280,7 @@ function computeStatusForThread(runsForThread = []) {
   const sorted = [...runsForThread].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const latest = sorted[0];
   const awaiting = sorted.find((r) => r.status === "awaiting_approval");
-  const working = sorted.find((r) => r.status === "working");
+  const working = sorted.find((r) => ACTIVE_WORKING_STATUSES.has(r.status));
   const pendingApprovalCount = sorted.reduce(
     (sum, r) => sum + (Array.isArray(r.approvals) ? r.approvals.filter((a) => a.status === "pending").length : 0),
     0
@@ -1298,6 +1309,8 @@ export function createAgentService({
   aiPolicy = null,
   learningLoop = null,
   telemetryService = null,
+  cloudTasks = null,
+  userRepository = null,
   getOpenAIClientFn = getOpenAIClient,
   getVertexClientFn = getAskVertexClient,
   approvalSecret = undefined,
@@ -1633,6 +1646,20 @@ export function createAgentService({
 
   const reconcileRun = (run) => {
     if (!run) return null;
+    if ((run.status === "queued" || run.status === "retry_pending") && !activeRuns.has(run.runId)) {
+      const expiresAt = Number.isFinite(run.queueExpiresAt)
+        ? run.queueExpiresAt
+        : (run.updatedAt || run.startedAt || 0) + AGENT_QUEUE_EXPIRY_MS;
+      if (Date.now() > expiresAt) {
+        return {
+          ...run,
+          status: "stopped",
+          completedAt: run.completedAt || Date.now(),
+          error: { code: "AGENT_INTERRUPTED", messageKey: "agent.errors.stoppedMessage", retryable: true },
+        };
+      }
+      return run;
+    }
     if (run.status === "working" && !activeRuns.has(run.runId)) {
       const hasLease = Number.isFinite(run.leaseExpiresAt);
       const leaseExpired = hasLease && Date.now() > run.leaseExpiresAt;
@@ -1671,6 +1698,25 @@ export function createAgentService({
     return false;
   };
 
+  const isStaleAttemptWrite = (prev, next) => {
+    if (!prev || !next) return false;
+    if (TERMINAL_RUN_STATUSES.has(prev.status) && prev.status !== next.status) {
+      return true;
+    }
+    if (Number.isInteger(prev.leaseEpoch) && Number.isInteger(next.leaseEpoch)) {
+      if (prev.leaseEpoch > next.leaseEpoch) return true;
+      if (
+        prev.leaseEpoch === next.leaseEpoch &&
+        prev.activeAttemptId &&
+        next.activeAttemptId &&
+        prev.activeAttemptId !== next.activeAttemptId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const writeRunToRedisHash = async (snapshot, { allowRollback = false } = {}) => {
     if (!redis?.isReady) return;
     const ownerId = snapshot.ownerId;
@@ -1681,7 +1727,7 @@ export function createAgentService({
           const prevRaw = await redis.hGet(key, snapshot.runId);
           if (prevRaw) {
             const prev = JSON.parse(prevRaw);
-            if (prev?.status === "stopped" && snapshot.status === "working") return;
+            if (!allowRollback && isStaleAttemptWrite(prev, snapshot)) return;
             if (!allowRollback && hasApprovalRegression(prev, snapshot)) return;
           }
         }
@@ -1696,7 +1742,7 @@ export function createAgentService({
         const current = raw ? JSON.parse(raw) : [];
         const list = Array.isArray(current) ? current : [];
         const prev = list.find((item) => item?.ownerId === ownerId && item.runId === snapshot.runId);
-        if (prev?.status === "stopped" && snapshot.status === "working") return;
+        if (!allowRollback && isStaleAttemptWrite(prev, snapshot)) return;
         if (!allowRollback && hasApprovalRegression(prev, snapshot)) return;
         const now = Date.now();
         const filtered = list.filter(
@@ -1725,8 +1771,8 @@ export function createAgentService({
         (item) => item && item.ownerId === ownerId && item.runId !== snapshot.runId && mergeNow - (item.updatedAt || item.startedAt || 0) < AGENT_JOB_DURABLE_TTL_MS
       );
       const prev = list.find((item) => item?.ownerId === ownerId && item.runId === snapshot.runId);
-      // Do not regress a cancelled/stopped run back to working from a stale write.
-      if (prev?.status === "stopped" && snapshot.status === "working") {
+      // Do not regress a terminal run or overwrite a newer lease epoch from a stale write.
+      if (!allowRollback && isStaleAttemptWrite(prev, snapshot)) {
         return { value: list, regressed: true, tombstoned: false };
       }
       if (!allowRollback && hasApprovalRegression(prev, snapshot)) {
@@ -3153,6 +3199,9 @@ export function createAgentService({
         }
         return { turn: parsed, routeUsed: candidate, fallbackUsed: i > 0 };
       } catch (err) {
+        if (err?.code === "TASK_LEASE_LOST" || signal?.reason?.code === "TASK_LEASE_LOST") {
+          throw err?.code === "TASK_LEASE_LOST" ? err : signal.reason;
+        }
         const mapped = mapProviderFailure(err);
         console.error("[AgentService] Provider turn error:", {
           provider: candidate.provider,
@@ -3172,16 +3221,149 @@ export function createAgentService({
     throw lastError || Object.assign(new Error("Agent provider unavailable"), { code: "AI_PROVIDER_UNAVAILABLE", status: 503 });
   };
 
-  const executeRunLoop = async ({ run, entry, threadMessages, user, sessionId, privacySnapshot, preloadedDriveFiles = null }) => {
+  const isAgentTransientError = (error, signal) => {
+    const reason = signal?.reason;
+    const code = String(error?.code || reason?.code || "");
+    if (error?.transient === true || reason?.transient === true) return true;
+    return AGENT_TRANSIENT_CODES.has(code);
+  };
+
+  const flushAgentPostHooks = async ({ learningPromise = null, telemetryPromise = null, cloudTaskMode = false }) => {
+    const pending = [learningPromise, telemetryPromise].filter(Boolean);
+    if (!pending.length || !cloudTaskMode) return;
+    let timer;
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 2000);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+
+  const handleAgentLeaseLost = async ({
+    run,
+    ownerId,
+    runId,
+    attemptId = null,
+    lease = null,
+    isFinalAttempt = true,
+    clearCheckpoint = false,
+  }) => {
+    const effectiveAttemptId = attemptId || run?.activeAttemptId || null;
+    const latestRuns = await readOwnerRunsRaw(ownerId).catch(() => []);
+    const latest = latestRuns.find((r) => r && r.runId === runId && r.ownerId === ownerId) || null;
+    if (latest && (TERMINAL_RUN_STATUSES.has(latest.status) || latest.status === "awaiting_approval")) {
+      return {
+        outcome: latest.status === "awaiting_approval" ? "awaiting_approval" : "already_terminal",
+        status: latest.status,
+        code: "TASK_LEASE_LOST",
+      };
+    }
+
+    const takenOver = Boolean(
+      latest && (
+        (Number.isInteger(latest.leaseEpoch) && Number.isInteger(run.leaseEpoch) && latest.leaseEpoch > run.leaseEpoch) ||
+        (latest.activeAttemptId && effectiveAttemptId && latest.activeAttemptId !== effectiveAttemptId)
+      ),
+    );
+    const liveLeaseHolder = lease?.key && redis?.isReady
+      ? await redis.get(lease.key).catch(() => null)
+      : null;
+    const anotherLiveLease = Boolean(liveLeaseHolder && effectiveAttemptId && liveLeaseHolder !== effectiveAttemptId);
+
+    if (!isFinalAttempt) {
+      if (!takenOver && !anotherLiveLease) {
+        const retryState = {
+          ...run,
+          status: "retry_pending",
+          dispatchState: "retry_pending",
+          activeAttemptId: null,
+          queueExpiresAt: Date.now() + AGENT_QUEUE_EXPIRY_MS,
+        };
+        await persistRun(retryState);
+        Object.assign(run, {
+          status: retryState.status,
+          dispatchState: retryState.dispatchState,
+          activeAttemptId: null,
+          queueExpiresAt: retryState.queueExpiresAt,
+          updatedAt: retryState.updatedAt,
+          sequence: retryState.sequence,
+        });
+        emitEvent(runId, ownerId, { type: "update", run: stripSecretsFromRun(run, { includeApprovalTokens: true, tokenFor: approvalTokenFor }) });
+      }
+      return {
+        outcome: "retry",
+        status: takenOver ? latest.status : "retry_pending",
+        code: "TASK_LEASE_LOST",
+      };
+    }
+
+    if (takenOver || anotherLiveLease) {
+      return {
+        outcome: "lease_lost_superseded",
+        status: latest?.status || "working",
+        code: "TASK_LEASE_LOST",
+      };
+    }
+
+    const exhausted = {
+      ...run,
+      ...(clearCheckpoint ? { checkpoint: null } : {}),
+      status: "stopped",
+      dispatchState: "stopped",
+      activeAttemptId: null,
+      completedAt: Date.now(),
+      error: { code: "AGENT_INTERRUPTED", messageKey: "agent.errors.stoppedMessage", retryable: true },
+    };
+    await persistRun(exhausted);
+    Object.assign(run, {
+      ...(clearCheckpoint ? { checkpoint: null } : {}),
+      status: exhausted.status,
+      dispatchState: exhausted.dispatchState,
+      activeAttemptId: null,
+      completedAt: exhausted.completedAt,
+      error: exhausted.error,
+      updatedAt: exhausted.updatedAt,
+      sequence: exhausted.sequence,
+    });
+    emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(run) });
+    return { outcome: "terminal_exhausted", status: "stopped", code: "TASK_LEASE_LOST" };
+  };
+
+  const executeRunLoop = async ({
+    run,
+    entry,
+    threadMessages,
+    user,
+    sessionId,
+    privacySnapshot,
+    preloadedDriveFiles = null,
+    cloudTaskMode = false,
+    isFinalAttempt = true,
+    externalSignal = null,
+    attemptId = null,
+    lease = null,
+  }) => {
     const { ownerId, runId, language } = run;
     const controller = entry.controller;
     const signal = controller.signal;
+    const onExternalAbort = () => {
+      if (!signal.aborted) {
+        controller.abort(externalSignal?.reason || Object.assign(new Error("Task aborted"), { code: "TASK_CLIENT_DISCONNECTED", transient: true }));
+      }
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort();
+      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     const modelImprovement = user?.settings?.modelImprovement !== false;
     const threadHasExternalConnectorData = hasExternalConnectorHistory(threadMessages);
     const acceptedCodingHandoffs = collectAcceptedCodingHandoffs(threadMessages);
     const untrustedConnectorsReadInRun = new Set();
     const startedAt = Date.now();
     const modulesTouched = new Set();
+    let taskResult = { outcome: "completed", status: "completed" };
 
     const conversation = [
       ...threadMessages.slice(-10).map((m) => ({
@@ -3539,7 +3721,8 @@ export function createAgentService({
         });
         lastRoute = loopState.lastRoute;
         if (loopState.pausedForApproval) {
-          return;
+          taskResult = { outcome: "awaiting_approval", status: "awaiting_approval" };
+          return taskResult;
         }
 
         const hasPending = run.approvals.some((a) => a.status === "pending");
@@ -3572,8 +3755,9 @@ export function createAgentService({
           (Array.isArray(run.autoConnectors) && run.autoConnectors.length > 0) ||
           Boolean(run.connectorContext) ||
           threadHasExternalConnectorData;
+        let learningPromise = null;
         if (learningLoop) {
-          logWithoutBlocking(learningLoop.recordInteraction({
+          learningPromise = learningLoop.recordInteraction({
             id: run.interactionId || learningLoop.createInteractionId?.() || randomUUID(),
             ownerId,
             mode: "agent",
@@ -3590,10 +3774,12 @@ export function createAgentService({
             onlyNecessaryData: isRestricted,
             modelImprovement: !isRestricted,
             privacySnapshot,
-          }), "Agent run logging");
+          });
+          logWithoutBlocking(learningPromise, "Agent run logging");
         }
+        let telemetryPromise = null;
         if (telemetryService?.trackSummary) {
-          telemetryService.trackSummary({
+          telemetryPromise = telemetryService.trackSummary({
             ownerId,
             model: lastRoute?.model || AGENT_HELIUM_MODEL,
             latencyMs: Date.now() - startedAt,
@@ -3602,11 +3788,67 @@ export function createAgentService({
             modelImprovement: !isRestricted,
           }).catch(() => {});
         }
+        await flushAgentPostHooks({ learningPromise, telemetryPromise, cloudTaskMode });
+        taskResult = {
+          outcome: hasPending ? "awaiting_approval" : "completed",
+          status: finished.status,
+        };
       });
     } catch (error) {
       const accountDeleted = error?.code === "ACCOUNT_DELETED" || signal.reason?.code === "ACCOUNT_DELETED" || deletedOwners.has(ownerId);
       if (accountDeleted) {
-        return;
+        taskResult = { outcome: "cancelled", status: "stopped", code: "ACCOUNT_DELETED" };
+        return taskResult;
+      }
+      const leaseLost = error?.code === "TASK_LEASE_LOST" || signal.reason?.code === "TASK_LEASE_LOST";
+      if (leaseLost) {
+        taskResult = await handleAgentLeaseLost({
+          run,
+          ownerId,
+          runId,
+          attemptId: attemptId || run.activeAttemptId || null,
+          lease,
+          isFinalAttempt,
+          clearCheckpoint: false,
+        });
+        return taskResult;
+      }
+      if (cloudTaskMode && isAgentTransientError(error, signal)) {
+        const errCode = String(error?.code || signal.reason?.code || "TRANSIENT_ERROR");
+        if (!isFinalAttempt) {
+          const retryState = {
+            ...run,
+            status: "retry_pending",
+            dispatchState: "retry_pending",
+            activeAttemptId: null,
+            queueExpiresAt: Date.now() + AGENT_QUEUE_EXPIRY_MS,
+          };
+          await persistRun(retryState);
+          Object.assign(run, {
+            status: retryState.status,
+            dispatchState: retryState.dispatchState,
+            activeAttemptId: null,
+            queueExpiresAt: retryState.queueExpiresAt,
+            updatedAt: retryState.updatedAt,
+            sequence: retryState.sequence,
+          });
+          emitEvent(runId, ownerId, { type: "update", run: stripSecretsFromRun(run, { includeApprovalTokens: true, tokenFor: approvalTokenFor }) });
+          taskResult = { outcome: "retry", status: "retry_pending", code: errCode };
+          return taskResult;
+        }
+        const exhausted = {
+          ...run,
+          status: "stopped",
+          dispatchState: "stopped",
+          activeAttemptId: null,
+          completedAt: Date.now(),
+          error: { code: "AGENT_INTERRUPTED", messageKey: "agent.errors.stoppedMessage", retryable: true },
+        };
+        await persistRun(exhausted);
+        Object.assign(run, { status: exhausted.status, dispatchState: exhausted.dispatchState, activeAttemptId: null, completedAt: exhausted.completedAt, error: exhausted.error, updatedAt: exhausted.updatedAt, sequence: exhausted.sequence });
+        emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "terminal_exhausted", status: "stopped", code: errCode };
+        return taskResult;
       }
       const timedOut = error?.code === "AGENT_TIMEOUT" || signal.reason?.code === "AGENT_TIMEOUT";
       const cancelled = !timedOut && (error?.code === "AGENT_CANCELLED" || error?.name === "AbortError" || signal.aborted);
@@ -3620,6 +3862,7 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "domain_error", status: "failed", code: "AGENT_TIMEOUT" };
       } else if (cancelled) {
         console.warn("[AgentService] Run stopped:", {
           runId,
@@ -3637,6 +3880,7 @@ export function createAgentService({
         await persistRun(stopped);
         Object.assign(run, { status: stopped.status, completedAt: stopped.completedAt, error: stopped.error, updatedAt: stopped.updatedAt, sequence: stopped.sequence });
         emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "cancelled", status: "stopped", code: "AGENT_CANCELLED" };
       } else {
         const mapped = mapProviderFailure(error);
         console.error("[AgentService] Run failed:", {
@@ -3659,13 +3903,16 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "domain_error", status: "failed", code: failed.error.code };
       }
     } finally {
+      if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
       clearTimeout(timeoutTimer);
       clearInterval(heartbeatTimer);
-      activeRuns.delete(runId);
+      if (activeRuns.get(runId) === entry) activeRuns.delete(runId);
       entry.resolveDone?.();
     }
+    return taskResult;
   };
 
   const runModelLoopFromState = async ({
@@ -4610,15 +4857,37 @@ export function createAgentService({
     return { lastRoute, pausedForApproval: false };
   };
 
-  const resumeExternalToolBatch = async ({ run, entry, user = null, sessionId = null, privacySnapshot = null }) => {
+  const resumeExternalToolBatch = async ({
+    run,
+    entry,
+    user = null,
+    sessionId = null,
+    privacySnapshot = null,
+    cloudTaskMode = false,
+    isFinalAttempt = true,
+    externalSignal = null,
+    approvalKey = null,
+    attemptId = null,
+    lease = null,
+  }) => {
     const { ownerId, runId, language } = run;
     const controller = entry.controller;
     const signal = controller.signal;
+    const onExternalAbort = () => {
+      if (!signal.aborted) {
+        controller.abort(externalSignal?.reason || Object.assign(new Error("Task aborted"), { code: "TASK_CLIENT_DISCONNECTED", transient: true }));
+      }
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort();
+      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
     const cp = run.checkpoint && typeof run.checkpoint === "object" ? run.checkpoint : null;
     const startedAt = Date.now();
     const effectivePrivacySnapshot = privacySnapshot || cp?.privacySnapshot || null;
     const modelImprovement = Boolean(cp?.modelImprovement ?? (user?.settings?.modelImprovement !== false));
     const threadHasExternalConnectorData = Boolean(cp?.threadHasExternalConnectorData);
+    let taskResult = { outcome: "completed", status: "completed" };
 
     const runCtx = {
       ownerId,
@@ -4709,18 +4978,34 @@ export function createAgentService({
             completedReadResults: Array.isArray(cp?.completedReadResults) ? cp.completedReadResults : [],
           },
         });
-        if (loopState.pausedForApproval) return;
+        if (loopState.pausedForApproval) {
+          if (approvalKey) {
+            run.lastCompletedResumeKey = approvalKey;
+            await persistRun(run, { syncThread: false }).catch(() => {});
+          }
+          taskResult = { outcome: "awaiting_approval", status: "awaiting_approval" };
+          return taskResult;
+        }
 
         const hasPending = run.approvals.some((a) => a.status === "pending");
         const finished = {
           ...run,
           checkpoint: null,
           workingNote: "",
+          ...(approvalKey ? { lastCompletedResumeKey: approvalKey, pendingResumeApprovalKey: null } : {}),
           status: hasPending ? "awaiting_approval" : "completed",
           completedAt: hasPending ? run.completedAt : Date.now(),
         };
         await persistRun(finished);
-        Object.assign(run, { checkpoint: null, workingNote: "", status: finished.status, completedAt: finished.completedAt, updatedAt: finished.updatedAt, sequence: finished.sequence });
+        Object.assign(run, {
+          checkpoint: null,
+          workingNote: "",
+          ...(approvalKey ? { lastCompletedResumeKey: approvalKey, pendingResumeApprovalKey: null } : {}),
+          status: finished.status,
+          completedAt: finished.completedAt,
+          updatedAt: finished.updatedAt,
+          sequence: finished.sequence,
+        });
         emitEvent(runId, ownerId, {
           type: hasPending ? "awaiting_approval" : "done",
           run: stripSecretsFromRun(run, { includeApprovalTokens: true, tokenFor: approvalTokenFor }),
@@ -4734,8 +5019,9 @@ export function createAgentService({
           (Array.isArray(run.autoConnectors) && run.autoConnectors.length > 0) ||
           Boolean(run.connectorContext) ||
           threadHasExternalConnectorData;
+        let learningPromise = null;
         if (learningLoop) {
-          logWithoutBlocking(learningLoop.recordInteraction({
+          learningPromise = learningLoop.recordInteraction({
             id: run.interactionId || learningLoop.createInteractionId?.() || randomUUID(),
             ownerId,
             mode: "agent",
@@ -4752,10 +5038,12 @@ export function createAgentService({
             onlyNecessaryData: isRestricted,
             modelImprovement: !isRestricted,
             privacySnapshot: effectivePrivacySnapshot,
-          }), "Agent run logging");
+          });
+          logWithoutBlocking(learningPromise, "Agent run logging");
         }
+        let telemetryPromise = null;
         if (telemetryService?.trackSummary) {
-          telemetryService.trackSummary({
+          telemetryPromise = telemetryService.trackSummary({
             ownerId,
             model: loopState.lastRoute?.model || AGENT_HELIUM_MODEL,
             latencyMs: Date.now() - startedAt,
@@ -4764,10 +5052,69 @@ export function createAgentService({
             modelImprovement: !isRestricted,
           }).catch(() => {});
         }
+        await flushAgentPostHooks({ learningPromise, telemetryPromise, cloudTaskMode });
+        taskResult = {
+          outcome: hasPending ? "awaiting_approval" : "completed",
+          status: finished.status,
+        };
       });
     } catch (error) {
       const accountDeleted = error?.code === "ACCOUNT_DELETED" || signal.reason?.code === "ACCOUNT_DELETED" || deletedOwners.has(ownerId);
-      if (accountDeleted) return;
+      if (accountDeleted) {
+        taskResult = { outcome: "cancelled", status: "stopped", code: "ACCOUNT_DELETED" };
+        return taskResult;
+      }
+      const leaseLost = error?.code === "TASK_LEASE_LOST" || signal.reason?.code === "TASK_LEASE_LOST";
+      if (leaseLost) {
+        taskResult = await handleAgentLeaseLost({
+          run,
+          ownerId,
+          runId,
+          attemptId: attemptId || run.activeAttemptId || null,
+          lease,
+          isFinalAttempt,
+          clearCheckpoint: true,
+        });
+        return taskResult;
+      }
+      if (cloudTaskMode && isAgentTransientError(error, signal)) {
+        const errCode = String(error?.code || signal.reason?.code || "TRANSIENT_ERROR");
+        if (!isFinalAttempt) {
+          const retryState = {
+            ...run,
+            status: "retry_pending",
+            dispatchState: "retry_pending",
+            activeAttemptId: null,
+            queueExpiresAt: Date.now() + AGENT_QUEUE_EXPIRY_MS,
+          };
+          await persistRun(retryState);
+          Object.assign(run, {
+            status: retryState.status,
+            dispatchState: retryState.dispatchState,
+            activeAttemptId: null,
+            queueExpiresAt: retryState.queueExpiresAt,
+            updatedAt: retryState.updatedAt,
+            sequence: retryState.sequence,
+          });
+          emitEvent(runId, ownerId, { type: "update", run: stripSecretsFromRun(run, { includeApprovalTokens: true, tokenFor: approvalTokenFor }) });
+          taskResult = { outcome: "retry", status: "retry_pending", code: errCode };
+          return taskResult;
+        }
+        const exhausted = {
+          ...run,
+          checkpoint: null,
+          status: "stopped",
+          dispatchState: "stopped",
+          activeAttemptId: null,
+          completedAt: Date.now(),
+          error: { code: "AGENT_INTERRUPTED", messageKey: "agent.errors.stoppedMessage", retryable: true },
+        };
+        await persistRun(exhausted);
+        Object.assign(run, { checkpoint: null, status: exhausted.status, dispatchState: exhausted.dispatchState, activeAttemptId: null, completedAt: exhausted.completedAt, error: exhausted.error, updatedAt: exhausted.updatedAt, sequence: exhausted.sequence });
+        emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "terminal_exhausted", status: "stopped", code: errCode };
+        return taskResult;
+      }
       const timedOut = error?.code === "AGENT_TIMEOUT" || signal.reason?.code === "AGENT_TIMEOUT";
       const cancelled = !timedOut && (error?.code === "AGENT_CANCELLED" || error?.name === "AbortError" || signal.aborted);
       if (timedOut) {
@@ -4775,6 +5122,7 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { checkpoint: null, status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "domain_error", status: "failed", code: "AGENT_TIMEOUT" };
       } else if (cancelled) {
         console.warn("[AgentService] Run stopped:", {
           runId,
@@ -4787,6 +5135,7 @@ export function createAgentService({
         await persistRun(stopped);
         Object.assign(run, { checkpoint: null, status: stopped.status, completedAt: stopped.completedAt, error: stopped.error, updatedAt: stopped.updatedAt, sequence: stopped.sequence });
         emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "cancelled", status: "stopped", code: "AGENT_CANCELLED" };
       } else {
         const mapped = mapProviderFailure(error);
         console.error("[AgentService] Resumed run failed:", {
@@ -4810,13 +5159,16 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { checkpoint: null, status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        taskResult = { outcome: "domain_error", status: "failed", code: failed.error.code };
       }
     } finally {
+      if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
       clearTimeout(timeoutTimer);
       clearInterval(heartbeatTimer);
-      activeRuns.delete(runId);
+      if (activeRuns.get(runId) === entry) activeRuns.delete(runId);
       entry.resolveDone?.();
     }
+    return taskResult;
   };
 
   const executeApprovedMutation = async (action, ownerId, idempotencyKey) => {
@@ -4956,7 +5308,7 @@ export function createAgentService({
         }
 
         // Enforce per-owner concurrent active run cap
-        const activeWorkingCount = existingRuns.map(reconcileRun).filter((r) => r && r.status === "working").length;
+        const activeWorkingCount = existingRuns.map(reconcileRun).filter((r) => r && ACTIVE_WORKING_STATUSES.has(r.status)).length;
         if (activeWorkingCount >= maxConcurrentRunsPerOwner) {
           throw Object.assign(new Error("Too many active Agent runs"), { code: "EXECUTION_BUSY", status: 429 });
         }
@@ -5114,6 +5466,7 @@ export function createAgentService({
           initialStatusHintKey = "agent.statusHints.readingGoogleDrive";
         }
 
+        const useCloudTasks = Boolean(cloudTasks?.isEnabled?.());
         const run = {
           runId,
           threadId: threadRecord.id,
@@ -5121,7 +5474,19 @@ export function createAgentService({
           interactionId: learningLoop?.createInteractionId?.() || randomUUID(),
           idempotencyKey,
           payloadFingerprint,
-          status: "working",
+          status: useCloudTasks ? "queued" : "working",
+          dispatchMode: useCloudTasks ? "cloud_tasks" : "in_process",
+          dispatchTarget: useCloudTasks ? "agent-run" : null,
+          dispatchState: useCloudTasks ? "queued" : "running",
+          ...(useCloudTasks ? {
+            queueExpiresAt: now + AGENT_QUEUE_EXPIRY_MS,
+            leaseEpoch: 0,
+            activeAttemptId: null,
+            workerContext: {
+              sessionId: sessionId || null,
+              privacySnapshot: effectivePrivacySnapshot || null,
+            },
+          } : {}),
           mode: "auto",
           prompt: cleanPrompt,
           language,
@@ -5159,6 +5524,29 @@ export function createAgentService({
         };
 
         await persistRun(run, { syncThread: true });
+
+        if (useCloudTasks) {
+          try {
+            await cloudTasks.enqueueAgentTask({ ownerId, runId, mode: "start" });
+          } catch (enqueueErr) {
+            run.status = "stopped";
+            run.dispatchState = "dispatch_failed";
+            run.completedAt = Date.now();
+            run.error = { code: "DISPATCH_FAILED", messageKey: "agent.errors.runFailed", retryable: true };
+            await persistRun(run, { syncThread: true }).catch(() => {});
+            emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+            throw Object.assign(new Error("Failed to dispatch Agent task"), {
+              code: "EXECUTION_UNAVAILABLE",
+              status: 503,
+              cause: enqueueErr,
+            });
+          }
+          return {
+            threadId: threadRecord.id,
+            run: stripSecretsFromRun(run, { includeApprovalTokens: true, tokenFor: approvalTokenFor }),
+            replayed: false,
+          };
+        }
 
         const emitter = new EventEmitter();
         emitter.setMaxListeners(0);
@@ -5254,7 +5642,7 @@ export function createAgentService({
       if (!ownerId || !UUID_RE.test(String(threadId || ""))) return false;
       const runs = (await readOwnerRunsRaw(ownerId)).filter((r) => r.threadId === threadId);
       for (const r of runs) {
-        if (r.status === "working") {
+        if (ACTIVE_WORKING_STATUSES.has(r.status)) {
           await this.cancelRun(ownerId, r.runId).catch(() => {});
         }
       }
@@ -5296,7 +5684,7 @@ export function createAgentService({
       if (!ownerId) return [];
       const runs = (await readOwnerRunsRaw(ownerId)).map(reconcileRun);
       return runs
-        .filter((r) => r.status === "working" || r.status === "awaiting_approval")
+        .filter((r) => ACTIVE_WORKING_STATUSES.has(r.status) || r.status === "awaiting_approval")
         .map((r) => stripSecretsFromRun(r, { includeApprovalTokens: true, tokenFor: approvalTokenFor }));
     },
 
@@ -5477,8 +5865,29 @@ export function createAgentService({
               action.decisionIdempotencyKey = idempotencyKey;
               action.decidedAt = now;
               const stillPendingExternal = (target.approvals || []).some((a) => a.kind === "external_tool" && a.status === "pending");
+              let resumeApprovalKey = null;
               if (!stillPendingExternal) {
-                target.status = "working";
+                const useCloudTasks = Boolean(cloudTasks?.isEnabled?.());
+                const decidedIds = (target.approvals || [])
+                  .filter((a) => a.kind === "external_tool" && a.status !== "pending")
+                  .map((a) => a.actionId)
+                  .sort()
+                  .join(",");
+                target.approvalResumeSeq = (target.approvalResumeSeq || 0) + 1;
+                resumeApprovalKey = `r${target.approvalResumeSeq}-${sha256(decidedIds || actionId).slice(0, 16)}`;
+                target.status = useCloudTasks ? "queued" : "working";
+                if (useCloudTasks) {
+                  target.dispatchMode = "cloud_tasks";
+                  target.dispatchTarget = "agent-run";
+                  target.dispatchState = "queued";
+                  target.queueExpiresAt = now + AGENT_QUEUE_EXPIRY_MS;
+                  target.pendingResumeApprovalKey = resumeApprovalKey;
+                  target.workerContext = {
+                    ...(target.workerContext || {}),
+                    sessionId: sessionId || null,
+                    privacySnapshot: privacySnapshot || target.checkpoint?.privacySnapshot || target.workerContext?.privacySnapshot || null,
+                  };
+                }
                 target.leaseExpiresAt = now + leaseTtlMs;
                 target.statusHintKey = decision === "approve"
                   ? (action.connector === "github" ? "agent.statusHints.readingGithub" : "agent.statusHints.readingGoogleDrive")
@@ -5494,6 +5903,7 @@ export function createAgentService({
                   target: structuredClone(target),
                   action: structuredClone(action),
                   resumeNow: !stillPendingExternal,
+                  approvalKey: resumeApprovalKey,
                 },
               };
             }
@@ -5588,21 +5998,45 @@ export function createAgentService({
               run: safeSnapshot,
             });
             if (claimResult.resumeNow && !activeRuns.has(runId)) {
-              ensureCancelSub();
-              const emitter = new EventEmitter();
-              emitter.setMaxListeners(0);
-              const controller = new AbortController();
-              let resolveDone;
-              const donePromise = new Promise((resolve) => { resolveDone = resolve; });
-              const entry = { run: targetRun, controller, emitter, donePromise, resolveDone };
-              activeRuns.set(runId, entry);
-              void resumeExternalToolBatch({
-                run: targetRun,
-                entry,
-                user,
-                sessionId,
-                privacySnapshot,
-              });
+              const useCloudTasks = Boolean(cloudTasks?.isEnabled?.());
+              if (useCloudTasks) {
+                try {
+                  await cloudTasks.enqueueAgentTask({
+                    ownerId,
+                    runId,
+                    mode: "resume",
+                    approvalKey: claimResult.approvalKey,
+                  });
+                } catch (enqueueErr) {
+                  targetRun.status = "stopped";
+                  targetRun.dispatchState = "dispatch_failed";
+                  targetRun.completedAt = Date.now();
+                  targetRun.error = { code: "DISPATCH_FAILED", messageKey: "agent.errors.runFailed", retryable: true };
+                  await persistRun(targetRun, { syncThread: true }).catch(() => {});
+                  emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(targetRun) });
+                  throw Object.assign(new Error("Failed to dispatch Agent resume task"), {
+                    code: "EXECUTION_UNAVAILABLE",
+                    status: 503,
+                    cause: enqueueErr,
+                  });
+                }
+              } else {
+                ensureCancelSub();
+                const emitter = new EventEmitter();
+                emitter.setMaxListeners(0);
+                const controller = new AbortController();
+                let resolveDone;
+                const donePromise = new Promise((resolve) => { resolveDone = resolve; });
+                const entry = { run: targetRun, controller, emitter, donePromise, resolveDone };
+                activeRuns.set(runId, entry);
+                void resumeExternalToolBatch({
+                  run: targetRun,
+                  entry,
+                  user,
+                  sessionId,
+                  privacySnapshot,
+                });
+              }
             }
             return {
               run: safeSnapshot,
@@ -5918,8 +6352,25 @@ export function createAgentService({
             }
 
             const stillPendingExternal = (target.approvals || []).some((a) => a.kind === "external_tool" && a.status === "pending");
+            let resumeApprovalKey = null;
             if (!stillPendingExternal) {
-              target.status = "working";
+              const useCloudTasks = Boolean(cloudTasks?.isEnabled?.());
+              const decidedIds = resolved.map(({ action }) => action.actionId).sort().join(",");
+              target.approvalResumeSeq = (target.approvalResumeSeq || 0) + 1;
+              resumeApprovalKey = `r${target.approvalResumeSeq}-${sha256(decidedIds || idempotencyKey).slice(0, 16)}`;
+              target.status = useCloudTasks ? "queued" : "working";
+              if (useCloudTasks) {
+                target.dispatchMode = "cloud_tasks";
+                target.dispatchTarget = "agent-run";
+                target.dispatchState = "queued";
+                target.queueExpiresAt = now + AGENT_QUEUE_EXPIRY_MS;
+                target.pendingResumeApprovalKey = resumeApprovalKey;
+                target.workerContext = {
+                  ...(target.workerContext || {}),
+                  sessionId: sessionId || null,
+                  privacySnapshot: privacySnapshot || target.checkpoint?.privacySnapshot || target.workerContext?.privacySnapshot || null,
+                };
+              }
               target.leaseExpiresAt = now + leaseTtlMs;
               target.statusHintKey = firstApprovedConnector
                 ? (firstApprovedConnector === "github" ? "agent.statusHints.readingGithub" : "agent.statusHints.readingGoogleDrive")
@@ -5936,6 +6387,7 @@ export function createAgentService({
                 target: structuredClone(target),
                 actions: resolved.map(({ action }) => structuredClone(action)),
                 resumeNow: !stillPendingExternal,
+                approvalKey: resumeApprovalKey,
               },
             };
           };
@@ -5997,21 +6449,45 @@ export function createAgentService({
           });
 
           if (claimResult.resumeNow && !activeRuns.has(runId)) {
-            ensureCancelSub();
-            const emitter = new EventEmitter();
-            emitter.setMaxListeners(0);
-            const controller = new AbortController();
-            let resolveDone;
-            const donePromise = new Promise((resolve) => { resolveDone = resolve; });
-            const entry = { run: targetRun, controller, emitter, donePromise, resolveDone };
-            activeRuns.set(runId, entry);
-            void resumeExternalToolBatch({
-              run: targetRun,
-              entry,
-              user,
-              sessionId,
-              privacySnapshot,
-            });
+            const useCloudTasks = Boolean(cloudTasks?.isEnabled?.());
+            if (useCloudTasks) {
+              try {
+                await cloudTasks.enqueueAgentTask({
+                  ownerId,
+                  runId,
+                  mode: "resume",
+                  approvalKey: claimResult.approvalKey,
+                });
+              } catch (enqueueErr) {
+                targetRun.status = "stopped";
+                targetRun.dispatchState = "dispatch_failed";
+                targetRun.completedAt = Date.now();
+                targetRun.error = { code: "DISPATCH_FAILED", messageKey: "agent.errors.runFailed", retryable: true };
+                await persistRun(targetRun, { syncThread: true }).catch(() => {});
+                emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(targetRun) });
+                throw Object.assign(new Error("Failed to dispatch Agent batch resume task"), {
+                  code: "EXECUTION_UNAVAILABLE",
+                  status: 503,
+                  cause: enqueueErr,
+                });
+              }
+            } else {
+              ensureCancelSub();
+              const emitter = new EventEmitter();
+              emitter.setMaxListeners(0);
+              const controller = new AbortController();
+              let resolveDone;
+              const donePromise = new Promise((resolve) => { resolveDone = resolve; });
+              const entry = { run: targetRun, controller, emitter, donePromise, resolveDone };
+              activeRuns.set(runId, entry);
+              void resumeExternalToolBatch({
+                run: targetRun,
+                entry,
+                user,
+                sessionId,
+                privacySnapshot,
+              });
+            }
           }
 
           return {
@@ -6108,6 +6584,159 @@ export function createAgentService({
       };
     },
 
+    async executeQueuedTask({
+      ownerId,
+      runId,
+      mode = "start",
+      approvalKey = null,
+      attemptId,
+      signal = null,
+      isFinalAttempt = true,
+      lease = null,
+    }) {
+      if (!ownerId || !UUID_RE.test(String(runId || ""))) {
+        return { outcome: "not_found" };
+      }
+      if (deletedOwners.has(ownerId)) {
+        return { outcome: "already_terminal", status: "stopped" };
+      }
+      ensureCancelSub();
+      const runs = await readOwnerRunsRaw(ownerId);
+      const stored = runs.find((r) => r && r.runId === runId && r.ownerId === ownerId);
+      if (!stored) {
+        return { outcome: "not_found" };
+      }
+      if (TERMINAL_RUN_STATUSES.has(stored.status)) {
+        return { outcome: "already_terminal", status: stored.status };
+      }
+      if (await isRunCancelled(ownerId, runId)) {
+        const stopped = {
+          ...stored,
+          checkpoint: null,
+          status: "stopped",
+          activeAttemptId: null,
+          completedAt: Date.now(),
+          error: { code: "AGENT_CANCELLED", messageKey: "agent.errors.stoppedMessage", retryable: true },
+        };
+        await persistRun(stopped);
+        emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(stopped) });
+        return { outcome: "cancelled", status: "stopped" };
+      }
+      if (mode === "start" && stored.status === "awaiting_approval") {
+        return { outcome: "awaiting_approval", status: "awaiting_approval" };
+      }
+      if (mode === "resume") {
+        if (approvalKey && stored.lastCompletedResumeKey === approvalKey) {
+          return {
+            outcome: stored.status === "awaiting_approval" ? "awaiting_approval" : "already_terminal",
+            status: stored.status,
+          };
+        }
+        if (stored.status === "awaiting_approval") {
+          return { outcome: "awaiting_approval", status: "awaiting_approval" };
+        }
+      }
+
+      let freshUser = null;
+      if (userRepository?.findById) {
+        try {
+          freshUser = await userRepository.findById(ownerId, { force: true });
+        } catch (err) {
+          if (isFinalAttempt) {
+            const unavailableRun = {
+              ...stored,
+              checkpoint: null,
+              status: "stopped",
+              dispatchState: "stopped",
+              activeAttemptId: null,
+              completedAt: Date.now(),
+              error: { code: "USER_STORE_UNAVAILABLE", messageKey: "agent.errors.stoppedMessage", retryable: true },
+            };
+            await persistRun(unavailableRun).catch(() => {});
+            emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(unavailableRun) });
+            return { outcome: "terminal_exhausted", status: "stopped", code: "USER_STORE_UNAVAILABLE" };
+          }
+          return { outcome: "retry", code: err?.code || "USER_STORE_UNAVAILABLE" };
+        }
+        if (
+          !freshUser ||
+          (freshUser.status && freshUser.status !== "active") ||
+          freshUser.scheduledDeletionAt ||
+          freshUser.settings?.personalIntelligence !== true
+        ) {
+          const revokedRun = {
+            ...stored,
+            checkpoint: null,
+            status: "stopped",
+            activeAttemptId: null,
+            completedAt: Date.now(),
+            error: { code: "EXECUTION_REVOKED", messageKey: "agent.errors.stoppedMessage", retryable: false },
+          };
+          await persistRun(revokedRun);
+          emitEvent(runId, ownerId, { type: "cancelled", run: stripSecretsFromRun(revokedRun) });
+          return { outcome: "domain_error", status: "stopped", code: "EXECUTION_REVOKED" };
+        }
+      }
+
+      const run = structuredClone(stored);
+      run.leaseEpoch = (Number.isInteger(run.leaseEpoch) ? run.leaseEpoch : 0) + 1;
+      run.activeAttemptId = attemptId;
+      run.status = "working";
+      run.dispatchState = "running";
+      run.leaseExpiresAt = Date.now() + leaseTtlMs;
+      await persistRun(run, { syncThread: false });
+
+      const emitter = new EventEmitter();
+      emitter.setMaxListeners(0);
+      const controller = new AbortController();
+      let resolveDone;
+      const donePromise = new Promise((resolve) => { resolveDone = resolve; });
+      const entry = { run, controller, emitter, donePromise, resolveDone, cloudTaskMode: true };
+      activeRuns.set(runId, entry);
+
+      const sessionId = run.workerContext?.sessionId || null;
+      const privacySnapshot = run.workerContext?.privacySnapshot || run.checkpoint?.privacySnapshot || (freshUser ? {
+        enabled: freshUser.settings?.modelImprovement === true && freshUser.settings?.personalIntelligence !== false,
+        epoch: freshUser.privacyEpoch || 0,
+        ownerId: freshUser.id,
+        authVersion: freshUser.authVersion || 1,
+      } : null);
+
+      if (mode === "resume") {
+        return resumeExternalToolBatch({
+          run,
+          entry,
+          user: freshUser,
+          sessionId,
+          privacySnapshot,
+          cloudTaskMode: true,
+          isFinalAttempt,
+          externalSignal: signal,
+          approvalKey,
+          attemptId,
+          lease,
+        });
+      }
+
+      const thread = chatRepository && run.threadId
+        ? await chatRepository.getById(run.threadId, ownerId, { scope: "agent", coalesce: false }).catch(() => null)
+        : null;
+      const threadMessages = Array.isArray(thread?.messages) ? thread.messages : [];
+      return executeRunLoop({
+        run,
+        entry,
+        threadMessages,
+        user: freshUser,
+        sessionId,
+        privacySnapshot,
+        cloudTaskMode: true,
+        isFinalAttempt,
+        externalSignal: signal,
+        attemptId,
+        lease,
+      });
+    },
+
     async shutdown({ drainMs = 3500 } = {}) {
       disposed = true;
       cancelUnsub?.();
@@ -6115,7 +6744,11 @@ export function createAgentService({
       runSubscribers.clear();
       const entries = [...activeRuns.values()];
       for (const entry of entries) {
-        entry.controller.abort(Object.assign(new Error("Server shutting down"), { code: "AGENT_CANCELLED" }));
+        if (entry.cloudTaskMode) {
+          entry.controller.abort(Object.assign(new Error("Server shutting down"), { code: "SERVER_SHUTDOWN", transient: true }));
+        } else {
+          entry.controller.abort(Object.assign(new Error("Server shutting down"), { code: "AGENT_CANCELLED" }));
+        }
       }
       if (entries.length > 0) {
         await Promise.race([

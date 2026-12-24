@@ -330,6 +330,8 @@ export const TRANSLATIONS = {
       },
       status: {
         idle: "Hazırdır",
+        queued: "Növbədədir",
+        retry_pending: "Yenidən cəhd olunur",
         working: "İşləyir",
         awaiting_approval: "Təsdiq gözləyir",
         completed: "Tamamlandı",
@@ -1926,6 +1928,8 @@ export const TRANSLATIONS = {
       },
       status: {
         idle: "Idle",
+        queued: "Queued",
+        retry_pending: "Retrying",
         working: "Working",
         awaiting_approval: "Needs you",
         completed: "Done",
