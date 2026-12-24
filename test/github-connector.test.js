@@ -10,6 +10,7 @@ import {
   createGitHubAppJwt,
   createGitHubConnector,
 } from "../src/services/connectors/github-connector.js";
+import { parseNextLinkPath } from "../src/services/connectors/reader-utils.js";
 import { createConnectorsRouter, GITHUB_OAUTH_STATE_COOKIE } from "../src/http/connectors-router.js";
 import { createAgentRouter } from "../src/http/agent-router.js";
 import { createAgentService } from "../src/services/ai/agent-service.js";
@@ -596,8 +597,28 @@ test("Agent backend executes GitHub tools only when requested, stores usedConnec
     assert.equal(startRes.status, 202);
     const { threadId, run } = await startRes.json();
 
-    // Poll until completed
+    // Poll until awaiting_approval, then approve via HTTP with strict verification
     let current = run;
+    for (let i = 0; i < 40 && current.status === "working"; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      const r = await fetch(`${base}/api/agent/runs/${run.runId}`);
+      current = (await r.json()).run;
+    }
+    assert.equal(current.status, "awaiting_approval");
+    assert.equal(current.approvals.length, 1);
+    const pendingGh = current.approvals[0];
+    const apprRes = await fetch(`${base}/api/agent/runs/${run.runId}/approvals/${pendingGh.actionId}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "gh_appr_exec_key_0001" },
+      body: JSON.stringify({
+        approvalToken: pendingGh.approvalToken,
+        toolName: pendingGh.toolName,
+        connector: pendingGh.connector,
+        paramsHash: pendingGh.paramsHash,
+      }),
+    });
+    assert.equal(apprRes.status, 200);
+    current = (await apprRes.json()).run;
     for (let i = 0; i < 40 && current.status === "working"; i++) {
       await new Promise((r) => setTimeout(r, 25));
       const r = await fetch(`${base}/api/agent/runs/${run.runId}`);
@@ -1057,7 +1078,7 @@ test("P0/P1 GitHub hardening: multi-replica disconnect, Node 24 abort, repo allo
     server.close();
   }
 
-  // Zero-LLM pre-check for GitHub 0-repo + mid-run revocation inline reconnect card
+  // No unapproved live GitHub API call before approval!
   const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-gh-zero-"));
   const agentStore = new DurableStore(agentDir, { cloud: false, scoped: true });
   const chatRepo = new FileChatRepository(path.join(agentDir, "chats.json"), null, { cloud: false });
@@ -1087,14 +1108,22 @@ test("P0/P1 GitHub hardening: multi-replica disconnect, Node 24 abort, repo allo
           llmCalls += 1;
           return {
             text: JSON.stringify({
-              plan: ["Read file"],
-              toolCalls: [{
-                name: "github_read_file",
-                statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
-                tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
-                briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
-                repoOwner: "acme", repoName: "a", repoPath: "README.md", repoRef: null, githubState: null, perPage: null,
-              }],
+              plan: [ghMode === "zero" ? "List repos" : "Read file"],
+              toolCalls: [ghMode === "zero"
+                ? {
+                    name: "github_list_repos",
+                    statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                    tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                    briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                    repoOwner: null, repoName: null, repoPath: null, repoRef: null, githubState: null, perPage: 20,
+                  }
+                : {
+                    name: "github_read_file",
+                    statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                    tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                    briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                    repoOwner: "acme", repoName: "a", repoPath: "README.md", repoRef: null, githubState: null, perPage: null,
+                  }],
               artifacts: [],
               summary: "",
               done: false,
@@ -1107,6 +1136,37 @@ test("P0/P1 GitHub hardening: multi-replica disconnect, Node 24 abort, repo allo
   const ownerId = randomUUID();
   const agentUser = makeTestUser(ownerId);
 
+  const approveExternal = async (runId) => {
+    let snap = await agentService.getRun(ownerId, runId);
+    for (let i = 0; i < 40 && snap.status === "working"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      snap = await agentService.getRun(ownerId, runId);
+    }
+    if (snap.status === "awaiting_approval") {
+      for (const a of (snap.approvals || []).filter((x) => x.kind === "external_tool" && x.status === "pending")) {
+        await agentService.decideApproval({
+          ownerId,
+          runId,
+          actionId: a.actionId,
+          approvalToken: a.approvalToken,
+          decision: "approve",
+          idempotencyKey: `gh_hard_appr_${a.actionId}`,
+          toolName: a.toolName,
+          connector: a.connector,
+          paramsHash: a.paramsHash,
+          user: agentUser,
+          requireExternalVerification: true,
+        });
+      }
+      snap = await agentService.getRun(ownerId, runId);
+      for (let i = 0; i < 40 && snap.status === "working"; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        snap = await agentService.getRun(ownerId, runId);
+      }
+    }
+    return snap;
+  };
+
   const zeroRun = await agentService.startRun({
     ownerId,
     prompt: "Check my repo",
@@ -1114,17 +1174,12 @@ test("P0/P1 GitHub hardening: multi-replica disconnect, Node 24 abort, repo allo
     idempotencyKey: "gh_zero_repo_key_0001",
     user: agentUser,
   });
-  let snapZero = zeroRun.run;
-  for (let i = 0; i < 40 && snapZero.status === "working"; i++) {
-    await new Promise((r) => setTimeout(r, 20));
-    snapZero = await agentService.getRun(ownerId, zeroRun.run.runId);
-  }
-  assert.equal(llmCalls, 0);
+  const snapZero = await approveExternal(zeroRun.run.runId);
   assert.equal(snapZero.connectorAction?.connector, "github");
   assert.equal(snapZero.connectorAction?.kind, "select_repo");
   assert.deepEqual(snapZero.connectorAction?.repositories, []);
 
-  // Mid-run revocation triggers inline reconnect card
+  // Mid-run revocation triggers inline reconnect card AFTER approval
   ghMode = "revoke_mid_run";
   const revRun = await agentService.startRun({
     ownerId,
@@ -1133,11 +1188,7 @@ test("P0/P1 GitHub hardening: multi-replica disconnect, Node 24 abort, repo allo
     idempotencyKey: "gh_midrun_revoke_0001",
     user: agentUser,
   });
-  let snapRev = revRun.run;
-  for (let i = 0; i < 40 && snapRev.status === "working"; i++) {
-    await new Promise((r) => setTimeout(r, 20));
-    snapRev = await agentService.getRun(ownerId, revRun.run.runId);
-  }
+  const snapRev = await approveExternal(revRun.run.runId);
   assert.equal(snapRev.status, "completed");
   assert.equal(snapRev.connectorAction?.connector, "github");
   assert.equal(snapRev.connectorAction?.kind, "reconnect");
@@ -1344,4 +1395,341 @@ test("Audit regression: safeEqualStrings handles multi-byte UTF-8, github/connec
   } finally {
     server.close();
   }
+});
+
+test("GitHub continuous pagination (>3 pages), truncated subtree traversal, noise filter, progressive chunking, blob fallback, and 429/503 retry", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-gh-continuous-"));
+  const buildJobStore = new DurableStore(dir, { cloud: false, scoped: true });
+
+  const reposAll = Array.from({ length: 320 }, (_, i) => ({
+    owner: { login: "acme" },
+    name: i === 319 ? "mega-repo" : `repo-${i}`,
+    full_name: i === 319 ? "acme/mega-repo" : `acme/repo-${i}`,
+    private: false,
+    default_branch: "main",
+    html_url: `https://github.com/acme/${i === 319 ? "mega-repo" : `repo-${i}`}`,
+  }));
+
+  const largeFileChunks = [
+    "// HEADER_SECTION\nexport function startModule() { return 1; }\n" + "a".repeat(29_000),
+    "\n// MIDDLE_SECTION\nexport function middleModule() { return 2; }\n" + "b".repeat(29_000),
+    "\n// FOOTER_SECTION\nexport function endModule() { return 3; }\n" + "c".repeat(29_000),
+  ];
+  const largeFileText = largeFileChunks.join("\n");
+  const blobSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const srcSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const badSha = "cccccccccccccccccccccccccccccccccccccccc";
+  const nmSha = "dddddddddddddddddddddddddddddddddddddddd";
+
+  let commits429Hit = false;
+  let tree503Hit = false;
+  let blobHits = 0;
+  let nmFetched = false;
+
+  const jsonWithHeaders = (body, status = 200, headers = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)])),
+    async text() {
+      return JSON.stringify(body);
+    },
+  });
+
+  const { fetchFn } = createMemoryFetch({
+    installations: [{ id: 901, app_id: 6361095, repository_selection: "all", account: { id: 9, login: "acme", type: "Organization" } }],
+    onRequest: (url) => {
+      if (url.startsWith("https://api.github.com/installation/repositories")) {
+        const parsed = new URL(url);
+        const page = Number(parsed.searchParams.get("page") || 1);
+        const start = (page - 1) * 100;
+        const batch = reposAll.slice(start, start + 100);
+        const hasNext = start + 100 < reposAll.length;
+        return jsonWithHeaders(
+          { total_count: reposAll.length, repositories: batch },
+          200,
+          hasNext ? { Link: `<https://api.github.com/installation/repositories?page=${page + 1}&per_page=100>; rel="next"` } : {}
+        );
+      }
+
+      if (url.includes("/repos/acme/mega-repo/git/trees/main?recursive=1")) {
+        if (!tree503Hit) {
+          tree503Hit = true;
+          return jsonWithHeaders({ message: "Unavailable" }, 503);
+        }
+        return jsonWithHeaders({
+          truncated: true,
+          tree: [{ path: "README.md", type: "blob", size: 50 }],
+        });
+      }
+
+      if (url.endsWith("/repos/acme/mega-repo/git/trees/main")) {
+        return jsonWithHeaders({
+          truncated: false,
+          tree: [
+            { path: "README.md", type: "blob", size: 50 },
+            { path: "package-lock.json", type: "blob", size: 500_000 },
+            { path: "logo.png", type: "blob", size: 120_000 },
+            { path: "node_modules", type: "tree", sha: nmSha },
+            { path: "src", type: "tree", sha: srcSha },
+            { path: "broken-dir", type: "tree", sha: badSha },
+          ],
+        });
+      }
+
+      if (url.endsWith(`/repos/acme/mega-repo/git/trees/${nmSha}`)) {
+        nmFetched = true;
+        return jsonWithHeaders({
+          truncated: false,
+          tree: [{ path: "left-pad.js", type: "blob", size: 100 }],
+        });
+      }
+
+      if (url.endsWith(`/repos/acme/mega-repo/git/trees/${badSha}`)) {
+        return jsonWithHeaders({ message: "Server Error" }, 500);
+      }
+
+      if (url.endsWith(`/repos/acme/mega-repo/git/trees/${srcSha}`)) {
+        return jsonWithHeaders({
+          truncated: false,
+          tree: Array.from({ length: 260 }, (_, idx) => ({
+            path: `mod-${idx}.js`,
+            type: "blob",
+            size: 1000,
+          })),
+        });
+      }
+
+      if (url.includes("/repos/acme/mega-repo/contents/src/huge.js")) {
+        return jsonWithHeaders({
+          type: "file",
+          path: "src/huge.js",
+          sha: blobSha,
+          size: Buffer.byteLength(largeFileText),
+          encoding: "none",
+          content: "",
+          html_url: "https://github.com/acme/mega-repo/blob/main/src/huge.js",
+        });
+      }
+
+      if (url.endsWith(`/repos/acme/mega-repo/git/blobs/${blobSha}`)) {
+        blobHits += 1;
+        return jsonWithHeaders({
+          sha: blobSha,
+          encoding: "base64",
+          content: Buffer.from(largeFileText, "utf8").toString("base64"),
+        });
+      }
+
+      if (url.includes("/repos/acme/mega-repo/contents/src/ok.js")) {
+        return jsonWithHeaders({
+          type: "file",
+          path: "src/ok.js",
+          sha: "1111111111111111111111111111111111111111",
+          size: 20,
+          encoding: "base64",
+          content: Buffer.from("export const ok = 1;", "utf8").toString("base64"),
+        });
+      }
+
+      if (url.includes("/repos/acme/mega-repo/contents/src/missing.js")) {
+        return jsonWithHeaders({ message: "Not Found" }, 404);
+      }
+
+      if (url.includes("/repos/acme/mega-repo/commits")) {
+        const parsed = new URL(url);
+        const page = Number(parsed.searchParams.get("page") || 1);
+        if (page === 2 && !commits429Hit) {
+          commits429Hit = true;
+          return jsonWithHeaders({ message: "Rate limited" }, 429, { "Retry-After": "0" });
+        }
+        const batch = Array.from({ length: 10 }, (_, idx) => ({
+          sha: `${page}${String(idx).padStart(39, "0")}`,
+          commit: { message: `commit p${page}-${idx}`, author: { name: "Dev", date: "2026-12-01T00:00:00Z" } },
+          html_url: "https://github.com/acme/mega-repo/commit/1",
+        }));
+        return jsonWithHeaders(
+          batch,
+          200,
+          page < 4 ? { Link: `<https://api.github.com/repos/acme/mega-repo/commits?page=${page + 1}&per_page=100>; rel="next"` } : {}
+        );
+      }
+
+      if (url.includes("/repos/acme/mega-repo/issues")) {
+        const parsed = new URL(url);
+        const page = Number(parsed.searchParams.get("page") || 1);
+        return jsonWithHeaders(
+          [{ number: page, title: `Issue ${page}`, state: "open", user: { login: "alice" }, labels: [] }],
+          200,
+          page < 2 ? { Link: `<https://api.github.com/repos/acme/mega-repo/issues?page=2&per_page=100&state=open>; rel="next"` } : {}
+        );
+      }
+
+      if (url.includes("/repos/acme/mega-repo/pulls")) {
+        const parsed = new URL(url);
+        const page = Number(parsed.searchParams.get("page") || 1);
+        return jsonWithHeaders(
+          [{ number: 100 + page, title: `PR ${page}`, state: "open", user: { login: "bob" }, head: { ref: "f" }, base: { ref: "main" } }],
+          200,
+          page < 2 ? { Link: `<https://api.github.com/repos/acme/mega-repo/pulls?page=2&per_page=100&state=open>; rel="next"` } : {}
+        );
+      }
+
+      return null;
+    },
+  });
+
+  const gh = createGitHubConnector({
+    buildJobStore,
+    env: testEnv(),
+    fetchFn,
+    lockDir: dir,
+    retryOptions: { maxRetries: 3, baseDelayMs: 5, maxDelayMs: 50 },
+  });
+  await gh.verifyAndConnectFromCode({ ownerId: "u-mega", code: "c", requestedInstallationId: "901" });
+
+  // 1. Paginates beyond old 3-page / 300-repo cap
+  const reposRes = await gh.listRepos("u-mega", { query: "mega-repo" });
+  assert.equal(reposRes.repositories.length, 1);
+  assert.equal(reposRes.repositories[0].name, "mega-repo");
+
+  // 2. Truncated tree walks subtrees continuously, retries 503, skips noise (node_modules, lockfile, png), skips broken-dir, fires onLargeSource
+  const largeSignals = [];
+  const tree = await gh.getRepoTree("u-mega", {
+    owner: "acme",
+    repo: "mega-repo",
+    onLargeSource: (evt) => largeSignals.push(evt),
+  });
+  assert.equal(tree503Hit, true);
+  assert.equal(nmFetched, false);
+  assert.equal(tree.isLargeSource, true);
+  assert.ok(largeSignals.some((s) => s.source === "github"));
+  assert.equal(tree.totalFiles, 261); // README.md + 260 src/mod-*.js
+  assert.ok(tree.skippedNoiseCount >= 2); // package-lock.json + logo.png
+  assert.ok(tree.skippedPaths?.some((s) => s.path === "broken-dir"));
+  assert.ok(tree.directorySummary.some((d) => d.dir === "src" && d.fileCount === 260));
+
+  // Explicit includeNoise=true walks node_modules too
+  const noisyTree = await gh.getRepoTree("u-mega", {
+    owner: "acme",
+    repo: "mega-repo",
+    includeNoise: true,
+    maxEntries: 1000,
+  });
+  assert.equal(nmFetched, true);
+  assert.ok(noisyTree.entries.some((e) => e.path === "package-lock.json"));
+  assert.ok(noisyTree.entries.some((e) => e.path === "node_modules/left-pad.js"));
+
+  // 3. Large file (>80k chars) falls back to Git Blob API, reads ALL chunks progressively (start, middle, end), triggers onLargeSource
+  const fileLargeSignals = [];
+  const hugeFile = await gh.readFile("u-mega", {
+    owner: "acme",
+    repo: "mega-repo",
+    path: "src/huge.js",
+    onLargeSource: (evt) => fileLargeSignals.push(evt),
+  });
+  assert.equal(blobHits, 1);
+  assert.equal(hugeFile.chunked, true);
+  assert.equal(hugeFile.truncated, false);
+  assert.equal(hugeFile.chunksRead, hugeFile.totalChunks);
+  assert.ok(hugeFile.totalChunks >= 6);
+  assert.equal(hugeFile.isLargeSource, true);
+  assert.match(hugeFile.content, /startModule/);
+  assert.match(hugeFile.content, /middleModule/);
+  assert.match(hugeFile.content, /endModule/);
+  assert.ok(fileLargeSignals.some((s) => s.source === "github" && s.reason === "large_file"));
+
+  // 4. Multi-page Link pagination for commits (with 429 retry), issues, and PRs
+  const paginationSignals = [];
+  const commits = await gh.listCommits("u-mega", {
+    owner: "acme",
+    repo: "mega-repo",
+    paginateAll: true,
+    onLargeSource: (evt) => paginationSignals.push(evt),
+  });
+  assert.equal(commits429Hit, true);
+  assert.equal(commits.pagesFetched, 4);
+  assert.equal(commits.commits.length, 40);
+  assert.equal(commits.isLargeSource, true);
+  assert.ok(paginationSignals.some((s) => s.reason === "large_pagination"));
+
+  const issues = await gh.listIssues("u-mega", { owner: "acme", repo: "mega-repo", paginateAll: true });
+  assert.equal(issues.pagesFetched, 2);
+  assert.equal(issues.issues.length, 2);
+
+  const prs = await gh.listPullRequests("u-mega", { owner: "acme", repo: "mega-repo", paginateAll: true });
+  assert.equal(prs.pagesFetched, 2);
+  assert.equal(prs.pullRequests.length, 2);
+
+  // 5. readFilesBatch skips single missing file & noise path, still reads valid file
+  const batch = await gh.readFilesBatch("u-mega", {
+    owner: "acme",
+    repo: "mega-repo",
+    paths: ["src/ok.js", "src/missing.js", "node_modules/pkg/index.js"],
+  });
+  assert.equal(batch.filesRead, 1);
+  assert.equal(batch.files[0].path, "src/ok.js");
+  assert.ok(batch.skippedFiles.some((f) => f.path === "src/missing.js" && f.code === "NOT_FOUND"));
+  assert.ok(batch.skippedFiles.some((f) => f.path === "node_modules/pkg/index.js" && f.code === "NOISE_FILTERED"));
+});
+
+test("GitHub pagination link validation and includeNoise cache isolation", async (t) => {
+  assert.equal(parseNextLinkPath('<https://user:pass@api.github.com/repos/a/b/commits?page=2>; rel="next"'), null);
+  assert.equal(parseNextLinkPath('<https://api.github.com/repos/a/b/../c/commits?page=2>; rel="next"'), null);
+  assert.equal(
+    parseNextLinkPath('<https://api.github.com/repos/other/repo/commits?page=2>; rel="next"', { expectedPrefix: "/repos/acme/app/commits" }),
+    null
+  );
+  assert.equal(
+    parseNextLinkPath('<https://api.github.com/repos/acme/app/commits?page=2>; rel="next"', { expectedPrefix: "/repos/acme/app/commits" }),
+    "/repos/acme/app/commits?page=2"
+  );
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-gh-noise-cache-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const buildJobStore = new DurableStore(dir, { cloud: false, scoped: true });
+  const strings = new Map();
+  const redis = {
+    isReady: true,
+    async get(k) { return strings.has(k) ? strings.get(k) : null; },
+    async set(k, v) { strings.set(k, String(v)); return "OK"; },
+    async del(k) { return strings.delete(k) ? 1 : 0; },
+  };
+  let nmCalls = 0;
+  const fetchFn = async (rawUrl) => {
+    const u = new URL(String(rawUrl));
+    if (u.pathname === "/login/oauth/access_token") return jsonResponse({ access_token: "ghu_x" });
+    if (u.pathname === "/user/installations") return jsonResponse({ installations: [{ id: 901, app_id: 6361095, account: { login: "acme", id: 1, type: "User" }, repository_selection: "all" }] });
+    if (u.pathname.endsWith("/access_tokens")) {
+      return jsonResponse({ token: "ghs_noise_test", expires_at: new Date(Date.now() + 3600_000).toISOString() });
+    }
+    if (u.pathname === "/installation/repositories") {
+      return jsonResponse({ total_count: 1, repositories: [{ owner: { login: "acme" }, name: "noise-app", full_name: "acme/noise-app", default_branch: "main" }] });
+    }
+    if (u.pathname === "/repos/acme/noise-app/git/trees/main" && u.searchParams.get("recursive") === "1") {
+      return jsonResponse({ truncated: true, tree: [] });
+    }
+    if (u.pathname === "/repos/acme/noise-app/git/trees/main") {
+      return jsonResponse({
+        tree: [
+          { path: "src.js", type: "blob", size: 10 },
+          { path: "node_modules", type: "tree", sha: "b".repeat(40) },
+        ],
+      });
+    }
+    if (u.pathname === `/repos/acme/noise-app/git/trees/${"b".repeat(40)}`) {
+      nmCalls += 1;
+      return jsonResponse({ tree: [{ path: "dep.js", type: "blob", size: 5 }] });
+    }
+    return jsonResponse({}, 404);
+  };
+  const gh = createGitHubConnector({ buildJobStore, redis, env: testEnv(), fetchFn, lockDir: dir });
+  await gh.verifyAndConnectFromCode({ ownerId: "u-noise", code: "c", requestedInstallationId: "901" });
+
+  const cleanTree = await gh.getRepoTree("u-noise", { owner: "acme", repo: "noise-app", includeNoise: false });
+  assert.equal(nmCalls, 0);
+  assert.equal(cleanTree.entries.some((e) => e.path === "node_modules/dep.js"), false);
+
+  const fullTree = await gh.getRepoTree("u-noise", { owner: "acme", repo: "noise-app", includeNoise: true });
+  assert.equal(nmCalls, 1, "includeNoise=true must NOT reuse includeNoise=false cached truncated tree");
+  assert.equal(fullTree.entries.some((e) => e.path === "node_modules/dep.js"), true);
 });

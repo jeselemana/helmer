@@ -8,6 +8,14 @@ import {
   randomBytes,
 } from "node:crypto";
 import { TenantLockManager } from "../../repositories/tenant-lock.js";
+import {
+  LARGE_SOURCE_THRESHOLDS,
+  isNoisePath,
+  normalizeResponseHeaders,
+  parseRetryAfterMs,
+  summarizeTextProgressively,
+  withRetry,
+} from "./reader-utils.js";
 
 export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 export const FILE_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
@@ -17,16 +25,25 @@ export const MAX_AUTHORIZED_FILES = 100;
 export const MAX_FILES_PER_ADD = 20;
 export const DEFAULT_READ_CHARS = 16_000;
 export const MAX_READ_CHARS = 24_000;
+export const MAX_PROGRESSIVE_READ_CHARS = 2_000_000;
 export const TOKEN_REFRESH_MARGIN_SECONDS = 120;
 
-const PDF_WORKER_MAX_TIMEOUT_MS = 10_000;
+const PDF_WORKER_MAX_TIMEOUT_MS = 15_000;
 const PDF_WORKER_MAX_WAITING = 6;
 const REVOKE_TIMEOUT_MS = 10_000;
 const ENVELOPE_CACHE_TTL_SECONDS = 300;
 const META_CACHE_TTL_SECONDS = 45;
 const CONTENT_CACHE_TTL_SECONDS = 600;
+const CONTENT_CACHE_MAX_CHARS = 200_000;
 const EPOCH_CACHE_TTL_SECONDS = 24 * 60 * 60;
 const ADD_FILES_CONCURRENCY = 5;
+const FOLDER_READ_CONCURRENCY = 4;
+const MAX_FOLDER_READ_FILES = 100;
+const MAX_FOLDER_CUMULATIVE_CHARS = 500_000;
+const MAX_FOLDER_SKIPPED_ITEMS = 200;
+const MAX_FOLDER_PAGES = 100;
+const MAX_FOLDER_ITEMS = 10_000;
+const GOOGLE_FOLDER_MIME = "application/vnd.google-apps.folder";
 const NONE_SENTINEL = "__HELMER_NONE__";
 
 function isProductionRuntime(env = process.env) {
@@ -64,6 +81,10 @@ export const ALLOWED_DRIVE_MIME_TYPES = Object.freeze({
   "text/markdown": Object.freeze({
     kind: "text",
     maxBytes: 2 * 1024 * 1024,
+  }),
+  "application/vnd.google-apps.folder": Object.freeze({
+    kind: "folder",
+    maxBytes: 0,
   }),
 });
 
@@ -276,6 +297,7 @@ export async function extractTextFromPdfBuffer(
     maxChars = DEFAULT_READ_CHARS,
     timeoutMs = PDF_WORKER_MAX_TIMEOUT_MS,
     maxInflatedBytes = 10 * 1024 * 1024,
+    progressive = false,
     signal = undefined,
   } = {}
 ) {
@@ -294,7 +316,8 @@ export async function extractTextFromPdfBuffer(
     });
   }
 
-  const safeMaxChars = clampInt(maxChars, DEFAULT_READ_CHARS, 200, MAX_READ_CHARS);
+  const maxAllowedChars = progressive ? MAX_PROGRESSIVE_READ_CHARS : MAX_READ_CHARS;
+  const safeMaxChars = clampInt(maxChars, progressive ? MAX_PROGRESSIVE_READ_CHARS : DEFAULT_READ_CHARS, 200, maxAllowedChars);
   const safeTimeoutMs = clampInt(timeoutMs, PDF_WORKER_MAX_TIMEOUT_MS, 50, PDF_WORKER_MAX_TIMEOUT_MS);
 
   if (pdfWorkerWaiting >= PDF_WORKER_MAX_WAITING) {
@@ -322,6 +345,7 @@ export async function extractTextFromPdfBuffer(
         bytes: pdfBytes,
         maxChars: safeMaxChars,
         maxInflatedBytes,
+        progressive: Boolean(progressive),
       },
       resourceLimits: {
         maxOldGenerationSizeMb: 128,
@@ -389,7 +413,13 @@ export function createGoogleDriveConnector({
   fetchFn = globalThis.fetch,
   encryptionKey = null,
   lockDir = null,
+  retryOptions = null,
 } = {}) {
+  const resolvedRetryOptions = {
+    maxRetries: Number.isFinite(Number(retryOptions?.maxRetries)) ? Math.max(0, Math.trunc(Number(retryOptions.maxRetries))) : 3,
+    baseDelayMs: Number.isFinite(Number(retryOptions?.baseDelayMs)) ? Math.max(0, Number(retryOptions.baseDelayMs)) : 250,
+    maxDelayMs: Number.isFinite(Number(retryOptions?.maxDelayMs)) ? Math.max(0, Number(retryOptions.maxDelayMs)) : 4000,
+  };
   const clientId = String(env.GOOGLE_DRIVE_CLIENT_ID || "").trim();
   const clientSecret = String(env.GOOGLE_DRIVE_CLIENT_SECRET || "").trim();
   const redirectUri = validateRedirectUri(env.GOOGLE_DRIVE_REDIRECT_URI, env);
@@ -1150,16 +1180,17 @@ export function createGoogleDriveConnector({
           redirect: "error",
           signal: timedSignal,
         });
+        const headers = normalizeResponseHeaders(response.headers);
         if (response.status === 401) {
           try { await response.body?.cancel?.(); } catch {}
-          return { unauthorized: true, usedToken: accessToken, status: 401, ok: false, bytes: null };
+          return { unauthorized: true, usedToken: accessToken, status: 401, ok: false, bytes: null, headers };
         }
         if (!response.ok) {
           try { await response.body?.cancel?.(); } catch {}
-          return { unauthorized: false, usedToken: accessToken, status: response.status, ok: false, bytes: null };
+          return { unauthorized: false, usedToken: accessToken, status: response.status, ok: false, bytes: null, headers };
         }
         const bytes = await readBoundedBytes(response, maxBytes);
-        return { unauthorized: false, usedToken: accessToken, status: response.status, ok: true, bytes };
+        return { unauthorized: false, usedToken: accessToken, status: response.status, ok: true, bytes, headers };
       } catch (err) {
         if (err?.code === "FILE_TOO_LARGE") throw err;
         if (signal?.aborted) {
@@ -1181,19 +1212,45 @@ export function createGoogleDriveConnector({
       }
     };
 
-    let result = await perform(false);
-    if (result.unauthorized) {
-      await deleteCachedAccessTokenIfMatches(ownerId, result.usedToken);
-      result = await perform(true);
+    return withRetry(async () => {
+      let result = await perform(false);
       if (result.unauthorized) {
-        await markNeedsReauth(ownerId);
-        throw Object.assign(new Error("Google Drive requires re-authorization"), {
-          code: "GOOGLE_DRIVE_NEEDS_REAUTH",
-          status: 403,
+        await deleteCachedAccessTokenIfMatches(ownerId, result.usedToken);
+        result = await perform(true);
+        if (result.unauthorized) {
+          await markNeedsReauth(ownerId);
+          throw Object.assign(new Error("Google Drive requires re-authorization"), {
+            code: "GOOGLE_DRIVE_NEEDS_REAUTH",
+            status: 403,
+          });
+        }
+      }
+      if (result.status === 429) {
+        const retryAfterMs = parseRetryAfterMs(result.headers, { maxDelayMs: resolvedRetryOptions.maxDelayMs });
+        throw Object.assign(new Error("Google Drive rate limit exceeded"), {
+          code: "RATE_LIMITED",
+          status: 429,
+          headers: result.headers,
+          ...(retryAfterMs !== null ? { retryAfterMs } : {}),
         });
       }
-    }
-    return result;
+      if (result.status >= 500 && result.status <= 504) {
+        throw Object.assign(new Error("Google Drive API unavailable"), {
+          code: "GOOGLE_DRIVE_API_ERROR",
+          status: result.status,
+          headers: result.headers,
+        });
+      }
+      return result;
+    }, { signal, ...resolvedRetryOptions }).catch((err) => {
+      if (err?.code === "RATE_LIMITED") {
+        return { unauthorized: false, usedToken: null, status: 429, ok: false, bytes: null, headers: err.headers || {} };
+      }
+      if (err?.code === "GOOGLE_DRIVE_API_ERROR" && Number(err?.status) >= 500 && Number(err?.status) <= 504) {
+        return { unauthorized: false, usedToken: null, status: Number(err.status), ok: false, bytes: null, headers: err.headers || {} };
+      }
+      throw err;
+    });
   }
 
   async function fetchFileMetadata(ownerId, fileId, { signal = undefined, existingRecord = null, bypassCache = false, cacheEpoch = null } = {}) {
@@ -1251,7 +1308,7 @@ export function createGoogleDriveConnector({
     }
     const spec = ALLOWED_DRIVE_MIME_TYPES[meta.mimeType];
     const parsedSize = meta.size !== undefined && meta.size !== null && meta.size !== "" ? Number(meta.size) : null;
-    if (Number.isFinite(parsedSize) && parsedSize > spec.maxBytes) {
+    if (spec.kind !== "folder" && Number.isFinite(parsedSize) && parsedSize > spec.maxBytes) {
       throw Object.assign(new Error("File exceeds maximum allowed size"), {
         code: "FILE_TOO_LARGE",
         status: 413,
@@ -1465,57 +1522,72 @@ export function createGoogleDriveConnector({
     return result;
   }
 
-  async function readDriveFileContent(ownerId, fileId, { maxChars = DEFAULT_READ_CHARS, signal = undefined } = {}) {
-    if (!ownerId || typeof ownerId !== "string") {
-      throw Object.assign(new Error("Authentication required"), { code: "AUTH_REQUIRED", status: 401 });
-    }
-    const cleanId = String(fileId || "").trim();
-    if (!FILE_ID_RE.test(cleanId)) {
-      throw Object.assign(new Error("Invalid file ID"), { code: "VALIDATION_ERROR", status: 400 });
-    }
-    const record = await readDecryptedRecord(ownerId);
-    if (!record) {
-      throw Object.assign(new Error("Google Drive connector is not connected"), {
-        code: "GOOGLE_DRIVE_NOT_CONNECTED",
-        status: 403,
-      });
-    }
-    if (record.status === "needs_reauth" || !record.refreshToken) {
-      throw Object.assign(new Error("Google Drive requires re-authorization"), {
-        code: "GOOGLE_DRIVE_NEEDS_REAUTH",
-        status: 403,
-      });
-    }
-    // Strict IDOR defense: check authorized list BEFORE any outbound Google API call
-    if (!record.files.some((f) => f.fileId === cleanId)) {
-      throw Object.assign(new Error("File is not authorized by this user"), {
-        code: "GOOGLE_DRIVE_FILE_NOT_AUTHORIZED",
-        status: 403,
-      });
-    }
-
-    const epoch = await getCacheEpoch(ownerId);
-    const meta = await fetchFileMetadata(ownerId, cleanId, { signal, existingRecord: record, cacheEpoch: epoch });
+  async function readSingleDriveFile(ownerId, cleanId, meta, {
+    record,
+    epoch,
+    maxChars = null,
+    chunkIndex = null,
+    signal = undefined,
+    onLargeSource = null,
+    enforceExplicitMaxChars = false,
+  }) {
     const spec = ALLOWED_DRIVE_MIME_TYPES[meta.mimeType];
-    const safeMaxChars = clampInt(maxChars, DEFAULT_READ_CHARS, 200, MAX_READ_CHARS);
+    if (!spec || spec.kind === "folder") {
+      throw Object.assign(new Error("Unsupported Google Drive file type"), {
+        code: "UNSUPPORTED_FILE_TYPE",
+        status: 415,
+      });
+    }
+    const parsedChunkIndex = Number.isInteger(Number(chunkIndex)) && Number(chunkIndex) >= 1
+      ? Math.trunc(Number(chunkIndex))
+      : null;
 
     const contentCacheKey = meta.modifiedTime ? redisContentKey(ownerId, cleanId, meta.modifiedTime, epoch) : null;
-    if (contentCacheKey && redis?.isReady && typeof redis.get === "function") {
+    if (contentCacheKey && parsedChunkIndex === null && redis?.isReady && typeof redis.get === "function") {
       try {
         const encryptedContent = await redis.get(contentCacheKey);
         if (encryptedContent) {
           const cached = decryptPayload(encryptedContent, `gdrive-content:${ownerId}:${cleanId}`, resolvedKey);
-          if (cached && typeof cached.content === "string") {
-            const truncated = Boolean(cached.truncated) || cached.content.length > safeMaxChars;
+          const isCappedCache = cached?.mode === "capped";
+          if (cached && typeof cached.content === "string" && (enforceExplicitMaxChars || !isCappedCache)) {
+            const totalChars = Number.isFinite(Number(cached.totalChars)) ? Number(cached.totalChars) : cached.content.length;
+            const isLargeSource = Boolean(cached.isLargeSource) || totalChars >= LARGE_SOURCE_THRESHOLDS.DRIVE_SINGLE_FILE_CHARS;
+            if (isLargeSource) {
+              try { onLargeSource?.({ source: "google-drive", reason: "large_file", totalChars }); } catch {}
+            }
+            if (enforceExplicitMaxChars && Number.isFinite(Number(maxChars))) {
+              const safeMaxChars = clampInt(maxChars, DEFAULT_READ_CHARS, 200, MAX_READ_CHARS);
+              const truncated = Boolean(cached.truncated) || cached.content.length > safeMaxChars;
+              return {
+                fileId: meta.fileId,
+                name: meta.name,
+                mimeType: meta.mimeType,
+                exportedAs: cached.exportedAs || meta.mimeType,
+                sizeBytes: Number.isFinite(Number(cached.sizeBytes)) ? Number(cached.sizeBytes) : 0,
+                chunked: Boolean(cached.chunked),
+                totalChunks: Number.isFinite(Number(cached.totalChunks)) ? Number(cached.totalChunks) : 1,
+                chunksRead: Number.isFinite(Number(cached.chunksRead)) ? Number(cached.chunksRead) : 1,
+                totalChars,
+                isLargeSource,
+                truncated,
+                untrustedExternalData: true,
+                content: cached.content.length > safeMaxChars ? cached.content.slice(0, safeMaxChars) : cached.content,
+              };
+            }
             return {
               fileId: meta.fileId,
               name: meta.name,
               mimeType: meta.mimeType,
               exportedAs: cached.exportedAs || meta.mimeType,
               sizeBytes: Number.isFinite(Number(cached.sizeBytes)) ? Number(cached.sizeBytes) : 0,
-              truncated,
+              chunked: Boolean(cached.chunked),
+              totalChunks: Number.isFinite(Number(cached.totalChunks)) ? Number(cached.totalChunks) : 1,
+              chunksRead: Number.isFinite(Number(cached.chunksRead)) ? Number(cached.chunksRead) : 1,
+              totalChars,
+              isLargeSource,
+              truncated: Boolean(cached.truncated),
               untrustedExternalData: true,
-              content: cached.content.length > safeMaxChars ? cached.content.slice(0, safeMaxChars) : cached.content,
+              content: cached.content,
             };
           }
         }
@@ -1548,13 +1620,22 @@ export function createGoogleDriveConnector({
       });
     }
 
-    let fullContent = "";
-    let fullTruncated = false;
+    let fullText = "";
+    let pdfTruncated = false;
+    let pageCount = null;
     if (spec.kind === "pdf") {
-      const extracted = await extractTextFromPdfBuffer(res.bytes, { maxChars: MAX_READ_CHARS, signal });
-      fullContent = extracted.text;
-      fullTruncated = extracted.truncated;
+      const extracted = await extractTextFromPdfBuffer(res.bytes, {
+        maxChars: MAX_PROGRESSIVE_READ_CHARS,
+        progressive: true,
+        signal,
+      });
+      fullText = extracted.text;
+      pdfTruncated = Boolean(extracted.truncated);
+      pageCount = Number.isFinite(Number(extracted.pageCount)) ? Number(extracted.pageCount) : null;
       exportedAs = "text/plain";
+      if (pageCount !== null && pageCount > LARGE_SOURCE_THRESHOLDS.DRIVE_PDF_PAGES) {
+        try { onLargeSource?.({ source: "google-drive", reason: "large_pdf", pageCount }); } catch {}
+      }
     } else {
       if (res.bytes.includes(0)) {
         throw Object.assign(new Error("Binary file cannot be read as text"), {
@@ -1562,18 +1643,92 @@ export function createGoogleDriveConnector({
           status: 415,
         });
       }
-      const normalized = sanitizeControlChars(res.bytes.toString("utf8"), { preserveNewlines: true });
-      fullTruncated = normalized.length > MAX_READ_CHARS;
-      fullContent = fullTruncated ? normalized.slice(0, MAX_READ_CHARS) : normalized;
+      fullText = sanitizeControlChars(res.bytes.toString("utf8"), { preserveNewlines: true });
     }
 
-    if (contentCacheKey && redis?.isReady && typeof redis.set === "function" && (await getCacheEpoch(ownerId)) === epoch) {
+    const isLargeSource = Boolean(
+      fullText.length >= LARGE_SOURCE_THRESHOLDS.DRIVE_SINGLE_FILE_CHARS ||
+      (pageCount !== null && pageCount > LARGE_SOURCE_THRESHOLDS.DRIVE_PDF_PAGES)
+    );
+    if (isLargeSource) {
+      try { onLargeSource?.({ source: "google-drive", reason: pageCount && pageCount > LARGE_SOURCE_THRESHOLDS.DRIVE_PDF_PAGES ? "large_pdf" : "large_file", totalChars: fullText.length }); } catch {}
+    }
+
+    if (enforceExplicitMaxChars && parsedChunkIndex === null) {
+      const safeMaxChars = clampInt(maxChars, DEFAULT_READ_CHARS, 200, MAX_READ_CHARS);
+      const truncated = pdfTruncated || fullText.length > safeMaxChars;
+      const content = truncated ? fullText.slice(0, safeMaxChars) : fullText;
+      if (contentCacheKey && content.length <= CONTENT_CACHE_MAX_CHARS && redis?.isReady && typeof redis.set === "function" && (await getCacheEpoch(ownerId)) === epoch) {
+        let keepExistingProgressive = false;
+        if (typeof redis.get === "function") {
+          try {
+            const existingRaw = await redis.get(contentCacheKey);
+            if (existingRaw) {
+              const existingParsed = decryptPayload(existingRaw, `gdrive-content:${ownerId}:${cleanId}`, resolvedKey);
+              if (existingParsed && existingParsed.mode === "progressive") {
+                keepExistingProgressive = true;
+              }
+            }
+          } catch {}
+        }
+        if (!keepExistingProgressive) {
+          const encryptedContent = encryptPayload(
+            {
+              mode: "capped",
+              content,
+              truncated,
+              exportedAs,
+              sizeBytes: res.bytes.byteLength,
+              chunked: false,
+              totalChunks: 1,
+              chunksRead: 1,
+              totalChars: fullText.length,
+              isLargeSource,
+            },
+            `gdrive-content:${ownerId}:${cleanId}`,
+            resolvedKey
+          );
+          await redis.set(contentCacheKey, encryptedContent, { EX: CONTENT_CACHE_TTL_SECONDS }).catch(() => {});
+        }
+      }
+      return {
+        fileId: meta.fileId,
+        name: meta.name,
+        mimeType: meta.mimeType,
+        exportedAs,
+        sizeBytes: res.bytes.byteLength,
+        chunked: false,
+        totalChunks: 1,
+        chunksRead: 1,
+        totalChars: fullText.length,
+        ...(pageCount !== null ? { pageCount } : {}),
+        isLargeSource,
+        truncated,
+        untrustedExternalData: true,
+        content,
+      };
+    }
+
+    const progressive = summarizeTextProgressively(fullText, {
+      chunkChars: 12_000,
+      singleChunkMaxChars: DEFAULT_READ_CHARS,
+      maxOutputChars: 18_000,
+      chunkIndex: parsedChunkIndex,
+    });
+
+    if (contentCacheKey && parsedChunkIndex === null && progressive.content.length <= CONTENT_CACHE_MAX_CHARS && redis?.isReady && typeof redis.set === "function" && (await getCacheEpoch(ownerId)) === epoch) {
       const encryptedContent = encryptPayload(
         {
-          content: fullContent,
-          truncated: fullTruncated,
+          mode: "progressive",
+          content: progressive.content,
+          truncated: pdfTruncated,
           exportedAs,
           sizeBytes: res.bytes.byteLength,
+          chunked: progressive.chunked,
+          totalChunks: progressive.totalChunks,
+          chunksRead: progressive.chunksRead,
+          totalChars: progressive.totalChars,
+          isLargeSource,
         },
         `gdrive-content:${ownerId}:${cleanId}`,
         resolvedKey
@@ -1581,19 +1736,415 @@ export function createGoogleDriveConnector({
       await redis.set(contentCacheKey, encryptedContent, { EX: CONTENT_CACHE_TTL_SECONDS }).catch(() => {});
     }
 
-    const truncated = fullTruncated || fullContent.length > safeMaxChars;
-    const content = fullContent.length > safeMaxChars ? fullContent.slice(0, safeMaxChars) : fullContent;
-
     return {
       fileId: meta.fileId,
       name: meta.name,
       mimeType: meta.mimeType,
       exportedAs,
       sizeBytes: res.bytes.byteLength,
-      truncated,
+      chunked: progressive.chunked,
+      ...(progressive.chunkIndex !== undefined ? { chunkIndex: progressive.chunkIndex } : {}),
+      totalChunks: progressive.totalChunks,
+      chunksRead: progressive.chunksRead,
+      totalChars: progressive.totalChars,
+      ...(pageCount !== null ? { pageCount } : {}),
+      isLargeSource,
+      truncated: pdfTruncated,
       untrustedExternalData: true,
-      content,
+      content: progressive.content,
     };
+  }
+
+  async function listFolderFiles(ownerId, folderId, {
+    recursive = true,
+    includeNoise = false,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
+    if (!ownerId || typeof ownerId !== "string") {
+      throw Object.assign(new Error("Authentication required"), { code: "AUTH_REQUIRED", status: 401 });
+    }
+    const cleanId = String(folderId || "").trim();
+    if (!FILE_ID_RE.test(cleanId)) {
+      throw Object.assign(new Error("Invalid folder ID"), { code: "VALIDATION_ERROR", status: 400 });
+    }
+    const record = await readDecryptedRecord(ownerId);
+    if (!record) {
+      throw Object.assign(new Error("Google Drive connector is not connected"), {
+        code: "GOOGLE_DRIVE_NOT_CONNECTED",
+        status: 403,
+      });
+    }
+    if (record.status === "needs_reauth" || !record.refreshToken) {
+      throw Object.assign(new Error("Google Drive requires re-authorization"), {
+        code: "GOOGLE_DRIVE_NEEDS_REAUTH",
+        status: 403,
+      });
+    }
+    // Strict IDOR defense BEFORE any outbound Google API call
+    if (!record.files.some((f) => f.fileId === cleanId)) {
+      throw Object.assign(new Error("Folder is not authorized by this user"), {
+        code: "GOOGLE_DRIVE_FILE_NOT_AUTHORIZED",
+        status: 403,
+      });
+    }
+
+    const queue = [{ id: cleanId, pathPrefix: "" }];
+    const visitedFolders = new Set([cleanId]);
+    const files = [];
+    const skippedItems = [];
+    let pagesFetched = 0;
+    let totalBytes = 0;
+    let skippedNoiseCount = 0;
+    let notifiedLarge = false;
+    const emitLarge = (reason) => {
+      if (notifiedLarge) return;
+      notifiedLarge = true;
+      try {
+        onLargeSource?.({
+          source: "google-drive",
+          reason,
+          fileCount: files.length,
+          pagesFetched,
+          totalBytes,
+        });
+      } catch {}
+    };
+
+    while (queue.length > 0 && pagesFetched < MAX_FOLDER_PAGES && files.length < MAX_FOLDER_ITEMS) {
+      const currentFolder = queue.shift();
+      let pageToken = null;
+      const seenPageTokens = new Set();
+      do {
+        pagesFetched += 1;
+        if (pagesFetched >= LARGE_SOURCE_THRESHOLDS.DRIVE_PAGINATION_PAGES) {
+          emitLarge("large_pagination");
+        }
+        const safeParent = currentFolder.id.replace(/['\\]/g, "");
+        const q = `'${safeParent}' in parents and trashed = false`;
+        const params = new URLSearchParams({
+          q,
+          pageSize: "100",
+          fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime,trashed)",
+          supportsAllDrives: "true",
+          includeItemsFromAllDrives: "true",
+        });
+        if (pageToken) params.set("pageToken", pageToken);
+
+        let res;
+        try {
+          res = await driveFetch(ownerId, `/files?${params.toString()}`, {
+            signal,
+            maxBytes: 2 * 1024 * 1024,
+            existingRecord: record,
+          });
+        } catch (err) {
+          if (
+            signal?.aborted ||
+            err?.name === "AbortError" ||
+            err?.code === "AGENT_CANCELLED" ||
+            err?.code === "ACCOUNT_DELETED" ||
+            err?.code === "GOOGLE_DRIVE_NEEDS_REAUTH" ||
+            err?.code === "GOOGLE_DRIVE_NOT_CONNECTED"
+          ) {
+            throw err;
+          }
+          skippedItems.push({ fileId: currentFolder.id, name: currentFolder.pathPrefix || cleanId, code: err?.code || "GOOGLE_DRIVE_API_ERROR" });
+          break;
+        }
+
+        if (!res.ok || !res.bytes) {
+          skippedItems.push({
+            fileId: currentFolder.id,
+            name: currentFolder.pathPrefix || cleanId,
+            code: res.status === 429 ? "RATE_LIMITED" : (res.status === 403 || res.status === 404 ? "GOOGLE_DRIVE_FILE_ACCESS_DENIED" : "GOOGLE_DRIVE_API_ERROR"),
+          });
+          break;
+        }
+
+        let payload = null;
+        try {
+          payload = JSON.parse(res.bytes.toString("utf8"));
+        } catch {
+          payload = null;
+        }
+        const batch = Array.isArray(payload?.files) ? payload.files : [];
+        for (const item of batch) {
+          if (!item || !FILE_ID_RE.test(String(item.id || "")) || item.trashed === true) continue;
+          const itemId = String(item.id);
+          const itemName = sanitizeFileName(item.name || "Untitled");
+          const relPath = currentFolder.pathPrefix ? `${currentFolder.pathPrefix}/${itemName}` : itemName;
+          const itemMime = String(item.mimeType || "").trim();
+
+          if (!includeNoise && isNoisePath(relPath, { allowPdf: true })) {
+            skippedNoiseCount += 1;
+            continue;
+          }
+
+          if (itemMime === GOOGLE_FOLDER_MIME) {
+            if (recursive && !visitedFolders.has(itemId)) {
+              visitedFolders.add(itemId);
+              queue.push({ id: itemId, pathPrefix: relPath });
+            }
+            continue;
+          }
+
+          if (!Object.hasOwn(ALLOWED_DRIVE_MIME_TYPES, itemMime)) {
+            skippedNoiseCount += 1;
+            continue;
+          }
+
+          const parsedSize = item.size !== undefined && item.size !== null && item.size !== "" ? Number(item.size) : null;
+          const sizeBytes = Number.isFinite(parsedSize) && parsedSize >= 0 ? Math.trunc(parsedSize) : null;
+          if (sizeBytes) totalBytes += sizeBytes;
+          files.push({
+            fileId: itemId,
+            name: itemName,
+            path: relPath,
+            mimeType: itemMime,
+            sizeBytes,
+            modifiedTime: typeof item.modifiedTime === "string" ? item.modifiedTime : null,
+          });
+          if (files.length >= LARGE_SOURCE_THRESHOLDS.DRIVE_FILE_COUNT) {
+            emitLarge("large_file_count");
+          } else if (totalBytes >= LARGE_SOURCE_THRESHOLDS.DRIVE_TOTAL_BYTES) {
+            emitLarge("large_bytes");
+          }
+          if (files.length >= MAX_FOLDER_ITEMS) break;
+        }
+
+        const nextToken = typeof payload?.nextPageToken === "string" && payload.nextPageToken.trim()
+          ? payload.nextPageToken.trim()
+          : null;
+        if (nextToken && seenPageTokens.has(nextToken)) {
+          pageToken = null;
+        } else {
+          if (nextToken) seenPageTokens.add(nextToken);
+          pageToken = nextToken;
+        }
+      } while (pageToken && pagesFetched < MAX_FOLDER_PAGES && files.length < MAX_FOLDER_ITEMS);
+    }
+
+    const isLargeSource = Boolean(
+      files.length >= LARGE_SOURCE_THRESHOLDS.DRIVE_FILE_COUNT ||
+      pagesFetched >= LARGE_SOURCE_THRESHOLDS.DRIVE_PAGINATION_PAGES ||
+      totalBytes >= LARGE_SOURCE_THRESHOLDS.DRIVE_TOTAL_BYTES
+    );
+    if (isLargeSource) {
+      emitLarge(pagesFetched >= LARGE_SOURCE_THRESHOLDS.DRIVE_PAGINATION_PAGES ? "large_pagination" : (totalBytes >= LARGE_SOURCE_THRESHOLDS.DRIVE_TOTAL_BYTES ? "large_bytes" : "large_file_count"));
+    }
+
+    return {
+      folderId: cleanId,
+      pagesFetched,
+      totalFiles: files.length,
+      totalBytes,
+      skippedNoiseCount,
+      skippedItems,
+      isLargeSource,
+      files,
+    };
+  }
+
+  async function readFolderContents(ownerId, folderId, {
+    includeNoise = false,
+    maxReadFiles = MAX_FOLDER_READ_FILES,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
+    const listing = await listFolderFiles(ownerId, folderId, {
+      recursive: true,
+      includeNoise,
+      signal,
+      onLargeSource,
+    });
+    const record = await readDecryptedRecord(ownerId);
+    const folderEntry = record?.files?.find((f) => f.fileId === listing.folderId);
+    const folderName = sanitizeFileName(folderEntry?.name || listing.folderId);
+    const epoch = await getCacheEpoch(ownerId);
+    const safeMaxReadFiles = clampInt(maxReadFiles, MAX_FOLDER_READ_FILES, 1, 200);
+    const filesToRead = listing.files.slice(0, safeMaxReadFiles);
+
+    const skippedFiles = listing.skippedItems.slice(0, MAX_FOLDER_SKIPPED_ITEMS).map((s) => ({
+      fileId: s.fileId,
+      name: s.name,
+      code: s.code,
+    }));
+    const sections = [];
+    let filesRead = 0;
+    let totalChars = 0;
+    let cumulativeCapHit = false;
+    let processedCount = 0;
+
+    for (let i = 0; i < filesToRead.length; i += FOLDER_READ_CONCURRENCY) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : Object.assign(new Error("Cancelled"), { code: "AGENT_CANCELLED", status: 499 });
+      }
+      if (totalChars >= MAX_FOLDER_CUMULATIVE_CHARS) {
+        cumulativeCapHit = true;
+        break;
+      }
+      const slice = filesToRead.slice(i, i + FOLDER_READ_CONCURRENCY);
+      const settled = await Promise.allSettled(
+        slice.map(async (entry) => {
+          const spec = ALLOWED_DRIVE_MIME_TYPES[entry.mimeType];
+          if (spec && spec.maxBytes > 0 && entry.sizeBytes !== null && entry.sizeBytes > spec.maxBytes) {
+            throw Object.assign(new Error("File exceeds maximum allowed size"), {
+              code: "FILE_TOO_LARGE",
+              status: 413,
+            });
+          }
+          return readSingleDriveFile(ownerId, entry.fileId, entry, {
+            record,
+            epoch,
+            signal,
+            onLargeSource,
+          });
+        })
+      );
+
+      for (let j = 0; j < settled.length; j += 1) {
+        processedCount += 1;
+        const outcome = settled[j];
+        const entry = slice[j];
+        if (outcome.status === "rejected") {
+          const err = outcome.reason;
+          if (
+            signal?.aborted ||
+            err?.name === "AbortError" ||
+            err?.code === "AGENT_CANCELLED" ||
+            err?.code === "ACCOUNT_DELETED" ||
+            err?.code === "GOOGLE_DRIVE_NEEDS_REAUTH" ||
+            err?.code === "GOOGLE_DRIVE_NOT_CONNECTED"
+          ) {
+            throw err;
+          }
+          if (skippedFiles.length < MAX_FOLDER_SKIPPED_ITEMS) {
+            skippedFiles.push({
+              fileId: entry.fileId,
+              name: entry.path || entry.name,
+              code: typeof err?.code === "string" ? err.code : "GOOGLE_DRIVE_API_ERROR",
+            });
+          }
+          continue;
+        }
+        const doc = outcome.value;
+        filesRead += 1;
+        totalChars += Number(doc.totalChars || doc.content?.length || 0);
+        sections.push({
+          fileId: entry.fileId,
+          path: entry.path || entry.name,
+          mimeType: entry.mimeType,
+          chunked: Boolean(doc.chunked),
+          totalChunks: doc.totalChunks || 1,
+          totalChars: doc.totalChars || (doc.content ? doc.content.length : 0),
+          content: doc.content || "",
+        });
+      }
+    }
+
+    const unreadFilesCount = Math.max(0, listing.files.length - processedCount);
+    const combinedText = sections
+      .map((s) => `=== File: ${s.path} (${s.totalChars} chars) ===\n${s.content}`)
+      .join("\n\n");
+    const progressiveFolder = summarizeTextProgressively(combinedText, {
+      chunkChars: 12_000,
+      singleChunkMaxChars: 36_000,
+      maxOutputChars: 42_000,
+    });
+    const isLargeSource = Boolean(
+      listing.isLargeSource ||
+      unreadFilesCount > 0 ||
+      cumulativeCapHit ||
+      totalChars >= LARGE_SOURCE_THRESHOLDS.DRIVE_SINGLE_FILE_CHARS
+    );
+    if (isLargeSource) {
+      try {
+        onLargeSource?.({
+          source: "google-drive",
+          reason: listing.isLargeSource || unreadFilesCount > 0 ? "large_folder" : "large_file",
+          fileCount: listing.totalFiles,
+          pagesFetched: listing.pagesFetched,
+          totalChars,
+        });
+      } catch {}
+    }
+
+    return {
+      fileId: listing.folderId,
+      name: folderName,
+      mimeType: GOOGLE_FOLDER_MIME,
+      type: "folder",
+      pagesFetched: listing.pagesFetched,
+      totalFiles: listing.totalFiles,
+      filesRead,
+      unreadFilesCount,
+      skippedFiles,
+      skippedNoiseCount: listing.skippedNoiseCount,
+      totalBytes: listing.totalBytes,
+      totalChars,
+      chunked: progressiveFolder.chunked,
+      totalChunks: progressiveFolder.totalChunks,
+      chunksRead: progressiveFolder.chunksRead,
+      isLargeSource,
+      truncated: unreadFilesCount > 0 || cumulativeCapHit,
+      untrustedExternalData: true,
+      content: progressiveFolder.content,
+    };
+  }
+
+  async function readDriveFileContent(ownerId, fileId, {
+    maxChars = null,
+    chunkIndex = null,
+    includeNoise = false,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
+    if (!ownerId || typeof ownerId !== "string") {
+      throw Object.assign(new Error("Authentication required"), { code: "AUTH_REQUIRED", status: 401 });
+    }
+    const cleanId = String(fileId || "").trim();
+    if (!FILE_ID_RE.test(cleanId)) {
+      throw Object.assign(new Error("Invalid file ID"), { code: "VALIDATION_ERROR", status: 400 });
+    }
+    const record = await readDecryptedRecord(ownerId);
+    if (!record) {
+      throw Object.assign(new Error("Google Drive connector is not connected"), {
+        code: "GOOGLE_DRIVE_NOT_CONNECTED",
+        status: 403,
+      });
+    }
+    if (record.status === "needs_reauth" || !record.refreshToken) {
+      throw Object.assign(new Error("Google Drive requires re-authorization"), {
+        code: "GOOGLE_DRIVE_NEEDS_REAUTH",
+        status: 403,
+      });
+    }
+    // Strict IDOR defense: check authorized list BEFORE any outbound Google API call
+    if (!record.files.some((f) => f.fileId === cleanId)) {
+      throw Object.assign(new Error("File is not authorized by this user"), {
+        code: "GOOGLE_DRIVE_FILE_NOT_AUTHORIZED",
+        status: 403,
+      });
+    }
+
+    const epoch = await getCacheEpoch(ownerId);
+    const meta = await fetchFileMetadata(ownerId, cleanId, { signal, existingRecord: record, cacheEpoch: epoch });
+    if (meta.mimeType === GOOGLE_FOLDER_MIME) {
+      return readFolderContents(ownerId, cleanId, { includeNoise, signal, onLargeSource });
+    }
+    const enforceExplicitMaxChars = maxChars !== null && maxChars !== undefined && Number.isFinite(Number(maxChars));
+    return readSingleDriveFile(ownerId, cleanId, meta, {
+      record,
+      epoch,
+      maxChars,
+      chunkIndex,
+      signal,
+      onLargeSource,
+      enforceExplicitMaxChars,
+    });
   }
 
   async function revokeTokenBestEffort(token, { signal = undefined } = {}) {
@@ -1729,6 +2280,8 @@ export function createGoogleDriveConnector({
     addAuthorizedFiles,
     listAuthorizedFiles,
     removeAuthorizedFile,
+    listFolderFiles,
+    readFolderContents,
     readDriveFileContent,
     async isConnected(ownerId) {
       if (!ownerId) return false;

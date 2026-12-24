@@ -34,6 +34,10 @@ export const CreateAgentRunSchema = z.object({
 export const ApprovalDecisionSchema = z.object({
   approvalToken: z.string().trim().min(16).max(200),
   note: z.string().trim().max(500).optional(),
+  threadId: z.string().regex(UUID_RE).optional(),
+  toolName: z.string().trim().min(1).max(80).optional(),
+  connector: z.enum(["github", "google-drive"]).optional(),
+  paramsHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
 }).strict();
 
 export const ConnectorIdSchema = z.enum(["build", "planner", "ask"]);
@@ -66,6 +70,7 @@ function sanitizeAgentErrorMessage(code) {
     NOT_FOUND: "Məlumat tapılmadı.",
     APPROVAL_TOKEN_INVALID: "Təsdiq kodu doğrulanmadı.",
     APPROVAL_ALREADY_DECIDED: "Bu əməliyyat üzrə artıq qərar verilib.",
+    APPROVAL_PARAMS_MISMATCH: "Təsdiq parametrləri uyğun gəlmədi.",
     CONNECTOR_DISABLED: "Bu modul hazırda Connectors bölməsində deaktivdir.",
     GITHUB_NOT_CONNECTED: "GitHub hesabı qoşulmayıb. Connectors bölməsindən qoşun.",
     GITHUB_INSTALLATION_REVOKED: "GitHub bağlantısının icazəsi ləğv edilib. Yenidən qoşulun.",
@@ -433,6 +438,14 @@ export function createAgentRouter({
         decision: "approve",
         idempotencyKey,
         note: parsed.data.note || "",
+        threadId: parsed.data.threadId,
+        toolName: parsed.data.toolName,
+        connector: parsed.data.connector,
+        paramsHash: parsed.data.paramsHash,
+        user: req.user,
+        sessionId: req.auth?.sessionId || null,
+        privacySnapshot: req.securityContext?.privacySnapshot || null,
+        requireExternalVerification: true,
       });
       return res.json(result);
     } catch (err) {
@@ -467,6 +480,14 @@ export function createAgentRouter({
         decision: "reject",
         idempotencyKey,
         note: parsed.data.note || "",
+        threadId: parsed.data.threadId,
+        toolName: parsed.data.toolName,
+        connector: parsed.data.connector,
+        paramsHash: parsed.data.paramsHash,
+        user: req.user,
+        sessionId: req.auth?.sessionId || null,
+        privacySnapshot: req.securityContext?.privacySnapshot || null,
+        requireExternalVerification: true,
       });
       return res.json(result);
     } catch (err) {

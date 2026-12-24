@@ -287,7 +287,7 @@ test("Agent end-to-end auto-routing: executes GitHub without @, isolates Drive s
     approvalSecret: "test-auto-router-secret-1234567890",
   });
 
-  // NO explicit connectors array — auto-router should select ONLY github!
+  // NO explicit connectors array — auto-router should select ONLY github, and pause for approval!
   const started = await agentService.startRun({
     ownerId,
     prompt: "List my repositories in GitHub",
@@ -296,6 +296,27 @@ test("Agent end-to-end auto-routing: executes GitHub without @, isolates Drive s
     user,
   });
   let snap = started.run;
+  for (let i = 0; i < 40 && snap.status === "working"; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    snap = await agentService.getRun(ownerId, started.run.runId);
+  }
+  assert.equal(snap.status, "awaiting_approval");
+  assert.equal(snap.approvals[0]?.toolName, "github_list_repos");
+  const pendingAction = snap.approvals[0];
+  await agentService.decideApproval({
+    ownerId,
+    runId: started.run.runId,
+    actionId: pendingAction.actionId,
+    approvalToken: pendingAction.approvalToken,
+    decision: "approve",
+    idempotencyKey: "auto_route_gh_appr_0001",
+    toolName: pendingAction.toolName,
+    connector: pendingAction.connector,
+    paramsHash: pendingAction.paramsHash,
+    user,
+    requireExternalVerification: true,
+  });
+  snap = await agentService.getRun(ownerId, started.run.runId);
   for (let i = 0; i < 40 && snap.status === "working"; i++) {
     await new Promise((r) => setTimeout(r, 20));
     snap = await agentService.getRun(ownerId, started.run.runId);

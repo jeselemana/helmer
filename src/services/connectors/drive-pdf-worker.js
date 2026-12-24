@@ -3,10 +3,10 @@ import { inflateSync } from "node:zlib";
 import { PDFArray, PDFDocument, PDFName, PDFRawStream, PDFRef } from "pdf-lib";
 
 const MAX_PDF_BYTES = 5 * 1024 * 1024;
-const MAX_PDF_PAGES = 50;
+const MAX_PDF_PAGES = 500;
 const MAX_PDF_INFLATED_BYTES = 10 * 1024 * 1024;
 const DEFAULT_READ_CHARS = 16_000;
-const MAX_READ_CHARS = 24_000;
+const MAX_READ_CHARS = 2_000_000;
 
 function sanitizeControlChars(value, { preserveNewlines = true } = {}) {
   const str = String(value ?? "");
@@ -245,7 +245,12 @@ function workerError(message, code, status) {
 }
 
 async function runExtraction() {
-  const { bytes, maxChars = DEFAULT_READ_CHARS, maxInflatedBytes = MAX_PDF_INFLATED_BYTES } = workerData || {};
+  const {
+    bytes,
+    maxChars = DEFAULT_READ_CHARS,
+    maxInflatedBytes = MAX_PDF_INFLATED_BYTES,
+    progressive = false,
+  } = workerData || {};
   const pdfBytes = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
   const inflatedLimit = clampInt(maxInflatedBytes, MAX_PDF_INFLATED_BYTES, 1024, MAX_PDF_INFLATED_BYTES);
 
@@ -331,14 +336,17 @@ async function runExtraction() {
     }
 
     if (parts.length > 0) pageTexts.push(parts.join("\n"));
-    if (pageTexts.join("\n\n").length > safeMaxChars + 200) break;
+    if (!progressive && pageTexts.join("\n\n").length > safeMaxChars + 200) break;
   }
 
   const combined = sanitizeControlChars(pageTexts.join("\n\n"), { preserveNewlines: true }).trim();
-  const truncated = combined.length > safeMaxChars || pageCount > MAX_PDF_PAGES;
+  const progressiveTruncated = combined.length > MAX_READ_CHARS || pageCount > MAX_PDF_PAGES;
+  const truncated = !progressive && (combined.length > safeMaxChars || pageCount > MAX_PDF_PAGES);
   return {
-    text: truncated ? combined.slice(0, safeMaxChars) : combined,
-    truncated,
+    text: progressive
+      ? (combined.length > MAX_READ_CHARS ? combined.slice(0, MAX_READ_CHARS) : combined)
+      : (truncated ? combined.slice(0, safeMaxChars) : combined),
+    truncated: progressive ? progressiveTruncated : truncated,
     pageCount,
   };
 }

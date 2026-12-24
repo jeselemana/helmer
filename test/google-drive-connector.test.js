@@ -851,10 +851,29 @@ test("Agent executes Google Drive tools standalone and combined with GitHub, rec
     assert.equal(contRes.status, 202);
     const contBody = await contRes.json();
     let contCurrent = contBody.run;
-    for (let i = 0; i < 40 && contCurrent.status === "working"; i++) {
-      await new Promise((r) => setTimeout(r, 25));
-      const r = await fetch(`${base}/api/agent/runs/${contBody.run.runId}`);
-      contCurrent = (await r.json()).run;
+    for (let round = 0; round < 4; round += 1) {
+      for (let i = 0; i < 40 && contCurrent.status === "working"; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        const r = await fetch(`${base}/api/agent/runs/${contBody.run.runId}`);
+        contCurrent = (await r.json()).run;
+      }
+      if (contCurrent.status !== "awaiting_approval") break;
+      const pendingExt = (contCurrent.approvals || []).filter((a) => a.kind === "external_tool" && a.status === "pending");
+      if (pendingExt.length === 0) break;
+      for (const a of pendingExt) {
+        const appr = await fetch(`${base}/api/agent/runs/${contBody.run.runId}/approvals/${a.actionId}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Idempotency-Key": `gdrive_appr_${a.actionId}` },
+          body: JSON.stringify({
+            approvalToken: a.approvalToken,
+            toolName: a.toolName,
+            connector: a.connector,
+            paramsHash: a.paramsHash,
+          }),
+        });
+        assert.equal(appr.status, 200);
+        contCurrent = (await appr.json()).run;
+      }
     }
     assert.equal(contCurrent.status, "completed");
     assert.deepEqual(contCurrent.usedConnectors, ["google-drive"]);
@@ -1289,14 +1308,30 @@ test("P0/P1/P2 Google Drive hardening: strict scope, multi-replica disconnect, r
   const chatRepo = new FileChatRepository(path.join(agentDir, "chats.json"), null, { cloud: false });
   await chatRepo.ensure();
   let driveCallMode = "slow";
+  let toolStart = 0;
+  let toolEnd = 0;
+  let activeReads = 0;
+  let maxConcurrentReads = 0;
   const mockGh = {
     isConfigured: () => true,
     getStatus: async () => ({ configured: true, status: "connected", connected: true }),
     isConnected: async () => true,
     listRepos: async () => ({ totalCount: 1, repositories: [{ owner: "acme", name: "app", fullName: "acme/app" }] }),
     readFile: async () => {
-      await new Promise((r) => setTimeout(r, 80));
-      return { path: "app.js", content: "gh ok" };
+      if (driveCallMode === "slow") {
+        if (!toolStart) toolStart = Date.now();
+        activeReads += 1;
+        maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+      }
+      try {
+        await new Promise((r) => setTimeout(r, 80));
+        return { path: "app.js", content: "gh ok" };
+      } finally {
+        if (driveCallMode === "slow") {
+          activeReads -= 1;
+          toolEnd = Math.max(toolEnd, Date.now());
+        }
+      }
     },
   };
   const mockDrive = {
@@ -1307,12 +1342,23 @@ test("P0/P1/P2 Google Drive hardening: strict scope, multi-replica disconnect, r
       if (driveCallMode === "reauth") {
         throw Object.assign(new Error("Reauth"), { code: "GOOGLE_DRIVE_NEEDS_REAUTH", status: 403 });
       }
-      await new Promise((r) => setTimeout(r, 80));
-      return { fileId: "drv_1234567890", name: "Plan.txt", content: "drive ok" };
+      if (driveCallMode === "slow") {
+        if (!toolStart) toolStart = Date.now();
+        activeReads += 1;
+        maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+      }
+      try {
+        await new Promise((r) => setTimeout(r, 80));
+        return { fileId: "drv_1234567890", name: "Plan.txt", content: "drive ok" };
+      } finally {
+        if (driveCallMode === "slow") {
+          activeReads -= 1;
+          toolEnd = Math.max(toolEnd, Date.now());
+        }
+      }
     },
   };
   let turnCount = 0;
-  let toolStart = 0;
   let toolDuration = 0;
   const agentService = createAgentService({
     buildJobStore: agentStore,
@@ -1325,7 +1371,6 @@ test("P0/P1/P2 Google Drive hardening: strict scope, multi-replica disconnect, r
         generateContent: async () => {
           turnCount += 1;
           if (turnCount === 1 || turnCount === 3) {
-            if (turnCount === 1) toolStart = Date.now();
             return {
               text: JSON.stringify({
                 plan: ["Read both"],
@@ -1353,7 +1398,7 @@ test("P0/P1/P2 Google Drive hardening: strict scope, multi-replica disconnect, r
               }),
             };
           }
-          if (turnCount === 2) toolDuration = Date.now() - toolStart;
+          if (turnCount === 2) toolDuration = toolEnd - toolStart;
           return {
             text: JSON.stringify({ plan: ["Done"], toolCalls: [], artifacts: [], summary: "Combined OK", done: true }),
           };
@@ -1371,12 +1416,52 @@ test("P0/P1/P2 Google Drive hardening: strict scope, multi-replica disconnect, r
     idempotencyKey: "parallel_dual_run_0001",
     user,
   });
+  const waitAndApproveAll = async (runId) => {
+    let snap = await agentService.getRun(ownerId, runId);
+    for (let round = 0; round < 6; round += 1) {
+      for (let i = 0; i < 40 && snap.status === "working"; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        snap = await agentService.getRun(ownerId, runId);
+      }
+      if (snap.status !== "awaiting_approval") break;
+      const pending = (snap.approvals || []).filter((a) => a.kind === "external_tool" && a.status === "pending");
+      if (pending.length === 0) break;
+      for (const a of pending) {
+        await agentService.decideApproval({
+          ownerId, runId, actionId: a.actionId, approvalToken: a.approvalToken,
+          decision: "approve", idempotencyKey: `drv_par_appr_${a.actionId}`,
+          toolName: a.toolName, connector: a.connector, paramsHash: a.paramsHash,
+          user, requireExternalVerification: true,
+        });
+      }
+      snap = await agentService.getRun(ownerId, runId);
+    }
+    return snap;
+  };
   let pSnap = pRun.run;
   for (let i = 0; i < 40 && pSnap.status === "working"; i++) {
     await new Promise((r) => setTimeout(r, 20));
     pSnap = await agentService.getRun(ownerId, pRun.run.runId);
   }
+  assert.equal(pSnap.status, "awaiting_approval");
+  assert.equal(pSnap.approvals.length, 2);
+  // Approve both items; concurrency and duration are measured strictly around the mock tool calls.
+  const [firstPar, secondPar] = pSnap.approvals;
+  await agentService.decideApproval({
+    ownerId, runId: pRun.run.runId, actionId: firstPar.actionId, approvalToken: firstPar.approvalToken,
+    decision: "approve", idempotencyKey: `drv_par_appr_${firstPar.actionId}`,
+    toolName: firstPar.toolName, connector: firstPar.connector, paramsHash: firstPar.paramsHash,
+    user, requireExternalVerification: true,
+  });
+  await agentService.decideApproval({
+    ownerId, runId: pRun.run.runId, actionId: secondPar.actionId, approvalToken: secondPar.approvalToken,
+    decision: "approve", idempotencyKey: `drv_par_appr_${secondPar.actionId}`,
+    toolName: secondPar.toolName, connector: secondPar.connector, paramsHash: secondPar.paramsHash,
+    user, requireExternalVerification: true,
+  });
+  pSnap = await waitAndApproveAll(pRun.run.runId);
   assert.equal(pSnap.status, "completed");
+  assert.equal(maxConcurrentReads, 2, "Expected both external tools to execute concurrently");
   assert.ok(toolDuration < 150, `Expected parallel read tools (<150ms), got ${toolDuration}ms`);
   assert.deepEqual(pSnap.usedConnectors.sort(), ["github", "google-drive"]);
 
@@ -1390,11 +1475,7 @@ test("P0/P1/P2 Google Drive hardening: strict scope, multi-replica disconnect, r
     idempotencyKey: "midrun_drive_reauth_01",
     user,
   });
-  let rSnap = rRun.run;
-  for (let i = 0; i < 40 && rSnap.status === "working"; i++) {
-    await new Promise((r) => setTimeout(r, 20));
-    rSnap = await agentService.getRun(ownerId, rRun.run.runId);
-  }
+  const rSnap = await waitAndApproveAll(rRun.run.runId);
   assert.equal(rSnap.connectorAction?.connector, "google-drive");
   assert.equal(rSnap.connectorAction?.kind, "reconnect");
 
@@ -1603,6 +1684,21 @@ test("Inline chat UX: Drive 0-files zero-LLM card -> Picker -> selected -> conti
     user: userA,
   });
   let ghSnap = ghRun.run;
+  for (let i = 0; i < 40 && ghSnap.status === "working"; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    ghSnap = await agentService.getRun(ownerA, ghRun.run.runId);
+  }
+  assert.equal(ghSnap.status, "awaiting_approval");
+  assert.equal(ghSnap.approvals[0]?.toolName, "github_request_repo_selection");
+  const pickAction = ghSnap.approvals[0];
+  await agentService.decideApproval({
+    ownerId: ownerA, runId: ghRun.run.runId, actionId: pickAction.actionId,
+    approvalToken: pickAction.approvalToken, decision: "approve",
+    idempotencyKey: `inline_gh_pick_appr_${pickAction.actionId}`,
+    toolName: pickAction.toolName, connector: pickAction.connector, paramsHash: pickAction.paramsHash,
+    user: userA, requireExternalVerification: true,
+  });
+  ghSnap = await agentService.getRun(ownerA, ghRun.run.runId);
   for (let i = 0; i < 40 && ghSnap.status === "working"; i++) {
     await new Promise((r) => setTimeout(r, 20));
     ghSnap = await agentService.getRun(ownerA, ghRun.run.runId);
@@ -1974,8 +2070,23 @@ test("Drive choose_files card: >=1 files triggers zero-LLM prompt, scopes contin
     user: userA,
   });
   let snapCont = contRun.run;
-  for (let i = 0; i < 40 && snapCont.status === "working"; i++) {
-    await new Promise((r) => setTimeout(r, 20));
+  for (let round = 0; round < 4; round += 1) {
+    for (let i = 0; i < 40 && snapCont.status === "working"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      snapCont = await agentService.getRun(ownerA, contRun.run.runId);
+    }
+    if (snapCont.status !== "awaiting_approval") break;
+    const pending = (snapCont.approvals || []).filter((a) => a.kind === "external_tool" && a.status === "pending");
+    if (!pending.length) break;
+    for (const a of pending) {
+      await agentService.decideApproval({
+        ownerId: ownerA, runId: contRun.run.runId, actionId: a.actionId,
+        approvalToken: a.approvalToken, decision: "approve",
+        idempotencyKey: `choose_cont_appr_${a.actionId}`,
+        toolName: a.toolName, connector: a.connector, paramsHash: a.paramsHash,
+        user: userA, requireExternalVerification: true,
+      });
+    }
     snapCont = await agentService.getRun(ownerA, contRun.run.runId);
   }
   assert.equal(snapCont.status, "completed");
@@ -2285,8 +2396,22 @@ test("Audit regression: schemas strip deep_research_start, web/cross-connector e
   const user = makeTestUser(ownerId, { settings: { personalIntelligence: true, modelImprovement: true, language: "en" } });
   const waitRun = async (runId) => {
     let snap = await agentService.getRun(ownerId, runId);
-    for (let i = 0; i < 50 && snap?.status === "working"; i++) {
-      await new Promise((r) => setTimeout(r, 20));
+    for (let round = 0; round < 6; round += 1) {
+      for (let i = 0; i < 50 && snap?.status === "working"; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        snap = await agentService.getRun(ownerId, runId);
+      }
+      if (snap?.status !== "awaiting_approval") break;
+      const pendingExt = (snap.approvals || []).filter((a) => a.kind === "external_tool" && a.status === "pending");
+      if (pendingExt.length === 0) break;
+      for (const a of pendingExt) {
+        await agentService.decideApproval({
+          ownerId, runId, actionId: a.actionId, approvalToken: a.approvalToken,
+          decision: "approve", idempotencyKey: `audit_ext_appr_${a.actionId}`,
+          toolName: a.toolName, connector: a.connector, paramsHash: a.paramsHash,
+          user, requireExternalVerification: true,
+        });
+      }
       snap = await agentService.getRun(ownerId, runId);
     }
     return snap;
@@ -2403,8 +2528,9 @@ test("Audit regression: schemas strip deep_research_start, web/cross-connector e
   });
   const sForce = await waitRun(rForce.run.runId);
   assert.equal(sForce.status, "awaiting_approval");
-  assert.equal(sForce.approvals.length, 1);
-  assert.equal(sForce.approvals[0].status, "pending");
+  const pendingForceApprovals = sForce.approvals.filter((a) => a.status === "pending");
+  assert.equal(pendingForceApprovals.length, 1);
+  assert.equal(pendingForceApprovals[0].toolName, "planner_add_tasks");
   assert.equal(addedTasks.length, 0);
 
   // (d) Thread follow-up with NO connectors still sets isRestricted === true in learningLoop
@@ -2579,4 +2705,483 @@ test("Audit regression: Drive multi-replica CAS addAuthorizedFiles merge, tombst
   );
   assert.equal(await drvA.isConnected(ownerId), false);
   assert.equal(await drvB.isConnected(ownerId), false);
+});
+
+test("Google Drive folder nextPageToken pagination, noise filter, progressive chunking, >50-page PDF, 429/503 retry, and IDOR guard", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-gdrive-continuous-"));
+  const buildJobStore = new DurableStore(dir, { cloud: false, scoped: true });
+  const redis = makeFakeRedis();
+
+  // Build a real 55-page PDF (>50 pages old cap)
+  const pdfDoc = await PDFDocument.create();
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  for (let p = 1; p <= 55; p += 1) {
+    const page = pdfDoc.addPage([400, 180]);
+    page.drawText(`Page ${p} Strategic Marker`, { x: 24, y: 100, size: 12, font });
+  }
+  const pdf55Bytes = Buffer.from(await pdfDoc.save());
+
+  const bigDocText = [
+    "# INTRO_DOC_SECTION\nfunction alphaStart() {}\n" + "x".repeat(30_000),
+    "\n# MIDDLE_DOC_SECTION\nfunction betaMiddle() {}\n" + "y".repeat(30_000),
+    "\n# END_DOC_SECTION\nfunction gammaEnd() {}\n" + "z".repeat(30_000),
+  ].join("\n");
+
+  const folderId = "folder_root_12345678";
+  const subFolderId = "folder_sub_123456789";
+  const files = {
+    [folderId]: { name: "Huge Workspace", mimeType: "application/vnd.google-apps.folder", size: 0 },
+    "doc_page1_a_123456": { name: "alpha.txt", mimeType: "text/plain", content: "Alpha body" },
+    "doc_broken_1234567": { name: "broken.txt", mimeType: "text/plain", status: 500, content: "nope" },
+    "doc_page2_b_123456": { name: "beta.txt", mimeType: "text/plain", content: "Beta body" },
+    "doc_page3_c_123456": { name: "gamma.txt", mimeType: "text/plain", content: "Gamma body" },
+    "doc_big_1234567890": { name: "big-spec.md", mimeType: "text/markdown", content: bigDocText },
+    "pdf_55_pages_12345": { name: "annual-55.pdf", mimeType: "application/pdf", buffer: pdf55Bytes },
+  };
+
+  let hit429 = false;
+  let hit503 = false;
+
+  const fakeGoogle = createFakeGoogleFetch({
+    files,
+    email: "drive@example.com",
+    onRequest: (url) => {
+      if (url.startsWith("https://www.googleapis.com/drive/v3/files?")) {
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get("q") || "";
+        const pageToken = parsed.searchParams.get("pageToken") || "";
+
+        if (q.includes(folderId)) {
+          if (!pageToken) {
+            return mockResponse({
+              nextPageToken: "tok_2",
+              files: [
+                { id: "doc_page1_a_123456", name: "alpha.txt", mimeType: "text/plain", size: "10" },
+                { id: "doc_broken_1234567", name: "broken.txt", mimeType: "text/plain", size: "10" },
+                { id: "noise_png_12345678", name: "photo.png", mimeType: "image/png", size: "2000" },
+                { id: "noise_lock_1234567", name: "package-lock.json", mimeType: "text/plain", size: "50000" },
+              ],
+            });
+          }
+          if (pageToken === "tok_2") {
+            if (!hit429) {
+              hit429 = true;
+              return mockResponse({ error: { message: "Rate limit" } }, { status: 429, headers: { "Retry-After": "0" } });
+            }
+            return mockResponse({
+              nextPageToken: "tok_3",
+              files: [
+                { id: "doc_page2_b_123456", name: "beta.txt", mimeType: "text/plain", size: "9" },
+                { id: subFolderId, name: "nested", mimeType: "application/vnd.google-apps.folder" },
+              ],
+            });
+          }
+          if (pageToken === "tok_3") {
+            return mockResponse({
+              files: [
+                { id: "doc_page3_c_123456", name: "gamma.txt", mimeType: "text/plain", size: "10" },
+              ],
+            });
+          }
+        }
+        if (q.includes(subFolderId)) {
+          if (!hit503) {
+            hit503 = true;
+            return mockResponse({ error: { message: "Unavailable" } }, { status: 503 });
+          }
+          return mockResponse({
+            files: [
+              { id: "pdf_55_pages_12345", name: "annual-55.pdf", mimeType: "application/pdf", size: String(pdf55Bytes.length) },
+            ],
+          });
+        }
+      }
+      if (url.includes("/files/doc_broken_1234567?")) {
+        return mockResponse({ error: { message: "Denied" } }, { status: 403 });
+      }
+      return null;
+    },
+  });
+
+  const drive = createGoogleDriveConnector({
+    buildJobStore,
+    redis,
+    env: testDriveEnv(),
+    fetchFn: fakeGoogle.fetchFn,
+    lockDir: dir,
+    retryOptions: { maxRetries: 3, baseDelayMs: 5, maxDelayMs: 50 },
+  });
+
+  await drive.exchangeCodeAndConnect({
+    ownerId: "u-drive-big",
+    code: "ok",
+    codeVerifier: generatePkcePair().codeVerifier,
+  });
+
+  // Strict IDOR: unauthorized folder blocked before outbound Drive call
+  const callsBefore = fakeGoogle.calls.length;
+  await assert.rejects(
+    () => drive.listFolderFiles("u-drive-big", folderId),
+    (e) => errCode(e) === "GOOGLE_DRIVE_FILE_NOT_AUTHORIZED" && errStatus(e) === 403
+  );
+  assert.equal(fakeGoogle.calls.length, callsBefore);
+
+  // Authorize folder, big doc, and 55-page PDF
+  await drive.addAuthorizedFiles("u-drive-big", [
+    { fileId: folderId, name: "Huge Workspace", mimeType: "application/vnd.google-apps.folder" },
+    { fileId: "doc_big_1234567890", name: "big-spec.md", mimeType: "text/markdown" },
+    { fileId: "pdf_55_pages_12345", name: "annual-55.pdf", mimeType: "application/pdf" },
+  ]);
+
+  // 1. Folder listing follows all nextPageToken pages, retries 429 & 503, skips noise, triggers onLargeSource
+  const folderSignals = [];
+  const folderResult = await drive.readDriveFileContent("u-drive-big", folderId, {
+    onLargeSource: (evt) => folderSignals.push(evt),
+  });
+  assert.equal(hit429, true);
+  assert.equal(hit503, true);
+  assert.equal(folderResult.type, "folder");
+  assert.equal(folderResult.pagesFetched, 4); // 3 root pages + 1 nested subfolder page
+  assert.equal(folderResult.isLargeSource, true);
+  assert.ok(folderSignals.some((s) => s.source === "google-drive"));
+  assert.ok(folderResult.skippedNoiseCount >= 2); // photo.png + package-lock.json
+  assert.ok(folderResult.skippedFiles.some((f) => f.fileId === "doc_broken_1234567"));
+  assert.match(folderResult.content, /Alpha body/);
+  assert.match(folderResult.content, /Beta body/);
+  assert.match(folderResult.content, /Gamma body/);
+  assert.match(folderResult.content, /Page 55 Strategic Marker/);
+
+  // 2. Large doc (>80k chars) reads all chunks progressively without cutting off middle or end
+  const docSignals = [];
+  const bigDoc = await drive.readDriveFileContent("u-drive-big", "doc_big_1234567890", {
+    onLargeSource: (evt) => docSignals.push(evt),
+  });
+  assert.equal(bigDoc.chunked, true);
+  assert.equal(bigDoc.chunksRead, bigDoc.totalChunks);
+  assert.equal(bigDoc.isLargeSource, true);
+  assert.match(bigDoc.content, /alphaStart/);
+  assert.match(bigDoc.content, /betaMiddle/);
+  assert.match(bigDoc.content, /gammaEnd/);
+  assert.ok(docSignals.some((s) => s.reason === "large_file"));
+
+  // 3. 55-page PDF (>50 old cap) extracts page 55 and marks large source
+  const pdfSignals = [];
+  const bigPdf = await drive.readDriveFileContent("u-drive-big", "pdf_55_pages_12345", {
+    onLargeSource: (evt) => pdfSignals.push(evt),
+  });
+  assert.equal(bigPdf.pageCount, 55);
+  assert.equal(bigPdf.isLargeSource, true);
+  assert.match(bigPdf.content, /Page 1 Strategic Marker/);
+  assert.match(bigPdf.content, /Page 55 Strategic Marker/);
+  assert.ok(pdfSignals.some((s) => s.reason === "large_pdf"));
+});
+
+test("Minimalist 2-element large-source notice: SSE/persistence across Agent run and exact AZ copy in UI", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-large-notice-ui-"));
+  const buildJobStore = new DurableStore(dir, { cloud: false, scoped: true });
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  await chatRepo.ensure();
+  const ownerId = "owner-large-ui";
+  const user = makeTestUser(ownerId, { settings: { personalIntelligence: true, modelImprovement: true, language: "az" } });
+
+  let releaseTool;
+  const toolWait = new Promise((r) => { releaseTool = r; });
+  let modelTurn = 0;
+
+  const mockGithub = {
+    async isConnected() { return true; },
+    async getStatus() { return { configured: true, status: "connected", connected: true, accountLogin: "acme" }; },
+    async getCachedRepos() { return [{ owner: "acme", name: "huge-repo", fullName: "acme/huge-repo" }]; },
+    async listRepos() { return { totalCount: 1, repositories: [{ owner: "acme", name: "huge-repo", fullName: "acme/huge-repo", defaultBranch: "main" }] }; },
+    async getRepoTree(_owner, opts) {
+      opts.onLargeSource?.({ source: "github", reason: "large_file_count", fileCount: 400 });
+      await toolWait;
+      return { owner: "acme", repo: "huge-repo", ref: "main", totalFiles: 400, isLargeSource: true, entries: [{ path: "src/index.js", type: "file", size: 120 }] };
+    },
+  };
+
+  const mockVertex = () => ({
+    models: {
+      generateContent: async () => {
+        modelTurn += 1;
+        if (modelTurn === 1) {
+          return {
+            text: JSON.stringify({
+              plan: [],
+              toolCalls: [{
+                name: "github_get_repo_tree",
+                statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                repoOwner: "acme", repoName: "huge-repo", repoPath: null, repoRef: null, githubState: null, perPage: null,
+              }],
+              artifacts: [],
+              ui: null,
+              summary: "",
+              done: false,
+              codingPromptSuggested: false,
+              codingPromptSummary: null,
+            }),
+          };
+        }
+        return {
+          text: JSON.stringify({
+            plan: [],
+            toolCalls: [],
+            artifacts: [],
+            ui: null,
+            summary: "Repo analizi tamamlandı.",
+            done: true,
+            codingPromptSuggested: false,
+            codingPromptSummary: null,
+          }),
+        };
+      },
+    },
+  });
+
+  const agentService = createAgentService({
+    buildJobStore,
+    chatRepository: chatRepo,
+    githubConnector: mockGithub,
+    getVertexClientFn: mockVertex,
+    approvalSecret: "test-large-notice-secret-1234567890",
+  });
+
+  const started = await agentService.startRun({
+    ownerId,
+    prompt: "@github acme/huge-repo reposunu yoxla",
+    language: "az",
+    connectors: ["github"],
+    idempotencyKey: "large_notice_test_key_0001",
+    user,
+  });
+
+  const seenEvents = [];
+  const unsub = agentService.subscribe(started.run.runId, ownerId, (evt) => seenEvents.push(evt));
+
+  // Wait until approval card pauses the run, then approve to run github_get_repo_tree
+  let awaiting = null;
+  for (let i = 0; i < 40; i += 1) {
+    const snap = await agentService.getRun(ownerId, started.run.runId);
+    if (snap?.status === "awaiting_approval") {
+      awaiting = snap;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(awaiting && awaiting.approvals.length === 1);
+  const approval = awaiting.approvals[0];
+
+  await agentService.decideApproval({
+    ownerId,
+    runId: awaiting.runId,
+    actionId: approval.actionId,
+    approvalToken: approval.approvalToken,
+    decision: "approve",
+    idempotencyKey: "large_notice_approve_0001",
+    toolName: approval.toolName,
+    connector: approval.connector,
+    paramsHash: approval.paramsHash,
+    user,
+    requireExternalVerification: true,
+  });
+
+  // Wait until largeSourceNotice is emitted over SSE and persisted while still working
+  let workingSnap = null;
+  for (let i = 0; i < 40; i += 1) {
+    const snap = await agentService.getRun(ownerId, started.run.runId);
+    if (snap?.largeSourceNotice?.source === "github") {
+      workingSnap = snap;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(workingSnap?.largeSourceNotice?.source, "github");
+  assert.ok(seenEvents.some((e) => e.run?.largeSourceNotice?.source === "github"));
+
+  // Simulated F5 reload: thread & active runs MUST restore largeSourceNotice
+  const reloadedThread = await agentService.getThread(ownerId, started.threadId);
+  const activeRunsList = await agentService.listActiveRuns(ownerId);
+  const reloadedMsg = reloadedThread?.messages?.find((m) => m.type === "agent_run");
+  assert.equal(reloadedMsg?.agentRun?.largeSourceNotice?.source, "github");
+  assert.equal(activeRunsList[0]?.largeSourceNotice?.source, "github");
+
+  // Verify exact 2-element DOM rendering in JSDOM for BOTH GitHub and Google Drive
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost:5050/agent" });
+  const prevWindow = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevHTMLInputElement = globalThis.HTMLInputElement;
+  const prevHTMLTextAreaElement = globalThis.HTMLTextAreaElement;
+  globalThis.window = /** @type {any} */ (dom.window);
+  globalThis.document = dom.window.document;
+  globalThis.Node = dom.window.Node;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.HTMLInputElement = dom.window.HTMLInputElement;
+  globalThis.HTMLTextAreaElement = dom.window.HTMLTextAreaElement;
+
+  try {
+    const root = dom.window.document.getElementById("root");
+    const ws = createAgentWorkspace({
+      api: async (url) => {
+        if (url === "/api/agent/threads/" + started.threadId) return { thread: reloadedThread };
+        if (url === "/api/agent/connectors") return { connectors: {} };
+        if (url === "/api/agent/runs/active") return { runs: activeRunsList };
+        return {};
+      },
+      t: (key, params) => t(key, params, "az"),
+      getLanguage: () => "az",
+      formatDate: () => "2026-12-24",
+      formatTime: () => "12:00",
+      showToast: () => {},
+      renderRichText: (txt) => {
+        const p = dom.window.document.createElement("p");
+        p.textContent = txt;
+        return p;
+      },
+      isIdentityStale: () => false,
+      getState: () => ({ identityEpoch: 1, currentUser: user, plannerTasks: [], savedStrategies: [], savedChats: [] }),
+    });
+
+    ws.render(root);
+    await ws.openThread(started.threadId);
+    const ghNotice = root.querySelector(".agent-large-source-notice");
+    assert.ok(ghNotice, "GitHub large-source notice must render");
+    assert.equal(ghNotice.children.length, 2, "Must have EXACTLY 2 elements (info SVG + text)");
+    assert.equal(ghNotice.children[0].tagName.toLowerCase(), "svg");
+    assert.equal(ghNotice.children[1].tagName.toLowerCase(), "p");
+    assert.equal(
+      ghNotice.children[1].textContent,
+      "Repo həddən artıq böyükdür. Oxunması gözləniləndən çox vaxt ala bilər, bu səhifəni tərk edib daha sonra nəticəni elə buradan yoxlaya bilərsən."
+    );
+    assert.equal(ghNotice.querySelector("button"), null, "No close (X) button allowed");
+
+    // Check Google Drive wording across all 5 languages (parity & non-empty)
+    for (const lang of LANGUAGES) {
+      assert.ok(TRANSLATIONS[lang]?.agent?.largeSourceNotice?.github, `Missing ${lang} github largeSourceNotice`);
+      assert.ok(TRANSLATIONS[lang]?.agent?.largeSourceNotice?.googleDrive, `Missing ${lang} googleDrive largeSourceNotice`);
+    }
+    assert.equal(
+      t("agent.largeSourceNotice.googleDrive", {}, "az"),
+      "Bu qovluq həddən artıq böyükdür. Oxunması gözləniləndən çox vaxt ala bilər, bu səhifəni tərk edib daha sonra nəticəni elə buradan yoxlaya bilərsən."
+    );
+    ws.clearUserState?.();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDoc;
+    globalThis.Node = prevNode;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.HTMLInputElement = prevHTMLInputElement;
+    globalThis.HTMLTextAreaElement = prevHTMLTextAreaElement;
+  }
+
+  releaseTool();
+  for (let i = 0; i < 40; i += 1) {
+    const snap = await agentService.getRun(ownerId, started.run.runId);
+    if (snap?.status === "completed") break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const doneSnap = await agentService.getRun(ownerId, started.run.runId);
+  assert.equal(doneSnap?.status, "completed");
+  assert.equal(doneSnap?.largeSourceNotice?.source, "github");
+  unsub();
+  await agentService.dispose?.();
+});
+
+test("Google Drive progressive cache is never poisoned by maxChars-capped reads and folder read caps unreadFilesCount", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-drive-audit-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const buildJobStore = new DurableStore(dir, { cloud: false, scoped: true });
+  const strings = new Map();
+  const redis = {
+    isReady: true,
+    async get(k) { return strings.has(k) ? strings.get(k) : null; },
+    async set(k, v) { strings.set(k, String(v)); return "OK"; },
+    async del(k) { return strings.delete(k) ? 1 : 0; },
+  };
+  const longText = "HEADER_START " + "line content ".repeat(1800) + " TAIL_END_MARKER";
+  const folderId = "folder_audit_cap_1234";
+  const fileId = "doc_audit_cache_12345";
+  const files = {
+    [fileId]: {
+      id: fileId,
+      name: "long-spec.md",
+      mimeType: "text/markdown",
+      size: String(Buffer.byteLength(longText)),
+      modifiedTime: "2026-12-24T00:00:00Z",
+      trashed: false,
+      content: longText,
+    },
+    [folderId]: {
+      id: folderId,
+      name: "Cap Folder",
+      mimeType: "application/vnd.google-apps.folder",
+      trashed: false,
+      content: "",
+    },
+    ...Object.fromEntries(Array.from({ length: 5 }, (_, i) => {
+      const id = `folder_item_${i}_123456`;
+      return [id, {
+        id,
+        name: `note-${i}.txt`,
+        mimeType: "text/plain",
+        size: "12",
+        modifiedTime: "2026-12-24T00:00:00Z",
+        trashed: false,
+        content: "small note",
+      }];
+    })),
+  };
+  const fakeGoogle = createFakeGoogleFetch({
+    files,
+    email: "drive@example.com",
+    onRequest: (rawUrl) => {
+      const url = new URL(rawUrl);
+      if (url.pathname === "/drive/v3/files") {
+        return mockResponse({
+          files: Array.from({ length: 5 }, (_, i) => {
+            const f = files[`folder_item_${i}_123456`];
+            return { id: f.id, name: f.name, mimeType: f.mimeType, size: f.size, modifiedTime: f.modifiedTime, trashed: false };
+          }),
+        });
+      }
+      return null;
+    },
+  });
+
+  const drive = createGoogleDriveConnector({
+    buildJobStore,
+    redis,
+    env: testDriveEnv(),
+    fetchFn: fakeGoogle.fetchFn,
+    lockDir: dir,
+  });
+  await drive.exchangeCodeAndConnect({
+    ownerId: "u-drive-audit",
+    code: "ok",
+    codeVerifier: generatePkcePair().codeVerifier,
+  });
+  await drive.addAuthorizedFiles("u-drive-audit", [
+    { fileId, name: "long-spec.md", mimeType: "text/markdown" },
+    { fileId: folderId, name: "Cap Folder", mimeType: "application/vnd.google-apps.folder" },
+  ]);
+
+  // 1. Capped read caches only under mode="capped" and must NOT poison progressive read
+  const capped = await drive.readDriveFileContent("u-drive-audit", fileId, { maxChars: 250 });
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.content.includes("TAIL_END_MARKER"), false);
+
+  const progressive = await drive.readDriveFileContent("u-drive-audit", fileId);
+  assert.equal(progressive.truncated, false);
+  assert.equal(progressive.chunked, true);
+  assert.match(progressive.content, /TAIL_END_MARKER|\[Chunk 2\//);
+
+  // 2. Folder read honors maxReadFiles cap and reports unreadFilesCount
+  const cappedFolder = await drive.readFolderContents("u-drive-audit", folderId, { maxReadFiles: 2 });
+  assert.equal(cappedFolder.filesRead, 2);
+  assert.equal(cappedFolder.unreadFilesCount, 3);
+  assert.equal(cappedFolder.truncated, true);
+  assert.equal(cappedFolder.isLargeSource, true);
 });

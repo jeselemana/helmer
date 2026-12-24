@@ -5,7 +5,7 @@ import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, cancelGoogleOneTap, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
-import { createAgentWorkspace } from "./agent.js?v=1.3";
+import { createAgentWorkspace } from "./agent.js?v=1.4";
 import {
   t,
   getLanguage, LANGUAGES, nextLanguage, isLanguage, localeFor,
@@ -4542,6 +4542,69 @@ const agentWorkspace = createAgentWorkspace({
   },
   openPersonalizationSettings: () => {
     openSettings("experience");
+  },
+  onNavigate: (target, anchorEl) => {
+    if (target === "chat") {
+      if (state.mode !== "ask") setMode("ask");
+      else navigateHome();
+      return;
+    }
+    if (target === "home") {
+      navigateHome();
+      return;
+    }
+    if (target === "planner") {
+      if (!state.currentUser) {
+        openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.planner);
+        return;
+      }
+      state.view = "planner";
+      syncNav();
+      render();
+      loadPlannerTasks();
+      return;
+    }
+    if (target === "deep-research") {
+      navigateToDeepResearch();
+      return;
+    }
+    if (target === "archive") {
+      if (!state.currentUser) {
+        openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.strategy);
+        return;
+      }
+      state.view = "list";
+      syncNav();
+      render();
+      return;
+    }
+    if (target === "search") {
+      openSearchModal();
+      return;
+    }
+    if (target === "install") {
+      handleInstallAppClick();
+      return;
+    }
+    if (target === "whats-new") {
+      document.getElementById("railWhatsNewButton")?.click();
+      return;
+    }
+    if (target === "faq") {
+      window.location.href = "/faq";
+      return;
+    }
+    if (target === "account") {
+      openUserProfileMenu(anchorEl || accountButton);
+      return;
+    }
+    if (target === "language") {
+      railLangToggleButton?.click();
+      return;
+    }
+    if (target === "theme") {
+      document.getElementById("railThemeToggleButton")?.click();
+    }
   },
 });
 

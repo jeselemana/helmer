@@ -411,7 +411,39 @@ export default {
         "priority": "Приоритет"
       },
       "approvedToast": "Изменение подтверждено и применено.",
-      "rejectedToast": "Предложенное изменение отклонено."
+      "rejectedToast": "Предложенное изменение отклонено.",
+      "externalTitle": "Использовать {integration} для этого ответа?",
+      "externalApprove": "Разрешить",
+      "externalReject": "Отклонить",
+      "externalApproving": "Разрешение…",
+      "externalApprovedStatus": "Использование {integration} разрешено",
+      "externalRejectedStatus": "Отклонено",
+      "externalDetails": {
+        "githubListRepos": "Проверить только названия разрешённых вами репозиториев",
+        "githubListReposQuery": "Найти «{query}» среди разрешённых вами репозиториев",
+        "githubRepoTree": "Структура файлов · {repo}",
+        "githubReadFile": "Чтение файла · {repo} · {path}",
+        "githubListCommits": "Последние коммиты · {repo}",
+        "githubListIssues": "Список issue · {repo}",
+        "githubListPullRequests": "Список pull request · {repo}",
+        "githubSelectRepo": "Выбор репозитория",
+        "githubSelectRepoQuery": "Выбор репозитория · {query}",
+        "driveListFiles": "Проверить только названия уже выбранных вами файлов — весь Drive не читается",
+        "driveListFilesQuery": "Найти «{query}» только среди уже выбранных вами файлов — весь Drive не читается",
+        "driveReadFile": "Чтение файла · {name}"
+      }
+    },
+    "a2ui": {
+      "streamingBlock": "Подготовка структурированного блока…",
+      "openLink": "Откроется в новой вкладке",
+      "progressAria": "Прогресс: {percent}%",
+      "chartTotal": "Всего",
+      "chartFallbackNote": "Данные графика неполные, показаны в виде таблицы.",
+      "statusLabels": {
+        "todo": "Ожидает",
+        "in_progress": "В процессе",
+        "done": "Готово"
+      }
     },
     "artifacts": {
       "roadmap": "Дорожная карта",
@@ -446,6 +478,19 @@ export default {
         "yesterday": "Вчера",
         "earlier": "Ранее"
       }
+    },
+    "sidebar": {
+      "label": "Навигация Agent",
+      "collapse": "Свернуть меню",
+      "expand": "Развернуть меню",
+      "openMenu": "Открыть меню",
+      "closeMenu": "Закрыть меню",
+      "more": "Ещё",
+      "recentRuns": "Недавние запуски",
+      "viewAllActivity": "Вся активность",
+      "emptyGuest": "Войдите, чтобы видеть историю запусков Agent.",
+      "lightMode": "Светлая тема",
+      "darkMode": "Тёмная тема"
     },
     "connectors": {
       "title": "Доступы и подключения",
@@ -596,6 +641,16 @@ export default {
       "confirm": "Да",
       "promptWithRepo": "Подготовь готовый к вставке, исполняемый промпт для агента кодирования (Antigravity/Codex), чтобы исправить серьёзную проблему в коде репозитория \"{repo}\" ({summary}). Укажи точные пути к файлам, номера строк и имена функций, первопричину и требования к тестам.",
       "promptWithoutRepo": "Подготовь готовый к вставке, исполняемый промпт для агента кодирования (Antigravity/Codex), чтобы исправить серьёзную проблему в коде ({summary}). Укажи точные пути к файлам, номера строк и имена функций, первопричину и требования к тестам."
+    },
+    "largeSourceNotice": {
+      "github": "Репозиторий очень большой. Чтение может занять больше времени, чем обычно — вы можете покинуть эту страницу и проверить результат здесь позже.",
+      "googleDrive": "Эта папка очень большая. Чтение может занять больше времени, чем обычно — вы можете покинуть эту страницу и проверить результат здесь позже."
+    },
+    "recoveryBanner": {
+      "lead": "Последняя задача не удалась.",
+      "prompt": "Попробовать снова?",
+      "retry": "Продолжить",
+      "closeLabel": "Закрыть"
     },
     "guest": {
       "title": "Войдите, чтобы использовать Helmer Agent",

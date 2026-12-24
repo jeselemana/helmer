@@ -411,7 +411,39 @@ export default {
         "priority": "Öncelik"
       },
       "approvedToast": "Değişiklik onaylandı ve uygulandı.",
-      "rejectedToast": "Önerilen değişiklik reddedildi."
+      "rejectedToast": "Önerilen değişiklik reddedildi.",
+      "externalTitle": "Bu yanıtta {integration} kullanılsın mı?",
+      "externalApprove": "İzin ver",
+      "externalReject": "Reddet",
+      "externalApproving": "İzin veriliyor…",
+      "externalApprovedStatus": "{integration} kullanımına izin verildi",
+      "externalRejectedStatus": "Reddedildi",
+      "externalDetails": {
+        "githubListRepos": "Yalnızca izin verdiğiniz depoların adlarına bakayım",
+        "githubListReposQuery": "İzin verdiğiniz depolar arasında “{query}” arayayım",
+        "githubRepoTree": "Dosya ağacını oku · {repo}",
+        "githubReadFile": "Dosya okuma · {repo} · {path}",
+        "githubListCommits": "Son commit'ler · {repo}",
+        "githubListIssues": "Issue listesi · {repo}",
+        "githubListPullRequests": "Pull Request listesi · {repo}",
+        "githubSelectRepo": "Depo seçimi",
+        "githubSelectRepoQuery": "Depo seçimi · {query}",
+        "driveListFiles": "Yalnızca seçip izin verdiğiniz dosya adlarına bakayım — tüm Drive'ınız okunmaz",
+        "driveListFilesQuery": "Seçip izin verdiğiniz dosyalar arasında “{query}” arayayım — tüm Drive'ınız okunmaz",
+        "driveReadFile": "Dosya okuma · {name}"
+      }
+    },
+    "a2ui": {
+      "streamingBlock": "Yapılandırılmış blok hazırlanıyor…",
+      "openLink": "Yeni sekmede açılır",
+      "progressAria": "İlerleme: %{percent}",
+      "chartTotal": "Toplam",
+      "chartFallbackNote": "Grafik verisi eksik olduğu için tablo olarak gösteriliyor.",
+      "statusLabels": {
+        "todo": "Bekliyor",
+        "in_progress": "Devam ediyor",
+        "done": "Tamamlandı"
+      }
     },
     "artifacts": {
       "roadmap": "Yol haritası",
@@ -446,6 +478,19 @@ export default {
         "yesterday": "Dün",
         "earlier": "Daha önce"
       }
+    },
+    "sidebar": {
+      "label": "Agent navigasyonu",
+      "collapse": "Menüyü daralt",
+      "expand": "Menüyü genişlet",
+      "openMenu": "Menüyü aç",
+      "closeMenu": "Menüyü kapat",
+      "more": "Daha fazla",
+      "recentRuns": "Son çalıştırmalar",
+      "viewAllActivity": "Tüm etkinliği gör",
+      "emptyGuest": "Çalıştırma geçmişinizi görmek için giriş yapın.",
+      "lightMode": "Açık tema",
+      "darkMode": "Koyu tema"
     },
     "connectors": {
       "title": "İzinler ve Bağlantılar",
@@ -596,6 +641,16 @@ export default {
       "confirm": "Evet",
       "promptWithRepo": "\"{repo}\" reposunda tespit edilen ciddi kod sorunu ({summary}) için kodlama ajanına (Antigravity/Codex) doğrudan yapıştırılabilir, çalıştırılabilir bir prompt hazırla. Somut dosya yollarını, satır ve fonksiyon adlarını, kök nedeni ve test gereksinimlerini açıkça belirt.",
       "promptWithoutRepo": "Tespit edilen ciddi kod sorunu ({summary}) için kodlama ajanına (Antigravity/Codex) doğrudan yapıştırılabilir, çalıştırılabilir bir prompt hazırla. Somut dosya yollarını, satır ve fonksiyon adlarını, kök nedeni ve test gereksinimlerini açıkça belirt."
+    },
+    "largeSourceNotice": {
+      "github": "Repo oldukça büyük. Okunması beklenenden uzun sürebilir, bu sayfadan ayrılıp sonucu daha sonra yine buradan kontrol edebilirsin.",
+      "googleDrive": "Bu klasör oldukça büyük. Okunması beklenenden uzun sürebilir, bu sayfadan ayrılıp sonucu daha sonra yine buradan kontrol edebilirsin."
+    },
+    "recoveryBanner": {
+      "lead": "Son görev başarısız oldu.",
+      "prompt": "Tekrar deneyelim mi?",
+      "retry": "Devam et",
+      "closeLabel": "Kapat"
     },
     "guest": {
       "title": "Helmer Agent için giriş yapın",

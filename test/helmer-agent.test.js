@@ -117,6 +117,34 @@ function makeAgentTurn(overrides = {}) {
   };
 }
 
+async function approveAllPendingExternal(service, ownerId, runId) {
+  let current = await service.getRun(ownerId, runId);
+  for (let round = 0; round < 6 && current; round += 1) {
+    if (current.status === "working") {
+      current = await waitForRunStatus(service, ownerId, runId, ["awaiting_approval", "completed", "stopped", "failed"]);
+    }
+    if (current.status !== "awaiting_approval") return current;
+    const pending = (current.approvals || []).filter((a) => a.kind === "external_tool" && a.status === "pending");
+    if (pending.length === 0) return current;
+    for (const action of pending) {
+      await service.decideApproval({
+        ownerId,
+        runId,
+        actionId: action.actionId,
+        approvalToken: action.approvalToken,
+        decision: "approve",
+        idempotencyKey: `idem_ext_approve_${action.actionId}`,
+        toolName: action.toolName,
+        connector: action.connector,
+        paramsHash: action.paramsHash,
+        requireExternalVerification: true,
+      });
+    }
+    current = await waitForRunStatus(service, ownerId, runId, ["awaiting_approval", "completed", "stopped", "failed"]);
+  }
+  return current;
+}
+
 test("1. Auto routing: low/medium default to gemini-helium and high/complex route to gpt-6.2-sol with dynamic efforts", () => {
   const trivial = resolveAgentAutoRoute({ prompt: "List tasks" });
   assert.equal(trivial.model, AGENT_HELIUM_MODEL);
@@ -2126,8 +2154,8 @@ test("17. P1 #5, #6, #7, #9 & P2 #10-14: connector cleanup, Ask research isolati
   assert.match(agentJs, /cleanDisplayTitle\(item\.title\)/);
   assert.doesNotMatch(agentJs, /newBtn\.title\s*=/);
   assert.match(agentCss, /\.workspace\.workspace-agent:has\(\.ask-shell\.is-empty\)/);
-  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.3"/);
-  assert.match(indexHtml, /href="\/agent\.css\?v=1\.2"/);
+  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.4"/);
+  assert.match(indexHtml, /href="\/agent\.css\?v=1\.3"/);
   assert.doesNotMatch(agentJs, /agent-ghost-btn is-danger/);
   assert.match(agentJs, /agent-zero-cards-wrap/);
   assert.match(agentJs, /\[\.\.\.cards, appsCard\]/);
@@ -2379,7 +2407,10 @@ test("Agent auto-routes Azerbaijani suffixed GitHub queries without @ and blocks
       language: "az",
       user,
     });
-    const done = await waitForRunStatus(service, ownerId, started.run.runId, "completed");
+    const awaiting = await waitForRunStatus(service, ownerId, started.run.runId, "awaiting_approval");
+    assert.equal(listCommitsCalls.length, commitsBefore, `GitHub must wait for approval for: ${prompt}`);
+    assert.equal(awaiting.approvals[0]?.toolName, "github_list_commits");
+    const done = await approveAllPendingExternal(service, ownerId, started.run.runId);
     assert.equal(done.status, "completed", `Run failed for: ${prompt}`);
     assert.deepEqual(done.usedConnectors, ["github"], `Expected github used for: ${prompt}`);
     assert.ok(turnLog[startIdx]?.hasGithubSystem, `Expected GitHub system addendum for: ${prompt}`);
@@ -2521,7 +2552,11 @@ test("Agent auto-routed Google Drive with >=1 files returns zero-LLM choose_file
     language: "az",
     user,
   });
-  const contDone = await waitForRunStatus(service, ownerId, cont.run.runId, "completed");
+  const contAwait = await waitForRunStatus(service, ownerId, cont.run.runId, "awaiting_approval");
+  assert.deepEqual(readIds, [], "Google Drive must wait for approval");
+  assert.equal(contAwait.approvals.length, 1);
+  assert.equal(contAwait.approvals[0].toolName, "google_drive_read_file");
+  const contDone = await approveAllPendingExternal(service, ownerId, cont.run.runId);
   assert.equal(contDone.status, "completed");
   assert.deepEqual(readIds, ["auto_drv_file_001"]);
   assert.ok(contDone.steps.some((s) => s.toolName === "google_drive_read_file" && s.status === "blocked"));
@@ -2702,7 +2737,7 @@ test("GitHub coding-agent handoff: strict 2-condition backend gate, sanitization
     language: "az",
     user,
   });
-  const bugDone = await waitForRunStatus(service, ownerId, bugStart.run.runId, "completed");
+  const bugDone = await approveAllPendingExternal(service, ownerId, bugStart.run.runId);
   assert.ok(bugDone.usedConnectors.includes("github"));
   assert.ok(bugDone.codingAgentHandoff);
   assert.equal(bugDone.codingAgentHandoff.kind, "coding_prompt");
@@ -2727,7 +2762,7 @@ test("GitHub coding-agent handoff: strict 2-condition backend gate, sanitization
     language: "az",
     user,
   });
-  const sumDone = await waitForRunStatus(service, ownerId, sumStart.run.runId, "completed");
+  const sumDone = await approveAllPendingExternal(service, ownerId, sumStart.run.runId);
   assert.ok(sumDone.usedConnectors.includes("github"));
   assert.equal(sumDone.codingAgentHandoff, null);
 
@@ -2743,7 +2778,7 @@ test("GitHub coding-agent handoff: strict 2-condition backend gate, sanitization
     language: "az",
     user,
   });
-  const ghFailDone = await waitForRunStatus(service, ownerId, ghFailStart.run.runId, "completed");
+  const ghFailDone = await approveAllPendingExternal(service, ownerId, ghFailStart.run.runId);
   assert.equal(ghFailDone.usedConnectors.includes("github"), false);
   assert.equal(ghFailDone.codingAgentHandoff, null);
   readShouldFail = false;

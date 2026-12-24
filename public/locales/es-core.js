@@ -411,7 +411,39 @@ export default {
         "priority": "Prioridad"
       },
       "approvedToast": "Cambio aprobado y aplicado.",
-      "rejectedToast": "Cambio propuesto rechazado."
+      "rejectedToast": "Cambio propuesto rechazado.",
+      "externalTitle": "¿Usar {integration} para esta respuesta?",
+      "externalApprove": "Permitir",
+      "externalReject": "Rechazar",
+      "externalApproving": "Permitiendo…",
+      "externalApprovedStatus": "Se permitió usar {integration}",
+      "externalRejectedStatus": "Rechazado",
+      "externalDetails": {
+        "githubListRepos": "Revisar solo los nombres de los repositorios que autorizaste",
+        "githubListReposQuery": "Buscar “{query}” en los repositorios que autorizaste",
+        "githubRepoTree": "Leer estructura · {repo}",
+        "githubReadFile": "Leer archivo · {repo} · {path}",
+        "githubListCommits": "Ver commits recientes · {repo}",
+        "githubListIssues": "Listar issues · {repo}",
+        "githubListPullRequests": "Listar pull requests · {repo}",
+        "githubSelectRepo": "Seleccionar repositorio",
+        "githubSelectRepoQuery": "Seleccionar repositorio · {query}",
+        "driveListFiles": "Revisar solo los nombres de los archivos que ya seleccionaste — no se lee todo tu Drive",
+        "driveListFilesQuery": "Buscar “{query}” solo entre los archivos que ya seleccionaste — no se lee todo tu Drive",
+        "driveReadFile": "Leer archivo · {name}"
+      }
+    },
+    "a2ui": {
+      "streamingBlock": "Preparando bloque estructurado…",
+      "openLink": "Se abre en una pestaña nueva",
+      "progressAria": "Progreso: {percent}%",
+      "chartTotal": "Total",
+      "chartFallbackNote": "Datos del gráfico incompletos; se muestran como tabla.",
+      "statusLabels": {
+        "todo": "Pendiente",
+        "in_progress": "En curso",
+        "done": "Completado"
+      }
     },
     "artifacts": {
       "roadmap": "Hoja de ruta",
@@ -446,6 +478,19 @@ export default {
         "yesterday": "Ayer",
         "earlier": "Anteriores"
       }
+    },
+    "sidebar": {
+      "label": "Navegación de Agent",
+      "collapse": "Contraer barra lateral",
+      "expand": "Expandir barra lateral",
+      "openMenu": "Abrir menú",
+      "closeMenu": "Cerrar menú",
+      "more": "Más",
+      "recentRuns": "Ejecuciones recientes",
+      "viewAllActivity": "Ver toda la actividad",
+      "emptyGuest": "Inicia sesión para ver el historial de ejecuciones.",
+      "lightMode": "Modo claro",
+      "darkMode": "Modo oscuro"
     },
     "connectors": {
       "title": "Permisos y conectores",
@@ -596,6 +641,16 @@ export default {
       "confirm": "Sí",
       "promptWithRepo": "Prepara un prompt ejecutable listo para pegar en un agente de programación (Antigravity/Codex) para corregir el problema grave encontrado en \"{repo}\" ({summary}). Incluye rutas de archivo exactas, líneas y nombres de funciones, causa raíz y requisitos de pruebas.",
       "promptWithoutRepo": "Prepara un prompt ejecutable listo para pegar en un agente de programación (Antigravity/Codex) para corregir el problema grave encontrado ({summary}). Incluye rutas de archivo exactas, líneas y nombres de funciones, causa raíz y requisitos de pruebas."
+    },
+    "largeSourceNotice": {
+      "github": "El repositorio es muy grande. Leerlo puede tardar más de lo esperado; puedes salir de esta página y revisar el resultado aquí más tarde.",
+      "googleDrive": "Esta carpeta es muy grande. Leerla puede tardar más de lo esperado; puedes salir de esta página y revisar el resultado aquí más tarde."
+    },
+    "recoveryBanner": {
+      "lead": "La última tarea falló.",
+      "prompt": "¿Lo intentamos de nuevo?",
+      "retry": "Continuar",
+      "closeLabel": "Cerrar"
     },
     "guest": {
       "title": "Inicia sesión para usar Helmer Agent",

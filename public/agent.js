@@ -1,7 +1,20 @@
 /// <reference path="../types/browser.d.ts" />
 
+import {
+  adaptLegacyArtifactsToA2UI,
+  formatA2UIBlocksAsText,
+  parseA2UIContent,
+  renderA2UIApprovalCard,
+  renderA2UIBlocks,
+  sanitizeA2UIBlocks,
+} from "./agent-a2ui.js";
+
 const SESSION_THREAD_KEY = "helmer_active_agent_thread";
 const SESSION_PENDING_CONNECTOR_KEY = "helmer_agent_pending_connector_run";
+const SIDEBAR_COLLAPSED_KEY = "helmer_agent_sidebar_collapsed";
+const RECOVERY_SEEN_KEY_PREFIX = "helmer_agent_recovery_seen_v1:";
+const RECOVERY_SEEN_MAX_ENTRIES = 100;
+const SIDEBAR_DRAWER_BREAKPOINT = 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONNECTOR_IDS = ["build", "planner", "ask"];
 const THIRD_PARTY_CONNECTORS = Object.freeze([
@@ -142,6 +155,7 @@ function loadGooglePickerApi() {
 }
 
 function driveMimeBadgeLabel(mimeType) {
+  if (mimeType === "application/vnd.google-apps.folder") return "FOLDER";
   if (mimeType === "application/vnd.google-apps.document") return "DOCS";
   if (mimeType === "application/vnd.google-apps.spreadsheet") return "SHEETS";
   if (mimeType === "application/pdf") return "PDF";
@@ -443,8 +457,24 @@ export function createAgentWorkspace({
   onFeedback = (_interactionId, _signal) => {},
   openAuthModal = () => {},
   openPersonalizationSettings = () => {},
+  onNavigate = (_target, _anchorEl) => {},
 }) {
+  function readSidebarCollapsed() {
+    try {
+      return typeof localStorage !== "undefined" && localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function isDrawerViewport() {
+    return typeof window !== "undefined" && window.innerWidth <= SIDEBAR_DRAWER_BREAKPOINT;
+  }
+
   let rootContainer = null;
+  let sidebarCollapsed = readSidebarCollapsed();
+  let sidebarDrawerOpen = false;
+  let sidebarMoreOpen = false;
   let threads = [];
   let activeThreadId = null;
   let activeThread = null;
@@ -490,6 +520,235 @@ export function createAgentWorkspace({
   let animateConnectorsEnter = false;
   let ambientIntroStartedAt = 0;
   let currentZeroCards = [];
+  let recoveryNotice = null;
+  let recoveryRetrying = false;
+  let recoveryCloseTimer = null;
+  let recoveryAnimatedRunId = null;
+  let viewTransitionTimer = null;
+  let lastKnownOwnerId = null;
+  const recoverySeenFallbackByOwner = new Map();
+
+  function cancelViewTransitionTimer() {
+    if (viewTransitionTimer) {
+      clearTimeout(viewTransitionTimer);
+      viewTransitionTimer = null;
+    }
+  }
+
+  function recoveryStorageKey(ownerId) {
+    if (!ownerId) return null;
+    return `${RECOVERY_SEEN_KEY_PREFIX}${encodeURIComponent(String(ownerId))}`;
+  }
+
+  function readRecoverySeenEntries(ownerId) {
+    if (ownerId) lastKnownOwnerId = ownerId;
+    const key = recoveryStorageKey(ownerId);
+    if (!key) return [];
+    const fallback = recoverySeenFallbackByOwner.get(ownerId) || [];
+    try {
+      if (typeof localStorage === "undefined") return fallback;
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.entries) ? parsed.entries : []);
+      const valid = list.filter((item) => item && typeof item.runId === "string" && UUID_RE.test(item.runId));
+      recoverySeenFallbackByOwner.set(ownerId, valid);
+      return valid;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function hasSeenRecoveryRun(ownerId, runId) {
+    if (!ownerId || !runId) return true;
+    return readRecoverySeenEntries(ownerId).some((item) => item.runId === runId);
+  }
+
+  function markRecoveryRunSeen(ownerId, runId, reason = "shown") {
+    if (!ownerId || !runId || !UUID_RE.test(runId)) return;
+    lastKnownOwnerId = ownerId;
+    const safeReason = reason === "dismissed" || reason === "retried" ? reason : "shown";
+    const entries = readRecoverySeenEntries(ownerId).filter((item) => item.runId !== runId);
+    entries.push({ runId, state: safeReason, at: Date.now() });
+    const pruned = entries.slice(-RECOVERY_SEEN_MAX_ENTRIES);
+    recoverySeenFallbackByOwner.set(ownerId, pruned);
+    const key = recoveryStorageKey(ownerId);
+    if (!key) return;
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(key, JSON.stringify({ entries: pruned }));
+      }
+    } catch {
+      // Ignore storage quota / privacy mode failures
+    }
+  }
+
+  function cancelRecoveryCloseTimer() {
+    if (recoveryCloseTimer) {
+      clearTimeout(recoveryCloseTimer);
+      recoveryCloseTimer = null;
+    }
+  }
+
+  function evaluateRecoveryNotice() {
+    const state = getState();
+    const ownerId = state?.currentUser?.id || null;
+    if (!ownerId || !isPersonalizationEnabled()) {
+      recoveryNotice = null;
+      return;
+    }
+    lastKnownOwnerId = ownerId;
+    const isZero = !activeThread && !loadingThread && !connectorsOpen;
+    if (!isZero) return;
+    if (activeRuns.some((r) => r?.status === "working" || r?.status === "awaiting_approval")) return;
+
+    if (!Array.isArray(threads) || threads.length === 0) return;
+    if (threads.some((th) => th?.status === "working" || th?.status === "awaiting_approval")) return;
+    const sorted = [...threads].sort((a, b) => {
+      const aTime = Number(new Date(a?.updatedAt || a?.createdAt || 0).getTime()) || 0;
+      const bTime = Number(new Date(b?.updatedAt || b?.createdAt || 0).getTime()) || 0;
+      return bTime - aTime;
+    });
+    const latest = sorted[0];
+    if (!latest || latest.status !== "failed") return;
+    const runId = typeof latest.activeRunId === "string" ? latest.activeRunId : "";
+    const threadId = typeof latest.id === "string" ? latest.id : "";
+    if (!UUID_RE.test(runId) || !UUID_RE.test(threadId)) return;
+
+    if (recoveryNotice && recoveryNotice.runId === runId && recoveryNotice.ownerId === ownerId) {
+      return;
+    }
+    if (hasSeenRecoveryRun(ownerId, runId)) return;
+
+    cancelRecoveryCloseTimer();
+    recoveryNotice = { runId, threadId, ownerId, closing: false };
+    markRecoveryRunSeen(ownerId, runId, "shown");
+  }
+
+  function dismissRecoveryNotice() {
+    if (!recoveryNotice || recoveryNotice.closing) return;
+    const { ownerId, runId } = recoveryNotice;
+    markRecoveryRunSeen(ownerId, runId, "dismissed");
+    recoveryNotice = { ...recoveryNotice, closing: true };
+    const bannerEl = rootContainer?.querySelector(".agent-recovery-banner");
+    if (!bannerEl || prefersReducedMotion()) {
+      cancelRecoveryCloseTimer();
+      recoveryNotice = null;
+      if (bannerEl) bannerEl.remove();
+      else repaint();
+      return;
+    }
+    bannerEl.classList.add("is-closing");
+    cancelRecoveryCloseTimer();
+    recoveryCloseTimer = setTimeout(() => {
+      recoveryCloseTimer = null;
+      if (recoveryNotice?.runId === runId && recoveryNotice.closing) {
+        recoveryNotice = null;
+      }
+      const liveEl = rootContainer?.querySelector(".agent-recovery-banner");
+      if (liveEl) liveEl.remove();
+    }, 200);
+  }
+
+  async function retryFromRecoveryNotice() {
+    if (!recoveryNotice || recoveryRetrying) return;
+    const { ownerId, runId } = recoveryNotice;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || expectedUserId !== ownerId || !isPersonalizationEnabled()) {
+      recoveryNotice = null;
+      repaint();
+      return;
+    }
+
+    recoveryRetrying = true;
+    cancelRecoveryCloseTimer();
+    markRecoveryRunSeen(ownerId, runId, "retried");
+    recoveryNotice = null;
+    repaint();
+
+    try {
+      const data = await api(`/api/agent/runs/${encodeURIComponent(runId)}`);
+      if (isIdentityStale(epoch, expectedUserId)) {
+        recoveryRetrying = false;
+        return;
+      }
+      const run = data?.run;
+      const prompt = typeof run?.prompt === "string" ? run.prompt.trim() : "";
+      if (!run || run.status !== "failed" || !prompt) {
+        recoveryRetrying = false;
+        showToast(t("agent.errors.loadFailed"), "error");
+        return;
+      }
+      const connectorsOverride = Array.isArray(run.requestedConnectors) && run.requestedConnectors.length > 0
+        ? run.requestedConnectors.filter((id) => EXTERNAL_CONNECTOR_IDS.includes(id))
+        : null;
+      recoveryRetrying = false;
+      await submitPrompt(prompt, {
+        ...(connectorsOverride && connectorsOverride.length > 0 ? { connectorsOverride } : {}),
+      });
+    } catch {
+      recoveryRetrying = false;
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.errors.loadFailed"), "error");
+      }
+    }
+  }
+
+  function buildRecoveryBanner() {
+    if (!recoveryNotice) return null;
+    const shouldAnimate = recoveryAnimatedRunId !== recoveryNotice.runId && !recoveryNotice.closing && !prefersReducedMotion();
+    if (shouldAnimate) {
+      recoveryAnimatedRunId = recoveryNotice.runId;
+    }
+    const classes = ["agent-recovery-banner"];
+    if (shouldAnimate) classes.push("is-entering");
+    if (recoveryNotice.closing) classes.push("is-closing");
+
+    const banner = el("div", classes.join(" "));
+    banner.setAttribute("role", "status");
+    banner.setAttribute("aria-live", "polite");
+    banner.dataset.runId = recoveryNotice.runId;
+
+    const content = el("div", "agent-recovery-banner-content");
+    const iconWrap = el("span", "agent-recovery-banner-icon");
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.appendChild(createSvgIcon([
+      { d: "M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" },
+    ], 19, "0 0 24 24", 1.65));
+
+    const message = el("span", "agent-recovery-banner-text");
+    message.append(
+      el("span", "agent-recovery-banner-lead", t("agent.recoveryBanner.lead")),
+      document.createTextNode(" "),
+      el("span", "agent-recovery-banner-cta-text", t("agent.recoveryBanner.prompt"))
+    );
+    content.append(iconWrap, message);
+
+    const actions = el("div", "agent-recovery-banner-actions");
+
+    const retryBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-recovery-banner-retry", t("agent.recoveryBanner.retry")));
+    retryBtn.type = "button";
+    retryBtn.addEventListener("click", () => {
+      void retryFromRecoveryNotice();
+    });
+
+    const closeBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-recovery-banner-close"));
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", t("agent.recoveryBanner.closeLabel"));
+    closeBtn.appendChild(createSvgIcon([
+      { d: "M18 6 6 18" },
+      { d: "m6 6 12 12" },
+    ], 14, "0 0 24 24", 1.75));
+    closeBtn.addEventListener("click", () => {
+      dismissRecoveryNotice();
+    });
+
+    actions.append(retryBtn, closeBtn);
+    banner.append(content, actions);
+    return banner;
+  }
   const expandedRuns = new Set();
   const expandedTools = new Set();
   const seenBlocks = new Set();
@@ -557,8 +816,85 @@ export function createAgentWorkspace({
         else if (openConnectedAppRunId) setOpenConnectedAppRun(null);
         else if (plusMenuOpen) setPlusMenuOpen(false);
         else if (activityOpen) setActivityOpen(false);
+        else if (sidebarDrawerOpen) setSidebarDrawerOpen(false);
       }
     });
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", () => {
+        if (!isDrawerViewport() && sidebarDrawerOpen) {
+          setSidebarDrawerOpen(false);
+        }
+      });
+    }
+  }
+
+  function setSidebarCollapsed(nextCollapsed) {
+    sidebarCollapsed = Boolean(nextCollapsed);
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? "1" : "0");
+    } catch {
+      // Ignore storage quota / privacy mode failures
+    }
+    if (sidebarCollapsed) {
+      sidebarMoreOpen = false;
+    }
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const shell = rootContainer.querySelector(".agent-shell");
+    const sb = rootContainer.querySelector(".agent-adaptive-sidebar");
+    const collapseBtn = rootContainer.querySelector(".agent-sb-collapse-btn");
+    const moreMenu = rootContainer.querySelector(".agent-sb-more-menu");
+    const moreToggle = rootContainer.querySelector(".agent-sb-more-toggle");
+    if (shell instanceof HTMLElement) {
+      shell.classList.toggle("is-sidebar-collapsed", sidebarCollapsed);
+    }
+    if (sb instanceof HTMLElement) {
+      sb.classList.toggle("is-collapsed", sidebarCollapsed);
+    }
+    if (collapseBtn instanceof HTMLElement) {
+      const label = t(sidebarCollapsed ? "agent.sidebar.expand" : "agent.sidebar.collapse");
+      collapseBtn.setAttribute("aria-label", label);
+      collapseBtn.setAttribute("aria-expanded", String(!sidebarCollapsed));
+      collapseBtn.setAttribute("data-tooltip", label);
+    }
+    if (sidebarCollapsed && moreMenu instanceof HTMLElement) {
+      moreMenu.hidden = true;
+    }
+    if (sidebarCollapsed && moreToggle instanceof HTMLElement) {
+      moreToggle.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function setSidebarDrawerOpen(nextOpen) {
+    sidebarDrawerOpen = Boolean(nextOpen);
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const sb = rootContainer.querySelector(".agent-adaptive-sidebar");
+    const backdrop = rootContainer.querySelector(".agent-sb-backdrop");
+    const menuBtn = rootContainer.querySelector(".agent-sb-menu-btn");
+    if (sb instanceof HTMLElement) {
+      sb.classList.toggle("is-drawer-open", sidebarDrawerOpen);
+      if (isDrawerViewport()) {
+        sb.setAttribute("aria-hidden", String(!sidebarDrawerOpen));
+        if ("inert" in sb) sb.inert = !sidebarDrawerOpen;
+      }
+    }
+    if (backdrop instanceof HTMLElement) {
+      backdrop.classList.toggle("is-open", sidebarDrawerOpen);
+      backdrop.setAttribute("aria-hidden", String(!sidebarDrawerOpen));
+    }
+    if (menuBtn instanceof HTMLElement) {
+      menuBtn.setAttribute("aria-expanded", String(sidebarDrawerOpen));
+    }
+    if (sidebarDrawerOpen) {
+      const closeBtn = rootContainer.querySelector(".agent-sb-close-btn");
+      if (closeBtn instanceof HTMLElement) {
+        requestAnimationFrame(() => closeBtn.focus());
+      }
+    }
+  }
+
+  function handleSidebarNav(target, anchorEl) {
+    if (isDrawerViewport()) setSidebarDrawerOpen(false);
+    onNavigate(target, anchorEl);
   }
 
   function setOpenConnectedAppRun(runId) {
@@ -1270,7 +1606,11 @@ export function createAgentWorkspace({
     const view = rootContainer.querySelector(".agent-connectors-view");
     if (view instanceof HTMLElement) {
       view.classList.add("is-exiting");
-      setTimeout(doClose, 175);
+      cancelViewTransitionTimer();
+      viewTransitionTimer = setTimeout(() => {
+        viewTransitionTimer = null;
+        doClose();
+      }, 175);
     } else {
       doClose();
     }
@@ -1420,6 +1760,10 @@ export function createAgentWorkspace({
       : true;
     const prevActivityBody = rootContainer.querySelector(".agent-activity-body");
     const prevActivityScrollTop = prevActivityBody ? prevActivityBody.scrollTop : 0;
+    const prevSidebarRunsList = rootContainer.querySelector(".agent-sb-runs-list");
+    const prevSidebarRunsScrollTop = prevSidebarRunsList ? prevSidebarRunsList.scrollTop : 0;
+    const prevSidebarScroll = rootContainer.querySelector(".agent-sb-scroll");
+    const prevSidebarScrollTop = prevSidebarScroll ? prevSidebarScroll.scrollTop : 0;
 
     render(rootContainer);
 
@@ -1435,6 +1779,14 @@ export function createAgentWorkspace({
     const nextActivityBody = rootContainer.querySelector(".agent-activity-body");
     if (nextActivityBody) {
       nextActivityBody.scrollTop = prevActivityScrollTop;
+    }
+    const nextSidebarRunsList = rootContainer.querySelector(".agent-sb-runs-list");
+    if (nextSidebarRunsList) {
+      nextSidebarRunsList.scrollTop = prevSidebarRunsScrollTop;
+    }
+    const nextSidebarScroll = rootContainer.querySelector(".agent-sb-scroll");
+    if (nextSidebarScroll) {
+      nextSidebarScroll.scrollTop = prevSidebarScrollTop;
     }
     if (focusKey) {
       const match = [...rootContainer.querySelectorAll("[data-agent-focus]")].find(
@@ -1560,6 +1912,7 @@ export function createAgentWorkspace({
       const data = await api("/api/agent/threads");
       if (isIdentityStale(epoch, expectedUserId)) return [];
       threads = Array.isArray(data?.threads) ? data.threads : [];
+      evaluateRecoveryNotice();
       const liveGroups = rootContainer?.querySelector(".agent-activity-panel .agent-history-groups");
       if (activityOpen && liveGroups instanceof HTMLElement) {
         renderHistoryRows(liveGroups);
@@ -1651,6 +2004,7 @@ export function createAgentWorkspace({
     ambientIntroStartedAt = 0;
     rememberThread(null);
     if (!isDesktop()) activityOpen = false;
+    evaluateRecoveryNotice();
     repaint();
   }
 
@@ -1668,7 +2022,9 @@ export function createAgentWorkspace({
       return;
     }
     exitingNodes.forEach((node) => node.classList.add("is-exiting"));
-    setTimeout(() => {
+    cancelViewTransitionTimer();
+    viewTransitionTimer = setTimeout(() => {
+      viewTransitionTimer = null;
       animateZeroEnter = true;
       startNewThread();
     }, 175);
@@ -2033,6 +2389,8 @@ export function createAgentWorkspace({
 
     submitting = true;
     lastError = null;
+    cancelRecoveryCloseTimer();
+    recoveryNotice = null;
     if (!skipUserBubble) draft = "";
     connectorsOpen = false;
     expandedConnectorId = null;
@@ -2178,23 +2536,37 @@ export function createAgentWorkspace({
       const idempotencyKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID().replaceAll("-", "");
       const note = String(approvalNotes.get(action.actionId) || "").trim();
       const endpoint = `/api/agent/runs/${encodeURIComponent(run.runId)}/approvals/${encodeURIComponent(action.actionId)}/${decision}`;
+      const isExternal = action.kind === "external_tool";
+      const bodyPayload = {
+        approvalToken: action.approvalToken,
+        ...(isExternal ? {
+          toolName: action.toolName,
+          connector: action.connector,
+          ...(action.paramsHash ? { paramsHash: action.paramsHash } : {}),
+        } : {}),
+        ...(note ? { note } : {}),
+      };
       const res = await api(endpoint, {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey },
-        body: JSON.stringify({
-          approvalToken: action.approvalToken,
-          ...(note ? { note } : {}),
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       if (isIdentityStale(epoch, expectedUserId)) return;
       approvalNotes.delete(action.actionId);
-      if (res?.run) upsertRunSnapshot(res.run);
-      showToast(
-        t(decision === "approve" ? "agent.approvals.approvedToast" : "agent.approvals.rejectedToast"),
-        decision === "approve" ? "success" : "neutral"
-      );
-      if (decision === "approve") {
-        onMutationCommitted({ toolName: action.toolName });
+      if (res?.run) {
+        upsertRunSnapshot(res.run);
+        if (res.run.status === "working" || res.run.status === "awaiting_approval") {
+          ensureStreamForRun(res.run.runId);
+        }
+      }
+      if (!isExternal) {
+        showToast(
+          t(decision === "approve" ? "agent.approvals.approvedToast" : "agent.approvals.rejectedToast"),
+          decision === "approve" ? "success" : "neutral"
+        );
+        if (decision === "approve") {
+          onMutationCommitted({ toolName: action.toolName });
+        }
       }
       void loadThreads();
     } catch {
@@ -2290,6 +2662,34 @@ export function createAgentWorkspace({
     animateZeroEnter = false;
     animateConnectorsEnter = false;
     ambientIntroStartedAt = 0;
+    cancelViewTransitionTimer();
+    cancelRecoveryCloseTimer();
+    recoveryNotice = null;
+    recoveryRetrying = false;
+    recoveryAnimatedRunId = null;
+    const ownerToClear = lastKnownOwnerId;
+    lastKnownOwnerId = null;
+    recoverySeenFallbackByOwner.clear();
+    try {
+      if (typeof localStorage !== "undefined") {
+        const keysToRemove = [];
+        if (typeof localStorage.length === "number" && typeof localStorage.key === "function") {
+          for (let i = 0; i < localStorage.length; i += 1) {
+            const k = localStorage.key(i);
+            if (typeof k === "string" && k.startsWith(RECOVERY_SEEN_KEY_PREFIX)) {
+              keysToRemove.push(k);
+            }
+          }
+        }
+        for (const k of keysToRemove) {
+          localStorage.removeItem(k);
+        }
+        if (ownerToClear) {
+          const explicitKey = recoveryStorageKey(ownerToClear);
+          if (explicitKey) localStorage.removeItem(explicitKey);
+        }
+      }
+    } catch {}
     try { sessionStorage.removeItem(SESSION_THREAD_KEY); } catch {}
     try { sessionStorage.removeItem(SESSION_PENDING_CONNECTOR_KEY); } catch {}
     emitIndicator();
@@ -3159,170 +3559,26 @@ export function createAgentWorkspace({
     return card;
   }
 
-  function formatArtifactAsText(artifact) {
-    const lines = [];
-    if (artifact.title) lines.push(artifact.title);
-    if (artifact.subtitle) lines.push(artifact.subtitle);
-    if (Array.isArray(artifact.metrics) && artifact.metrics.length > 0) {
-      lines.push("", ...artifact.metrics.map((m) => `- ${m.label}: ${m.value}`));
-    }
-    if (Array.isArray(artifact.phases) && artifact.phases.length > 0) {
-      for (const ph of artifact.phases) {
-        lines.push("", `${ph.phase}${ph.timeframe ? ` (${ph.timeframe})` : ""}`);
-        for (const item of ph.items || []) {
-          lines.push(`- ${item.title}${item.priority === "high" ? ` [${t("agent.approvals.priorityHigh")}]` : ""}`);
-        }
-      }
-    }
-    const pushSection = (items, labelKey) => {
-      if (!Array.isArray(items) || !items.length) return;
-      lines.push("", t(labelKey), ...items.map((text) => `- ${text}`));
-    };
-    pushSection(artifact.highlights, "agent.artifacts.highlights");
-    pushSection(artifact.gaps, "agent.artifacts.gaps");
-    pushSection(artifact.recommendations, "agent.artifacts.recommendations");
-    if (Array.isArray(artifact.sources) && artifact.sources.length > 0) {
-      const validSources = artifact.sources
-        .map((src) => {
-          const href = safeExternalUrl(src.url);
-          if (!href) return null;
-          return `- ${src.title || src.domain || href}: ${href}`;
-        })
-        .filter(Boolean);
-      if (validSources.length > 0) {
-        lines.push("", t("agent.artifacts.sources"), ...validSources);
-      }
-    }
-    return lines.join("\n").trim();
-  }
-
-  function buildArtifactCard(artifact) {
-    const block = el("article", "agent-result-block");
-    markEntrance(block, artifact.id ? `artifact:${artifact.id}` : null);
-
-    const head = el("div", "agent-result-head");
-    const copy = el("div", "agent-result-head-copy");
-    copy.append(
-      el("span", "agent-result-eyebrow", t(`agent.artifacts.${artifact.type}`)),
-      el("h3", "agent-result-title", artifact.title)
-    );
-    if (artifact.subtitle) {
-      copy.appendChild(el("p", "agent-result-subtitle", artifact.subtitle));
-    }
-
-    const copyBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-ghost-btn agent-artifact-copy-btn"));
-    copyBtn.type = "button";
-    const copyLabel = el("span", "", t("agent.copy"));
-    copyBtn.append(
-      createSvgIcon([
-        { tag: "rect", x: 9, y: 9, width: 13, height: 13, rx: 2 },
-        { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" },
-      ], 13),
-      copyLabel
-    );
-    copyBtn.addEventListener("click", async () => {
-      const text = formatArtifactAsText(artifact);
-      try {
-        await navigator.clipboard?.writeText(text);
-        copyLabel.textContent = t("agent.copied");
-        copyBtn.classList.add("is-copied");
-        setTimeout(() => {
-          copyLabel.textContent = t("agent.copy");
-          copyBtn.classList.remove("is-copied");
-        }, 1600);
-      } catch {
-        showToast(t("agent.errors.loadFailed"), "error");
-      }
-    });
-
-    head.append(copy, copyBtn);
-    block.appendChild(head);
-
-    // Lightweight inline typographic meta only if present — zero heavy KPI tiles.
-    if (Array.isArray(artifact.metrics) && artifact.metrics.length > 0) {
-      const inlineMeta = el(
-        "p",
-        "agent-result-inline-meta",
-        artifact.metrics.map((m) => `${m.label}: ${m.value}`).join("  ·  ")
-      );
-      block.appendChild(inlineMeta);
-    }
-
-    if (Array.isArray(artifact.phases) && artifact.phases.length > 0) {
-      const roadmap = el("ol", "agent-roadmap");
-      artifact.phases.forEach((ph, idx) => {
-        const phaseSection = el("li", "agent-roadmap-phase");
-        const pHead = el("div", "agent-roadmap-phase-head");
-        const leftHead = el("div", "agent-roadmap-phase-left");
-        leftHead.append(
-          el("span", "agent-roadmap-num", String(idx + 1)),
-          el("span", "agent-roadmap-phase-title", ph.phase)
-        );
-        pHead.appendChild(leftHead);
-        if (ph.timeframe) pHead.appendChild(el("span", "agent-roadmap-timeframe", ph.timeframe));
-        phaseSection.appendChild(pHead);
-
-        const list = el("ul", "agent-roadmap-items");
-        for (const item of ph.items || []) {
-          const li = el("li", "agent-roadmap-item");
-          li.appendChild(el("span", "agent-roadmap-item-text", item.title));
-          if (item.priority === "high") {
-            li.appendChild(el("span", "agent-priority-dot", t("agent.approvals.priorityHigh")));
-          }
-          list.appendChild(li);
-        }
-        phaseSection.appendChild(list);
-        roadmap.appendChild(phaseSection);
-      });
-      block.appendChild(roadmap);
-    }
-
-    const addBulletSection = (items, labelKey) => {
-      if (!Array.isArray(items) || !items.length) return;
-      const section = el("div", "agent-bullet-section");
-      section.appendChild(el("div", "agent-section-label", t(labelKey)));
-      const ul = el("ul", "agent-bullet-list");
-      for (const text of items) ul.appendChild(el("li", "", text));
-      section.appendChild(ul);
-      block.appendChild(section);
-    };
-
-    addBulletSection(artifact.highlights, "agent.artifacts.highlights");
-    addBulletSection(artifact.gaps, "agent.artifacts.gaps");
-    addBulletSection(artifact.recommendations, "agent.artifacts.recommendations");
-
-    if (Array.isArray(artifact.sources) && artifact.sources.length > 0) {
-      const section = el("div", "agent-bullet-section");
-      section.appendChild(el("div", "agent-section-label", t("agent.artifacts.sources")));
-      const row = el("div", "agent-sources-row");
-      for (const src of artifact.sources) {
-        const href = safeExternalUrl(src.url);
-        if (!href) continue;
-        const link = /** @type {HTMLAnchorElement} */ (el("a", "agent-source-pill", src.title || src.domain || href));
-        link.href = href;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        row.appendChild(link);
-      }
-      if (row.childElementCount > 0) {
-        section.appendChild(row);
-        block.appendChild(section);
-      }
-    }
-
-    return block;
-  }
-
   function formatRunAsCopyText(run) {
     const parts = [];
-    if (Array.isArray(run.artifacts) && run.artifacts.length > 0) {
-      for (const artifact of run.artifacts) {
-        const text = formatArtifactAsText(artifact);
-        if (text) parts.push(text);
-      }
+    const uiBlocks = sanitizeA2UIBlocks(run.ui, 16);
+    const structuredBlocks = uiBlocks.length > 0
+      ? uiBlocks
+      : adaptLegacyArtifactsToA2UI(run.artifacts, t);
+    if (structuredBlocks.length > 0) {
+      const uiText = formatA2UIBlocksAsText(structuredBlocks, t);
+      if (uiText) parts.push(uiText);
     }
     if (run.summary && run.summary.trim()) {
-      parts.push(run.summary.trim());
+      const segments = parseA2UIContent(run.summary, { isStreaming: false });
+      for (const seg of segments) {
+        if (seg.kind === "blocks") {
+          const text = formatA2UIBlocksAsText(seg.blocks, t);
+          if (text) parts.push(text);
+        } else if (seg.kind === "text" && seg.text.trim()) {
+          parts.push(seg.text.trim());
+        }
+      }
     }
     return parts.join("\n\n").trim();
   }
@@ -3654,10 +3910,46 @@ export function createAgentWorkspace({
     return bar;
   }
 
+  function buildLargeSourceNotice(run) {
+    const noticeData = run?.largeSourceNotice;
+    if (!noticeData || typeof noticeData !== "object") return null;
+    const source = noticeData.source === "google-drive"
+      ? "google-drive"
+      : (noticeData.source === "github" ? "github" : null);
+    if (!source) return null;
+    if (run.status !== "working" && run.status !== "awaiting_approval") return null;
+
+    const notice = el("div", "agent-large-source-notice");
+    notice.setAttribute("role", "status");
+    notice.setAttribute("aria-live", "polite");
+    notice.dataset.source = source;
+    markEntrance(notice, run.runId ? `large-source:${run.runId}:${source}` : null);
+
+    const icon = createSvgIcon([
+      { tag: "circle", cx: 12, cy: 12, r: 9.5 },
+      { d: "M12 11v5" },
+      { d: "M12 8h.01" },
+    ], 16, "0 0 24 24", 1.6);
+    icon.classList.add("agent-large-source-notice-icon");
+
+    const text = el(
+      "p",
+      "agent-large-source-notice-text",
+      t(source === "google-drive" ? "agent.largeSourceNotice.googleDrive" : "agent.largeSourceNotice.github")
+    );
+    notice.append(icon, text);
+    return notice;
+  }
+
   function buildRunBlock(run) {
     const lang = getLanguage();
     const block = el("div", "agent-run-card");
     markEntrance(block, run.runId ? `run:${run.runId}` : null);
+
+    const largeSourceNotice = buildLargeSourceNotice(run);
+    if (largeSourceNotice) {
+      block.appendChild(largeSourceNotice);
+    }
 
     const steps = Array.isArray(run.steps) ? run.steps : [];
     const visibleCompletedSteps = steps.filter((s) => s?.module !== "github" && s?.module !== "google-drive");
@@ -3800,22 +4092,45 @@ export function createAgentWorkspace({
       block.appendChild(notice);
     }
 
-    // 4. Inline approval cards — the only distinct decision cards
+    // 4. Inline approval cards — minimalist card for third-party tools, diff card for workspace writes
     if (Array.isArray(run.approvals) && run.approvals.length > 0) {
       for (const action of run.approvals) {
-        const card = buildApprovalCard(run, action);
-        markEntrance(card, action.actionId ? `approval:${action.actionId}` : null);
-        block.appendChild(card);
+        if (action.kind === "external_tool") {
+          const extCard = renderA2UIApprovalCard(run, action, {
+            t,
+            isBusy: decidingActions.has(action.actionId),
+            createBrandSvg: createThirdPartyBrandSvg,
+            createSvgIcon,
+            onApprove: (r, a) => void decideApproval(r, a, "approve"),
+            onReject: (r, a) => void decideApproval(r, a, "reject"),
+            markEntrance,
+          });
+          block.appendChild(extCard);
+        } else {
+          const card = buildApprovalCard(run, action);
+          markEntrance(card, action.actionId ? `approval:${action.actionId}` : null);
+          block.appendChild(card);
+        }
       }
     }
 
-    // 4. Typography-first results
-    if (Array.isArray(run.artifacts) && run.artifacts.length > 0) {
-      const stack = el("div", "agent-artifacts-stack");
-      for (const artifact of run.artifacts) {
-        stack.appendChild(buildArtifactCard(artifact));
-      }
-      block.appendChild(stack);
+    // 4a. Locked-catalog A2UI blocks (structured run.ui, with legacy run.artifacts adapter)
+    const structuredUi = sanitizeA2UIBlocks(run.ui, 16);
+    const a2uiBlocks = structuredUi.length > 0
+      ? structuredUi
+      : adaptLegacyArtifactsToA2UI(run.artifacts, t);
+    const a2uiOptions = {
+      t,
+      renderRichText,
+      createSvgIcon,
+      onFollowUp: (followUpPrompt) => void submitPrompt(followUpPrompt),
+      onOpenConnectors: () => openConnectors(),
+      markEntrance,
+      seenPrefix: run.runId ? `a2ui:${run.runId}` : "a2ui",
+    };
+    if (a2uiBlocks.length > 0) {
+      const a2uiEl = renderA2UIBlocks(a2uiBlocks, a2uiOptions);
+      if (a2uiEl) block.appendChild(a2uiEl);
     }
 
     // 4b. Inline connector action card (Connect / Select files / Select repo)
@@ -3824,16 +4139,39 @@ export function createAgentWorkspace({
       if (inlineCard) block.appendChild(inlineCard);
     }
 
-    // 5. Concise summary / next step (skip during active working read loop)
-    if (run.status !== "working" && run.summary && run.summary.trim()) {
-      const summaryWrap = el("div", "agent-summary-block");
-      markEntrance(summaryWrap, run.runId ? `summary:${run.runId}` : null);
-      summaryWrap.appendChild(renderRichText(run.summary));
-      block.appendChild(summaryWrap);
+    // 5. Summary & inline fenced ```a2ui``` blocks (graceful plain-text fallback on parse errors)
+    const hasSummary = Boolean(run.summary && run.summary.trim());
+    if (hasSummary) {
+      const segments = parseA2UIContent(run.summary, { isStreaming: run.status === "working" });
+      if (run.status === "working") {
+        // Only render closed inline A2UI blocks or streaming placeholder while working.
+        segments.forEach((seg, segIdx) => {
+          if (seg.kind === "blocks") {
+            const segEl = renderA2UIBlocks(seg.blocks, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
+            if (segEl) block.appendChild(segEl);
+          } else if (seg.kind === "streaming_placeholder") {
+            const ph = el("div", "agent-a2ui-streaming", t("agent.a2ui.streamingBlock"));
+            ph.setAttribute("role", "status");
+            block.appendChild(ph);
+          }
+        });
+      } else {
+        segments.forEach((seg, segIdx) => {
+          if (seg.kind === "blocks") {
+            const segEl = renderA2UIBlocks(seg.blocks, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
+            if (segEl) block.appendChild(segEl);
+          } else if (seg.kind === "text" && seg.text.trim()) {
+            const summaryWrap = el("div", "agent-summary-block");
+            markEntrance(summaryWrap, run.runId ? `summary:${run.runId}:${segIdx}` : null);
+            summaryWrap.appendChild(renderRichText(seg.text));
+            block.appendChild(summaryWrap);
+          }
+        });
+      }
     }
 
     // 6. Ask-identical reaction icons (Copy, Like, Dislike) under completed responses
-    if (run.status !== "working" && (!run.connectorAction || (run.summary && run.summary.trim()) || (Array.isArray(run.artifacts) && run.artifacts.length > 0))) {
+    if (run.status !== "working" && (!run.connectorAction || hasSummary || a2uiBlocks.length > 0)) {
       const responseActions = buildRunResponseActions(run);
       if (responseActions) {
         block.appendChild(responseActions);
@@ -4004,6 +4342,400 @@ export function createAgentWorkspace({
     }
   }
 
+  function buildAdaptiveSidebar() {
+    const state = getState();
+    const user = state?.currentUser || null;
+    const isGuest = !user;
+    const personalizationOff = !isGuest && !isPersonalizationEnabled();
+    const lang = getLanguage();
+    const isDrawer = isDrawerViewport();
+    const savedStrategiesCount = Array.isArray(state?.savedStrategies) ? state.savedStrategies.length : 0;
+
+    const aside = el(
+      "aside",
+      `agent-adaptive-sidebar${sidebarCollapsed ? " is-collapsed" : ""}${sidebarDrawerOpen ? " is-drawer-open" : ""}`
+    );
+    aside.setAttribute("aria-label", t("agent.sidebar.label"));
+    if (isDrawer) {
+      aside.setAttribute("aria-hidden", String(!sidebarDrawerOpen));
+      if ("inert" in aside) aside.inert = !sidebarDrawerOpen;
+    }
+
+    // Top bar: Brand + Desktop collapse toggle / Mobile close button
+    const top = el("div", "agent-sb-top");
+    const brandBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-brand"));
+    brandBtn.type = "button";
+    brandBtn.setAttribute("aria-label", "Helmer");
+    brandBtn.addEventListener("click", () => handleSidebarNav("home"));
+    const brandLogo = /** @type {HTMLImageElement} */ (el("img", "agent-sb-brand-logo"));
+    brandLogo.src = "/MarketifyAINewFavicon.png?v=4";
+    brandLogo.alt = "Helmer";
+    brandLogo.width = 24;
+    brandLogo.height = 24;
+    brandLogo.decoding = "async";
+    const brandWord = el("span", "agent-sb-brand-word", "Helmer");
+    brandBtn.append(brandLogo, brandWord);
+
+    const collapseBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-icon-btn agent-sb-collapse-btn"));
+    collapseBtn.type = "button";
+    const collapseLabel = t(sidebarCollapsed ? "agent.sidebar.expand" : "agent.sidebar.collapse");
+    collapseBtn.setAttribute("aria-label", collapseLabel);
+    collapseBtn.setAttribute("aria-expanded", String(!sidebarCollapsed));
+    collapseBtn.setAttribute("data-tooltip", collapseLabel);
+    collapseBtn.appendChild(createSvgIcon([
+      { tag: "rect", x: 3, y: 3, width: 18, height: 18, rx: 2 },
+      { d: "M9 3v18" },
+      { d: "m16 15-3-3 3-3", class: "agent-sb-collapse-arrow" },
+    ], 17, "0 0 24 24", 1.75));
+    collapseBtn.addEventListener("click", () => setSidebarCollapsed(!sidebarCollapsed));
+
+    const closeBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-icon-btn agent-sb-close-btn"));
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", t("agent.sidebar.closeMenu"));
+    closeBtn.appendChild(createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 18, "0 0 24 24", 1.9));
+    closeBtn.addEventListener("click", () => setSidebarDrawerOpen(false));
+
+    top.append(brandBtn, collapseBtn, closeBtn);
+    aside.appendChild(top);
+
+    // Scrollable inner region
+    const scrollWrap = el("div", "agent-sb-scroll");
+
+    // Primary navigation: compact & clear (Chat, Planner, Deep Research, Agent active, More)
+    const nav = el("nav", "agent-sb-nav");
+    nav.setAttribute("aria-label", t("agent.sidebar.label"));
+
+    const makeNavItem = ({ label, iconNodes, active = false, onClick, badgeText = "", className = "" }) => {
+      const btn = /** @type {HTMLButtonElement} */ (el("button", `agent-sb-item${active ? " is-active" : ""}${className ? ` ${className}` : ""}`));
+      btn.type = "button";
+      btn.setAttribute("data-tooltip", label);
+      btn.setAttribute("aria-label", label);
+      if (active) btn.setAttribute("aria-current", "page");
+      btn.append(
+        createSvgIcon(iconNodes, 18, "0 0 24 24", 1.75),
+        el("span", "agent-sb-item-label", label)
+      );
+      if (badgeText) {
+        btn.appendChild(el("span", "agent-sb-item-count", badgeText));
+      }
+      btn.addEventListener("click", onClick);
+      return btn;
+    };
+
+    nav.appendChild(makeNavItem({
+      label: t("nav.askChat"),
+      iconNodes: [{ d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" }],
+      onClick: () => handleSidebarNav("chat"),
+    }));
+    nav.appendChild(makeNavItem({
+      label: t("nav.planner"),
+      iconNodes: [
+        { tag: "rect", x: 3, y: 4, width: 18, height: 18, rx: 2 },
+        { d: "M8 2v4M16 2v4M3 10h18" },
+        { d: "M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01" },
+      ],
+      onClick: () => handleSidebarNav("planner"),
+    }));
+    nav.appendChild(makeNavItem({
+      label: t("nav.deepResearch"),
+      iconNodes: [
+        { d: "m10.065 12.493-6.18 1.318a.934.934 0 0 1-1.108-.702l-.537-2.15a1.07 1.07 0 0 1 .691-1.265l13.504-4.44" },
+        { d: "m13.56 11.747 4.332-.924" },
+        { d: "m16 21-3.105-6.21" },
+        { d: "M16.485 5.94a2 2 0 0 1 1.455-2.425l1.09-.272a1 1 0 0 1 1.212.727l1.515 6.06a1 1 0 0 1-.727 1.213l-1.09.272a2 2 0 0 1-2.425-1.455z" },
+        { d: "m6.158 8.633 1.114 4.456" },
+        { d: "m8 21 3.105-6.21" },
+        { tag: "circle", cx: 12, cy: 13, r: 2 },
+      ],
+      onClick: () => handleSidebarNav("deep-research"),
+    }));
+    // Calm, minimalist active Agent item — NO New / Beta badge clutter
+    const agentItem = makeNavItem({
+      label: t("nav.agent"),
+      active: true,
+      iconNodes: [{ tag: "polygon", points: "12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4" }],
+      onClick: () => {
+        if (isDrawerViewport()) setSidebarDrawerOpen(false);
+        if (activeThread || connectorsOpen) startNewThreadAnimated();
+      },
+    });
+    if (activeRuns.length > 0 && !isGuest && !personalizationOff) {
+      const liveStatus = activeRuns.some((r) => r.status === "awaiting_approval") ? "awaiting_approval" : "working";
+      agentItem.appendChild(el("span", `agent-sb-live-dot is-${liveStatus}`));
+    }
+    nav.appendChild(agentItem);
+
+    // More group (Archive folded here contextually, plus Search, Install, What's new, FAQ)
+    const moreGroup = el("div", "agent-sb-more-group");
+    const moreToggle = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-item agent-sb-more-toggle"));
+    moreToggle.type = "button";
+    moreToggle.setAttribute("aria-expanded", String(sidebarMoreOpen));
+    moreToggle.setAttribute("data-tooltip", t("agent.sidebar.more"));
+    moreToggle.setAttribute("aria-label", t("agent.sidebar.more"));
+    moreToggle.append(
+      createSvgIcon([
+        { tag: "circle", cx: 5, cy: 12, r: 1.5, fill: "currentColor" },
+        { tag: "circle", cx: 12, cy: 12, r: 1.5, fill: "currentColor" },
+        { tag: "circle", cx: 19, cy: 12, r: 1.5, fill: "currentColor" },
+      ], 18, "0 0 24 24", 1.75),
+      el("span", "agent-sb-item-label", t("agent.sidebar.more")),
+      createSvgIcon([{ d: "m6 9 6 6 6-6" }], 14, "0 0 24 24", 2)
+    );
+    const moreMenu = el("div", "agent-sb-more-menu");
+    moreMenu.hidden = !sidebarMoreOpen || sidebarCollapsed;
+
+    moreToggle.addEventListener("click", () => {
+      if (sidebarCollapsed && !isDrawerViewport()) {
+        setSidebarCollapsed(false);
+        sidebarMoreOpen = true;
+        moreMenu.hidden = false;
+        moreToggle.setAttribute("aria-expanded", "true");
+        return;
+      }
+      sidebarMoreOpen = !sidebarMoreOpen;
+      moreMenu.hidden = !sidebarMoreOpen;
+      moreToggle.setAttribute("aria-expanded", String(sidebarMoreOpen));
+    });
+
+    moreMenu.appendChild(makeNavItem({
+      label: t("nav.archive"),
+      badgeText: savedStrategiesCount > 0 ? String(savedStrategiesCount) : "",
+      className: "is-sub",
+      iconNodes: [
+        { tag: "rect", x: 2, y: 3, width: 20, height: 5, rx: 1 },
+        { d: "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" },
+        { d: "M10 12h4" },
+      ],
+      onClick: () => handleSidebarNav("archive"),
+    }));
+    moreMenu.appendChild(makeNavItem({
+      label: t("ui.search"),
+      className: "is-sub",
+      iconNodes: [
+        { tag: "circle", cx: 11, cy: 11, r: 7.5 },
+        { d: "m16.5 16.5 4.5 4.5" },
+      ],
+      onClick: () => handleSidebarNav("search"),
+    }));
+    moreMenu.appendChild(makeNavItem({
+      label: t("nav.installApp"),
+      className: "is-sub",
+      iconNodes: [
+        { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" },
+        { d: "m7 10 5 5 5-5M12 15V3" },
+      ],
+      onClick: () => handleSidebarNav("install"),
+    }));
+    moreMenu.appendChild(makeNavItem({
+      label: t("nav.whatsNew"),
+      className: "is-sub",
+      iconNodes: [
+        { d: "m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" },
+      ],
+      onClick: () => handleSidebarNav("whats-new"),
+    }));
+    moreMenu.appendChild(makeNavItem({
+      label: "FAQ",
+      className: "is-sub",
+      iconNodes: [
+        { tag: "circle", cx: 12, cy: 12, r: 10 },
+        { d: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" },
+        { d: "M12 17h.01" },
+      ],
+      onClick: () => handleSidebarNav("faq"),
+    }));
+    moreGroup.append(moreToggle, moreMenu);
+    nav.appendChild(moreGroup);
+
+    scrollWrap.appendChild(nav);
+
+    // Compact rail-only Activity button (shown when collapsed on desktop)
+    const railActivityBtn = /** @type {HTMLButtonElement} */ (el("button", `agent-sb-item agent-sb-rail-activity${activityOpen ? " is-active" : ""}`));
+    railActivityBtn.type = "button";
+    railActivityBtn.setAttribute("data-tooltip", t("agent.activity.title"));
+    railActivityBtn.setAttribute("aria-label", t("agent.activity.title"));
+    railActivityBtn.appendChild(createSvgIcon([{ tag: "circle", cx: 12, cy: 12, r: 9 }, { d: "M12 7v5l3 2" }], 18, "0 0 24 24", 1.75));
+    if (activeRuns.length > 0 && !isGuest && !personalizationOff) {
+      railActivityBtn.appendChild(el("span", "agent-sb-rail-badge", String(activeRuns.length)));
+    }
+    railActivityBtn.addEventListener("click", () => {
+      if (!isGuest && !personalizationOff) setActivityOpen(!activityOpen);
+    });
+    scrollWrap.appendChild(railActivityBtn);
+
+    // Contextual Agent Recent Runs / Activity Section (synced with top-right Activity pill button)
+    const runsSection = el("div", "agent-sb-runs");
+    const runsHeader = el("div", "agent-sb-runs-header");
+    const runsLabelWrap = el("div", "agent-sb-runs-label-wrap");
+    runsLabelWrap.appendChild(el("span", "agent-sb-section-label", t("agent.sidebar.recentRuns")));
+    if (activeRuns.length > 0 && !isGuest && !personalizationOff) {
+      runsLabelWrap.appendChild(el("span", "agent-sb-live-pill", String(activeRuns.length)));
+    }
+    runsHeader.appendChild(runsLabelWrap);
+    if (!isGuest && !personalizationOff) {
+      const openActivityBtn = /** @type {HTMLButtonElement} */ (el("button", `agent-sb-view-activity-btn${activityOpen ? " is-active" : ""}`));
+      openActivityBtn.type = "button";
+      openActivityBtn.setAttribute("aria-label", t("agent.activity.title"));
+      openActivityBtn.setAttribute("data-tooltip", t("agent.activity.title"));
+      openActivityBtn.appendChild(createSvgIcon([{ tag: "circle", cx: 12, cy: 12, r: 9 }, { d: "M12 7v5l3 2" }], 14, "0 0 24 24", 1.75));
+      openActivityBtn.addEventListener("click", () => {
+        if (isDrawerViewport()) setSidebarDrawerOpen(false);
+        setActivityOpen(!activityOpen);
+      });
+      runsHeader.appendChild(openActivityBtn);
+    }
+    runsSection.appendChild(runsHeader);
+
+    const runsList = el("div", "agent-sb-runs-list");
+    if (isGuest) {
+      runsList.appendChild(el("div", "agent-sb-empty", t("agent.sidebar.emptyGuest")));
+    } else if (personalizationOff) {
+      runsList.appendChild(el("div", "agent-sb-empty", t("agent.activity.noLiveRun")));
+    } else if (!activeRuns.length && !threads.length) {
+      runsList.appendChild(el("div", "agent-sb-empty", t("agent.activity.emptyHistory")));
+    } else {
+      const seenIds = new Set();
+      for (const run of activeRuns.slice(0, 3)) {
+        if (!run?.threadId) continue;
+        seenIds.add(run.threadId);
+        const row = el("div", `agent-sb-run-item is-live${run.threadId === activeThreadId ? " is-active" : ""}`);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.addEventListener("click", () => {
+          if (isDrawerViewport()) setSidebarDrawerOpen(false);
+          void openThread(run.threadId);
+        });
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (isDrawerViewport()) setSidebarDrawerOpen(false);
+            void openThread(run.threadId);
+          }
+        });
+        row.appendChild(el("span", `agent-status-dot is-${run.status || "working"}`));
+        const copy = el("div", "agent-sb-run-copy");
+        copy.append(
+          el("span", "agent-sb-run-title", cleanDisplayTitle(run.prompt) || t("agent.activity.threadDefault")),
+          el("span", "agent-sb-run-meta", t(`agent.status.${run.status || "working"}`))
+        );
+        row.appendChild(copy);
+        runsList.appendChild(row);
+      }
+
+      const recentThreads = threads.filter((item) => item?.id && !seenIds.has(item.id)).slice(0, 8);
+      for (const item of recentThreads) {
+        const row = el("div", `agent-sb-run-item${item.id === activeThreadId ? " is-active" : ""}`);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.addEventListener("click", () => {
+          if (isDrawerViewport()) setSidebarDrawerOpen(false);
+          void openThread(item.id);
+        });
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (isDrawerViewport()) setSidebarDrawerOpen(false);
+            void openThread(item.id);
+          }
+        });
+        row.appendChild(el("span", `agent-status-dot is-${item.status || "idle"}`));
+        const copy = el("div", "agent-sb-run-copy");
+        const bucket = getDateGroupKey(item.updatedAt || item.createdAt);
+        const timeStr = item.updatedAt
+          ? (bucket === "earlier" ? formatDate(new Date(item.updatedAt)) : formatTime(new Date(item.updatedAt)))
+          : "";
+        const metaParts = [timeStr];
+        if (item.pendingApprovalCount > 0) metaParts.unshift(t("agent.activity.pendingCount", { count: item.pendingApprovalCount }));
+        copy.append(
+          el("span", "agent-sb-run-title", cleanDisplayTitle(item.title) || t("agent.activity.threadDefault")),
+          el("span", "agent-sb-run-meta", metaParts.filter(Boolean).join(" · "))
+        );
+        const delBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-run-delete"));
+        delBtn.type = "button";
+        delBtn.setAttribute("aria-label", t("agent.activity.deleteThread"));
+        delBtn.appendChild(createSvgIcon([{ d: "M18 6 6 18M6 6l12 12" }], 13, "0 0 24 24", 2));
+        delBtn.addEventListener("click", (event) => void deleteThread(item.id, event));
+        row.append(copy, delBtn);
+        runsList.appendChild(row);
+      }
+    }
+    runsSection.appendChild(runsList);
+    if (!isGuest && !personalizationOff && threads.length > 8) {
+      const viewAllBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-view-all", `${t("agent.sidebar.viewAllActivity")} (${threads.length})`));
+      viewAllBtn.type = "button";
+      viewAllBtn.addEventListener("click", () => {
+        if (isDrawerViewport()) setSidebarDrawerOpen(false);
+        setActivityOpen(true);
+      });
+      runsSection.appendChild(viewAllBtn);
+    }
+    scrollWrap.appendChild(runsSection);
+    aside.appendChild(scrollWrap);
+
+    // Footer: Theme & Language quick controls + Profile button
+    const footer = el("div", "agent-sb-footer");
+    const utils = el("div", "agent-sb-utils");
+
+    const isDark = document.documentElement.classList.contains("dark") || document.documentElement.getAttribute("data-theme") === "dark";
+    const themeBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-icon-btn agent-sb-theme-btn"));
+    themeBtn.type = "button";
+    const themeLabel = t(isDark ? "agent.sidebar.lightMode" : "agent.sidebar.darkMode");
+    themeBtn.setAttribute("aria-label", themeLabel);
+    themeBtn.setAttribute("data-tooltip", themeLabel);
+    themeBtn.appendChild(createSvgIcon(
+      isDark
+        ? [
+          { tag: "circle", cx: 12, cy: 12, r: 4 },
+          { d: "M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" },
+        ]
+        : [{ d: "M20.9 13a9 9 0 0 1-9.9-9.9A9 9 0 1 0 20.9 13Z" }],
+      17,
+      "0 0 24 24",
+      1.75
+    ));
+    themeBtn.addEventListener("click", () => {
+      onNavigate("theme", themeBtn);
+      requestAnimationFrame(() => repaint());
+    });
+
+    const langBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-icon-btn agent-sb-lang-btn"));
+    langBtn.type = "button";
+    langBtn.setAttribute("aria-label", t("nav.languageToggle"));
+    langBtn.setAttribute("data-tooltip", t("nav.languageToggle"));
+    langBtn.appendChild(el("span", "agent-sb-lang-code", String(lang || "az").toUpperCase()));
+    langBtn.addEventListener("click", () => onNavigate("language", langBtn));
+
+    utils.append(themeBtn, langBtn);
+
+    const profileBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-profile"));
+    profileBtn.type = "button";
+    const displayName = user?.name || user?.email || "Helmer";
+    const avatarInitial = String(displayName).trim().charAt(0).toUpperCase() || "H";
+    profileBtn.setAttribute("aria-haspopup", "dialog");
+    profileBtn.setAttribute("aria-label", displayName);
+    profileBtn.setAttribute("data-tooltip", displayName);
+    const avatar = el("span", "agent-sb-avatar", avatarInitial);
+    const pText = el("div", "agent-sb-profile-text");
+    pText.append(
+      el("strong", "", displayName),
+      el("span", "", user ? t("brand.personalAccount") : t("agent.guest.action"))
+    );
+    profileBtn.append(
+      avatar,
+      pText,
+      createSvgIcon([{ d: "m9 18 6-6-6-6" }], 14, "0 0 24 24", 2)
+    );
+    profileBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (isDrawerViewport()) setSidebarDrawerOpen(false);
+      onNavigate("account", profileBtn);
+    });
+
+    footer.append(utils, profileBtn);
+    aside.appendChild(footer);
+    return aside;
+  }
+
   function render(container) {
     rootContainer = container;
     container.replaceChildren();
@@ -4022,12 +4754,18 @@ export function createAgentWorkspace({
     container.className = containerClasses.join(" ");
 
     const shellClasses = ["agent-shell"];
+    if (sidebarCollapsed) shellClasses.push("is-sidebar-collapsed");
     if (isMobile) {
       shellClasses.push("ask-shell");
       if (hasRunWorkspace && isZeroState) shellClasses.push("is-empty");
       else if (hasRunWorkspace && !connectorsOpen) shellClasses.push("has-messages");
     }
     const shell = el("div", shellClasses.join(" "));
+    const sidebarBackdrop = el("div", `agent-sb-backdrop${sidebarDrawerOpen ? " is-open" : ""}`);
+    sidebarBackdrop.setAttribute("aria-hidden", String(!sidebarDrawerOpen));
+    sidebarBackdrop.addEventListener("click", () => setSidebarDrawerOpen(false));
+    shell.appendChild(buildAdaptiveSidebar());
+    shell.appendChild(sidebarBackdrop);
     const main = el("div", "agent-main");
 
     if (hasRunWorkspace && isZeroState) {
@@ -4049,9 +4787,20 @@ export function createAgentWorkspace({
       ambientIntroStartedAt = 0;
     }
 
-    // Top bar: left (active run status / clean space) | center (H logo + Agent pill) | right (Activity)
+    // Top bar: left (menu toggle + active run status) | center (H logo + Agent pill) | right (Activity)
     const topbar = el("header", "agent-topbar");
     const left = el("div", "agent-topbar-left");
+    const menuBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-menu-btn"));
+    menuBtn.type = "button";
+    menuBtn.setAttribute("aria-label", t("agent.sidebar.openMenu"));
+    menuBtn.setAttribute("aria-expanded", String(sidebarDrawerOpen));
+    menuBtn.appendChild(createSvgIcon([
+      { d: "M4 7h16" },
+      { d: "M4 12h16" },
+      { d: "M4 17h16" },
+    ], 19, "0 0 24 24", 1.9));
+    menuBtn.addEventListener("click", () => setSidebarDrawerOpen(!sidebarDrawerOpen));
+    left.appendChild(menuBtn);
     if (hasRunWorkspace && activeThread) {
       if (activeThread.title) {
         left.appendChild(el("span", "agent-topbar-title", cleanDisplayTitle(activeThread.title)));
@@ -4258,6 +5007,10 @@ export function createAgentWorkspace({
       const dock = el("div", `${isMobile ? "ask-composer-area " : ""}agent-composer-dock${animateDockEnter ? " is-entering" : ""}`);
       animateDockEnter = false;
       const dockInner = el("div", "agent-composer-dock-inner");
+      if (isZeroState && recoveryNotice) {
+        const recoveryBanner = buildRecoveryBanner();
+        if (recoveryBanner) dockInner.appendChild(recoveryBanner);
+      }
       dockInner.appendChild(buildComposer({ isZeroState, activeRun: isZeroState ? null : getLatestRunFromThread() }));
       const composerMeta = el("div", "ask-composer-meta");
       composerMeta.appendChild(el("p", "ask-disclaimer", t("ui.agentCanMakeMistakes")));

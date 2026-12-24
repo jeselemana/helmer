@@ -8,6 +8,18 @@ import {
   randomBytes,
 } from "node:crypto";
 import { TenantLockManager } from "../../repositories/tenant-lock.js";
+import {
+  LARGE_SOURCE_THRESHOLDS,
+  isGitHubRateLimitResponse,
+  isNoiseDirectoryName,
+  isNoisePath,
+  normalizeResponseHeaders,
+  parseNextLinkPath,
+  parseRetryAfterMs,
+  summarizeTextProgressively,
+  summarizeTreeEntries,
+  withRetry,
+} from "./reader-utils.js";
 
 const GITHUB_API_ORIGIN = "https://api.github.com";
 const GITHUB_OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -16,14 +28,18 @@ const GITHUB_API_VERSION = "2022-11-28";
 const GITHUB_USER_AGENT = "Helmer-Agent";
 const GITHUB_REQUEST_TIMEOUT_MS = 15_000;
 const TOKEN_REFRESH_MARGIN_MS = 120_000;
-const MAX_FILE_BYTES = 512 * 1024;
-const MAX_FILE_CHARS_LIMIT = 24_000;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_CHARS_LIMIT = 2_000_000;
 const DEFAULT_FILE_CHARS = 16_000;
-const MAX_TREE_ENTRIES = 250;
-const DEFAULT_TREE_ENTRIES = 200;
-const MAX_PER_PAGE = 50;
+const MAX_TREE_SCAN_ENTRIES = 10_000;
+const DEFAULT_TREE_INLINE_ENTRIES = 500;
+const TREE_SUBTREE_CONCURRENCY = 4;
+const READ_BATCH_CONCURRENCY = 4;
+const MAX_PER_PAGE = 100;
 const DEFAULT_PER_PAGE = 20;
-const MAX_ALLOWLIST_PAGES = 3;
+const MAX_REPO_PAGES = 100;
+const MAX_PAGINATION_PAGES = 20;
+const GIT_SHA_RE = /^[0-9a-f]{40}$/i;
 const ENVELOPE_CACHE_TTL_SECONDS = 300;
 const TOKEN_CACHE_MAX_TTL_SECONDS = 45 * 60;
 const REPOS_CACHE_TTL_SECONDS = 120;
@@ -256,7 +272,13 @@ export function createGitHubConnector({
   fetchFn = globalThis.fetch,
   encryptionKey = null,
   lockDir = null,
+  retryOptions = null,
 } = {}) {
+  const resolvedRetryOptions = {
+    maxRetries: Number.isFinite(Number(retryOptions?.maxRetries)) ? Math.max(0, Math.trunc(Number(retryOptions.maxRetries))) : 3,
+    baseDelayMs: Number.isFinite(Number(retryOptions?.baseDelayMs)) ? Math.max(0, Number(retryOptions.baseDelayMs)) : 250,
+    maxDelayMs: Number.isFinite(Number(retryOptions?.maxDelayMs)) ? Math.max(0, Number(retryOptions.maxDelayMs)) : 4000,
+  };
   const appId = String(env.GITHUB_APP_ID || "").trim();
   const appSlug = String(env.GITHUB_APP_SLUG || "").trim();
   const clientId = String(env.GITHUB_APP_CLIENT_ID || "").trim();
@@ -284,10 +306,10 @@ export function createGitHubConnector({
     epoch && epoch !== "0"
       ? `helmer:gh:repos:v1:${sha256(`${ownerId}:${epoch}`)}`
       : `helmer:gh:repos:v1:${sha256(ownerId)}`;
-  const redisTreeKey = (ownerId, owner, repo, ref, recursive, epoch = "0") =>
+  const redisTreeKey = (ownerId, owner, repo, ref, recursive, epoch = "0", includeNoise = false) =>
     epoch && epoch !== "0"
-      ? `helmer:gh:tree:v1:${sha256(`${ownerId}:${owner.toLowerCase()}/${repo.toLowerCase()}:${ref}:${recursive ? 1 : 0}:${epoch}`)}`
-      : `helmer:gh:tree:v1:${sha256(`${ownerId}:${owner.toLowerCase()}/${repo.toLowerCase()}:${ref}:${recursive ? 1 : 0}`)}`;
+      ? `helmer:gh:tree:v1:${sha256(`${ownerId}:${owner.toLowerCase()}/${repo.toLowerCase()}:${ref}:${recursive ? 1 : 0}:${includeNoise ? 1 : 0}:${epoch}`)}`
+      : `helmer:gh:tree:v1:${sha256(`${ownerId}:${owner.toLowerCase()}/${repo.toLowerCase()}:${ref}:${recursive ? 1 : 0}:${includeNoise ? 1 : 0}`)}`;
 
   async function getCacheEpoch(ownerId) {
     if (!ownerId || !redis?.isReady || typeof redis.get !== "function") return "0";
@@ -738,7 +760,8 @@ export function createGitHubConnector({
           data = null;
         }
       }
-      return { ok: response.ok, status: response.status, data };
+      const responseHeaders = normalizeResponseHeaders(response.headers);
+      return { ok: response.ok, status: response.status, data, headers: responseHeaders };
     } catch (err) {
       if (signal?.aborted) {
         if (signal.reason instanceof Error) throw signal.reason;
@@ -936,46 +959,66 @@ export function createGitHubConnector({
     }
   }
 
-  async function githubGet(ownerId, apiPath, { signal = undefined } = {}) {
+  async function githubGetWithMeta(ownerId, apiPath, { signal = undefined } = {}) {
     if (!apiPath.startsWith("/")) {
       throw Object.assign(new Error("Invalid GitHub API path"), { code: "VALIDATION_ERROR", status: 400 });
     }
     const url = `${GITHUB_API_ORIGIN}${apiPath}`;
-    let token = await getInstallationAccessToken(ownerId, { forceRefresh: false, signal });
-    let res = await callGitHubJson(url, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
-    });
-    if (res.status === 401) {
-      await deleteCachedTokenIfMatches(ownerId, token);
-      token = await getInstallationAccessToken(ownerId, { forceRefresh: true, signal });
-      res = await callGitHubJson(url, {
+    return withRetry(async () => {
+      let token = await getInstallationAccessToken(ownerId, { forceRefresh: false, signal });
+      let res = await callGitHubJson(url, {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
         signal,
       });
       if (res.status === 401) {
-        await markNeedsReauth(ownerId);
-        throw Object.assign(new Error("GitHub installation access revoked"), {
-          code: "GITHUB_INSTALLATION_REVOKED",
-          status: 403,
+        await deleteCachedTokenIfMatches(ownerId, token);
+        token = await getInstallationAccessToken(ownerId, { forceRefresh: true, signal });
+        res = await callGitHubJson(url, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+          signal,
+        });
+        if (res.status === 401) {
+          await markNeedsReauth(ownerId);
+          throw Object.assign(new Error("GitHub installation access revoked"), {
+            code: "GITHUB_INSTALLATION_REVOKED",
+            status: 403,
+          });
+        }
+      }
+      if (res.status === 404) {
+        throw Object.assign(new Error("GitHub resource not found"), { code: "NOT_FOUND", status: 404 });
+      }
+      if (isGitHubRateLimitResponse(res.status, res.headers)) {
+        const retryAfterMs = parseRetryAfterMs(res.headers, { maxDelayMs: resolvedRetryOptions.maxDelayMs });
+        throw Object.assign(new Error("GitHub API rate limit exceeded"), {
+          code: "RATE_LIMITED",
+          status: 429,
+          headers: res.headers,
+          ...(retryAfterMs !== null ? { retryAfterMs } : {}),
         });
       }
-    }
-    if (res.status === 404) {
-      throw Object.assign(new Error("GitHub resource not found"), { code: "NOT_FOUND", status: 404 });
-    }
-    if (res.status === 403) {
-      throw Object.assign(new Error("GitHub resource access denied"), { code: "GITHUB_FORBIDDEN", status: 403 });
-    }
-    if (res.status === 429) {
-      throw Object.assign(new Error("GitHub API rate limit exceeded"), { code: "RATE_LIMITED", status: 429 });
-    }
-    if (!res.ok) {
-      throw Object.assign(new Error("GitHub API request failed"), { code: "GITHUB_API_ERROR", status: 502 });
-    }
-    return res.data;
+      if (res.status === 403) {
+        throw Object.assign(new Error("GitHub resource access denied"), { code: "GITHUB_FORBIDDEN", status: 403 });
+      }
+      if (res.status >= 500 && res.status <= 504) {
+        throw Object.assign(new Error("GitHub API request failed"), {
+          code: "GITHUB_API_ERROR",
+          status: res.status,
+          headers: res.headers,
+        });
+      }
+      if (!res.ok) {
+        throw Object.assign(new Error("GitHub API request failed"), { code: "GITHUB_API_ERROR", status: 502 });
+      }
+      return { data: res.data, headers: res.headers || {} };
+    }, { signal, ...resolvedRetryOptions });
+  }
+
+  async function githubGet(ownerId, apiPath, { signal = undefined } = {}) {
+    const { data } = await githubGetWithMeta(ownerId, apiPath, { signal });
+    return data;
   }
 
   async function getStatus(ownerId) {
@@ -1062,19 +1105,32 @@ export function createGitHubConnector({
 
     const fetchPromise = (async () => {
       const repos = [];
+      const seenFullNames = new Set();
+      const seenPaths = new Set();
       let totalCount = 0;
-      for (let page = 1; page <= MAX_ALLOWLIST_PAGES; page += 1) {
-        const data = await githubGet(ownerId, `/installation/repositories?page=${page}&per_page=100`, { signal });
+      let nextPath = "/installation/repositories?page=1&per_page=100";
+      let page = 0;
+      while (nextPath && page < MAX_REPO_PAGES) {
+        if (seenPaths.has(nextPath)) break;
+        seenPaths.add(nextPath);
+        page += 1;
+        const { data, headers } = await githubGetWithMeta(ownerId, nextPath, { signal });
         const batch = Array.isArray(data?.repositories) ? data.repositories : [];
         if (page === 1) {
           totalCount = Number.isFinite(Number(data?.total_count)) ? Number(data.total_count) : batch.length;
         }
+        let addedInPage = 0;
         for (const r of batch) {
           if (!r || !r.owner?.login || !r.name) continue;
+          const fullName = String(r.full_name || `${r.owner.login}/${r.name}`);
+          const key = fullName.toLowerCase();
+          if (seenFullNames.has(key)) continue;
+          seenFullNames.add(key);
+          addedInPage += 1;
           repos.push({
             owner: String(r.owner.login),
             name: String(r.name),
-            fullName: String(r.full_name || `${r.owner.login}/${r.name}`),
+            fullName,
             private: Boolean(r.private),
             defaultBranch: String(r.default_branch || "main"),
             description: r.description ? sanitizeControlChars(r.description, { preserveNewlines: false }).slice(0, 240) : null,
@@ -1083,7 +1139,14 @@ export function createGitHubConnector({
             url: sanitizeHttpUrl(r.html_url),
           });
         }
-        if (batch.length < 100 || repos.length >= totalCount) break;
+        const linkNext = parseNextLinkPath(headers?.link, { expectedPrefix: "/installation/repositories" });
+        if (linkNext) {
+          nextPath = linkNext;
+        } else if (batch.length >= 100 && addedInPage > 0 && (totalCount === 0 || repos.length < totalCount)) {
+          nextPath = `/installation/repositories?page=${page + 1}&per_page=100`;
+        } else {
+          break;
+        }
       }
       const result = { totalCount: Math.max(totalCount, repos.length), repositories: repos };
       if (redis?.isReady && typeof redis.set === "function" && (await getCacheEpoch(ownerId)) === epoch) {
@@ -1138,12 +1201,109 @@ export function createGitHubConnector({
     };
   }
 
-  async function getRepoTree(ownerId, { owner = "", repo = "", ref = null, path: pathPrefix = "", recursive = true, maxEntries = DEFAULT_TREE_ENTRIES, signal = undefined } = {}) {
+  async function walkTruncatedSubtrees(ownerId, safeOwner, safeRepo, safeRef, {
+    includeNoise = false,
+    signal = undefined,
+  } = {}) {
+    const encodedRef = encodeURIComponent(safeRef);
+    const rootData = await githubGet(
+      ownerId,
+      `/repos/${encodeURIComponent(safeOwner)}/${encodeURIComponent(safeRepo)}/git/trees/${encodedRef}`,
+      { signal }
+    );
+    const entries = [];
+    const skippedPaths = [];
+    const visitedShas = new Set();
+    const queue = [];
+
+    const enqueueLevel = (nodes, prefix) => {
+      for (const item of nodes) {
+        if (!item || !item.path) continue;
+        const fullPath = prefix ? `${prefix}/${item.path}` : String(item.path);
+        const type = item.type === "tree" ? "tree" : (item.type === "blob" ? "blob" : String(item.type || ""));
+        const size = Number.isFinite(Number(item.size)) ? Number(item.size) : null;
+        if (type === "tree") {
+          const segName = String(item.path).split("/").pop() || "";
+          if (!includeNoise && isNoiseDirectoryName(segName)) {
+            entries.push({ path: fullPath, type: "tree", size: null });
+            continue;
+          }
+          entries.push({ path: fullPath, type: "tree", size: null });
+          const sha = typeof item.sha === "string" ? item.sha : "";
+          if (GIT_SHA_RE.test(sha) && !visitedShas.has(sha) && entries.length < MAX_TREE_SCAN_ENTRIES) {
+            visitedShas.add(sha);
+            queue.push({ sha, prefix: fullPath });
+          }
+        } else {
+          entries.push({ path: fullPath, type, size });
+        }
+      }
+    };
+
+    enqueueLevel(Array.isArray(rootData?.tree) ? rootData.tree : [], "");
+
+    while (queue.length > 0 && entries.length < MAX_TREE_SCAN_ENTRIES) {
+      const batch = queue.splice(0, TREE_SUBTREE_CONCURRENCY);
+      const settled = await Promise.allSettled(
+        batch.map(async (node) => {
+          const treeData = await githubGet(
+            ownerId,
+            `/repos/${encodeURIComponent(safeOwner)}/${encodeURIComponent(safeRepo)}/git/trees/${encodeURIComponent(node.sha)}`,
+            { signal }
+          );
+          return { node, treeData };
+        })
+      );
+      for (let i = 0; i < settled.length; i += 1) {
+        const outcome = settled[i];
+        const node = batch[i];
+        if (outcome.status === "rejected") {
+          const err = outcome.reason;
+          if (
+            signal?.aborted ||
+            err?.name === "AbortError" ||
+            err?.code === "AGENT_CANCELLED" ||
+            err?.code === "ACCOUNT_DELETED" ||
+            err?.code === "GITHUB_INSTALLATION_REVOKED" ||
+            err?.code === "GITHUB_NOT_CONNECTED"
+          ) {
+            throw err;
+          }
+          skippedPaths.push({ path: node.prefix, code: typeof err?.code === "string" ? err.code : "GITHUB_API_ERROR" });
+          continue;
+        }
+        const nodes = Array.isArray(outcome.value.treeData?.tree) ? outcome.value.treeData.tree : [];
+        enqueueLevel(nodes, node.prefix);
+        if (entries.length >= MAX_TREE_SCAN_ENTRIES) break;
+      }
+    }
+
+    return {
+      tree: entries.slice(0, MAX_TREE_SCAN_ENTRIES),
+      truncated: entries.length >= MAX_TREE_SCAN_ENTRIES,
+      skippedPaths,
+    };
+  }
+
+  async function getRepoTree(ownerId, {
+    owner = "",
+    repo = "",
+    ref = null,
+    path: pathPrefix = "",
+    recursive = true,
+    maxEntries = null,
+    includeNoise = false,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
     const safeOwner = assertValidOwner(owner);
     const safeRepo = assertValidRepo(repo);
     let safeRef = assertValidRef(ref);
     const safePrefix = sanitizeRepoPath(pathPrefix, { allowEmpty: true });
-    const safeMax = clampInt(maxEntries, DEFAULT_TREE_ENTRIES, 1, MAX_TREE_ENTRIES);
+    const effectiveIncludeNoise = Boolean(includeNoise || (safePrefix && isNoisePath(safePrefix, { allowPdf: false })));
+    const safeMax = maxEntries !== null && maxEntries !== undefined
+      ? clampInt(maxEntries, DEFAULT_TREE_INLINE_ENTRIES, 1, MAX_TREE_SCAN_ENTRIES)
+      : DEFAULT_TREE_INLINE_ENTRIES;
 
     const authorizedRepo = await assertAuthorizedRepo(ownerId, safeOwner, safeRepo, { signal });
     if (!safeRef) {
@@ -1151,7 +1311,7 @@ export function createGitHubConnector({
     }
 
     const epoch = await getCacheEpoch(ownerId);
-    const treeCacheKey = redisTreeKey(ownerId, safeOwner, safeRepo, safeRef, recursive, epoch);
+    const treeCacheKey = redisTreeKey(ownerId, safeOwner, safeRepo, safeRef, recursive, epoch, effectiveIncludeNoise);
     let data = null;
     if (redis?.isReady && typeof redis.get === "function") {
       try {
@@ -1163,6 +1323,15 @@ export function createGitHubConnector({
       } catch {}
     }
 
+    let skippedPaths = [];
+    let wasTruncatedFromGitHub = false;
+    let notifiedLarge = false;
+    const emitLarge = (payload) => {
+      if (notifiedLarge) return;
+      notifiedLarge = true;
+      try { onLargeSource?.({ source: "github", ...payload }); } catch {}
+    };
+
     if (!data) {
       const encodedRef = encodeURIComponent(safeRef);
       const querySuffix = recursive ? "?recursive=1" : "";
@@ -1171,10 +1340,27 @@ export function createGitHubConnector({
         `/repos/${encodeURIComponent(safeOwner)}/${encodeURIComponent(safeRepo)}/git/trees/${encodedRef}${querySuffix}`,
         { signal }
       );
+      if (recursive && data?.truncated === true) {
+        wasTruncatedFromGitHub = true;
+        emitLarge({ reason: "truncated_tree", fileCount: Array.isArray(data?.tree) ? data.tree.length : 0 });
+        const walked = await walkTruncatedSubtrees(ownerId, safeOwner, safeRepo, safeRef, {
+          includeNoise: effectiveIncludeNoise,
+          signal,
+        });
+        data = {
+          truncated: walked.truncated,
+          wasTruncatedFromGitHub: true,
+          tree: walked.tree,
+          skippedPaths: walked.skippedPaths,
+        };
+        skippedPaths = walked.skippedPaths;
+      }
       if (redis?.isReady && typeof redis.set === "function" && Array.isArray(data?.tree) && (await getCacheEpoch(ownerId)) === epoch) {
         const trimmedCachePayload = {
           truncated: Boolean(data.truncated),
-          tree: data.tree.slice(0, 2000).map((item) => ({
+          wasTruncatedFromGitHub: Boolean(data.wasTruncatedFromGitHub),
+          skippedPaths: Array.isArray(data.skippedPaths) ? data.skippedPaths.slice(0, 100) : [],
+          tree: data.tree.slice(0, MAX_TREE_SCAN_ENTRIES).map((item) => ({
             path: String(item?.path || ""),
             type: String(item?.type || ""),
             size: Number.isFinite(Number(item?.size)) ? Number(item.size) : null,
@@ -1183,36 +1369,90 @@ export function createGitHubConnector({
         const encrypted = encryptPayload(trimmedCachePayload, `gh-tree:${ownerId}`, resolvedKey);
         await redis.set(treeCacheKey, encrypted, { EX: TREE_CACHE_TTL_SECONDS }).catch(() => {});
       }
+    } else {
+      wasTruncatedFromGitHub = Boolean(data.wasTruncatedFromGitHub);
+      skippedPaths = Array.isArray(data.skippedPaths) ? data.skippedPaths : [];
     }
+
     const rawTree = Array.isArray(data?.tree) ? data.tree : [];
     const prefixWithSlash = safePrefix ? `${safePrefix}/` : "";
-    const filtered = safePrefix
+    const scoped = safePrefix
       ? rawTree.filter((item) => item?.path === safePrefix || String(item?.path || "").startsWith(prefixWithSlash))
       : rawTree;
 
-    const entries = filtered.slice(0, safeMax).map((item) => ({
-      path: String(item.path || ""),
-      type: item.type === "tree" ? "dir" : (item.type === "blob" ? "file" : String(item.type || "")),
-      size: Number.isFinite(Number(item.size)) ? Number(item.size) : null,
-    }));
+    let skippedNoiseCount = 0;
+    const filtered = [];
+    for (const item of scoped) {
+      const itemPath = String(item?.path || "");
+      if (!effectiveIncludeNoise && itemPath && isNoisePath(itemPath, { allowPdf: false })) {
+        skippedNoiseCount += 1;
+        continue;
+      }
+      filtered.push({
+        path: itemPath,
+        type: item.type === "tree" ? "dir" : (item.type === "blob" ? "file" : String(item.type || "")),
+        size: Number.isFinite(Number(item.size)) ? Number(item.size) : null,
+      });
+    }
+
+    const fileEntries = filtered.filter((e) => e.type === "file");
+    const totalFiles = fileEntries.length;
+    const totalBytes = fileEntries.reduce((sum, e) => sum + (e.size && e.size > 0 ? e.size : 0), 0);
+    const isLargeSource = Boolean(
+      wasTruncatedFromGitHub ||
+      data?.truncated ||
+      rawTree.length >= LARGE_SOURCE_THRESHOLDS.GITHUB_FILE_COUNT ||
+      totalFiles >= LARGE_SOURCE_THRESHOLDS.GITHUB_FILE_COUNT ||
+      totalBytes >= LARGE_SOURCE_THRESHOLDS.GITHUB_TOTAL_BYTES
+    );
+
+    if (isLargeSource) {
+      emitLarge({
+        reason: wasTruncatedFromGitHub ? "truncated_tree" : (totalBytes >= LARGE_SOURCE_THRESHOLDS.GITHUB_TOTAL_BYTES ? "large_bytes" : "large_file_count"),
+        fileCount: totalFiles,
+        totalBytes,
+      });
+    }
+
+    const directorySummary = summarizeTreeEntries(filtered);
+    const entries = filtered.slice(0, safeMax);
 
     return {
       owner: safeOwner,
       repo: safeRepo,
       ref: safeRef,
       path: safePrefix || "",
-      truncated: Boolean(data?.truncated) || filtered.length > safeMax,
+      truncated: Boolean(data?.truncated),
+      entriesCapped: filtered.length > safeMax,
       totalMatched: filtered.length,
+      totalFiles,
+      totalBytes,
+      skippedNoiseCount,
+      ...(skippedPaths.length > 0 ? { skippedPaths } : {}),
+      isLargeSource,
+      directorySummary,
       entries,
     };
   }
 
-  async function readFile(ownerId, { owner = "", repo = "", path: filePath = "", ref = null, maxChars = DEFAULT_FILE_CHARS, signal = undefined } = {}) {
+  async function readFile(ownerId, {
+    owner = "",
+    repo = "",
+    path: filePath = "",
+    ref = null,
+    maxChars = null,
+    chunkIndex = null,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
     const safeOwner = assertValidOwner(owner);
     const safeRepo = assertValidRepo(repo);
     const safePath = sanitizeRepoPath(filePath, { allowEmpty: false });
     const safeRef = assertValidRef(ref);
-    const safeMaxChars = clampInt(maxChars, DEFAULT_FILE_CHARS, 200, MAX_FILE_CHARS_LIMIT);
+    const hasExplicitMaxChars = maxChars !== null && maxChars !== undefined && Number.isFinite(Number(maxChars));
+    const safeMaxChars = hasExplicitMaxChars
+      ? clampInt(maxChars, DEFAULT_FILE_CHARS, 200, MAX_FILE_CHARS_LIMIT)
+      : DEFAULT_FILE_CHARS;
 
     await assertAuthorizedRepo(ownerId, safeOwner, safeRepo, { signal });
 
@@ -1230,7 +1470,7 @@ export function createGitHubConnector({
         repo: safeRepo,
         path: safePath,
         type: "dir",
-        entries: data.slice(0, 100).map((item) => ({
+        entries: data.map((item) => ({
           name: String(item.name || ""),
           path: String(item.path || ""),
           type: item.type === "dir" ? "dir" : "file",
@@ -1246,11 +1486,31 @@ export function createGitHubConnector({
     if (sizeBytes > MAX_FILE_BYTES) {
       throw Object.assign(new Error("File exceeds maximum readable size"), { code: "FILE_TOO_LARGE", status: 413 });
     }
-    if (data.encoding !== "base64" || typeof data.content !== "string") {
-      throw Object.assign(new Error("Binary or unencoded file cannot be read"), { code: "UNSUPPORTED_FILE_TYPE", status: 415 });
+
+    let base64Content = data.encoding === "base64" && typeof data.content === "string"
+      ? data.content
+      : null;
+
+    // Fallback to Git Blobs API for files > 1 MB where /contents returns encoding: "none" or empty content
+    if (!base64Content && GIT_SHA_RE.test(String(data.sha || ""))) {
+      const blob = await githubGet(
+        ownerId,
+        `/repos/${encodeURIComponent(safeOwner)}/${encodeURIComponent(safeRepo)}/git/blobs/${encodeURIComponent(String(data.sha))}`,
+        { signal }
+      );
+      if (blob?.encoding === "base64" && typeof blob.content === "string") {
+        base64Content = blob.content;
+      }
     }
 
-    const buf = Buffer.from(data.content.replace(/\s+/g, ""), "base64");
+    if (!base64Content) {
+      throw Object.assign(new Error("Binary or unencoded file cannot be read"), { code: "UNSUPPORTED_FILE_TYPE", status: 415 });
+    }
+    if (base64Content.length > Math.ceil(MAX_FILE_BYTES * 1.45)) {
+      throw Object.assign(new Error("File exceeds maximum readable size"), { code: "FILE_TOO_LARGE", status: 413 });
+    }
+
+    const buf = Buffer.from(base64Content.replace(/\s+/g, ""), "base64");
     if (buf.length > MAX_FILE_BYTES) {
       throw Object.assign(new Error("File exceeds maximum readable size"), { code: "FILE_TOO_LARGE", status: 413 });
     }
@@ -1259,7 +1519,42 @@ export function createGitHubConnector({
     }
 
     const fullText = sanitizeControlChars(buf.toString("utf8"), { preserveNewlines: true });
-    const truncated = fullText.length > safeMaxChars;
+    const isLargeSource = fullText.length >= LARGE_SOURCE_THRESHOLDS.GITHUB_SINGLE_FILE_CHARS;
+    if (isLargeSource) {
+      try { onLargeSource?.({ source: "github", reason: "large_file", totalChars: fullText.length }); } catch {}
+    }
+
+    const parsedChunkIndex = Number.isInteger(Number(chunkIndex)) && Number(chunkIndex) >= 1
+      ? Math.trunc(Number(chunkIndex))
+      : null;
+
+    if (hasExplicitMaxChars && parsedChunkIndex === null) {
+      const truncated = fullText.length > safeMaxChars;
+      return {
+        owner: safeOwner,
+        repo: safeRepo,
+        path: String(data.path || safePath),
+        type: "file",
+        sha: String(data.sha || ""),
+        size: sizeBytes,
+        chunked: false,
+        totalChunks: 1,
+        chunksRead: 1,
+        totalChars: fullText.length,
+        isLargeSource,
+        truncated,
+        content: truncated ? fullText.slice(0, safeMaxChars) : fullText,
+        url: sanitizeHttpUrl(data.html_url),
+      };
+    }
+
+    const progressive = summarizeTextProgressively(fullText, {
+      chunkChars: 12_000,
+      singleChunkMaxChars: DEFAULT_FILE_CHARS,
+      maxOutputChars: 18_000,
+      chunkIndex: parsedChunkIndex,
+    });
+
     return {
       owner: safeOwner,
       repo: safeRepo,
@@ -1267,19 +1562,173 @@ export function createGitHubConnector({
       type: "file",
       sha: String(data.sha || ""),
       size: sizeBytes,
-      truncated,
-      content: truncated ? fullText.slice(0, safeMaxChars) : fullText,
+      chunked: progressive.chunked,
+      ...(progressive.chunkIndex !== undefined ? { chunkIndex: progressive.chunkIndex } : {}),
+      totalChunks: progressive.totalChunks,
+      chunksRead: progressive.chunksRead,
+      totalChars: progressive.totalChars,
+      isLargeSource,
+      truncated: false,
+      content: progressive.content,
       url: sanitizeHttpUrl(data.html_url),
     };
   }
 
-  async function listCommits(ownerId, { owner = "", repo = "", sha = null, path: filePath = "", perPage = DEFAULT_PER_PAGE, page = 1, signal = undefined } = {}) {
+  async function readFilesBatch(ownerId, {
+    owner = "",
+    repo = "",
+    paths = [],
+    ref = null,
+    includeNoise = false,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
+    const safeOwner = assertValidOwner(owner);
+    const safeRepo = assertValidRepo(repo);
+    const uniquePaths = [];
+    const seen = new Set();
+    const skippedFiles = [];
+
+    for (const rawPath of Array.isArray(paths) ? paths : []) {
+      let cleanPath;
+      try {
+        cleanPath = sanitizeRepoPath(rawPath, { allowEmpty: false });
+      } catch (err) {
+        skippedFiles.push({ path: String(rawPath || "").slice(0, 200), code: err?.code || "VALIDATION_ERROR" });
+        continue;
+      }
+      if (seen.has(cleanPath)) continue;
+      seen.add(cleanPath);
+      if (!includeNoise && isNoisePath(cleanPath, { allowPdf: false })) {
+        skippedFiles.push({ path: cleanPath, code: "NOISE_FILTERED" });
+        continue;
+      }
+      uniquePaths.push(cleanPath);
+    }
+
+    const files = [];
+    for (let i = 0; i < uniquePaths.length; i += READ_BATCH_CONCURRENCY) {
+      const slice = uniquePaths.slice(i, i + READ_BATCH_CONCURRENCY);
+      const settled = await Promise.allSettled(
+        slice.map((filePath) =>
+          readFile(ownerId, {
+            owner: safeOwner,
+            repo: safeRepo,
+            path: filePath,
+            ref,
+            signal,
+            onLargeSource,
+          })
+        )
+      );
+      for (let j = 0; j < settled.length; j += 1) {
+        const outcome = settled[j];
+        const filePath = slice[j];
+        if (outcome.status === "rejected") {
+          const err = outcome.reason;
+          if (
+            signal?.aborted ||
+            err?.name === "AbortError" ||
+            err?.code === "AGENT_CANCELLED" ||
+            err?.code === "ACCOUNT_DELETED" ||
+            err?.code === "GITHUB_INSTALLATION_REVOKED" ||
+            err?.code === "GITHUB_NOT_CONNECTED"
+          ) {
+            throw err;
+          }
+          skippedFiles.push({
+            path: filePath,
+            code: typeof err?.code === "string" ? err.code : "GITHUB_API_ERROR",
+          });
+          continue;
+        }
+        files.push(outcome.value);
+      }
+    }
+
+    return {
+      owner: safeOwner,
+      repo: safeRepo,
+      filesRead: files.length,
+      files,
+      skippedFiles,
+    };
+  }
+
+  async function paginateGitHubList(ownerId, initialPath, {
+    paginateAll = false,
+    maxPages = MAX_PAGINATION_PAGES,
+    expectedPrefix = "",
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
+    if (!paginateAll) {
+      const { data } = await githubGetWithMeta(ownerId, initialPath, { signal });
+      return {
+        items: Array.isArray(data) ? data : [],
+        pagesFetched: 1,
+        hasMore: false,
+      };
+    }
+
+    const items = [];
+    const seenPaths = new Set();
+    let nextPath = initialPath;
+    let pagesFetched = 0;
+    const safeMaxPages = clampInt(maxPages, MAX_PAGINATION_PAGES, 1, 100);
+    let hasMore = false;
+    let notified = false;
+    const resolvedPrefix = expectedPrefix || initialPath.split("?")[0];
+
+    while (nextPath && pagesFetched < safeMaxPages) {
+      if (seenPaths.has(nextPath)) {
+        hasMore = false;
+        break;
+      }
+      seenPaths.add(nextPath);
+      pagesFetched += 1;
+      if (!notified && pagesFetched >= LARGE_SOURCE_THRESHOLDS.GITHUB_PAGINATION_PAGES) {
+        notified = true;
+        try { onLargeSource?.({ source: "github", reason: "large_pagination", pagesFetched }); } catch {}
+      }
+      const { data, headers } = await githubGetWithMeta(ownerId, nextPath, { signal });
+      const batch = Array.isArray(data) ? data : [];
+      items.push(...batch);
+      const linkNext = parseNextLinkPath(headers?.link, { expectedPrefix: resolvedPrefix });
+      if (linkNext) {
+        nextPath = linkNext;
+        hasMore = true;
+      } else {
+        hasMore = false;
+        break;
+      }
+    }
+
+    return {
+      items,
+      pagesFetched,
+      hasMore: hasMore && pagesFetched >= safeMaxPages,
+    };
+  }
+
+  async function listCommits(ownerId, {
+    owner = "",
+    repo = "",
+    sha = null,
+    path: filePath = "",
+    perPage = DEFAULT_PER_PAGE,
+    page = 1,
+    paginateAll = false,
+    maxPages = MAX_PAGINATION_PAGES,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
     const safeOwner = assertValidOwner(owner);
     const safeRepo = assertValidRepo(repo);
     const safeSha = assertValidRef(sha);
     const safePath = sanitizeRepoPath(filePath, { allowEmpty: true });
     const safePage = clampInt(page, 1, 1, 100);
-    const safePerPage = clampInt(perPage, DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
+    const safePerPage = paginateAll ? 100 : clampInt(perPage, DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
 
     await assertAuthorizedRepo(ownerId, safeOwner, safeRepo, { signal });
 
@@ -1290,18 +1739,21 @@ export function createGitHubConnector({
     if (safeSha) params.set("sha", safeSha);
     if (safePath) params.set("path", safePath);
 
-    const data = await githubGet(
+    const { items: list, pagesFetched, hasMore } = await paginateGitHubList(
       ownerId,
       `/repos/${encodeURIComponent(safeOwner)}/${encodeURIComponent(safeRepo)}/commits?${params.toString()}`,
-      { signal }
+      { paginateAll, maxPages, signal, onLargeSource }
     );
-    const list = Array.isArray(data) ? data : [];
+    const sliced = paginateAll ? list : list.slice(0, safePerPage);
     return {
       owner: safeOwner,
       repo: safeRepo,
       page: safePage,
       perPage: safePerPage,
-      commits: list.slice(0, safePerPage).map((c) => ({
+      pagesFetched,
+      hasMore,
+      isLargeSource: pagesFetched >= LARGE_SOURCE_THRESHOLDS.GITHUB_PAGINATION_PAGES,
+      commits: sliced.map((c) => ({
         sha: String(c.sha || "").slice(0, 40),
         shortSha: String(c.sha || "").slice(0, 7),
         message: sanitizeControlChars(c.commit?.message || "", { preserveNewlines: true }).slice(0, 500),
@@ -1312,12 +1764,23 @@ export function createGitHubConnector({
     };
   }
 
-  async function listIssues(ownerId, { owner = "", repo = "", state = "open", labels = "", perPage = DEFAULT_PER_PAGE, page = 1, signal = undefined } = {}) {
+  async function listIssues(ownerId, {
+    owner = "",
+    repo = "",
+    state = "open",
+    labels = "",
+    perPage = DEFAULT_PER_PAGE,
+    page = 1,
+    paginateAll = false,
+    maxPages = MAX_PAGINATION_PAGES,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
     const safeOwner = assertValidOwner(owner);
     const safeRepo = assertValidRepo(repo);
     const safeState = VALID_STATES.has(state) ? state : "open";
     const safePage = clampInt(page, 1, 1, 100);
-    const safePerPage = clampInt(perPage, DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
+    const safePerPage = paginateAll ? 100 : clampInt(perPage, DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
     const cleanLabels = String(labels || "").trim();
 
     await assertAuthorizedRepo(ownerId, safeOwner, safeRepo, { signal });
@@ -1331,20 +1794,23 @@ export function createGitHubConnector({
       params.set("labels", cleanLabels);
     }
 
-    const data = await githubGet(
+    const { items: list, pagesFetched, hasMore } = await paginateGitHubList(
       ownerId,
       `/repos/${encodeURIComponent(safeOwner)}/${encodeURIComponent(safeRepo)}/issues?${params.toString()}`,
-      { signal }
+      { paginateAll, maxPages, signal, onLargeSource }
     );
-    const list = Array.isArray(data) ? data : [];
     const issuesOnly = list.filter((item) => item && !item.pull_request);
+    const sliced = paginateAll ? issuesOnly : issuesOnly.slice(0, safePerPage);
     return {
       owner: safeOwner,
       repo: safeRepo,
       state: safeState,
       page: safePage,
       perPage: safePerPage,
-      issues: issuesOnly.slice(0, safePerPage).map((i) => ({
+      pagesFetched,
+      hasMore,
+      isLargeSource: pagesFetched >= LARGE_SOURCE_THRESHOLDS.GITHUB_PAGINATION_PAGES,
+      issues: sliced.map((i) => ({
         number: Number(i.number),
         title: sanitizeControlChars(i.title || "", { preserveNewlines: false }).slice(0, 240),
         state: String(i.state || ""),
@@ -1361,12 +1827,22 @@ export function createGitHubConnector({
     };
   }
 
-  async function listPullRequests(ownerId, { owner = "", repo = "", state = "open", perPage = DEFAULT_PER_PAGE, page = 1, signal = undefined } = {}) {
+  async function listPullRequests(ownerId, {
+    owner = "",
+    repo = "",
+    state = "open",
+    perPage = DEFAULT_PER_PAGE,
+    page = 1,
+    paginateAll = false,
+    maxPages = MAX_PAGINATION_PAGES,
+    signal = undefined,
+    onLargeSource = null,
+  } = {}) {
     const safeOwner = assertValidOwner(owner);
     const safeRepo = assertValidRepo(repo);
     const safeState = VALID_STATES.has(state) ? state : "open";
     const safePage = clampInt(page, 1, 1, 100);
-    const safePerPage = clampInt(perPage, DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
+    const safePerPage = paginateAll ? 100 : clampInt(perPage, DEFAULT_PER_PAGE, 1, MAX_PER_PAGE);
 
     await assertAuthorizedRepo(ownerId, safeOwner, safeRepo, { signal });
 
@@ -1375,19 +1851,22 @@ export function createGitHubConnector({
       page: String(safePage),
       per_page: String(safePerPage),
     });
-    const data = await githubGet(
+    const { items: list, pagesFetched, hasMore } = await paginateGitHubList(
       ownerId,
       `/repos/${encodeURIComponent(safeOwner)}/${encodeURIComponent(safeRepo)}/pulls?${params.toString()}`,
-      { signal }
+      { paginateAll, maxPages, signal, onLargeSource }
     );
-    const list = Array.isArray(data) ? data : [];
+    const sliced = paginateAll ? list : list.slice(0, safePerPage);
     return {
       owner: safeOwner,
       repo: safeRepo,
       state: safeState,
       page: safePage,
       perPage: safePerPage,
-      pullRequests: list.slice(0, safePerPage).map((pr) => ({
+      pagesFetched,
+      hasMore,
+      isLargeSource: pagesFetched >= LARGE_SOURCE_THRESHOLDS.GITHUB_PAGINATION_PAGES,
+      pullRequests: sliced.map((pr) => ({
         number: Number(pr.number),
         title: sanitizeControlChars(pr.title || "", { preserveNewlines: false }).slice(0, 240),
         state: String(pr.state || ""),
@@ -1419,6 +1898,7 @@ export function createGitHubConnector({
     listRepos,
     getRepoTree,
     readFile,
+    readFilesBatch,
     listCommits,
     listIssues,
     listPullRequests,
