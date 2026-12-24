@@ -28,6 +28,7 @@ export const CreateAgentRunSchema = z.object({
   language: z.enum(LANGUAGES).optional(),
   connectors: z.array(z.enum(["github", "google-drive"])).max(4).optional(),
   continuationOfRunId: z.string().regex(UUID_RE).optional(),
+  acceptedCodingHandoffRunId: z.string().regex(UUID_RE).optional(),
   connectorContext: ConnectorContextSchema.optional(),
 }).strict();
 
@@ -38,6 +39,22 @@ export const ApprovalDecisionSchema = z.object({
   toolName: z.string().trim().min(1).max(80).optional(),
   connector: z.enum(["github", "google-drive"]).optional(),
   paramsHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
+}).strict();
+
+export const BatchApprovalItemSchema = z.object({
+  actionId: z.string().regex(UUID_RE),
+  approvalToken: z.string().trim().min(16).max(200),
+  decision: z.enum(["approve", "reject"]),
+  threadId: z.string().regex(UUID_RE),
+  toolName: z.string().trim().min(1).max(80),
+  connector: z.enum(["github", "google-drive"]),
+  paramsHash: z.string().regex(/^[a-f0-9]{64}$/i),
+}).strict();
+
+export const BatchApprovalDecisionSchema = z.object({
+  threadId: z.string().regex(UUID_RE),
+  decisions: z.array(BatchApprovalItemSchema).min(1).max(20),
+  note: z.string().trim().max(500).optional(),
 }).strict();
 
 export const ConnectorIdSchema = z.enum(["build", "planner", "ask"]);
@@ -244,6 +261,7 @@ export function createAgentRouter({
         language: resolveRequestLanguage(req, parsed.data.language),
         connectors: requestedConnectors,
         continuationOfRunId: parsed.data.continuationOfRunId || null,
+        acceptedCodingHandoffRunId: parsed.data.acceptedCodingHandoffRunId || null,
         connectorContext: parsed.data.connectorContext || null,
         idempotencyKey,
         user: req.user,
@@ -411,6 +429,41 @@ export function createAgentRouter({
     } catch (err) {
       console.error("[Agent Router] cancelRun error:", { code: err?.code, name: err?.name });
       return res.status(500).json({ code: "INTERNAL_ERROR", error: sanitizeAgentErrorMessage("INTERNAL_ERROR") });
+    }
+  });
+
+  // POST /api/agent/runs/:runId/approvals/batch — Atomically decide a batch of external approvals
+  router.post("/runs/:runId/approvals/batch", writeLimit, async (req, res) => {
+    const runId = String(req.params.runId || "").trim();
+    const idempotencyKey = readIdempotencyKey(req);
+    if (!idempotencyKey) {
+      return res.status(400).json({ code: "IDEMPOTENCY_KEY_REQUIRED", error: sanitizeAgentErrorMessage("IDEMPOTENCY_KEY_REQUIRED") });
+    }
+    if (!UUID_RE.test(runId)) {
+      return res.status(400).json({ code: "VALIDATION_ERROR", error: sanitizeAgentErrorMessage("VALIDATION_ERROR") });
+    }
+    const parsed = BatchApprovalDecisionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: "VALIDATION_ERROR", error: sanitizeAgentErrorMessage("VALIDATION_ERROR") });
+    }
+    try {
+      const result = await agentService.decideApprovalsBatch({
+        ownerId: req.ownerId,
+        runId,
+        threadId: parsed.data.threadId,
+        decisions: parsed.data.decisions,
+        idempotencyKey,
+        note: parsed.data.note || "",
+        user: req.user,
+        sessionId: req.auth?.sessionId || null,
+        privacySnapshot: req.securityContext?.privacySnapshot || null,
+      });
+      return res.json(result);
+    } catch (err) {
+      const status = httpStatusOf(err);
+      const code = typeof err?.code === "string" ? err.code : "INTERNAL_ERROR";
+      if (status >= 500) console.error("[Agent Router] batch approval error:", { code, name: err?.name });
+      return res.status(status).json({ code, error: sanitizeAgentErrorMessage(code) });
     }
   });
 

@@ -16,6 +16,18 @@ export const A2UI_MODEL_COMPONENT_TYPES = Object.freeze([
   "status",
   "actions",
   "chart",
+  "table",
+  "tabs",
+  "timeline",
+  "modal",
+  "choice_picker",
+  "slider",
+  "date_picker",
+  "prompt_card",
+  "row",
+  "column",
+  "divider",
+  "icon",
 ]);
 
 export const A2UI_CATALOG_TYPES = Object.freeze([
@@ -30,6 +42,37 @@ export const A2UI_ACTION_TYPES = Object.freeze([
   "open_connectors",
 ]);
 
+export const A2UI_ICON_NAMES = Object.freeze([
+  "check",
+  "check-circle",
+  "alert",
+  "info",
+  "clock",
+  "calendar",
+  "sparkles",
+  "search",
+  "chart",
+  "file",
+  "folder",
+  "link",
+  "arrow-right",
+  "shield",
+  "star",
+  "zap",
+  "target",
+  "layers",
+  "code",
+  "mail",
+  "globe",
+  "users",
+  "trending-up",
+  "trending-down",
+]);
+
+export const A2UI_MAX_LAYOUT_DEPTH = 3;
+export const A2UI_MAX_CHILDREN_PER_LAYOUT = 8;
+const A2UI_MAX_TOTAL_NODES = 48;
+
 const SUMMARY_TONES = new Set(["neutral", "info", "success", "warning"]);
 const INFO_TONES = new Set(["neutral", "accent", "success", "warning", "danger"]);
 const LIST_VARIANTS = new Set(["bullet", "numbered", "checklist", "sources"]);
@@ -37,8 +80,365 @@ const LIST_ITEM_STATUSES = new Set(["todo", "in_progress", "done"]);
 const STATUS_STATES = new Set(["working", "pending", "success", "warning", "error", "neutral"]);
 const ACTION_STYLES = new Set(["primary", "secondary"]);
 const CHART_TYPE_SET = new Set(A2UI_CHART_TYPES);
+const TABLE_ALIGNS = new Set(["left", "center", "right"]);
+const LAYOUT_GAPS = new Set(["xs", "sm", "md", "lg"]);
+const LAYOUT_ALIGNS = new Set(["start", "center", "end", "stretch"]);
+const LAYOUT_JUSTIFIES = new Set(["start", "center", "end", "between"]);
+const DIVIDER_SPACINGS = new Set(["sm", "md", "lg"]);
+const ICON_NAME_SET = new Set(A2UI_ICON_NAMES);
+const ICON_SIZES = new Set(["sm", "md", "lg"]);
+const ICON_TONES = new Set(["default", "muted", "accent", "success", "warning", "danger"]);
+
+/** @type {Record<string, Array<{ tag?: string, d?: string, cx?: number, cy?: number, r?: number, x?: number, y?: number, width?: number, height?: number, rx?: number }>>} */
+const A2UI_ICON_SHAPES = Object.freeze({
+  check: [{ d: "M20 6 9 17l-5-5" }],
+  "check-circle": [
+    { tag: "circle", cx: 12, cy: 12, r: 9.5 },
+    { d: "m9 12 2 2 4-4" },
+  ],
+  alert: [
+    { d: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" },
+    { d: "M12 9v4" },
+    { d: "M12 17h.01" },
+  ],
+  info: [
+    { tag: "circle", cx: 12, cy: 12, r: 9.5 },
+    { d: "M12 16v-4" },
+    { d: "M12 8h.01" },
+  ],
+  clock: [
+    { tag: "circle", cx: 12, cy: 12, r: 9.5 },
+    { d: "M12 7v5l3 2" },
+  ],
+  calendar: [
+    { tag: "rect", x: 3, y: 4, width: 18, height: 18, rx: 2 },
+    { d: "M16 2v4" },
+    { d: "M8 2v4" },
+    { d: "M3 10h18" },
+  ],
+  sparkles: [
+    { d: "M12 3l1.8 4.6L18.5 9.5l-4.7 1.9L12 16l-1.8-4.6L5.5 9.5l4.7-1.9L12 3Z" },
+    { d: "M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7L19 15Z" },
+  ],
+  search: [
+    { tag: "circle", cx: 11, cy: 11, r: 7.5 },
+    { d: "m20 20-3.8-3.8" },
+  ],
+  chart: [
+    { d: "M3 3v18h18" },
+    { d: "M18 17V9" },
+    { d: "M13 17V5" },
+    { d: "M8 17v-3" },
+  ],
+  file: [
+    { d: "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2Z" },
+    { d: "M14 2v6h6" },
+  ],
+  folder: [
+    { d: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" },
+  ],
+  link: [
+    { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" },
+    { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" },
+  ],
+  "arrow-right": [
+    { d: "M5 12h14" },
+    { d: "m13 6 6 6-6 6" },
+  ],
+  shield: [
+    { d: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" },
+  ],
+  star: [
+    { d: "M12 2.5l2.9 6 6.6.95-4.75 4.65 1.12 6.55L12 17.55 6.13 20.65l1.12-6.55L2.5 9.45l6.6-.95L12 2.5Z" },
+  ],
+  zap: [
+    { d: "M13 2 3 14h9l-1 8 10-12h-9l1-8Z" },
+  ],
+  target: [
+    { tag: "circle", cx: 12, cy: 12, r: 9.5 },
+    { tag: "circle", cx: 12, cy: 12, r: 5.5 },
+    { tag: "circle", cx: 12, cy: 12, r: 1.5 },
+  ],
+  layers: [
+    { d: "m12 2 9 4.8-9 4.8-9-4.8L12 2Z" },
+    { d: "m3 12 9 4.8 9-4.8" },
+    { d: "m3 17.2 9 4.8 9-4.8" },
+  ],
+  code: [
+    { d: "m16 18 6-6-6-6" },
+    { d: "m8 6-6 6 6 6" },
+  ],
+  mail: [
+    { tag: "rect", x: 2, y: 4, width: 20, height: 16, rx: 2 },
+    { d: "m22 7-10 6L2 7" },
+  ],
+  globe: [
+    { tag: "circle", cx: 12, cy: 12, r: 9.5 },
+    { d: "M2.5 12h19" },
+    { d: "M12 2.5a14.5 14.5 0 0 1 0 19 14.5 14.5 0 0 1 0-19Z" },
+  ],
+  users: [
+    { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" },
+    { tag: "circle", cx: 9, cy: 7, r: 3.5 },
+    { d: "M22 21v-2a4 4 0 0 0-3-3.87" },
+    { d: "M16 3.13a3.5 3.5 0 0 1 0 6.75" },
+  ],
+  "trending-up": [
+    { d: "m22 7-8.5 8.5-5-5L2 17" },
+    { d: "M16 7h6v6" },
+  ],
+  "trending-down": [
+    { d: "m22 17-8.5-8.5-5 5L2 7" },
+    { d: "M16 17h6v-6" },
+  ],
+});
+
+const COMPLETED_STATUS_LABELS = new Set([
+  "done",
+  "completed",
+  "complete",
+  "finished",
+  "checked",
+  "tamamlanıb",
+  "tamamlanib",
+  "tamamlandı",
+  "tamamlandi",
+  "bitdi",
+  "bitib",
+  "bitti",
+  "completado",
+  "completada",
+  "hecho",
+  "finalizado",
+  "terminado",
+  "готово",
+  "выполнено",
+  "завершено",
+]);
+
+const IN_PROGRESS_STATUS_LABELS = new Set([
+  "in_progress",
+  "in progress",
+  "in-progress",
+  "ongoing",
+  "active",
+  "working",
+  "davam edir",
+  "icrada",
+  "devam ediyor",
+  "en curso",
+  "en progreso",
+  "в процессе",
+  "выполняется",
+]);
+
+const TODO_STATUS_LABELS = new Set([
+  "todo",
+  "to_do",
+  "to do",
+  "pending",
+  "open",
+  "gözləyir",
+  "gozleyir",
+  "bekliyor",
+  "pendiente",
+  "ожидает",
+]);
 
 let chartIdSeq = 0;
+let widgetIdSeq = 0;
+/** @type {Set<() => void>} */
+const activeModalClosers = new Set();
+
+export function closeActiveA2UIModals() {
+  for (const closeFn of [...activeModalClosers]) {
+    try {
+      closeFn();
+    } catch {}
+  }
+  activeModalClosers.clear();
+  if (typeof document !== "undefined") {
+    for (const node of [...document.querySelectorAll(".agent-a2ui-modal-backdrop")]) {
+      node.remove();
+    }
+  }
+}
+
+function normalizeStatusToken(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!cleaned) return null;
+  if (COMPLETED_STATUS_LABELS.has(cleaned)) return "done";
+  if (IN_PROGRESS_STATUS_LABELS.has(cleaned)) return "in_progress";
+  if (TODO_STATUS_LABELS.has(cleaned)) return "todo";
+  return null;
+}
+
+function resolveChecklistItemState(rawItem, { checkMeta = false } = {}) {
+  if (!rawItem || typeof rawItem !== "object") return { status: null, checked: false };
+  if (rawItem.checked === true) {
+    return { status: "done", checked: true };
+  }
+  const fromStatus = normalizeStatusToken(rawItem.status);
+  if (fromStatus === "done") {
+    return { status: "done", checked: true };
+  }
+  if (checkMeta && rawItem.checked !== false && typeof rawItem.meta === "string") {
+    const tokens = rawItem.meta.split(/[·|,•/]+/).map((part) => normalizeStatusToken(part)).filter(Boolean);
+    if (tokens.includes("done")) return { status: "done", checked: true };
+    if (tokens.includes("in_progress")) return { status: "in_progress", checked: false };
+    if (!fromStatus && tokens.includes("todo")) return { status: "todo", checked: false };
+  }
+  if (fromStatus === "in_progress" || fromStatus === "todo") {
+    return { status: fromStatus, checked: false };
+  }
+  return { status: null, checked: false };
+}
+
+function sanitizeIsoDate(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeFieldsList(rawFields, maxItems = 8) {
+  const fields = [];
+  if (!Array.isArray(rawFields)) return fields;
+  for (const f of rawFields.slice(0, maxItems)) {
+    if (!f || typeof f !== "object") continue;
+    const label = sanitizeA2UIText(f.label, { maxLen: 80 });
+    const value = sanitizeA2UIText(f.value, { maxLen: 300 });
+    if (label && value) fields.push({ label, value });
+  }
+  return fields;
+}
+
+function sanitizeActionItems(rawActions, maxItems = 4) {
+  const actions = [];
+  if (!Array.isArray(rawActions)) return actions;
+  for (const act of rawActions.slice(0, maxItems)) {
+    if (!act || typeof act !== "object") continue;
+    const actionType = typeof act.actionType === "string" ? act.actionType.trim() : "";
+    if (!A2UI_ACTION_TYPES.includes(actionType)) continue;
+    const label = sanitizeA2UIText(act.label, { maxLen: 80 });
+    if (!label) continue;
+    const style = ACTION_STYLES.has(act.style) ? act.style : "secondary";
+    if (actionType === "follow_up") {
+      const prompt = sanitizeA2UIText(act.prompt, { maxLen: 1000, preserveNewlines: true });
+      if (!prompt) continue;
+      actions.push({ actionType, label, style, prompt, copyText: null, url: null });
+    } else if (actionType === "copy") {
+      const copyText = sanitizeA2UIText(act.copyText || act.label, { maxLen: 6000, preserveNewlines: true });
+      if (!copyText) continue;
+      actions.push({ actionType, label, style, prompt: null, copyText, url: null });
+    } else if (actionType === "open_url") {
+      const url = sanitizeA2UIUrl(act.url);
+      if (!url) continue;
+      actions.push({ actionType, label, style, prompt: null, copyText: null, url });
+    } else if (actionType === "open_connectors") {
+      actions.push({ actionType, label, style, prompt: null, copyText: null, url: null });
+    }
+  }
+  return actions;
+}
+
+function sanitizeListItems(rawItems, { maxItems = 20, variant = "bullet", allowAliases = false } = {}) {
+  const items = [];
+  if (!Array.isArray(rawItems)) return items;
+  for (const item of rawItems.slice(0, maxItems)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const url = sanitizeA2UIUrl(item.url);
+    if (variant === "sources" && !url) continue;
+    const rawTitle = allowAliases ? (item.title ?? item.label ?? item.heading) : item.title;
+    const itemTitle = sanitizeA2UIText(rawTitle, { maxLen: 260 }) || (url ? safeDomain(url) : "");
+    if (!itemTitle) continue;
+    const rawDesc = allowAliases ? (item.description ?? item.detail ?? item.summary) : item.description;
+    const description = sanitizeA2UIText(rawDesc, { maxLen: 400 }) || null;
+    const rawMeta = allowAliases ? (item.meta ?? item.date ?? item.time ?? item.stage) : item.meta;
+    const meta = sanitizeA2UIText(rawMeta, { maxLen: 120 }) || (variant === "sources" && url ? safeDomain(url) : null);
+    const resolved = resolveChecklistItemState(item, { checkMeta: variant === "checklist" || allowAliases });
+    items.push({
+      title: itemTitle,
+      description,
+      meta,
+      status: resolved.status,
+      checked: resolved.checked,
+      url,
+    });
+  }
+  return items;
+}
+
+function parseSortableNumber(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/[₼$€£¥%,\s]/g, "");
+  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+async function copyTextWithFallback(text, onCopy = null) {
+  const payload = String(text ?? "");
+  if (!payload) return false;
+  if (typeof onCopy === "function") {
+    await onCopy(payload);
+    return true;
+  }
+  try {
+    if (typeof navigator !== "undefined" && navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(payload);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback.
+  }
+  if (typeof document === "undefined" || typeof document.createElement !== "function") return false;
+  const ta = document.createElement("textarea");
+  ta.value = payload;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "-9999px";
+  ta.style.left = "-9999px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  try {
+    ta.select();
+    ta.setSelectionRange(0, payload.length);
+    return Boolean(document.execCommand?.("copy"));
+  } catch {
+    return false;
+  } finally {
+    ta.remove();
+  }
+}
+
+function formatInteractivePrompt(block, displayValue, rawValue, translate) {
+  if (block.promptTemplate) {
+    return block.promptTemplate
+      .replace(/\{value\}/g, () => String(rawValue))
+      .replace(/\{label\}/g, () => String(displayValue));
+  }
+  if (block.title) {
+    return translate("agent.a2ui.selectionReply", { title: block.title, value: displayValue });
+  }
+  return String(displayValue);
+}
 
 function parseFiniteNumber(raw) {
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
@@ -123,11 +523,93 @@ function safeDomain(urlStr) {
  * Explicitly rejects "approval_card" and any unknown type so models can never spoof
  * server-bound approval cards or inject arbitrary HTML/JS.
  */
-export function sanitizeA2UIBlock(raw, fallbackId = "a2ui-0") {
+export function sanitizeA2UIBlock(raw, fallbackId = "a2ui-0", layoutCtx = null) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const ctx = layoutCtx || {
+    depth: 0,
+    nodeBudget: { count: 0 },
+    idMap: null,
+    visitedIds: new Set(),
+    consumedIds: null,
+  };
+  if (ctx.nodeBudget.count >= A2UI_MAX_TOTAL_NODES) return null;
+
   const type = typeof raw.type === "string" ? raw.type.trim() : "";
   if (!A2UI_MODEL_COMPONENT_TYPES.includes(type)) return null;
   const id = safeId(raw.id, fallbackId);
+
+  if (type === "row" || type === "column") {
+    if (ctx.depth >= A2UI_MAX_LAYOUT_DEPTH) return null;
+    if (!Array.isArray(raw.children) || raw.children.length === 0) return null;
+    const gap = LAYOUT_GAPS.has(raw.gap) ? raw.gap : "sm";
+    const align = LAYOUT_ALIGNS.has(raw.align) ? raw.align : "stretch";
+    const justify = type === "row" && LAYOUT_JUSTIFIES.has(raw.justify) ? raw.justify : "start";
+    const wrap = type === "row" ? raw.wrap !== false : false;
+
+    ctx.nodeBudget.count += 1;
+    const childCtx = {
+      depth: ctx.depth + 1,
+      nodeBudget: ctx.nodeBudget,
+      idMap: ctx.idMap,
+      visitedIds: ctx.visitedIds,
+      consumedIds: ctx.consumedIds,
+    };
+
+    const children = [];
+    const ownId = typeof raw.id === "string" ? safeId(raw.id, "") : "";
+    if (ownId) ctx.visitedIds.add(ownId);
+    try {
+      for (let i = 0; i < raw.children.length && children.length < A2UI_MAX_CHILDREN_PER_LAYOUT; i += 1) {
+        const entry = raw.children[i];
+        if (typeof entry === "string") {
+          if (!ctx.idMap) continue;
+          const refId = safeId(entry, "");
+          if (!refId || ctx.visitedIds.has(refId) || !ctx.idMap.has(refId)) continue;
+          ctx.visitedIds.add(refId);
+          let resolved = null;
+          try {
+            resolved = sanitizeA2UIBlock(ctx.idMap.get(refId), refId, childCtx);
+          } finally {
+            ctx.visitedIds.delete(refId);
+          }
+          if (resolved) {
+            ctx.consumedIds?.add(refId);
+            children.push(resolved);
+          }
+        } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          const resolved = sanitizeA2UIBlock(entry, `${id}-${i}`, childCtx);
+          if (resolved) children.push(resolved);
+        }
+      }
+    } finally {
+      if (ownId) ctx.visitedIds.delete(ownId);
+    }
+    if (children.length === 0) return null;
+    if (type === "row") {
+      return { id, type: "row", gap, align, justify, wrap, children };
+    }
+    return { id, type: "column", gap, align, children };
+  }
+
+  if (type === "divider") {
+    const orientation = raw.orientation === "vertical" ? "vertical" : "horizontal";
+    const inset = raw.inset === true;
+    const spacing = DIVIDER_SPACINGS.has(raw.spacing) ? raw.spacing : "md";
+    ctx.nodeBudget.count += 1;
+    return { id, type: "divider", orientation, inset, spacing };
+  }
+
+  if (type === "icon") {
+    const name = typeof raw.name === "string" ? raw.name.trim().toLowerCase() : "";
+    if (!ICON_NAME_SET.has(name)) return null;
+    const size = ICON_SIZES.has(raw.size) ? raw.size : "md";
+    const tone = ICON_TONES.has(raw.tone) ? raw.tone : "default";
+    const label = sanitizeA2UIText(raw.label, { maxLen: 120 }) || null;
+    ctx.nodeBudget.count += 1;
+    return { id, type: "icon", name, size, tone, label };
+  }
+
+  ctx.nodeBudget.count += 1;
 
   if (type === "summary") {
     const eyebrow = sanitizeA2UIText(raw.eyebrow, { maxLen: 80 }) || null;
@@ -145,15 +627,7 @@ export function sanitizeA2UIBlock(raw, fallbackId = "a2ui-0") {
     const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
     const body = sanitizeA2UIText(raw.body, { maxLen: 2400, preserveNewlines: true }) || null;
     const tone = INFO_TONES.has(raw.tone) ? raw.tone : "neutral";
-    const fields = [];
-    if (Array.isArray(raw.fields)) {
-      for (const f of raw.fields.slice(0, 8)) {
-        if (!f || typeof f !== "object") continue;
-        const label = sanitizeA2UIText(f.label, { maxLen: 80 });
-        const value = sanitizeA2UIText(f.value, { maxLen: 300 });
-        if (label && value) fields.push({ label, value });
-      }
-    }
+    const fields = sanitizeFieldsList(raw.fields, 8);
     return { id, type: "info_card", title, subtitle, badge, body, tone, fields };
   }
 
@@ -161,18 +635,7 @@ export function sanitizeA2UIBlock(raw, fallbackId = "a2ui-0") {
     if (!Array.isArray(raw.items)) return null;
     const variant = LIST_VARIANTS.has(raw.variant) ? raw.variant : "bullet";
     const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
-    const items = [];
-    for (const item of raw.items.slice(0, 20)) {
-      if (!item || typeof item !== "object") continue;
-      const url = sanitizeA2UIUrl(item.url);
-      if (variant === "sources" && !url) continue;
-      const itemTitle = sanitizeA2UIText(item.title, { maxLen: 260 }) || (url ? safeDomain(url) : "");
-      if (!itemTitle) continue;
-      const description = sanitizeA2UIText(item.description, { maxLen: 400 }) || null;
-      const meta = sanitizeA2UIText(item.meta, { maxLen: 120 }) || (variant === "sources" && url ? safeDomain(url) : null);
-      const status = LIST_ITEM_STATUSES.has(item.status) ? item.status : null;
-      items.push({ title: itemTitle, description, meta, status, url });
-    }
+    const items = sanitizeListItems(raw.items, { maxItems: 20, variant, allowAliases: false });
     if (items.length === 0) return null;
     return { id, type: "list", variant, title, items };
   }
@@ -195,32 +658,217 @@ export function sanitizeA2UIBlock(raw, fallbackId = "a2ui-0") {
   if (type === "actions") {
     if (!Array.isArray(raw.actions)) return null;
     const title = sanitizeA2UIText(raw.title, { maxLen: 160 }) || null;
-    const actions = [];
-    for (const act of raw.actions.slice(0, 4)) {
-      if (!act || typeof act !== "object") continue;
-      const actionType = typeof act.actionType === "string" ? act.actionType.trim() : "";
-      if (!A2UI_ACTION_TYPES.includes(actionType)) continue;
-      const label = sanitizeA2UIText(act.label, { maxLen: 80 });
-      if (!label) continue;
-      const style = ACTION_STYLES.has(act.style) ? act.style : "secondary";
-      if (actionType === "follow_up") {
-        const prompt = sanitizeA2UIText(act.prompt, { maxLen: 1000, preserveNewlines: true });
-        if (!prompt) continue;
-        actions.push({ actionType, label, style, prompt, copyText: null, url: null });
-      } else if (actionType === "copy") {
-        const copyText = sanitizeA2UIText(act.copyText || act.label, { maxLen: 6000, preserveNewlines: true });
-        if (!copyText) continue;
-        actions.push({ actionType, label, style, prompt: null, copyText, url: null });
-      } else if (actionType === "open_url") {
-        const url = sanitizeA2UIUrl(act.url);
-        if (!url) continue;
-        actions.push({ actionType, label, style, prompt: null, copyText: null, url });
-      } else if (actionType === "open_connectors") {
-        actions.push({ actionType, label, style, prompt: null, copyText: null, url: null });
-      }
-    }
+    const actions = sanitizeActionItems(raw.actions, 4);
     if (actions.length === 0) return null;
     return { id, type: "actions", title, actions };
+  }
+
+  if (type === "table") {
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
+    const subtitle = sanitizeA2UIText(raw.subtitle, { maxLen: 300 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    const columns = [];
+    if (Array.isArray(raw.columns)) {
+      raw.columns.slice(0, 8).forEach((col, idx) => {
+        if (typeof col === "string") {
+          const colLabel = sanitizeA2UIText(col, { maxLen: 80 });
+          if (colLabel) {
+            columns.push({ key: `col_${idx}`, label: colLabel, align: "left", sortable: true });
+          }
+        } else if (col && typeof col === "object" && !Array.isArray(col)) {
+          const colLabel = sanitizeA2UIText(col.label ?? col.key, { maxLen: 80 });
+          if (!colLabel) return;
+          const key = safeId(col.key, `col_${idx}`).slice(0, 48);
+          const align = TABLE_ALIGNS.has(col.align) ? col.align : "left";
+          const sortable = col.sortable !== false;
+          columns.push({ key, label: colLabel, align, sortable });
+        }
+      });
+    }
+    const rows = [];
+    if (Array.isArray(raw.rows)) {
+      for (const row of raw.rows.slice(0, 30)) {
+        if (Array.isArray(row)) {
+          const cells = [];
+          const targetLen = columns.length > 0 ? columns.length : Math.min(8, row.length);
+          for (let c = 0; c < targetLen; c += 1) {
+            cells.push(sanitizeA2UIText(row[c] ?? "", { maxLen: 240 }));
+          }
+          if (cells.some(Boolean)) rows.push(cells);
+        } else if (row && typeof row === "object" && columns.length > 0) {
+          const cells = columns.map((col) => {
+            const val = Object.prototype.hasOwnProperty.call(row, col.key)
+              ? row[col.key]
+              : (Object.prototype.hasOwnProperty.call(row, col.label) ? row[col.label] : "");
+            return sanitizeA2UIText(val ?? "", { maxLen: 240 });
+          });
+          if (cells.some(Boolean)) rows.push(cells);
+        }
+      }
+    }
+    const fallback = columns.length === 0 || rows.length === 0;
+    if (fallback && !title && columns.length === 0 && rows.length === 0) return null;
+    return { id, type: "table", title, subtitle, badge, columns, rows, fallback };
+  }
+
+  if (type === "tabs") {
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
+    const subtitle = sanitizeA2UIText(raw.subtitle, { maxLen: 300 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    const rawTabs = Array.isArray(raw.tabs) ? raw.tabs : [];
+    const seenIds = new Set();
+    const tabs = [];
+    for (let i = 0; i < rawTabs.length && tabs.length < 4; i += 1) {
+      const tab = rawTabs[i];
+      if (!tab || typeof tab !== "object" || Array.isArray(tab)) continue;
+      const label = sanitizeA2UIText(tab.label, { maxLen: 48 });
+      if (!label) continue;
+      let tabId = safeId(tab.id, `tab-${i}`).slice(0, 48);
+      if (seenIds.has(tabId)) tabId = `${tabId}-${i}`.slice(0, 48);
+      seenIds.add(tabId);
+      const tabBadge = sanitizeA2UIText(tab.badge, { maxLen: 32 }) || null;
+      const tabTitle = sanitizeA2UIText(tab.title, { maxLen: 160 }) || null;
+      const tabBody = sanitizeA2UIText(tab.body, { maxLen: 2000, preserveNewlines: true }) || null;
+      const fields = sanitizeFieldsList(tab.fields, 6);
+      const items = sanitizeListItems(tab.items, { maxItems: 10, variant: "bullet", allowAliases: true });
+      tabs.push({ id: tabId, label, badge: tabBadge, title: tabTitle, body: tabBody, fields, items });
+    }
+    if (tabs.length === 0) return null;
+    const requestedDefault = typeof raw.defaultTab === "string" ? safeId(raw.defaultTab, "") : "";
+    const defaultTab = tabs.some((tab) => tab.id === requestedDefault) ? requestedDefault : tabs[0].id;
+    return { id, type: "tabs", title, subtitle, badge, tabs, defaultTab };
+  }
+
+  if (type === "timeline") {
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
+    const subtitle = sanitizeA2UIText(raw.subtitle, { maxLen: 300 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    const sourceItems = Array.isArray(raw.items)
+      ? raw.items
+      : (Array.isArray(raw.events) ? raw.events : (Array.isArray(raw.steps) ? raw.steps : null));
+    if (!sourceItems) return null;
+    const items = sanitizeListItems(sourceItems, { maxItems: 20, variant: "bullet", allowAliases: true });
+    if (items.length === 0) return null;
+    return { id, type: "timeline", title, subtitle, badge, items };
+  }
+
+  if (type === "modal") {
+    const label = sanitizeA2UIText(raw.label, { maxLen: 80 }) || null;
+    const body = sanitizeA2UIText(raw.body, { maxLen: 3000, preserveNewlines: true }) || null;
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || label || "";
+    if (!title) return null;
+    const subtitle = sanitizeA2UIText(raw.subtitle, { maxLen: 300 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    const fields = sanitizeFieldsList(raw.fields, 8);
+    const items = sanitizeListItems(raw.items, { maxItems: 20, variant: "bullet", allowAliases: true });
+    const actions = sanitizeActionItems(raw.actions, 4);
+    if (!body && fields.length === 0 && items.length === 0 && !subtitle) return null;
+    return { id, type: "modal", title, subtitle, badge, label, body, fields, items, actions };
+  }
+
+  if (type === "choice_picker") {
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
+    const subtitle = sanitizeA2UIText(raw.subtitle ?? raw.detail, { maxLen: 300 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    const selectionMode = raw.selectionMode === "multiple" ? "multiple" : "single";
+    const submitLabel = sanitizeA2UIText(raw.submitLabel, { maxLen: 60 }) || null;
+    const promptTemplate = sanitizeA2UIText(raw.promptTemplate, { maxLen: 400 }) || null;
+    const rawOptions = Array.isArray(raw.options)
+      ? raw.options
+      : (Array.isArray(raw.choices) ? raw.choices : null);
+    if (!rawOptions) return null;
+    const seenValues = new Set();
+    const options = [];
+    let selectedAssigned = false;
+    for (const opt of rawOptions.slice(0, 16)) {
+      let value = "";
+      let optLabel = "";
+      let description = null;
+      let selected = false;
+      if (typeof opt === "string") {
+        const clean = sanitizeA2UIText(opt, { maxLen: 120 });
+        if (!clean) continue;
+        value = clean;
+        optLabel = clean.slice(0, 80);
+      } else if (opt && typeof opt === "object" && !Array.isArray(opt)) {
+        optLabel = sanitizeA2UIText(opt.label ?? opt.value, { maxLen: 80 });
+        value = sanitizeA2UIText(opt.value ?? opt.label, { maxLen: 120 });
+        if (!value || !optLabel) continue;
+        description = sanitizeA2UIText(opt.description, { maxLen: 160 }) || null;
+        selected = opt.selected === true;
+      } else {
+        continue;
+      }
+      if (seenValues.has(value)) continue;
+      seenValues.add(value);
+      if (selectionMode === "single" && selected) {
+        if (selectedAssigned) selected = false;
+        else selectedAssigned = true;
+      }
+      options.push({ value, label: optLabel, description, selected });
+    }
+    if (options.length === 0) return null;
+    return { id, type: "choice_picker", title, subtitle, badge, selectionMode, submitLabel, promptTemplate, options };
+  }
+
+  if (type === "slider") {
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
+    const label = sanitizeA2UIText(raw.label, { maxLen: 120 }) || null;
+    if (!title && !label) return null;
+    const subtitle = sanitizeA2UIText(raw.subtitle ?? raw.detail, { maxLen: 300 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    const unit = sanitizeA2UIText(raw.unit, { maxLen: 24 }) || "";
+    const submitLabel = sanitizeA2UIText(raw.submitLabel, { maxLen: 60 }) || null;
+    const promptTemplate = sanitizeA2UIText(raw.promptTemplate, { maxLen: 400 }) || null;
+    let min = parseFiniteNumber(raw.min);
+    let max = parseFiniteNumber(raw.max);
+    if (min === null) min = 0;
+    if (max === null) max = 100;
+    if (min > max) {
+      const tmp = min;
+      min = max;
+      max = tmp;
+    }
+    if (min === max) max = min + 100;
+    let step = parseFiniteNumber(raw.step);
+    if (step === null || step <= 0 || step > max - min) step = 1;
+    let defaultNumber = parseFiniteNumber(raw.defaultNumber ?? raw.defaultValue ?? raw.value);
+    if (defaultNumber === null) {
+      const rawMid = min + (max - min) / 2;
+      defaultNumber = min + Math.round((rawMid - min) / step) * step;
+    }
+    defaultNumber = Math.max(min, Math.min(max, defaultNumber));
+    return { id, type: "slider", title, subtitle, badge, label, unit, min, max, step, defaultNumber, submitLabel, promptTemplate };
+  }
+
+  if (type === "date_picker") {
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
+    const label = sanitizeA2UIText(raw.label, { maxLen: 120 }) || null;
+    if (!title && !label) return null;
+    const subtitle = sanitizeA2UIText(raw.subtitle ?? raw.detail, { maxLen: 300 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    const submitLabel = sanitizeA2UIText(raw.submitLabel, { maxLen: 60 }) || null;
+    const promptTemplate = sanitizeA2UIText(raw.promptTemplate, { maxLen: 400 }) || null;
+    let minDate = sanitizeIsoDate(raw.minDate);
+    let maxDate = sanitizeIsoDate(raw.maxDate);
+    if (minDate && maxDate && minDate > maxDate) {
+      minDate = null;
+      maxDate = null;
+    }
+    let defaultDate = sanitizeIsoDate(raw.defaultDate ?? raw.defaultValue ?? raw.value);
+    if (defaultDate && minDate && defaultDate < minDate) defaultDate = minDate;
+    if (defaultDate && maxDate && defaultDate > maxDate) defaultDate = maxDate;
+    return { id, type: "date_picker", title, subtitle, badge, label, defaultDate, minDate, maxDate, submitLabel, promptTemplate };
+  }
+
+  if (type === "prompt_card") {
+    const prompt = sanitizeA2UIText(raw.prompt ?? raw.body, { maxLen: 6000, preserveNewlines: true });
+    if (!prompt) return null;
+    const title = sanitizeA2UIText(raw.title, { maxLen: 200 }) || null;
+    const description = sanitizeA2UIText(raw.description ?? raw.hint ?? raw.subtitle ?? raw.detail, { maxLen: 360 }) || null;
+    const copyLabel = sanitizeA2UIText(raw.copyLabel, { maxLen: 48 }) || null;
+    const badge = sanitizeA2UIText(raw.badge, { maxLen: 60 }) || null;
+    return { id, type: "prompt_card", title, prompt, description, copyLabel, badge };
   }
 
   if (type === "chart") {
@@ -296,13 +944,90 @@ export function sanitizeA2UIBlock(raw, fallbackId = "a2ui-0") {
   return null;
 }
 
+function walkA2UIBlocks(blocks, visitor) {
+  if (!Array.isArray(blocks)) return;
+  for (const b of blocks) {
+    if (!b || typeof b !== "object") continue;
+    visitor(b);
+    if ((b.type === "row" || b.type === "column") && Array.isArray(b.children)) {
+      walkA2UIBlocks(b.children, visitor);
+    }
+  }
+}
+
 export function sanitizeA2UIBlocks(rawBlocks, maxBlocks = 12) {
   if (!Array.isArray(rawBlocks)) return [];
   const limit = Math.max(1, Math.min(24, Number(maxBlocks) || 12));
+  const boundedRaw = rawBlocks.slice(0, 64);
+
+  // Pre-index valid named blocks so flat ID-referenced row/column children resolve safely.
+  /** @type {Map<string, any>} */
+  const idMap = new Map();
+  /** @type {Set<string>} */
+  const referencedIds = new Set();
+  for (const raw of boundedRaw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const rawType = typeof raw.type === "string" ? raw.type.trim() : "";
+    if (!A2UI_MODEL_COMPONENT_TYPES.includes(rawType)) continue;
+    if (typeof raw.id === "string") {
+      const cleanId = safeId(raw.id, "");
+      if (cleanId && !idMap.has(cleanId)) idMap.set(cleanId, raw);
+    }
+    if ((rawType === "row" || rawType === "column") && Array.isArray(raw.children)) {
+      for (const childRef of raw.children.slice(0, A2UI_MAX_CHILDREN_PER_LAYOUT)) {
+        if (typeof childRef === "string") {
+          const cleanRef = safeId(childRef, "");
+          if (cleanRef) referencedIds.add(cleanRef);
+        }
+      }
+    }
+  }
+
+  const nodeBudget = { count: 0 };
+  const consumedIds = new Set();
   const out = [];
-  for (let i = 0; i < rawBlocks.length && out.length < limit; i += 1) {
-    const clean = sanitizeA2UIBlock(rawBlocks[i], `a2ui-${i}`);
+  for (let i = 0; i < boundedRaw.length && out.length < limit; i += 1) {
+    const raw = boundedRaw[i];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const rawId = typeof raw.id === "string" ? safeId(raw.id, "") : "";
+    if (rawId && referencedIds.has(rawId)) continue;
+    const clean = sanitizeA2UIBlock(raw, `a2ui-${i}`, {
+      depth: 0,
+      nodeBudget,
+      idMap,
+      visitedIds: new Set(),
+      consumedIds,
+    });
     if (clean) out.push(clean);
+  }
+  // Synchronize status progress percentage/fraction with completed checklist items across the tree.
+  let totalChecklist = 0;
+  let doneChecklist = 0;
+  walkA2UIBlocks(out, (b) => {
+    if (b.type === "list" && b.variant === "checklist" && Array.isArray(b.items)) {
+      totalChecklist += b.items.length;
+      for (const item of b.items) {
+        if (item.checked === true || item.status === "done") doneChecklist += 1;
+      }
+    }
+  });
+  if (totalChecklist > 0) {
+    const computedPercent = Math.round((doneChecklist / totalChecklist) * 100);
+    walkA2UIBlocks(out, (b) => {
+      if (b.type !== "status") return;
+      const hasFraction = typeof b.detail === "string" && /\d+\s*\/\s*\d+/.test(b.detail);
+      if (b.progress !== null || hasFraction) {
+        b.progress = computedPercent;
+        if (hasFraction) {
+          b.detail = b.detail.replace(/(\d+)(\s*\/\s*)(\d+)/, (_m, _a, sep) => `${doneChecklist}${sep}${totalChecklist}`);
+        }
+        if (doneChecklist === totalChecklist) {
+          b.state = "success";
+        } else if (b.state === "success") {
+          b.state = doneChecklist === 0 ? "pending" : "neutral";
+        }
+      }
+    });
   }
   return out;
 }
@@ -519,7 +1244,8 @@ export function formatA2UIBlocksAsText(blocks, t) {
         if (block.variant === "numbered") {
           lines.push(`${idx + 1}. ${item.title}${item.meta ? ` [${item.meta}]` : ""}`);
         } else if (block.variant === "checklist") {
-          const mark = item.status === "done" ? "[x]" : item.status === "in_progress" ? "[~]" : "[ ]";
+          const isDone = item.checked === true || item.status === "done";
+          const mark = isDone ? "[x]" : item.status === "in_progress" ? "[~]" : "[ ]";
           lines.push(`${mark} ${item.title}`);
         } else if (block.variant === "sources" && item.url) {
           lines.push(`- ${item.title}: ${item.url}`);
@@ -549,6 +1275,62 @@ export function formatA2UIBlocksAsText(blocks, t) {
           lines.push(`- ${row.label}: ${row.valueText}`);
         }
       }
+    } else if (block.type === "table") {
+      if (block.title) lines.push(block.badge ? `${block.title} (${block.badge})` : block.title);
+      if (block.subtitle) lines.push(block.subtitle);
+      if (Array.isArray(block.columns) && block.columns.length > 0) {
+        lines.push(block.columns.map((c) => c.label).join(" | "));
+      }
+      if (Array.isArray(block.rows)) {
+        for (const row of block.rows) {
+          lines.push(row.join(" | "));
+        }
+      }
+    } else if (block.type === "tabs") {
+      if (block.title) lines.push(block.title);
+      for (const tab of block.tabs || []) {
+        lines.push(`[${tab.label}]${tab.title ? ` ${tab.title}` : ""}`);
+        if (tab.body) lines.push(tab.body);
+        for (const f of tab.fields || []) lines.push(`- ${f.label}: ${f.value}`);
+        for (const item of tab.items || []) lines.push(`- ${item.title}`);
+      }
+    } else if (block.type === "timeline") {
+      if (block.title) lines.push(block.title);
+      for (const item of block.items || []) {
+        lines.push(`- ${item.meta ? `${item.meta} · ` : ""}${item.title}`);
+        if (item.description) lines.push(`  ${item.description}`);
+      }
+    } else if (block.type === "modal") {
+      lines.push(block.badge ? `${block.title} (${block.badge})` : block.title);
+      if (block.subtitle) lines.push(block.subtitle);
+      if (block.body) lines.push(block.body);
+      for (const f of block.fields || []) lines.push(`- ${f.label}: ${f.value}`);
+      for (const item of block.items || []) lines.push(`- ${item.title}`);
+    } else if (block.type === "choice_picker") {
+      if (block.title) lines.push(block.title);
+      if (block.subtitle) lines.push(block.subtitle);
+      for (const opt of block.options || []) {
+        lines.push(`- ${opt.label}${opt.description ? ` — ${opt.description}` : ""}`);
+      }
+    } else if (block.type === "slider") {
+      if (block.title) lines.push(block.title);
+      const valStr = formatChartNumber(block.defaultNumber, block.unit);
+      lines.push(`${block.label ? `${block.label}: ` : ""}${valStr} (${block.min}–${block.max})`);
+    } else if (block.type === "date_picker") {
+      if (block.title) lines.push(block.title);
+      if (block.label) lines.push(`${block.label}${block.defaultDate ? `: ${block.defaultDate}` : ""}`);
+      else if (block.defaultDate) lines.push(block.defaultDate);
+    } else if (block.type === "prompt_card") {
+      if (block.title) lines.push(block.badge ? `${block.title} (${block.badge})` : block.title);
+      if (block.description) lines.push(block.description);
+      lines.push(block.prompt);
+    } else if (block.type === "row" || block.type === "column") {
+      const nested = formatA2UIBlocksAsText(block.children || [], translate);
+      if (nested) lines.push(nested);
+    } else if (block.type === "icon") {
+      if (block.label) lines.push(block.label);
+    } else if (block.type === "divider") {
+      // Visual separator only; omitted from plain-text copy.
     } else if (block.type === "actions") {
       if (block.title) lines.push(block.title);
       for (const act of block.actions) {
@@ -1241,6 +2023,892 @@ function renderA2UIChart(block, node, translate) {
   }
 }
 
+function makeCopySvg(size = 14) {
+  const svg = makeSvgEl("svg", {
+    width: String(size),
+    height: String(size),
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.85",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  svg.append(
+    makeSvgEl("rect", { width: "13", height: "13", x: "9", y: "9", rx: "2", ry: "2" }),
+    makeSvgEl("path", { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" })
+  );
+  return svg;
+}
+
+function makeSortSvg(dir = "none") {
+  const svg = makeSvgEl("svg", {
+    width: "12",
+    height: "12",
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "2",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+    class: `agent-a2ui-sort-icon is-${dir}`,
+  });
+  if (dir === "ascending") {
+    svg.appendChild(makeSvgEl("path", { d: "m6 15 6-6 6 6" }));
+  } else if (dir === "descending") {
+    svg.appendChild(makeSvgEl("path", { d: "m6 9 6 6 6-6" }));
+  } else {
+    svg.append(
+      makeSvgEl("path", { d: "m7 15 5 5 5-5" }),
+      makeSvgEl("path", { d: "m7 9 5-5 5 5" })
+    );
+  }
+  return svg;
+}
+
+function makeExpandSvg(size = 13) {
+  const svg = makeSvgEl("svg", {
+    width: String(size),
+    height: String(size),
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.9",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  svg.append(
+    makeSvgEl("path", { d: "M15 3h6v6" }),
+    makeSvgEl("path", { d: "M10 14 21 3" }),
+    makeSvgEl("path", { d: "M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" })
+  );
+  return svg;
+}
+
+function makeWhitelistIconSvg(name, sizePx = 18) {
+  if (typeof name !== "string" || !Object.hasOwn(A2UI_ICON_SHAPES, name)) return null;
+  const shapes = A2UI_ICON_SHAPES[name];
+  if (!Array.isArray(shapes)) return null;
+  const svg = makeSvgEl("svg", {
+    width: String(sizePx),
+    height: String(sizePx),
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.7",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  for (const shape of shapes) {
+    if (shape.tag === "circle") {
+      svg.appendChild(makeSvgEl("circle", { cx: shape.cx, cy: shape.cy, r: shape.r }));
+    } else if (shape.tag === "rect") {
+      svg.appendChild(makeSvgEl("rect", {
+        x: shape.x,
+        y: shape.y,
+        width: shape.width,
+        height: shape.height,
+        rx: shape.rx,
+      }));
+    } else if (shape.d) {
+      svg.appendChild(makeSvgEl("path", { d: shape.d }));
+    }
+  }
+  return svg;
+}
+
+function makeCloseSvg(size = 16) {
+  const svg = makeSvgEl("svg", {
+    width: String(size),
+    height: String(size),
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "2",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  svg.appendChild(makeSvgEl("path", { d: "m18 6-12 12M6 6l12 12" }));
+  return svg;
+}
+
+function renderCardHeader(block) {
+  if (!block.title && !block.subtitle && !block.badge) return null;
+  const head = makeEl("div", "agent-a2ui-info-head");
+  const copy = makeEl("div", "agent-a2ui-info-copy");
+  if (block.title) copy.appendChild(makeEl("h3", "agent-a2ui-card-title", block.title));
+  if (block.subtitle) copy.appendChild(makeEl("p", "agent-a2ui-subtitle", block.subtitle));
+  head.appendChild(copy);
+  if (block.badge) {
+    head.appendChild(makeEl("span", "agent-a2ui-badge", block.badge));
+  }
+  return head;
+}
+
+function renderSafeFields(fields) {
+  if (!Array.isArray(fields) || fields.length === 0) return null;
+  const dl = makeEl("dl", "agent-a2ui-fields");
+  for (const f of fields) {
+    const row = makeEl("div", "agent-a2ui-field-row");
+    row.append(
+      makeEl("dt", "agent-a2ui-field-label", f.label),
+      makeEl("dd", "agent-a2ui-field-value", f.value)
+    );
+    dl.appendChild(row);
+  }
+  return dl;
+}
+
+function renderSafeCompactItems(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const ul = makeEl("ul", "agent-a2ui-list is-variant-bullet");
+  for (const item of items) {
+    const li = makeEl("li", `agent-a2ui-list-item${item.status ? ` is-status-${item.status}` : ""}`);
+    const contentWrap = makeEl("div", "agent-a2ui-list-copy");
+    const topLine = makeEl("div", "agent-a2ui-list-head");
+    const href = sanitizeA2UIUrl(item.url);
+    if (href) {
+      const a = /** @type {HTMLAnchorElement} */ (makeEl("a", "agent-a2ui-list-link", item.title));
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      topLine.appendChild(a);
+    } else {
+      topLine.appendChild(makeEl("span", "agent-a2ui-list-title", item.title));
+    }
+    if (item.meta) topLine.appendChild(makeEl("span", "agent-a2ui-list-meta", item.meta));
+    contentWrap.appendChild(topLine);
+    if (item.description) {
+      contentWrap.appendChild(makeEl("p", "agent-a2ui-list-desc", item.description));
+    }
+    li.appendChild(contentWrap);
+    ul.appendChild(li);
+  }
+  return ul;
+}
+
+function renderActionButtonsRow(actions, { translate, onFollowUp, onOpenConnectors, onCopy, onBeforeNavigate = null }) {
+  const row = makeEl("div", "agent-a2ui-actions");
+  const appendActionContent = (target, labelText) => {
+    const iconWrap = makeEl("span", "agent-a2ui-action-icon");
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.appendChild(makeEnterSvg());
+    const labelSpan = makeEl("span", "agent-a2ui-action-label", labelText);
+    target.append(iconWrap, labelSpan);
+    return labelSpan;
+  };
+  for (const act of actions) {
+    const cls = `agent-pill-btn agent-a2ui-action-btn${act.style === "primary" ? " is-primary" : ""}`;
+    if (act.actionType === "open_url") {
+      const href = sanitizeA2UIUrl(act.url);
+      if (!href) continue;
+      const a = /** @type {HTMLAnchorElement} */ (makeEl("a", cls));
+      appendActionContent(a, act.label);
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.setAttribute("aria-label", `${act.label} — ${translate("agent.a2ui.openLink")}`);
+      row.appendChild(a);
+    } else if (act.actionType === "copy") {
+      const btn = /** @type {HTMLButtonElement} */ (makeEl("button", cls));
+      btn.type = "button";
+      const labelSpan = appendActionContent(btn, act.label);
+      let copyTimer = null;
+      btn.addEventListener("click", async () => {
+        const ok = await copyTextWithFallback(act.copyText || act.label, onCopy);
+        if (!ok) return;
+        labelSpan.textContent = translate("agent.copied");
+        btn.classList.add("is-copied");
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => {
+          if (!btn.isConnected) return;
+          labelSpan.textContent = act.label;
+          btn.classList.remove("is-copied");
+        }, 1600);
+      });
+      row.appendChild(btn);
+    } else if (act.actionType === "follow_up") {
+      const btn = /** @type {HTMLButtonElement} */ (makeEl("button", cls));
+      btn.type = "button";
+      appendActionContent(btn, act.label);
+      btn.addEventListener("click", () => {
+        onBeforeNavigate?.();
+        onFollowUp(act.prompt);
+      });
+      row.appendChild(btn);
+    } else if (act.actionType === "open_connectors") {
+      const btn = /** @type {HTMLButtonElement} */ (makeEl("button", cls));
+      btn.type = "button";
+      appendActionContent(btn, act.label);
+      btn.addEventListener("click", () => {
+        onBeforeNavigate?.();
+        onOpenConnectors();
+      });
+      row.appendChild(btn);
+    }
+  }
+  return row;
+}
+
+function renderA2UITable(block, node, translate) {
+  node.classList.add("agent-a2ui-table-card");
+  const head = renderCardHeader(block);
+  if (head) node.appendChild(head);
+
+  if (block.fallback) {
+    const fallbackWrap = makeEl("div", "agent-a2ui-chart-fallback");
+    fallbackWrap.appendChild(makeEl("p", "agent-a2ui-chart-fallback-note", translate("agent.a2ui.fallbackNote")));
+    if (block.rows.length > 0) {
+      const ul = makeEl("ul", "agent-a2ui-list is-variant-bullet");
+      for (const row of block.rows) {
+        ul.appendChild(makeEl("li", "agent-a2ui-list-item", row.filter(Boolean).join(" · ")));
+      }
+      fallbackWrap.appendChild(ul);
+    }
+    node.appendChild(fallbackWrap);
+    return;
+  }
+
+  const scrollWrap = makeEl("div", "agent-a2ui-table-scroll");
+  const table = makeEl("table", "agent-a2ui-table");
+  const thead = makeEl("thead");
+  const headerRow = makeEl("tr");
+  const tbody = makeEl("tbody");
+
+  const indexedRows = block.rows.map((cells, idx) => ({ cells, idx }));
+  /** @type {{ colIdx: number, dir: "none" | "ascending" | "descending" }} */
+  const sortState = { colIdx: -1, dir: "none" };
+  /** @type {HTMLTableCellElement[]} */
+  const thRefs = [];
+  /** @type {HTMLSpanElement[]} */
+  const iconRefs = [];
+
+  const isColNumeric = block.columns.map((_, cIdx) => {
+    const nonEmpty = block.rows.map((r) => r[cIdx] || "").filter(Boolean);
+    return nonEmpty.length > 0 && nonEmpty.every((cell) => parseSortableNumber(cell) !== null);
+  });
+
+  const renderRows = () => {
+    const list = [...indexedRows];
+    if (sortState.colIdx >= 0 && sortState.dir !== "none") {
+      const cIdx = sortState.colIdx;
+      const mult = sortState.dir === "ascending" ? 1 : -1;
+      list.sort((a, b) => {
+        const av = a.cells[cIdx] || "";
+        const bv = b.cells[cIdx] || "";
+        const an = parseSortableNumber(av);
+        const bn = parseSortableNumber(bv);
+        if (an !== null && bn !== null) {
+          if (an !== bn) return (an - bn) * mult;
+          return a.idx - b.idx;
+        }
+        const cmp = av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" });
+        return cmp !== 0 ? cmp * mult : a.idx - b.idx;
+      });
+    }
+    while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+    for (const row of list) {
+      const tr = makeEl("tr");
+      block.columns.forEach((col, cIdx) => {
+        const isSorted = sortState.colIdx === cIdx && sortState.dir !== "none";
+        const td = makeEl("td", `agent-a2ui-table-cell is-align-${col.align}${isColNumeric[cIdx] ? " is-numeric" : ""}${isSorted ? " is-sorted-col" : ""}`, row.cells[cIdx] ?? "");
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+  };
+
+  const syncHeaderIcons = () => {
+    thRefs.forEach((th, idx) => {
+      const col = block.columns[idx];
+      if (!col.sortable) return;
+      const dir = sortState.colIdx === idx ? sortState.dir : "none";
+      th.setAttribute("aria-sort", dir);
+      const iconWrap = iconRefs[idx];
+      if (iconWrap) {
+        while (iconWrap.firstChild) iconWrap.removeChild(iconWrap.firstChild);
+        iconWrap.appendChild(makeSortSvg(dir));
+      }
+    });
+  };
+
+  block.columns.forEach((col, cIdx) => {
+    const th = /** @type {HTMLTableCellElement} */ (makeEl("th", `agent-a2ui-table-th is-align-${col.align}`));
+    th.setAttribute("scope", "col");
+    thRefs.push(th);
+    if (col.sortable) {
+      th.setAttribute("aria-sort", "none");
+      const sortBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-a2ui-table-sort-btn"));
+      sortBtn.type = "button";
+      sortBtn.setAttribute("aria-label", translate("agent.a2ui.sortBy", { column: col.label }));
+      const labelSpan = makeEl("span", "", col.label);
+      const iconWrap = /** @type {HTMLSpanElement} */ (makeEl("span", "agent-a2ui-table-sort-wrap"));
+      iconWrap.appendChild(makeSortSvg("none"));
+      iconRefs.push(iconWrap);
+      sortBtn.append(labelSpan, iconWrap);
+      sortBtn.addEventListener("click", () => {
+        if (sortState.colIdx !== cIdx) {
+          sortState.colIdx = cIdx;
+          sortState.dir = "ascending";
+        } else if (sortState.dir === "ascending") {
+          sortState.dir = "descending";
+        } else {
+          sortState.colIdx = -1;
+          sortState.dir = "none";
+        }
+        syncHeaderIcons();
+        renderRows();
+      });
+      th.appendChild(sortBtn);
+    } else {
+      iconRefs.push(/** @type {any} */ (null));
+      th.textContent = col.label;
+    }
+    headerRow.appendChild(th);
+  });
+
+  thead.appendChild(headerRow);
+  renderRows();
+  table.append(thead, tbody);
+  scrollWrap.appendChild(table);
+  node.appendChild(scrollWrap);
+}
+
+function renderA2UITabs(block, node, renderRichText) {
+  node.classList.add("agent-a2ui-tabs-card");
+  widgetIdSeq += 1;
+  const uid = `helmer-a2ui-tabs-${widgetIdSeq}`;
+  const head = renderCardHeader(block);
+  if (head) node.appendChild(head);
+
+  const tablist = makeEl("div", "agent-a2ui-tablist");
+  tablist.setAttribute("role", "tablist");
+  if (block.title) tablist.setAttribute("aria-label", block.title);
+
+  const panelsWrap = makeEl("div", "agent-a2ui-tab-panels");
+  /** @type {HTMLButtonElement[]} */
+  const tabButtons = [];
+  /** @type {HTMLElement[]} */
+  const tabPanels = [];
+
+  const activateTab = (targetIdx, moveFocus = false) => {
+    tabButtons.forEach((btn, idx) => {
+      const active = idx === targetIdx;
+      btn.setAttribute("aria-selected", String(active));
+      btn.tabIndex = active ? 0 : -1;
+      btn.classList.toggle("is-active", active);
+      if (active && moveFocus) btn.focus();
+    });
+    tabPanels.forEach((panel, idx) => {
+      const active = idx === targetIdx;
+      panel.hidden = !active;
+      panel.classList.toggle("is-active", active);
+    });
+  };
+
+  let initialIdx = block.tabs.findIndex((t) => t.id === block.defaultTab);
+  if (initialIdx < 0) initialIdx = 0;
+
+  block.tabs.forEach((tab, idx) => {
+    const tabDomId = `${uid}-tab-${idx}`;
+    const panelDomId = `${uid}-panel-${idx}`;
+    const btn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-a2ui-tab-btn"));
+    btn.type = "button";
+    btn.id = tabDomId;
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-controls", panelDomId);
+    btn.appendChild(makeEl("span", "agent-a2ui-tab-label", tab.label));
+    if (tab.badge) {
+      btn.appendChild(makeEl("span", "agent-a2ui-tab-badge", tab.badge));
+    }
+    btn.addEventListener("click", () => activateTab(idx));
+    btn.addEventListener("keydown", (ev) => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % block.tabs.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + block.tabs.length) % block.tabs.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = block.tabs.length - 1;
+      if (nextIdx >= 0) {
+        ev.preventDefault();
+        activateTab(nextIdx, true);
+      }
+    });
+    tabButtons.push(btn);
+    tablist.appendChild(btn);
+
+    const panel = makeEl("div", "agent-a2ui-tab-panel");
+    panel.id = panelDomId;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tabDomId);
+    if (tab.title) panel.appendChild(makeEl("h4", "agent-a2ui-tab-panel-title", tab.title));
+    if (tab.body) {
+      const bodyWrap = makeEl("div", "agent-a2ui-body");
+      bodyWrap.appendChild(renderRichText(tab.body));
+      panel.appendChild(bodyWrap);
+    }
+    const fieldsEl = renderSafeFields(tab.fields);
+    if (fieldsEl) {
+      fieldsEl.classList.add("agent-a2ui-kpi-grid");
+      panel.appendChild(fieldsEl);
+    }
+    const itemsEl = renderSafeCompactItems(tab.items);
+    if (itemsEl) {
+      const itemsCard = makeEl("div", "agent-a2ui-inset-section");
+      itemsCard.appendChild(itemsEl);
+      panel.appendChild(itemsCard);
+    }
+    tabPanels.push(panel);
+    panelsWrap.appendChild(panel);
+  });
+
+  activateTab(initialIdx, false);
+  node.append(tablist, panelsWrap);
+}
+
+function renderA2UITimeline(block, node, createSvgIcon) {
+  node.classList.add("agent-a2ui-timeline-card");
+  const head = renderCardHeader(block);
+  if (head) node.appendChild(head);
+
+  const list = makeEl("ol", "agent-a2ui-timeline-list");
+  block.items.forEach((item) => {
+    const status = item.checked || item.status === "done"
+      ? "done"
+      : (item.status === "in_progress" ? "in_progress" : "todo");
+    const li = makeEl("li", `agent-a2ui-timeline-item is-status-${status}`);
+    const rail = makeEl("div", "agent-a2ui-timeline-rail");
+    rail.setAttribute("aria-hidden", "true");
+    const dot = makeEl("span", `agent-a2ui-timeline-dot is-${status}`);
+    if (status === "done") {
+      dot.appendChild(
+        typeof createSvgIcon === "function"
+          ? createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 10, "0 0 24 24", 2.8)
+          : makeCheckSvg()
+      );
+    }
+    rail.appendChild(dot);
+
+    const content = makeEl("div", "agent-a2ui-timeline-content");
+    const top = makeEl("div", "agent-a2ui-timeline-head");
+    const href = sanitizeA2UIUrl(item.url);
+    if (href) {
+      const a = /** @type {HTMLAnchorElement} */ (makeEl("a", "agent-a2ui-list-link", item.title));
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      top.appendChild(a);
+    } else {
+      top.appendChild(makeEl("span", "agent-a2ui-timeline-title", item.title));
+    }
+    if (item.meta) {
+      top.appendChild(makeEl("span", "agent-a2ui-timeline-meta", item.meta));
+    }
+    content.appendChild(top);
+    if (item.description) {
+      content.appendChild(makeEl("p", "agent-a2ui-list-desc", item.description));
+    }
+    li.append(rail, content);
+    list.appendChild(li);
+  });
+  node.appendChild(list);
+}
+
+function renderA2UIModal(block, node, { translate, renderRichText, onFollowUp, onOpenConnectors, onCopy }) {
+  node.classList.add("agent-a2ui-modal-trigger-card");
+  const row = makeEl("div", "agent-a2ui-modal-trigger-row");
+  const copy = makeEl("div", "agent-a2ui-info-copy");
+  copy.appendChild(makeEl("h3", "agent-a2ui-card-title", block.title));
+  if (block.subtitle) copy.appendChild(makeEl("p", "agent-a2ui-subtitle", block.subtitle));
+  row.appendChild(copy);
+
+  const metaWrap = makeEl("div", "agent-a2ui-modal-trigger-right");
+  if (block.badge) {
+    metaWrap.appendChild(makeEl("span", "agent-a2ui-badge", block.badge));
+  }
+  const openBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-pill-btn agent-a2ui-modal-open-btn"));
+  openBtn.type = "button";
+  openBtn.append(
+    makeEl("span", "", block.label || translate("agent.a2ui.openDetails")),
+    makeExpandSvg(13)
+  );
+  metaWrap.appendChild(openBtn);
+  row.appendChild(metaWrap);
+  node.appendChild(row);
+
+  openBtn.addEventListener("click", () => {
+    closeActiveA2UIModals();
+    widgetIdSeq += 1;
+    const titleId = `helmer-a2ui-modal-title-${widgetIdSeq}`;
+    const backdrop = makeEl("div", "agent-a2ui-modal-backdrop");
+    const dialog = makeEl("div", "agent-a2ui-modal-dialog");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-labelledby", titleId);
+
+    const header = makeEl("div", "agent-a2ui-modal-header");
+    const headerCopy = makeEl("div", "agent-a2ui-modal-header-copy");
+    const titleRow = makeEl("div", "agent-a2ui-modal-title-row");
+    const titleEl = makeEl("h2", "agent-a2ui-modal-title", block.title);
+    titleEl.id = titleId;
+    titleRow.appendChild(titleEl);
+    if (block.badge) titleRow.appendChild(makeEl("span", "agent-a2ui-badge", block.badge));
+    headerCopy.appendChild(titleRow);
+    if (block.subtitle) headerCopy.appendChild(makeEl("p", "agent-a2ui-subtitle", block.subtitle));
+
+    const closeBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-a2ui-modal-close-btn"));
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", translate("agent.a2ui.closeModal"));
+    closeBtn.title = translate("agent.a2ui.closeModal");
+    closeBtn.appendChild(makeCloseSvg(16));
+    header.append(headerCopy, closeBtn);
+
+    const bodyEl = makeEl("div", "agent-a2ui-modal-body");
+    if (block.body) {
+      const richWrap = makeEl("div", "agent-a2ui-body agent-a2ui-modal-summary-card");
+      richWrap.appendChild(renderRichText(block.body));
+      bodyEl.appendChild(richWrap);
+    }
+    const fieldsEl = renderSafeFields(block.fields);
+    if (fieldsEl) {
+      fieldsEl.classList.add("agent-a2ui-kpi-grid");
+      bodyEl.appendChild(fieldsEl);
+    }
+    const itemsEl = renderSafeCompactItems(block.items);
+    if (itemsEl) {
+      const itemsCard = makeEl("div", "agent-a2ui-inset-section");
+      itemsCard.appendChild(itemsEl);
+      bodyEl.appendChild(itemsCard);
+    }
+
+    dialog.append(header, bodyEl);
+
+    let closed = false;
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeModal();
+      }
+    };
+    const closeModal = () => {
+      if (closed) return;
+      closed = true;
+      activeModalClosers.delete(closeModal);
+      document.removeEventListener("keydown", onKeyDown);
+      backdrop.remove();
+      if (openBtn.isConnected) openBtn.focus();
+    };
+
+    if (Array.isArray(block.actions) && block.actions.length > 0) {
+      const footer = makeEl("div", "agent-a2ui-modal-footer");
+      footer.appendChild(renderActionButtonsRow(block.actions, {
+        translate,
+        onFollowUp,
+        onOpenConnectors,
+        onCopy,
+        onBeforeNavigate: closeModal,
+      }));
+      dialog.appendChild(footer);
+    }
+
+    closeBtn.addEventListener("click", closeModal);
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) closeModal();
+    });
+    document.addEventListener("keydown", onKeyDown);
+    activeModalClosers.add(closeModal);
+    backdrop.appendChild(dialog);
+    document.body.appendChild(backdrop);
+    closeBtn.focus();
+  });
+}
+
+function renderA2UIChoicePicker(block, node, { translate, onFollowUp }) {
+  node.classList.add("agent-a2ui-picker-card", "agent-a2ui-choice-card");
+  const head = renderCardHeader(block);
+  if (head) node.appendChild(head);
+
+  const isMulti = block.selectionMode === "multiple";
+  const grid = makeEl("div", "agent-a2ui-choice-grid");
+  grid.setAttribute("role", isMulti ? "group" : "radiogroup");
+  if (block.title) grid.setAttribute("aria-label", block.title);
+
+  /** @type {Set<string>} */
+  const selectedValues = new Set(block.options.filter((o) => o.selected).map((o) => o.value));
+  /** @type {HTMLButtonElement[]} */
+  const chipButtons = [];
+
+  const defaultSubmitText = block.submitLabel || translate("agent.a2ui.submitSelection");
+  const submitBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-pill-btn is-primary agent-a2ui-control-submit", defaultSubmitText));
+  submitBtn.type = "button";
+
+  const syncChips = () => {
+    chipButtons.forEach((btn, idx) => {
+      const opt = block.options[idx];
+      const active = selectedValues.has(opt.value);
+      btn.classList.toggle("is-selected", active);
+      btn.setAttribute(isMulti ? "aria-pressed" : "aria-checked", String(active));
+    });
+    submitBtn.disabled = selectedValues.size === 0;
+  };
+
+  let sentTimer = null;
+  const resetSubmitState = () => {
+    if (sentTimer) {
+      clearTimeout(sentTimer);
+      sentTimer = null;
+    }
+    submitBtn.textContent = defaultSubmitText;
+    submitBtn.classList.remove("is-sent");
+  };
+
+  for (const opt of block.options) {
+    const chip = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-a2ui-choice-chip"));
+    chip.type = "button";
+    if (!isMulti) chip.setAttribute("role", "radio");
+    chip.appendChild(makeEl("span", "agent-a2ui-choice-label", opt.label));
+    if (opt.description) {
+      chip.appendChild(makeEl("span", "agent-a2ui-choice-desc", opt.description));
+    }
+    chip.addEventListener("click", () => {
+      if (isMulti) {
+        if (selectedValues.has(opt.value)) selectedValues.delete(opt.value);
+        else selectedValues.add(opt.value);
+      } else {
+        selectedValues.clear();
+        selectedValues.add(opt.value);
+      }
+      resetSubmitState();
+      syncChips();
+    });
+    chipButtons.push(chip);
+    grid.appendChild(chip);
+  }
+
+  submitBtn.addEventListener("click", () => {
+    if (selectedValues.size === 0) return;
+    const chosen = block.options.filter((o) => selectedValues.has(o.value));
+    const displayValue = chosen.map((o) => o.label).join(", ");
+    const rawValue = chosen.map((o) => o.value).join(", ");
+    onFollowUp(formatInteractivePrompt(block, displayValue, rawValue, translate));
+    submitBtn.textContent = translate("agent.a2ui.selectionSent");
+    submitBtn.classList.add("is-sent");
+    if (sentTimer) clearTimeout(sentTimer);
+    sentTimer = setTimeout(() => {
+      if (!submitBtn.isConnected) return;
+      submitBtn.textContent = defaultSubmitText;
+      submitBtn.classList.remove("is-sent");
+    }, 1600);
+  });
+
+  syncChips();
+  const footer = makeEl("div", "agent-a2ui-control-footer");
+  footer.appendChild(submitBtn);
+  node.append(grid, footer);
+}
+
+function renderA2UISlider(block, node, { translate, onFollowUp }) {
+  node.classList.add("agent-a2ui-picker-card", "agent-a2ui-slider-card");
+  widgetIdSeq += 1;
+  const inputId = `helmer-a2ui-slider-${widgetIdSeq}`;
+  const head = renderCardHeader(block);
+  if (head) node.appendChild(head);
+
+  const valueRow = makeEl("div", "agent-a2ui-slider-value-row");
+  if (block.label) {
+    const labelEl = /** @type {HTMLLabelElement} */ (makeEl("label", "agent-a2ui-control-label", block.label));
+    labelEl.htmlFor = inputId;
+    valueRow.appendChild(labelEl);
+  }
+  const readout = makeEl("span", "agent-a2ui-slider-value", formatChartNumber(block.defaultNumber, block.unit));
+  valueRow.appendChild(readout);
+
+  const input = /** @type {HTMLInputElement} */ (makeEl("input", "agent-a2ui-slider-input"));
+  input.type = "range";
+  input.id = inputId;
+  input.min = String(block.min);
+  input.max = String(block.max);
+  input.step = String(block.step);
+  input.value = String(block.defaultNumber);
+  if (!block.label) input.setAttribute("aria-label", block.title || "Slider");
+
+  const updateVisual = () => {
+    const val = Number(input.value);
+    const pct = block.max > block.min
+      ? Math.max(0, Math.min(100, ((val - block.min) / (block.max - block.min)) * 100))
+      : 0;
+    input.style.setProperty("--slider-pct", `${pct}%`);
+    readout.textContent = formatChartNumber(val, block.unit);
+  };
+  updateVisual();
+
+  const bounds = makeEl("div", "agent-a2ui-slider-bounds");
+  bounds.append(
+    makeEl("span", "", formatChartNumber(block.min, block.unit)),
+    makeEl("span", "", formatChartNumber(block.max, block.unit))
+  );
+
+  const defaultSubmitText = block.submitLabel || translate("agent.a2ui.submitSelection");
+  const submitBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-pill-btn is-primary agent-a2ui-control-submit", defaultSubmitText));
+  submitBtn.type = "button";
+  let sentTimer = null;
+
+  input.addEventListener("input", () => {
+    if (sentTimer) {
+      clearTimeout(sentTimer);
+      sentTimer = null;
+      submitBtn.textContent = defaultSubmitText;
+      submitBtn.classList.remove("is-sent");
+    }
+    updateVisual();
+  });
+
+  submitBtn.addEventListener("click", () => {
+    const val = Number(input.value);
+    const displayValue = formatChartNumber(val, block.unit);
+    onFollowUp(formatInteractivePrompt(block, displayValue, String(val), translate));
+    submitBtn.textContent = translate("agent.a2ui.selectionSent");
+    submitBtn.classList.add("is-sent");
+    if (sentTimer) clearTimeout(sentTimer);
+    sentTimer = setTimeout(() => {
+      if (!submitBtn.isConnected) return;
+      submitBtn.textContent = defaultSubmitText;
+      submitBtn.classList.remove("is-sent");
+    }, 1600);
+  });
+
+  const footer = makeEl("div", "agent-a2ui-control-footer");
+  footer.appendChild(submitBtn);
+  node.append(valueRow, input, bounds, footer);
+}
+
+function renderA2UIDatePicker(block, node, { translate, onFollowUp }) {
+  node.classList.add("agent-a2ui-picker-card", "agent-a2ui-date-card");
+  widgetIdSeq += 1;
+  const inputId = `helmer-a2ui-date-${widgetIdSeq}`;
+  const head = renderCardHeader(block);
+  if (head) node.appendChild(head);
+
+  const fieldRow = makeEl("div", "agent-a2ui-date-row");
+  const labelText = block.label || translate("agent.a2ui.selectDate");
+  const labelEl = /** @type {HTMLLabelElement} */ (makeEl("label", "agent-a2ui-control-label", labelText));
+  labelEl.htmlFor = inputId;
+
+  const input = /** @type {HTMLInputElement} */ (makeEl("input", "agent-a2ui-date-input"));
+  input.type = "date";
+  input.id = inputId;
+  if (block.minDate) input.min = block.minDate;
+  if (block.maxDate) input.max = block.maxDate;
+  if (block.defaultDate) input.value = block.defaultDate;
+
+  const defaultSubmitText = block.submitLabel || translate("agent.a2ui.submitSelection");
+  const submitBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-pill-btn is-primary agent-a2ui-control-submit", defaultSubmitText));
+  submitBtn.type = "button";
+  const syncValid = () => {
+    submitBtn.disabled = !sanitizeIsoDate(input.value);
+  };
+  syncValid();
+
+  let sentTimer = null;
+  input.addEventListener("input", () => {
+    if (sentTimer) {
+      clearTimeout(sentTimer);
+      sentTimer = null;
+      submitBtn.textContent = defaultSubmitText;
+      submitBtn.classList.remove("is-sent");
+    }
+    syncValid();
+  });
+  input.addEventListener("change", syncValid);
+
+  submitBtn.addEventListener("click", () => {
+    const cleanDate = sanitizeIsoDate(input.value);
+    if (!cleanDate) return;
+    onFollowUp(formatInteractivePrompt(block, cleanDate, cleanDate, translate));
+    submitBtn.textContent = translate("agent.a2ui.selectionSent");
+    submitBtn.classList.add("is-sent");
+    if (sentTimer) clearTimeout(sentTimer);
+    sentTimer = setTimeout(() => {
+      if (!submitBtn.isConnected) return;
+      submitBtn.textContent = defaultSubmitText;
+      submitBtn.classList.remove("is-sent");
+    }, 1600);
+  });
+
+  fieldRow.append(labelEl, input);
+  const footer = makeEl("div", "agent-a2ui-control-footer");
+  footer.appendChild(submitBtn);
+  node.append(fieldRow, footer);
+}
+
+function renderA2UIPromptCard(block, node, { translate, onCopy, createSvgIcon }) {
+  node.classList.add("agent-a2ui-prompt-card");
+  const copyIdleLabel = block.copyLabel || translate("agent.a2ui.copyPrompt");
+  const copiedLabel = translate("agent.a2ui.copiedPrompt");
+
+  const head = makeEl("div", "agent-a2ui-prompt-head");
+  const meta = makeEl("div", "agent-a2ui-prompt-meta");
+  const titleRow = makeEl("div", "agent-a2ui-prompt-title-row");
+  if (block.title) {
+    titleRow.appendChild(makeEl("h3", "agent-a2ui-card-title", block.title));
+  } else {
+    titleRow.appendChild(makeEl("span", "agent-a2ui-eyebrow", translate("agent.a2ui.promptLabel")));
+  }
+  if (block.badge) {
+    titleRow.appendChild(makeEl("span", "agent-a2ui-badge", block.badge));
+  }
+  meta.appendChild(titleRow);
+  if (block.description) {
+    meta.appendChild(makeEl("p", "agent-a2ui-prompt-desc", block.description));
+  }
+
+  const copyBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-a2ui-prompt-copy-btn"));
+  copyBtn.type = "button";
+  copyBtn.setAttribute("aria-label", copyIdleLabel);
+  const iconWrap = makeEl("span", "agent-a2ui-prompt-copy-icon");
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.appendChild(makeCopySvg(13));
+  const labelEl = makeEl("span", "agent-a2ui-prompt-copy-label", copyIdleLabel);
+  copyBtn.append(iconWrap, labelEl);
+
+  let resetTimer = null;
+  copyBtn.addEventListener("click", async () => {
+    const ok = await copyTextWithFallback(block.prompt, onCopy);
+    if (!ok) return;
+    copyBtn.classList.add("is-copied");
+    copyBtn.setAttribute("aria-label", copiedLabel);
+    labelEl.textContent = copiedLabel;
+    while (iconWrap.firstChild) iconWrap.removeChild(iconWrap.firstChild);
+    iconWrap.appendChild(
+      typeof createSvgIcon === "function"
+        ? createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 13, "0 0 24 24", 2.4)
+        : makeCheckSvg()
+    );
+    if (resetTimer) clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      if (!copyBtn.isConnected) return;
+      copyBtn.classList.remove("is-copied");
+      copyBtn.setAttribute("aria-label", copyIdleLabel);
+      labelEl.textContent = copyIdleLabel;
+      while (iconWrap.firstChild) iconWrap.removeChild(iconWrap.firstChild);
+      iconWrap.appendChild(makeCopySvg(13));
+    }, 1800);
+  });
+
+  head.append(meta, copyBtn);
+
+  const body = makeEl("div", "agent-a2ui-prompt-body");
+  const promptText = makeEl("div", "agent-a2ui-prompt-text");
+  promptText.textContent = block.prompt;
+  body.appendChild(promptText);
+
+  node.append(head, body);
+}
+
 function syncStackChecklistProgress(stackEl, translate) {
   if (!stackEl) return;
   const checks = [...stackEl.querySelectorAll(".agent-a2ui-list.is-variant-checklist .agent-a2ui-check")];
@@ -1249,31 +2917,124 @@ function syncStackChecklistProgress(stackEl, translate) {
   const totalCount = checks.length;
   const percent = Math.round((doneCount / totalCount) * 100);
 
-  const statusBlock = stackEl.querySelector('.agent-a2ui-block[data-a2ui-type="status"]');
-  if (!statusBlock) return;
-  const fill = /** @type {HTMLElement | null} */ (statusBlock.querySelector(".agent-a2ui-progress-fill"));
-  const track = statusBlock.querySelector(".agent-a2ui-progress-track");
-  if (!fill || !track) return;
-
-  fill.style.width = `${percent}%`;
-  track.setAttribute("aria-valuenow", String(percent));
-  track.setAttribute("aria-label", translate("agent.a2ui.progressAria", { percent }));
-
-  const pctEl = statusBlock.querySelector(".agent-a2ui-status-percent");
-  if (pctEl) pctEl.textContent = `${percent}%`;
-
-  const detailEl = statusBlock.querySelector(".agent-a2ui-status-detail");
-  if (detailEl && typeof detailEl.textContent === "string") {
-    const m = /^(\s*)\d+(\s*\/\s*)\d+(.*)$/.exec(detailEl.textContent);
-    if (m) {
-      detailEl.textContent = `${m[1]}${doneCount}${m[2]}${totalCount}${m[3]}`;
-    }
-  }
-
+  const statusBlocks = [...stackEl.querySelectorAll('.agent-a2ui-block[data-a2ui-type="status"]')];
+  if (statusBlocks.length === 0) return;
   const allDone = doneCount === totalCount;
-  statusBlock.classList.toggle("is-state-success", allDone);
-  statusBlock.classList.toggle("is-state-pending", !allDone && doneCount === 0);
-  statusBlock.classList.toggle("is-state-neutral", !allDone && doneCount > 0);
+
+  for (const statusBlock of statusBlocks) {
+    const fill = /** @type {HTMLElement | null} */ (statusBlock.querySelector(".agent-a2ui-progress-fill"));
+    const track = statusBlock.querySelector(".agent-a2ui-progress-track");
+    if (!fill || !track) continue;
+
+    fill.style.width = `${percent}%`;
+    track.setAttribute("aria-valuenow", String(percent));
+    track.setAttribute("aria-label", translate("agent.a2ui.progressAria", { percent }));
+
+    const pctEl = statusBlock.querySelector(".agent-a2ui-status-percent");
+    if (pctEl) pctEl.textContent = `${percent}%`;
+
+    const detailEl = statusBlock.querySelector(".agent-a2ui-status-detail");
+    if (detailEl && typeof detailEl.textContent === "string" && /\d+\s*\/\s*\d+/.test(detailEl.textContent)) {
+      detailEl.textContent = detailEl.textContent.replace(/(\d+)(\s*\/\s*)(\d+)/, (_m, _a, sep) => `${doneCount}${sep}${totalCount}`);
+    }
+
+    statusBlock.classList.toggle("is-state-success", allDone);
+    statusBlock.classList.toggle("is-state-pending", !allDone && doneCount === 0);
+    statusBlock.classList.toggle("is-state-neutral", !allDone && doneCount > 0);
+  }
+}
+
+const LEGACY_ACTIONS_TITLE_KEYS = new Set([
+  "novbəti addimlar",
+  "növbəti addimlar",
+  "növbəti addim",
+  "next steps",
+  "immediate next steps",
+  "next step",
+  "follow-up",
+  "follow-ups",
+  "follow up",
+  "follow ups",
+  "actions",
+  "sonraki adimlar",
+  "sonraki adim",
+  "siguientes pasos",
+  "proximos pasos",
+  "próximos pasos",
+  "siguiente paso",
+  "proximo paso",
+  "próximo paso",
+  "следующие шаги",
+  "следующий шаг",
+  "дальнейшие шаги",
+  "действия",
+  "hansi istiqamətdə davam edək",
+  "which direction should we take",
+  "hangi yönde devam edelim",
+  "en qué dirección seguimos",
+  "в каком направлении продолжим",
+]);
+
+function normalizeActionsTitleLookup(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/^[¿¡]+/, "")
+    .replace(/[.:!?]+$/, "")
+    .replace(/[İIı]/g, "i")
+    .replace(/Ə/g, "ə")
+    .toLowerCase();
+}
+
+function resolveActionsHeading(rawTitle, translate) {
+  const trimmed = typeof rawTitle === "string" ? rawTitle.trim() : "";
+  const localized = translate("agent.a2ui.actionsHeading");
+  const hasLocalized = typeof localized === "string" && localized.trim() && localized !== "agent.a2ui.actionsHeading";
+  if (!trimmed) return hasLocalized ? localized : "";
+  if (LEGACY_ACTIONS_TITLE_KEYS.has(normalizeActionsTitleLookup(trimmed))) {
+    return hasLocalized ? localized : trimmed;
+  }
+  return trimmed;
+}
+
+/**
+ * Separates `actions` / follow-up handoff blocks from primary A2UI content blocks
+ * so the Agent workspace always places them beneath the final response text and
+ * immediately above the copy / like / dislike reaction icons.
+ */
+export function splitA2UIActionsBlocks(blocks) {
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    return { contentBlocks: [], actionBlocks: [] };
+  }
+  const contentBlocks = [];
+  const actionBlocks = [];
+  const extractFromBlock = (block) => {
+    if (!block || typeof block !== "object") return null;
+    if (block.type === "actions") {
+      actionBlocks.push(block);
+      return null;
+    }
+    if (block.type === "column" && Array.isArray(block.children)) {
+      const nextChildren = [];
+      let extracted = false;
+      for (const child of block.children) {
+        const kept = extractFromBlock(child);
+        if (kept) nextChildren.push(kept);
+        else extracted = true;
+      }
+      while (extracted && nextChildren.length > 0 && nextChildren[nextChildren.length - 1]?.type === "divider") {
+        nextChildren.pop();
+      }
+      if (nextChildren.length === 0) return null;
+      return extracted ? { ...block, children: nextChildren } : block;
+    }
+    return block;
+  };
+  for (const block of blocks) {
+    const kept = extractFromBlock(block);
+    if (kept) contentBlocks.push(kept);
+  }
+  return { contentBlocks, actionBlocks };
 }
 
 /**
@@ -1295,7 +3056,59 @@ export function renderA2UIBlocks(blocks, {
   const translate = typeof t === "function" ? t : (k) => k;
   const stack = makeEl("div", "agent-a2ui-stack");
 
-  safeBlocks.forEach((block, idx) => {
+  const renderBlockNode = (block, idx, isTopLevel = true) => {
+    if (block.type === "row" || block.type === "column") {
+      const cls = block.type === "row"
+        ? `agent-a2ui-block is-type-row agent-a2ui-row is-gap-${block.gap} is-align-${block.align} is-justify-${block.justify} ${block.wrap ? "is-wrap" : "is-nowrap"}`
+        : `agent-a2ui-block is-type-column agent-a2ui-column is-gap-${block.gap} is-align-${block.align}`;
+      const container = makeEl("div", cls);
+      container.setAttribute("data-a2ui-type", block.type);
+      (block.children || []).forEach((child, childIdx) => {
+        const childEl = renderBlockNode(child, childIdx, false);
+        if (childEl) container.appendChild(childEl);
+      });
+      if (container.childElementCount === 0) return null;
+      if (isTopLevel && typeof markEntrance === "function" && seenPrefix) {
+        markEntrance(container, `${seenPrefix}:${block.id || idx}`);
+      }
+      return container;
+    }
+
+    if (block.type === "divider") {
+      const sep = makeEl(
+        "div",
+        `agent-a2ui-block is-type-divider agent-a2ui-divider is-orientation-${block.orientation} is-spacing-${block.spacing}${block.inset ? " is-inset" : ""}`
+      );
+      sep.setAttribute("data-a2ui-type", "divider");
+      sep.setAttribute("role", "separator");
+      sep.setAttribute("aria-orientation", block.orientation);
+      if (isTopLevel && typeof markEntrance === "function" && seenPrefix) {
+        markEntrance(sep, `${seenPrefix}:${block.id || idx}`);
+      }
+      return sep;
+    }
+
+    if (block.type === "icon") {
+      const sizePx = block.size === "sm" ? 16 : block.size === "lg" ? 22 : 18;
+      const svg = makeWhitelistIconSvg(block.name, sizePx);
+      if (!svg) return null;
+      const iconNode = makeEl("span", `agent-a2ui-block is-type-icon agent-a2ui-icon is-size-${block.size} is-tone-${block.tone}`);
+      iconNode.setAttribute("data-a2ui-type", "icon");
+      iconNode.setAttribute("data-a2ui-icon", block.name);
+      if (block.label) {
+        iconNode.setAttribute("role", "img");
+        iconNode.setAttribute("aria-label", block.label);
+        iconNode.title = block.label;
+      } else {
+        iconNode.setAttribute("aria-hidden", "true");
+      }
+      iconNode.appendChild(svg);
+      if (isTopLevel && typeof markEntrance === "function" && seenPrefix) {
+        markEntrance(iconNode, `${seenPrefix}:${block.id || idx}`);
+      }
+      return iconNode;
+    }
+
     const node = makeEl("section", `agent-a2ui-block is-type-${block.type}`);
     node.setAttribute("data-a2ui-type", block.type);
 
@@ -1325,16 +3138,8 @@ export function renderA2UIBlocks(blocks, {
         node.appendChild(bodyWrap);
       }
       if (block.fields.length > 0) {
-        const dl = makeEl("dl", "agent-a2ui-fields");
-        for (const f of block.fields) {
-          const row = makeEl("div", "agent-a2ui-field-row");
-          row.append(
-            makeEl("dt", "agent-a2ui-field-label", f.label),
-            makeEl("dd", "agent-a2ui-field-value", f.value)
-          );
-          dl.appendChild(row);
-        }
-        node.appendChild(dl);
+        const dl = renderSafeFields(block.fields);
+        if (dl) node.appendChild(dl);
       }
     } else if (block.type === "list") {
       node.classList.add("agent-a2ui-list-block", `is-variant-${block.variant}`);
@@ -1352,21 +3157,26 @@ export function renderA2UIBlocks(blocks, {
           if (item.meta) link.title = item.meta;
           row.appendChild(link);
         }
-        if (row.childElementCount === 0) return;
+        if (row.childElementCount === 0) return null;
         node.appendChild(row);
       } else {
         const listEl = makeEl(block.variant === "numbered" ? "ol" : "ul", `agent-a2ui-list is-variant-${block.variant}`);
         block.items.forEach((item, itemIdx) => {
-          const li = makeEl("li", `agent-a2ui-list-item${item.status ? ` is-status-${item.status}` : ""}`);
+          const isChecklistDone = item.checked === true || item.status === "done";
+          const initialStatus = isChecklistDone ? "done" : (item.status || "todo");
+          const li = makeEl("li", `agent-a2ui-list-item${item.status || isChecklistDone ? ` is-status-${initialStatus}` : ""}`);
+          const metaIsPureStatus = block.variant === "checklist" && typeof item.meta === "string" && normalizeStatusToken(item.meta) !== null;
+          /** @type {HTMLSpanElement | null} */
+          let metaEl = null;
+
           if (block.variant === "numbered") {
             li.appendChild(makeEl("span", "agent-a2ui-list-num", String(itemIdx + 1)));
           } else if (block.variant === "checklist") {
-            const initialStatus = item.status || "todo";
             const indicator = /** @type {HTMLButtonElement} */ (makeEl("button", `agent-a2ui-check is-${initialStatus}`));
             indicator.type = "button";
             indicator.setAttribute("role", "checkbox");
             indicator.setAttribute("aria-checked", String(initialStatus === "done"));
-            const updateIndicator = (nextStatus) => {
+            const updateIndicator = (nextStatus, syncMeta = false) => {
               const isDone = nextStatus === "done";
               indicator.classList.remove("is-todo", "is-in_progress", "is-done");
               indicator.classList.add(`is-${nextStatus}`);
@@ -1384,11 +3194,14 @@ export function renderA2UIBlocks(blocks, {
               const statusText = translate(`agent.a2ui.statusLabels.${nextStatus}`);
               indicator.setAttribute("aria-label", `${item.title} — ${statusText}`);
               indicator.title = statusText;
+              if (syncMeta && metaEl && metaIsPureStatus) {
+                metaEl.textContent = statusText;
+              }
             };
-            updateIndicator(initialStatus);
+            updateIndicator(initialStatus, false);
             const toggleChecklistItem = () => {
               const nextStatus = indicator.getAttribute("aria-checked") === "true" ? "todo" : "done";
-              updateIndicator(nextStatus);
+              updateIndicator(nextStatus, true);
               syncStackChecklistProgress(stack, translate);
             };
             indicator.addEventListener("click", (ev) => {
@@ -1415,7 +3228,10 @@ export function renderA2UIBlocks(blocks, {
           } else {
             topLine.appendChild(makeEl("span", "agent-a2ui-list-title", item.title));
           }
-          if (item.meta) topLine.appendChild(makeEl("span", "agent-a2ui-list-meta", item.meta));
+          if (item.meta) {
+            metaEl = /** @type {HTMLSpanElement} */ (makeEl("span", "agent-a2ui-list-meta", item.meta));
+            topLine.appendChild(metaEl);
+          }
           contentWrap.appendChild(topLine);
           if (item.description) {
             contentWrap.appendChild(makeEl("p", "agent-a2ui-list-desc", item.description));
@@ -1455,72 +3271,45 @@ export function renderA2UIBlocks(blocks, {
       if (block.detail) node.appendChild(makeEl("p", "agent-a2ui-status-detail", block.detail));
     } else if (block.type === "chart") {
       renderA2UIChart(block, node, translate);
+    } else if (block.type === "table") {
+      renderA2UITable(block, node, translate);
+    } else if (block.type === "tabs") {
+      renderA2UITabs(block, node, renderRichText);
+    } else if (block.type === "timeline") {
+      renderA2UITimeline(block, node, createSvgIcon);
+    } else if (block.type === "modal") {
+      renderA2UIModal(block, node, { translate, renderRichText, onFollowUp, onOpenConnectors, onCopy });
+    } else if (block.type === "choice_picker") {
+      renderA2UIChoicePicker(block, node, { translate, onFollowUp });
+    } else if (block.type === "slider") {
+      renderA2UISlider(block, node, { translate, onFollowUp });
+    } else if (block.type === "date_picker") {
+      renderA2UIDatePicker(block, node, { translate, onFollowUp });
+    } else if (block.type === "prompt_card") {
+      renderA2UIPromptCard(block, node, { translate, onCopy, createSvgIcon });
     } else if (block.type === "actions") {
       node.classList.add("agent-a2ui-actions-block");
-      if (block.title) node.appendChild(makeEl("div", "agent-a2ui-section-title", block.title));
-      const row = makeEl("div", "agent-a2ui-actions");
-      const appendActionContent = (target, labelText) => {
-        const iconWrap = makeEl("span", "agent-a2ui-action-icon");
-        iconWrap.setAttribute("aria-hidden", "true");
-        iconWrap.appendChild(makeEnterSvg());
-        const labelSpan = makeEl("span", "agent-a2ui-action-label", labelText);
-        target.append(iconWrap, labelSpan);
-        return labelSpan;
-      };
-      for (const act of block.actions) {
-        const cls = `agent-pill-btn agent-a2ui-action-btn${act.style === "primary" ? " is-primary" : ""}`;
-        if (act.actionType === "open_url") {
-          const href = sanitizeA2UIUrl(act.url);
-          if (!href) continue;
-          const a = /** @type {HTMLAnchorElement} */ (makeEl("a", cls));
-          appendActionContent(a, act.label);
-          a.href = href;
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-          a.setAttribute("aria-label", `${act.label} — ${translate("agent.a2ui.openLink")}`);
-          row.appendChild(a);
-        } else if (act.actionType === "copy") {
-          const btn = /** @type {HTMLButtonElement} */ (makeEl("button", cls));
-          btn.type = "button";
-          const labelSpan = appendActionContent(btn, act.label);
-          btn.addEventListener("click", async () => {
-            const payload = act.copyText || act.label;
-            try {
-              if (typeof onCopy === "function") await onCopy(payload);
-              else await navigator.clipboard?.writeText(payload);
-              labelSpan.textContent = translate("agent.copied");
-              btn.classList.add("is-copied");
-              setTimeout(() => {
-                labelSpan.textContent = act.label;
-                btn.classList.remove("is-copied");
-              }, 1600);
-            } catch {}
-          });
-          row.appendChild(btn);
-        } else if (act.actionType === "follow_up") {
-          const btn = /** @type {HTMLButtonElement} */ (makeEl("button", cls));
-          btn.type = "button";
-          appendActionContent(btn, act.label);
-          btn.addEventListener("click", () => onFollowUp(act.prompt));
-          row.appendChild(btn);
-        } else if (act.actionType === "open_connectors") {
-          const btn = /** @type {HTMLButtonElement} */ (makeEl("button", cls));
-          btn.type = "button";
-          appendActionContent(btn, act.label);
-          btn.addEventListener("click", () => onOpenConnectors());
-          row.appendChild(btn);
-        }
+      const headingText = resolveActionsHeading(block.title, translate);
+      if (headingText) {
+        node.appendChild(makeEl("div", "agent-a2ui-actions-title", headingText));
       }
-      if (row.childElementCount === 0) return;
+      const row = renderActionButtonsRow(block.actions, { translate, onFollowUp, onOpenConnectors, onCopy });
+      if (row.childElementCount === 0) return null;
       node.appendChild(row);
     }
 
-    if (typeof markEntrance === "function" && seenPrefix) {
+    if (isTopLevel && typeof markEntrance === "function" && seenPrefix) {
       markEntrance(node, `${seenPrefix}:${block.id || idx}`);
     }
-    stack.appendChild(node);
+    return node;
+  };
+
+  safeBlocks.forEach((block, idx) => {
+    const rendered = renderBlockNode(block, idx, true);
+    if (rendered) stack.appendChild(rendered);
   });
 
+  syncStackChecklistProgress(stack, translate);
   return stack.childElementCount > 0 ? stack : null;
 }
 
@@ -1643,6 +3432,323 @@ export function renderA2UIApprovalCard(run, action, {
 
   if (typeof markEntrance === "function" && action?.actionId) {
     markEntrance(card, `ext-approval:${action.actionId}`);
+  }
+  return card;
+}
+
+/**
+ * Groups consecutive / same-batch external tool approvals sharing a connector
+ * (and batchId when provided) so multiple read requests from the same turn
+ * render as one clean batch approval card. Single requests stay untouched.
+ */
+export function groupAgentApprovals(approvals) {
+  if (!Array.isArray(approvals) || approvals.length === 0) return [];
+  /** @type {Array<{ kind: "single", action: any } | { kind: "batch", groupKey: string, connector: string, batchId: string | null, actions: any[] }>} */
+  const groups = [];
+  /** @type {Map<string, any[]>} */
+  const buckets = new Map();
+  /** @type {Array<{ kind: "single", action: any } | { kind: "bucket", key: string, connector: string, batchId: string | null }>} */
+  const order = [];
+
+  for (const action of approvals) {
+    if (!action || action.kind !== "external_tool") {
+      order.push({ kind: "single", action });
+      continue;
+    }
+    const connector = typeof action.connector === "string" ? action.connector : "";
+    const batchId = typeof action.batchId === "string" && action.batchId ? action.batchId : null;
+    if (!connector) {
+      order.push({ kind: "single", action });
+      continue;
+    }
+    const key = batchId ? `batch:${batchId}:${connector}` : `legacy:${connector}`;
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+      order.push({ kind: "bucket", key, connector, batchId });
+    }
+    list.push(action);
+  }
+
+  for (const entry of order) {
+    if (entry.kind === "single") {
+      groups.push(entry);
+      continue;
+    }
+    const list = buckets.get(entry.key) || [];
+    if (list.length <= 1) {
+      if (list.length === 1) groups.push({ kind: "single", action: list[0] });
+    } else {
+      const groupKey = entry.batchId
+        ? `${entry.batchId}:${entry.connector}`
+        : `${entry.connector}:${list.map((a) => a.actionId || "").sort().join(",")}`;
+      groups.push({
+        kind: "batch",
+        groupKey,
+        connector: entry.connector,
+        batchId: entry.batchId,
+        actions: list,
+      });
+    }
+  }
+  return groups;
+}
+
+/**
+ * Renders a combined (batch) approval card for multiple external read requests
+ * (e.g. multiple GitHub reads in the same run/turn), allowing partial or full
+ * approval, decline-all, and settling to a compact status line once decided.
+ */
+export function renderA2UIBatchApprovalCard(run, group, {
+  t = (k, _params = undefined) => k,
+  isBusy = false,
+  selectedIds = null,
+  createBrandSvg = null,
+  createSvgIcon = null,
+  onToggleItem = (_group, _actionId, _checked) => {},
+  onToggleAll = (_group, _checked) => {},
+  onApproveSelected = (_run, _group) => {},
+  onRejectAll = (_run, _group) => {},
+  markEntrance = null,
+} = {}) {
+  const translate = typeof t === "function" ? t : (k) => k;
+  const actions = Array.isArray(group?.actions) ? group.actions : [];
+  const connector = typeof group?.connector === "string" ? group.connector : "";
+  const integration = actions[0]?.integrationName
+    || (connector === "github"
+      ? translate("agent.connectors.thirdParty.github.name")
+      : connector === "google-drive"
+        ? translate("agent.connectors.thirdParty.googleDrive.name")
+        : connector);
+
+  const pendingActions = actions.filter((a) => String(a?.status || "pending") === "pending");
+  const isSettled = pendingActions.length === 0;
+
+  if (isSettled) {
+    let approvedCount = 0;
+    let rejectedCount = 0;
+    for (const a of actions) {
+      const s = String(a?.status || "");
+      if (s === "rejected") rejectedCount += 1;
+      else if (s === "approved" || s === "executed" || s === "executing") approvedCount += 1;
+    }
+    const toneClass = approvedCount > 0 ? "is-approved" : "is-rejected";
+    const settled = makeEl("div", `agent-ext-approval-status agent-ext-batch-status ${toneClass}`);
+    settled.setAttribute("role", "status");
+    settled.setAttribute("data-batch-key", group?.groupKey || "");
+    settled.setAttribute("data-connector", connector);
+
+    if (typeof createBrandSvg === "function" && connector) {
+      const brandWrap = makeEl("span", "agent-ext-approval-status-brand");
+      brandWrap.setAttribute("aria-hidden", "true");
+      brandWrap.appendChild(createBrandSvg(connector, 14));
+      settled.appendChild(brandWrap);
+    }
+
+    const iconWrap = makeEl("span", "agent-ext-approval-status-icon");
+    iconWrap.setAttribute("aria-hidden", "true");
+    if (typeof createSvgIcon === "function") {
+      iconWrap.appendChild(
+        approvedCount > 0
+          ? createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 13, "0 0 24 24", 2.2)
+          : createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 12, "0 0 24 24", 2)
+      );
+    }
+
+    const labelText = rejectedCount === 0
+      ? translate("agent.approvals.batchApprovedStatus", { integration, count: approvedCount })
+      : approvedCount === 0
+        ? translate("agent.approvals.batchRejectedStatus", { integration, count: rejectedCount })
+        : translate("agent.approvals.batchPartialStatus", { approved: approvedCount, rejected: rejectedCount });
+
+    settled.append(iconWrap, makeEl("span", "agent-ext-approval-status-text", labelText));
+
+    if (typeof markEntrance === "function" && group?.groupKey) {
+      markEntrance(settled, `ext-batch-status:${group.groupKey}:${approvedCount}:${rejectedCount}`);
+    }
+    return settled;
+  }
+
+  const totalPending = pendingActions.length;
+  const activeSet = selectedIds instanceof Set
+    ? selectedIds
+    : new Set(pendingActions.map((a) => a.actionId));
+
+  const card = makeEl("section", `agent-ext-approval-card agent-ext-batch-card is-pending${isBusy ? " is-busy" : ""}`);
+  card.setAttribute("role", "region");
+  card.setAttribute("data-batch-key", group?.groupKey || "");
+  card.setAttribute("data-connector", connector);
+
+  const questionText = translate("agent.approvals.batchTitle", { integration, count: totalPending });
+  card.setAttribute("aria-label", questionText);
+
+  const head = makeEl("div", "agent-ext-approval-row agent-ext-batch-head");
+  if (typeof createBrandSvg === "function" && connector) {
+    const iconWrap = makeEl("span", "agent-ext-approval-icon");
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.appendChild(createBrandSvg(connector, 18));
+    head.appendChild(iconWrap);
+  }
+
+  const copy = makeEl("div", "agent-ext-approval-copy");
+  copy.appendChild(makeEl("p", "agent-ext-approval-question", questionText));
+  head.appendChild(copy);
+  card.appendChild(head);
+
+  const createBatchCheckboxVisual = (svgIconFn) => {
+    const box = makeEl("span", "agent-ext-batch-checkbox-box");
+    box.setAttribute("aria-hidden", "true");
+    const checkIcon = typeof svgIconFn === "function"
+      ? svgIconFn([{ d: "M20 6 9 17l-5-5" }], 12, "0 0 24 24", 2.2)
+      : makeEl("span", "agent-ext-batch-glyph-check", "✓");
+    checkIcon.classList?.add("agent-ext-batch-icon-check");
+    const dashIcon = typeof svgIconFn === "function"
+      ? svgIconFn([{ d: "M5 12h14" }], 12, "0 0 24 24", 2.2)
+      : makeEl("span", "agent-ext-batch-glyph-dash", "–");
+    dashIcon.classList?.add("agent-ext-batch-icon-dash");
+    box.append(checkIcon, dashIcon);
+    return box;
+  };
+
+  const splitBatchDetailParts = (rawText) => {
+    const clean = String(rawText || "").trim();
+    const sepIdx = clean.indexOf(" · ");
+    if (sepIdx <= 0) return { title: clean, meta: "" };
+    return {
+      title: clean.slice(0, sepIdx).trim(),
+      meta: clean.slice(sepIdx + 3).trim(),
+    };
+  };
+
+  const toolbar = makeEl("div", "agent-ext-batch-toolbar");
+  const selectAllRow = makeEl("label", "agent-ext-batch-select-all");
+  const selectAllInput = /** @type {HTMLInputElement} */ (makeEl("input", "agent-ext-batch-checkbox-input"));
+  selectAllInput.type = "checkbox";
+  selectAllInput.disabled = isBusy;
+  selectAllInput.setAttribute("data-batch-select-all", "true");
+  const selectAllBox = createBatchCheckboxVisual(createSvgIcon);
+  const selectAllLabel = makeEl("span", "agent-ext-batch-select-all-label", translate("agent.approvals.batchSelectAll"));
+  selectAllRow.append(selectAllInput, selectAllBox, selectAllLabel);
+  const countBadge = makeEl("span", "agent-ext-batch-count", "");
+  toolbar.append(selectAllRow, countBadge);
+  card.appendChild(toolbar);
+
+  const listEl = makeEl("div", "agent-ext-batch-list");
+  listEl.setAttribute("role", "group");
+  listEl.setAttribute("aria-label", questionText);
+
+  /** @type {HTMLInputElement[]} */
+  const itemCheckboxes = [];
+  for (const action of pendingActions) {
+    const detailText = action?.detailKey
+      ? translate(action.detailKey, action.detailParams || {})
+      : sanitizeA2UIText(action?.summary || "", { maxLen: 200 });
+    const parts = splitBatchDetailParts(detailText);
+
+    const rowLabel = makeEl("label", "agent-ext-batch-item");
+    rowLabel.setAttribute("data-action-id", action?.actionId || "");
+
+    const cb = /** @type {HTMLInputElement} */ (makeEl("input", "agent-ext-batch-checkbox-input"));
+    cb.type = "checkbox";
+    cb.checked = activeSet.has(action.actionId);
+    cb.disabled = isBusy;
+    cb.setAttribute("aria-label", translate("agent.approvals.batchItemAria", { label: detailText }));
+    cb.setAttribute("data-batch-action-id", action?.actionId || "");
+    itemCheckboxes.push(cb);
+
+    const cbBox = createBatchCheckboxVisual(createSvgIcon);
+
+    const textWrap = makeEl("span", "agent-ext-batch-item-text");
+    textWrap.title = detailText;
+    textWrap.appendChild(makeEl("span", "agent-ext-batch-item-op", parts.title));
+    if (parts.meta) {
+      textWrap.appendChild(makeEl("span", "agent-ext-batch-item-meta", parts.meta));
+    }
+    if (cb.checked) rowLabel.classList.add("is-selected");
+
+    cb.addEventListener("change", () => {
+      if (cb.checked) activeSet.add(action.actionId);
+      else activeSet.delete(action.actionId);
+      rowLabel.classList.toggle("is-selected", cb.checked);
+      onToggleItem(group, action.actionId, cb.checked);
+      syncBatchControls();
+    });
+
+    rowLabel.append(cb, cbBox, textWrap);
+    listEl.appendChild(rowLabel);
+  }
+  card.appendChild(listEl);
+
+  const hasTokens = pendingActions.every((a) => Boolean(a?.approvalToken));
+  /** @type {HTMLButtonElement | null} */
+  let approveBtn = null;
+  /** @type {HTMLButtonElement | null} */
+  let rejectBtn = null;
+
+  if (hasTokens) {
+    const actionsRow = makeEl("div", "agent-ext-approval-actions agent-ext-batch-actions");
+    approveBtn = /** @type {HTMLButtonElement} */ (makeEl("button", "agent-pill-btn is-primary agent-ext-approval-btn", ""));
+    approveBtn.type = "button";
+    approveBtn.setAttribute("data-batch-approve", "true");
+    approveBtn.addEventListener("click", () => onApproveSelected(run, group));
+
+    rejectBtn = /** @type {HTMLButtonElement} */ (makeEl(
+      "button",
+      "agent-pill-btn agent-ext-approval-btn",
+      translate("agent.approvals.batchRejectAll")
+    ));
+    rejectBtn.type = "button";
+    rejectBtn.disabled = isBusy;
+    rejectBtn.setAttribute("data-batch-reject", "true");
+    rejectBtn.addEventListener("click", () => onRejectAll(run, group));
+
+    actionsRow.append(approveBtn, rejectBtn);
+    card.appendChild(actionsRow);
+  }
+
+  const syncBatchControls = () => {
+    let selectedCount = 0;
+    for (const a of pendingActions) {
+      if (activeSet.has(a.actionId)) selectedCount += 1;
+    }
+    const allSelected = selectedCount === totalPending;
+    selectAllInput.checked = allSelected;
+    selectAllInput.indeterminate = selectedCount > 0 && selectedCount < totalPending;
+    countBadge.textContent = translate("agent.approvals.batchSelectedCount", {
+      selected: selectedCount,
+      total: totalPending,
+    });
+    if (approveBtn) {
+      approveBtn.textContent = isBusy
+        ? translate("agent.approvals.externalApproving")
+        : allSelected
+          ? translate("agent.approvals.batchApproveAll")
+          : translate("agent.approvals.batchApproveSelected", { count: selectedCount });
+      approveBtn.disabled = isBusy || selectedCount === 0;
+    }
+  };
+
+  selectAllInput.addEventListener("change", () => {
+    const nextChecked = selectAllInput.checked;
+    for (let i = 0; i < pendingActions.length; i += 1) {
+      const a = pendingActions[i];
+      const cb = itemCheckboxes[i];
+      if (nextChecked) activeSet.add(a.actionId);
+      else activeSet.delete(a.actionId);
+      if (cb) {
+        cb.checked = nextChecked;
+        cb.closest(".agent-ext-batch-item")?.classList.toggle("is-selected", nextChecked);
+      }
+    }
+    onToggleAll(group, nextChecked);
+    syncBatchControls();
+  });
+
+  syncBatchControls();
+
+  if (typeof markEntrance === "function" && group?.groupKey) {
+    markEntrance(card, `ext-batch:${group.groupKey}`);
   }
   return card;
 }

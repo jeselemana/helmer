@@ -22,7 +22,13 @@ import {
   resolveAgentAutoRoute,
   resolveAgentFallbackRoute,
 } from "../src/services/ai/agent-routing.js";
-import { createAgentService, planLocalAgentContext, sanitizeCodingAgentHandoff } from "../src/services/ai/agent-service.js";
+import {
+  createAgentService,
+  planLocalAgentContext,
+  sanitizeCodingAgentHandoff,
+  collectAcceptedCodingHandoffs,
+  isDuplicateAcceptedCodingHandoff,
+} from "../src/services/ai/agent-service.js";
 import { createAgentRouter } from "../src/http/agent-router.js";
 import { LANGUAGES, TRANSLATIONS } from "../public/i18n.js";
 
@@ -2798,9 +2804,65 @@ test("GitHub coding-agent handoff: strict 2-condition backend gate, sanitization
   assert.equal(noGhDone.usedConnectors.includes("github"), false);
   assert.equal(noGhDone.codingAgentHandoff, null);
 
-  // Direct sanitizer checks against invalid repo traversal & empty summary
+  // Direct sanitizer & deduplication checks against invalid repo traversal, empty summary, same/new issues
   assert.equal(sanitizeCodingAgentHandoff({ kind: "coding_prompt", connector: "github", repo: "../etc/passwd", summary: "Bug" })?.repo, null);
   assert.equal(sanitizeCodingAgentHandoff({ kind: "coding_prompt", connector: "github", repo: "acme/repo", summary: "\u0000\n  " }), null);
+  assert.equal(sanitizeCodingAgentHandoff({ kind: "coding_prompt", connector: "github", repo: "acme/helmer", summary: "Auth bug", accepted: true })?.accepted, true);
+  assert.equal("accepted" in (sanitizeCodingAgentHandoff({ kind: "coding_prompt", connector: "github", repo: "acme/helmer", summary: "Auth bug" }) || {}), false);
+
+  const acceptedSample = collectAcceptedCodingHandoffs([
+    { agentRun: { codingAgentHandoff: { kind: "coding_prompt", connector: "github", repo: "acme/helmer", summary: "Auth token bypass bug in src/auth.js", accepted: true } } },
+    { agentRun: { codingAgentHandoff: { kind: "coding_prompt", connector: "github", repo: "acme/helmer", summary: "Unaccepted notice" } } },
+  ]);
+  assert.equal(acceptedSample.length, 1);
+  assert.equal(
+    isDuplicateAcceptedCodingHandoff({ repo: "acme/helmer", summary: "Auth token bypass bug" }, acceptedSample),
+    true
+  );
+  assert.equal(
+    isDuplicateAcceptedCodingHandoff({ repo: "acme/helmer", summary: "SQL injection in invoice CSV exporter" }, acceptedSample),
+    false
+  );
+  assert.equal(
+    isDuplicateAcceptedCodingHandoff({ repo: "acme/other", summary: "Auth token bypass bug in src/auth.js" }, acceptedSample),
+    false
+  );
+
+  // 3c) Accepting the handoff persists accepted: true, suppresses repeat on Yes fulfillment & same issue,
+  //     and still permits offering on a completely new separate issue.
+  const yesFulfillStart = await service.startRun({
+    ownerId,
+    threadId: bugStart.threadId,
+    prompt: "Prepare the coding-agent prompt for the auth bug.",
+    connectors: ["github"],
+    acceptedCodingHandoffRunId: bugStart.run.runId,
+    idempotencyKey: "idem-handoff-yes-0001",
+    language: "az",
+    user,
+  });
+  scenario = "serious_bug";
+  turnNum = 0;
+  const yesFulfillDone = await approveAllPendingExternal(service, ownerId, yesFulfillStart.run.runId);
+  assert.equal(yesFulfillDone.codingAgentHandoff, null, "Yes fulfillment run must never repeat the handoff card");
+
+  const reloadedAfterYes = await service.getThread(ownerId, bugStart.threadId);
+  const originalMsgAfterYes = reloadedAfterYes?.messages?.find((m) => m.agentRunId === bugStart.run.runId);
+  assert.equal(originalMsgAfterYes?.agentRun?.codingAgentHandoff?.accepted, true, "Accepted state must persist on reload");
+
+  // Follow-up run on the same issue must suppress duplicate codingAgentHandoff
+  scenario = "serious_bug";
+  turnNum = 0;
+  const sameIssueFollowUp = await service.startRun({
+    ownerId,
+    threadId: bugStart.threadId,
+    prompt: "Any other detail about that auth issue?",
+    connectors: ["github"],
+    idempotencyKey: "idem-handoff-same-0001",
+    language: "az",
+    user,
+  });
+  const sameIssueDone = await approveAllPendingExternal(service, ownerId, sameIssueFollowUp.run.runId);
+  assert.equal(sameIssueDone.codingAgentHandoff, null, "Same-issue follow-up must not repeat already-accepted offer");
 
   // 4) 5-language exact parity (Bəli / Yes / Evet / Sí / Да)
   const expectedConfirm = { az: "Bəli", en: "Yes", tr: "Evet", es: "Sí", ru: "Да" };
@@ -2912,6 +2974,14 @@ test("GitHub coding-agent handoff: strict 2-condition backend gate, sanitization
 
     const bar = root.querySelector(".agent-coding-handoff");
     assert.ok(bar, "Expected coding handoff bar to render");
+    const responseActions = root.querySelector(".ask-message-actions");
+    assert.ok(responseActions, "Expected copy/like/dislike response actions to render");
+    // Suggestion card MUST render strictly BEFORE copy/like/dislike action icons
+    const orderMask = bar.compareDocumentPosition(responseActions);
+    assert.ok(
+      (orderMask & dom.window.Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      "Expected coding handoff card to sit above copy/like/dislike action icons"
+    );
     const qText = bar.querySelector(".agent-coding-handoff-text");
     assert.equal(qText?.textContent, "Bu problemin həlli üçün kodlaşdırma agentinə əmr hazırlamağımı istəyirsən?");
     const btn = bar.querySelector(".agent-coding-handoff-btn");
@@ -2925,6 +2995,7 @@ test("GitHub coding-agent handoff: strict 2-condition backend gate, sanitization
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(postCalls.length, 1);
     assert.equal(postCalls[0].threadId, threadId);
+    assert.equal(postCalls[0].acceptedCodingHandoffRunId, runWithHandoff.runId);
     assert.match(postCalls[0].prompt, /acme\/helmer/);
     assert.match(postCalls[0].prompt, /Antigravity\/Codex/);
 

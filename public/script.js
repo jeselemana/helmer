@@ -20976,12 +20976,37 @@ function renderPlannerView() {
   });
   overview.append(progressPanel, metrics);
 
+  const agentNotice = element("aside", "planner-agent-notice");
+  agentNotice.setAttribute("role", "note");
+  const agentNoticeIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  agentNoticeIcon.setAttribute("class", "planner-agent-notice-icon");
+  agentNoticeIcon.setAttribute("viewBox", "0 0 24 24");
+  agentNoticeIcon.setAttribute("width", "16");
+  agentNoticeIcon.setAttribute("height", "16");
+  agentNoticeIcon.setAttribute("fill", "none");
+  agentNoticeIcon.setAttribute("stroke", "currentColor");
+  agentNoticeIcon.setAttribute("stroke-width", "1.8");
+  agentNoticeIcon.setAttribute("stroke-linecap", "round");
+  agentNoticeIcon.setAttribute("stroke-linejoin", "round");
+  agentNoticeIcon.setAttribute("aria-hidden", "true");
+  const infoCircle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  infoCircle.setAttribute("cx", "12");
+  infoCircle.setAttribute("cy", "12");
+  infoCircle.setAttribute("r", "9");
+  const infoLine = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  infoLine.setAttribute("d", "M12 11v5");
+  const infoDot = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  infoDot.setAttribute("d", "M12 8h.01");
+  agentNoticeIcon.append(infoCircle, infoLine, infoDot);
+  const agentNoticeText = element("p", "planner-agent-notice-text", t("planner.agentMigrationNotice"));
+  agentNotice.append(agentNoticeIcon, agentNoticeText);
+
   const capture = element("section", "planner-capture");
   capture.setAttribute("aria-labelledby", "planner-capture-title");
   const captureTitle = element("h1", "planner-capture-title", t("planner.heroTitle"));
   captureTitle.id = "planner-capture-title";
   const captureContext = element("p", "planner-capture-context", t("planner.heroSubtitle"));
-  capture.append(captureTitle, captureContext);
+  capture.append(agentNotice, captureTitle, captureContext);
   view.appendChild(capture);
 
   // Inline capture keeps planning and execution in the same workspace.

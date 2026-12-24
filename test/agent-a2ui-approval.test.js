@@ -16,13 +16,19 @@ import { createAgentRouter } from "../src/http/agent-router.js";
 import { createAgentWorkspace } from "../public/agent.js";
 import {
   A2UI_CHART_TYPES,
+  A2UI_ICON_NAMES,
+  A2UI_MAX_CHILDREN_PER_LAYOUT,
+  A2UI_MAX_LAYOUT_DEPTH,
   A2UI_MODEL_COMPONENT_TYPES,
   adaptLegacyArtifactsToA2UI,
+  closeActiveA2UIModals,
   formatA2UIBlocksAsText,
+  groupAgentApprovals,
   parseA2UIContent,
   renderA2UIBlocks,
   sanitizeA2UIBlocks,
   sanitizeA2UIUrl,
+  splitA2UIActionsBlocks,
 } from "../public/agent-a2ui.js";
 import { LANGUAGES, TRANSLATIONS, t } from "../public/i18n.js";
 
@@ -50,6 +56,63 @@ function makeTurn(overrides = {}) {
     ui: null,
     summary: "",
     done: true,
+    ...overrides,
+  };
+}
+
+function makeUiBlock(overrides = {}) {
+  return {
+    id: null,
+    type: "summary",
+    eyebrow: null,
+    title: null,
+    subtitle: null,
+    body: null,
+    badge: null,
+    tone: null,
+    variant: null,
+    state: null,
+    label: null,
+    detail: null,
+    progress: null,
+    fields: null,
+    items: null,
+    actions: null,
+    chartType: null,
+    orientation: null,
+    unit: null,
+    value: null,
+    delta: null,
+    seriesLabel: null,
+    secondarySeriesLabel: null,
+    data: null,
+    columns: null,
+    rows: null,
+    tabs: null,
+    defaultTab: null,
+    selectionMode: null,
+    options: null,
+    min: null,
+    max: null,
+    step: null,
+    defaultNumber: null,
+    defaultDate: null,
+    minDate: null,
+    maxDate: null,
+    submitLabel: null,
+    promptTemplate: null,
+    prompt: null,
+    description: null,
+    copyLabel: null,
+    children: null,
+    gap: null,
+    align: null,
+    justify: null,
+    wrap: null,
+    inset: null,
+    spacing: null,
+    name: null,
+    size: null,
     ...overrides,
   };
 }
@@ -155,31 +218,15 @@ test("Third-party approval gate: pause, survive restart, verify params/token, ap
           if (lastPrompt.includes("export const ok = true;")) {
             return {
               text: JSON.stringify(makeTurn({
-                ui: [{
+                ui: [makeUiBlock({
                   type: "info_card",
-                  eyebrow: null,
                   title: "src/auth.js",
                   subtitle: "acme/helmer",
                   badge: "OK",
                   body: "Fayl təhlükəsizdir.",
                   tone: "success",
-                  variant: null,
-                  state: null,
-                  label: null,
-                  detail: null,
-                  progress: null,
                   fields: [{ label: "Status", value: "Təmiz" }],
-                  items: null,
-                  actions: null,
-                  chartType: null,
-                  orientation: null,
-                  unit: null,
-                  value: null,
-                  delta: null,
-                  seriesLabel: null,
-                  secondarySeriesLabel: null,
-                  data: null,
-                }],
+                })],
                 summary: "Yoxlama tamamlandı.",
                 done: true,
                 codingPromptSuggested: false,
@@ -457,9 +504,28 @@ test("Third-party approval gate: pause, survive restart, verify params/token, ap
 
 test("Minimalist approval card UI, A2UI locked catalog, streaming fallback, XSS safety, and CSS reduced motion", async () => {
   // 1. Catalog & sanitization security invariants
-  assert.deepEqual(A2UI_MODEL_COMPONENT_TYPES, ["summary", "info_card", "list", "status", "actions", "chart"]);
+  assert.deepEqual(A2UI_MODEL_COMPONENT_TYPES, [
+    "summary",
+    "info_card",
+    "list",
+    "status",
+    "actions",
+    "chart",
+    "table",
+    "tabs",
+    "timeline",
+    "modal",
+    "choice_picker",
+    "slider",
+    "date_picker",
+    "prompt_card",
+    "row",
+    "column",
+    "divider",
+    "icon",
+  ]);
   assert.deepEqual(A2UI_CHART_TYPES, ["bar", "line", "area", "donut", "sparkline", "kpi"]);
-  // Verify OpenAI zodTextFormat & Gemini schema conversion succeed with new chart fields
+  // Verify OpenAI zodTextFormat & Gemini schema conversion succeed with expanded A2UI schema
   assert.ok(zodTextFormat(AgentModelTurnSchema, "agent_turn_test"));
   assert.ok(formatGeminiResponseSchema(AgentModelTurnSchema, "agent_turn_test"));
   const unsafe = sanitizeA2UIBlocks([
@@ -548,6 +614,17 @@ test("Minimalist approval card UI, A2UI locked catalog, streaming fallback, XSS 
     assert.ok(TRANSLATIONS[lang].agent.a2ui?.progressAria?.includes("{percent}"), lang);
     assert.ok(TRANSLATIONS[lang].agent.a2ui?.chartTotal?.trim(), lang);
     assert.ok(TRANSLATIONS[lang].agent.a2ui?.chartFallbackNote?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.copyPrompt?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.copiedPrompt?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.promptLabel?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.openDetails?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.closeModal?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.sortBy?.includes("{column}"), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.submitSelection?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.selectionSent?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.selectionReply?.includes("{value}"), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.selectDate?.trim(), lang);
+    assert.ok(TRANSLATIONS[lang].agent.a2ui?.fallbackNote?.trim(), lang);
     assert.doesNotMatch(JSON.stringify(TRANSLATIONS[lang].agent.approvals), forbidden, lang);
     assert.doesNotMatch(JSON.stringify(TRANSLATIONS[lang].agent.a2ui), forbidden, lang);
   }
@@ -984,47 +1061,39 @@ test("Web research prompt skips Build briefs preload, completes with KPI/charts/
   });
   const finalChartTurn = () => makeTurn({
     ui: [
-      {
-        type: "chart", eyebrow: null, title: "Gemini App MAU", subtitle: "2026", body: null, badge: null,
-        tone: null, variant: null, state: null, label: null, detail: null, progress: null,
-        fields: null, items: null, actions: null,
-        chartType: "kpi", orientation: null, unit: null, value: "650M+", delta: "+120%",
-        seriesLabel: null, secondarySeriesLabel: null, data: null,
-      },
-      {
-        type: "chart", eyebrow: null, title: "MAU Trend", subtitle: "2024–2026", body: null, badge: null,
-        tone: null, variant: null, state: null, label: null, detail: null, progress: null,
-        fields: null, items: null, actions: null,
-        chartType: "area", orientation: null, unit: "M", value: null, delta: null,
-        seriesLabel: "MAU", secondarySeriesLabel: null,
+      makeUiBlock({ type: "chart", title: "Gemini App MAU", subtitle: "2026", chartType: "kpi", value: "650M+", delta: "+120%" }),
+      makeUiBlock({
+        type: "chart",
+        title: "MAU Trend",
+        subtitle: "2024–2026",
+        chartType: "area",
+        unit: "M",
+        seriesLabel: "MAU",
         data: [
           { label: "2024", value: 180, secondaryValue: null, meta: null },
           { label: "2025", value: 420, secondaryValue: null, meta: null },
           { label: "2026", value: 650, secondaryValue: null, meta: null },
         ],
-      },
-      {
-        type: "chart", eyebrow: null, title: "Usage Share", subtitle: null, body: null, badge: null,
-        tone: null, variant: null, state: null, label: null, detail: null, progress: null,
-        fields: null, items: null, actions: null,
-        chartType: "bar", orientation: "vertical", unit: "%", value: null, delta: null,
-        seriesLabel: null, secondarySeriesLabel: null,
+      }),
+      makeUiBlock({
+        type: "chart",
+        title: "Usage Share",
+        chartType: "bar",
+        orientation: "vertical",
+        unit: "%",
         data: [
           { label: "Coding", value: 38, secondaryValue: null, meta: null },
           { label: "Research", value: 34, secondaryValue: null, meta: null },
           { label: "Writing", value: 28, secondaryValue: null, meta: null },
         ],
-      },
-      {
-        type: "actions", eyebrow: null, title: "Növbəti addım", subtitle: null, body: null, badge: null,
-        tone: null, variant: null, state: null, label: null, detail: null, progress: null,
-        fields: null, items: null,
+      }),
+      makeUiBlock({
+        type: "actions",
+        title: "Növbəti addım",
         actions: [
           { actionType: "follow_up", label: "Mənbələri aç", style: "primary", prompt: "Əsas mənbələri göstər", copyText: null, url: null },
         ],
-        chartType: null, orientation: null, unit: null, value: null, delta: null,
-        seriesLabel: null, secondarySeriesLabel: null, data: null,
-      },
+      }),
     ],
     summary: "Qısa analitik xülasə hazırdır.",
     done: true,
@@ -1154,12 +1223,11 @@ test("Web research prompt skips Build briefs preload, completes with KPI/charts/
   // 5. Vertex locked synthesis retries once with thinkingLevel=LOW and >=24576 maxOutputTokens on truncated JSON
   const retrySeen = [];
   let retrySynthCount = 0;
-  const makeKpi = (title, value) => ({
-    type: "chart", eyebrow: null, title, subtitle: null, body: null, badge: null,
-    tone: null, variant: null, state: null, label: null, detail: null, progress: null,
-    fields: null, items: null, actions: null,
-    chartType: "kpi", orientation: null, unit: null, value, delta: null,
-    seriesLabel: null, secondarySeriesLabel: null, data: null,
+  const makeKpi = (title, value) => makeUiBlock({
+    type: "chart",
+    title,
+    chartType: "kpi",
+    value,
   });
   const retryService = createAgentService({
     buildJobStore,
@@ -1200,13 +1268,12 @@ test("Web research prompt skips Build briefs preload, completes with KPI/charts/
                 makeKpi("Tokens/mo", "480T"),
                 makeKpi("Developers", "7M+"),
                 ...finalChartTurn().ui.slice(1),
-                {
-                  type: "summary", eyebrow: null, title: "Xülasə", subtitle: null, body: "Artım sabitdir.", badge: null,
-                  tone: "neutral", variant: null, state: null, label: null, detail: null, progress: null,
-                  fields: null, items: null, actions: null,
-                  chartType: null, orientation: null, unit: null, value: null, delta: null,
-                  seriesLabel: null, secondarySeriesLabel: null, data: null,
-                },
+                makeUiBlock({
+                  type: "summary",
+                  title: "Xülasə",
+                  body: "Artım sabitdir.",
+                  tone: "neutral",
+                }),
               ],
               summary: "",
               done: true,
@@ -1388,4 +1455,1243 @@ test("Audit regressions: cross-decision idempotency, threadId binding, reject pa
   assert.match(agentCss, /\.agent-sb-runs-list\s*\{[\s\S]*flex:\s*1\s+1\s+auto;[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto;[\s\S]*-webkit-overflow-scrolling:\s*touch;/);
   assert.match(agentCss, /\.agent-sb-footer\s*\{[\s\S]*padding:\s*10px\s+0\s+max\(12px,\s*env\(safe-area-inset-bottom,\s*0px\)\);[\s\S]*border-top:\s*1px\s+solid\s+var\(--agent-sb-border\);[\s\S]*flex-shrink:\s*0;/);
   assert.match(agentJs, /runsSection\.appendChild\(runsList\);\s*if\s*\(!isGuest && !personalizationOff && threads\.length > 8\)/);
+});
+
+test("Extended A2UI catalog: table, tabs, timeline, modal, choice_picker, slider, date_picker, prompt_card, and checklist/progress sync", async () => {
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost/agent" });
+  const globals = ["window", "document", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement", "Node", "Event", "KeyboardEvent", "CustomEvent"];
+  const prev = globals.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  try {
+    for (const k of globals) {
+      Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true });
+    }
+    const azT = (key, params = {}) => t(key, params, "az");
+    const followUps = [];
+    const copied = [];
+
+    // 1. Checklist / Progress sync: "Tamamlanıb" in status or meta => checked: true & progress 20% (not 0%)
+    const sanitizedChecklist = sanitizeA2UIBlocks([
+      { type: "status", state: "pending", label: "İcra gedişatı", detail: "0/5 tamamlandı", progress: 0 },
+      {
+        type: "list",
+        variant: "checklist",
+        title: "Mərhələlər",
+        items: [
+          { title: "Bazar araşdırması", meta: "Tamamlanıb", status: "todo" },
+          { title: "Məhsul tələbləri", status: "Tamamlanmayıb" },
+          { title: "Dizayn sistemi", status: "in_progress" },
+          { title: "Backend API", status: "todo" },
+          { title: "Test və buraxılış", status: "pending" },
+        ],
+      },
+    ]);
+    assert.equal(sanitizedChecklist[0].progress, 20, "Status progress must auto-sync to 20% for 1/5 completed");
+    assert.equal(sanitizedChecklist[0].detail, "1/5 tamamlandı");
+    assert.equal(sanitizedChecklist[1].items[0].checked, true);
+    assert.equal(sanitizedChecklist[1].items[0].status, "done");
+    assert.equal(sanitizedChecklist[1].items[1].checked, false, "Negated status 'Tamamlanmayıb' must NOT be checked");
+
+    // 2. Render full extended catalog
+    const blocksEl = renderA2UIBlocks([
+      { type: "status", state: "pending", label: "İcra gedişatı", detail: "0/5 tamamlandı", progress: 0 },
+      {
+        type: "list",
+        variant: "checklist",
+        title: "Mərhələlər",
+        items: [
+          { title: "Tələblərin təsdiqi", meta: "Tamamlanıb" },
+          { title: "Tamamlanmayıb nümunə", status: "Tamamlanmayıb" },
+          { title: "Prototip", status: "in_progress" },
+          { title: "QA yoxlaması", status: "todo" },
+          { title: "Yayımlama", status: "todo" },
+        ],
+      },
+      {
+        type: "table",
+        title: "Plan müqayisəsi",
+        columns: [
+          { key: "plan", label: "Plan", align: "left", sortable: true },
+          { key: "price", label: "Qiymət", align: "right", sortable: true },
+        ],
+        rows: [
+          ["Pro", "₼45"],
+          ["Starter", "₼12"],
+          ["<script>alert(1)</script> Enterprise", "₼120"],
+        ],
+      },
+      {
+        type: "table",
+        title: "Natamam cədvəl",
+        columns: [],
+        rows: [["A", "B"]],
+      },
+      {
+        type: "tabs",
+        title: "Bölmələr",
+        defaultTab: "tab-2",
+        tabs: [
+          { id: "tab-1", label: "Xülasə", body: "Birinci bölmə" },
+          { id: "tab-2", label: "Detallar", badge: "2", body: "<script>xss()</script> İkinci bölmə", fields: [{ label: "Müddət", value: "2 həftə" }] },
+          { id: "tab-3", label: "Risklər", items: [{ title: "Vaxt sıxlığı" }] },
+        ],
+      },
+      {
+        type: "timeline",
+        title: "Yol xəritəsi",
+        items: [
+          { title: "Başlanğıc", meta: "Yanvar", status: "Tamamlanıb", description: "Plan hazırlandı", url: "javascript:alert(1)" },
+          { title: "İcra", meta: "Fevral", status: "in_progress", description: "Komanda işləyir", url: "https://example.com/plan" },
+          { title: "Buraxılış", meta: "Mart", status: "todo" },
+        ],
+      },
+      {
+        type: "modal",
+        title: "Ətraflı spesifikasiya",
+        subtitle: "Sənəd xülasəsi",
+        badge: "v1.0",
+        label: "Sənədi aç",
+        body: "Modal daxilində tam detal <script>alert(2)</script>.",
+        fields: [{ label: "Müəllif", value: "Helmer" }],
+        actions: [{ actionType: "follow_up", label: "Təsdiqlə", style: "primary", prompt: "Spesifikasiyanı təsdiqlə" }],
+      },
+      {
+        type: "choice_picker",
+        title: "Prioritet seçin",
+        selectionMode: "multiple",
+        options: [
+          { value: "speed", label: "Sürət", selected: true },
+          { value: "cost", label: "Xərc" },
+          { value: "quality", label: "Keyfiyyət" },
+        ],
+      },
+      {
+        type: "slider",
+        title: "Aylıq büdcə",
+        label: "Məbləğ",
+        unit: "₼",
+        min: 1000,
+        max: 5000,
+        step: 500,
+        defaultNumber: 2500,
+      },
+      {
+        type: "date_picker",
+        title: "Son tarix",
+        label: "Tarix",
+        defaultDate: "2026-12-30",
+        minDate: "2026-01-01",
+        maxDate: "2027-12-31",
+      },
+      {
+        type: "prompt_card",
+        title: "Hazır brief promptu",
+        description: "Başqa söhbətdə birbaşa istifadə edə bilərsiniz.",
+        prompt: "Məhsul strategiyası yaz.\n<script>alert(3)</script> Qısa və konkret olsun.",
+      },
+    ], {
+      t: azT,
+      onFollowUp: (p) => followUps.push(p),
+      onCopy: async (text) => { copied.push(text); },
+    });
+
+    assert.ok(blocksEl);
+    dom.window.document.getElementById("root").appendChild(blocksEl);
+    assert.equal(blocksEl.querySelectorAll("script").length, 0, "Zero script tags may be injected across extended A2UI blocks");
+
+    // Checklist DOM sync: initial 20%, toggling second item updates to 40%
+    const checks = [...blocksEl.querySelectorAll(".agent-a2ui-check")];
+    assert.equal(checks.length, 5);
+    assert.equal(checks[0].getAttribute("aria-checked"), "true");
+    assert.equal(checks[1].getAttribute("aria-checked"), "false");
+    assert.equal(blocksEl.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"), "20");
+    assert.equal(blocksEl.querySelector(".agent-a2ui-status-percent")?.textContent, "20%");
+    assert.equal(blocksEl.querySelector(".agent-a2ui-status-detail")?.textContent, "1/5 tamamlandı");
+    checks[1].click();
+    assert.equal(blocksEl.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"), "40");
+    assert.equal(blocksEl.querySelector(".agent-a2ui-status-detail")?.textContent, "2/5 tamamlandı");
+
+    // Table sorting (numeric) + horizontal scroll wrapper + fallback
+    assert.ok(blocksEl.querySelector(".agent-a2ui-table-scroll"));
+    const priceSortBtn = blocksEl.querySelectorAll(".agent-a2ui-table-sort-btn")[1];
+    priceSortBtn.click(); // ascending
+    const ascPrices = [...blocksEl.querySelectorAll(".agent-a2ui-table tbody tr td:nth-child(2)")].map((td) => td.textContent);
+    assert.deepEqual(ascPrices, ["₼12", "₼45", "₼120"]);
+    assert.equal(priceSortBtn.closest("th")?.getAttribute("aria-sort"), "ascending");
+    priceSortBtn.click(); // descending
+    const descPrices = [...blocksEl.querySelectorAll(".agent-a2ui-table tbody tr td:nth-child(2)")].map((td) => td.textContent);
+    assert.deepEqual(descPrices, ["₼120", "₼45", "₼12"]);
+    assert.ok(blocksEl.querySelector(".agent-a2ui-table-card .agent-a2ui-chart-fallback"), "Incomplete table must show simplified fallback");
+
+    // Tabs: defaultTab active, click & ArrowRight keyboard switch
+    const tabBtns = [...blocksEl.querySelectorAll('[role="tab"]')];
+    assert.equal(tabBtns.length, 3);
+    assert.equal(tabBtns[1].getAttribute("aria-selected"), "true");
+    tabBtns[1].dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    assert.equal(tabBtns[2].getAttribute("aria-selected"), "true");
+    assert.equal(blocksEl.querySelectorAll('[role="tabpanel"]')[2].hidden, false);
+
+    // Timeline: statuses & URL sanitization
+    const tlItems = [...blocksEl.querySelectorAll(".agent-a2ui-timeline-item")];
+    assert.equal(tlItems.length, 3);
+    assert.equal(tlItems[0].classList.contains("is-status-done"), true);
+    assert.equal(tlItems[0].querySelector("a"), null, "javascript: URL must be stripped in timeline");
+    assert.equal(tlItems[1].querySelector("a")?.getAttribute("href"), "https://example.com/plan");
+
+    // Modal: open, Escape close, backdrop close, and closeActiveA2UIModals()
+    const openModalBtn = blocksEl.querySelector(".agent-a2ui-modal-open-btn");
+    openModalBtn.click();
+    const dialog = dom.window.document.querySelector('[role="dialog"]');
+    assert.ok(dialog);
+    assert.equal(dialog.getAttribute("aria-modal"), "true");
+    assert.equal(dom.window.document.querySelectorAll("script").length, 0);
+    dom.window.document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(dom.window.document.querySelector('[role="dialog"]'), null, "Escape must close A2UI modal");
+    openModalBtn.click();
+    const backdrop = dom.window.document.querySelector(".agent-a2ui-modal-backdrop");
+    backdrop.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+    assert.equal(dom.window.document.querySelector('[role="dialog"]'), null, "Backdrop click must close A2UI modal");
+    openModalBtn.click();
+    closeActiveA2UIModals();
+    assert.equal(dom.window.document.querySelector('[role="dialog"]'), null, "closeActiveA2UIModals must remove open modal");
+
+    // choice_picker (multi), slider, date_picker action flow
+    const chips = [...blocksEl.querySelectorAll(".agent-a2ui-choice-chip")];
+    chips[1].click(); // select Xərc alongside Sürət
+    blocksEl.querySelector(".agent-a2ui-choice-card .agent-a2ui-control-submit").click();
+    assert.equal(followUps.at(-1), "Prioritet seçin: Sürət, Xərc");
+
+    const sliderInput = blocksEl.querySelector(".agent-a2ui-slider-input");
+    sliderInput.value = "3500";
+    sliderInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    blocksEl.querySelector(".agent-a2ui-slider-card .agent-a2ui-control-submit").click();
+    assert.match(followUps.at(-1), /Aylıq büdcə: ₼3,500/);
+
+    const dateInput = blocksEl.querySelector(".agent-a2ui-date-input");
+    dateInput.value = "2027-01-15";
+    dateInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    blocksEl.querySelector(".agent-a2ui-date-card .agent-a2ui-control-submit").click();
+    assert.equal(followUps.at(-1), "Son tarix: 2027-01-15");
+
+    // prompt_card: plain text only + copy button feedback
+    const promptCard = blocksEl.querySelector(".agent-a2ui-prompt-card");
+    assert.ok(promptCard);
+    assert.match(promptCard.querySelector(".agent-a2ui-prompt-text")?.textContent || "", /<script>alert\(3\)<\/script>/);
+    const copyBtn = promptCard.querySelector(".agent-a2ui-prompt-copy-btn");
+    assert.equal(copyBtn.querySelector(".agent-a2ui-prompt-copy-label")?.textContent, "Kopyala");
+    copyBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(copied, ["Məhsul strategiyası yaz.\n<script>alert(3)</script> Qısa və konkret olsun."]);
+    assert.equal(copyBtn.classList.contains("is-copied"), true);
+    assert.equal(copyBtn.querySelector(".agent-a2ui-prompt-copy-label")?.textContent, "Kopyalandı");
+
+    // Plain-text formatter includes prompt_card & invalid date/slider bounds sanitize safely
+    const formatted = formatA2UIBlocksAsText([
+      { type: "prompt_card", title: "P1", prompt: "Copy this prompt" },
+      { type: "date_picker", title: "Bad date", defaultDate: "2026-02-31", minDate: "2027-01-01", maxDate: "2026-01-01" },
+    ], azT);
+    assert.match(formatted, /Copy this prompt/);
+    const badDate = sanitizeA2UIBlocks([{ type: "date_picker", title: "D", defaultDate: "2026-02-31", minDate: "2027-01-01", maxDate: "2026-01-01" }])[0];
+    assert.equal(badDate.defaultDate, null);
+    assert.equal(badDate.minDate, null);
+    assert.equal(badDate.maxDate, null);
+  } finally {
+    closeActiveA2UIModals();
+    dom.window.document.getElementById("root")?.replaceChildren();
+    globals.forEach((k, i) => {
+      if (prev[i][1]) Object.defineProperty(globalThis, k, prev[i][1]);
+      else delete globalThis[k];
+    });
+    dom.window.close();
+  }
+});
+
+test("A2UI layout & visual primitives: row, column, divider, icon (whitelist, depth limit, cycle guard, and XSS blocking)", () => {
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost/agent" });
+  const globals = ["window", "document", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement", "Node", "Event", "CustomEvent"];
+  const prev = globals.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  try {
+    for (const k of globals) {
+      Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true });
+    }
+    const azT = (key, params = {}) => t(key, params, "az");
+
+    // 1. Icon whitelist: all 24 icons sanitize & render clean stroke SVGs; unknown/raw SVG/URL/XSS blocked
+    assert.equal(A2UI_ICON_NAMES.length, 24);
+    const allIcons = A2UI_ICON_NAMES.map((name) => ({ type: "icon", name, size: "sm", tone: "accent" }));
+    const cleanAllIcons = sanitizeA2UIBlocks(allIcons, 24);
+    assert.equal(cleanAllIcons.length, 24);
+
+    const hostileIcons = sanitizeA2UIBlocks([
+      { type: "icon", name: "nonexistent-icon" },
+      { type: "icon", name: "<svg onload=alert(1)></svg>" },
+      { type: "icon", name: "https://evil.example/icon.svg" },
+      { type: "icon", name: "M10 10 L20 20" },
+      { type: "icon", name: "shield", size: "lg", tone: "success", label: "<script>x()</script> Təhlükəsiz" },
+      { type: "icon", name: "info", size: "md", tone: "muted" },
+    ]);
+    assert.equal(hostileIcons.length, 2, "Only whitelisted icon names may survive sanitization");
+    const iconsEl = renderA2UIBlocks(hostileIcons, { t: azT });
+    assert.ok(iconsEl);
+    assert.equal(iconsEl.querySelectorAll("script").length, 0);
+    const shieldNode = iconsEl.querySelector('[data-a2ui-icon="shield"]');
+    assert.ok(shieldNode);
+    assert.equal(shieldNode.getAttribute("role"), "img");
+    assert.equal(shieldNode.getAttribute("aria-label"), "<script>x()</script> Təhlükəsiz");
+    assert.equal(shieldNode.querySelector("svg")?.getAttribute("width"), "22");
+    assert.equal(shieldNode.querySelector("svg")?.getAttribute("stroke-width"), "1.7");
+    const infoNode = iconsEl.querySelector('[data-a2ui-icon="info"]');
+    assert.equal(infoNode?.getAttribute("aria-hidden"), "true");
+    assert.equal(infoNode?.querySelector("svg")?.getAttribute("width"), "18");
+
+    // 2. Divider horizontal & vertical semantics
+    const divEl = renderA2UIBlocks([
+      { type: "divider", orientation: "horizontal", inset: true, spacing: "lg" },
+      { type: "row", gap: "md", align: "stretch", justify: "between", wrap: true, children: [
+        { type: "chart", chartType: "kpi", title: "MRR", value: "₼18.4K", delta: "+12%" },
+        { type: "divider", orientation: "vertical", inset: false, spacing: "sm" },
+        { type: "chart", chartType: "kpi", title: "Aktiv komandalar", value: "420", delta: "+8%" },
+      ] },
+    ], { t: azT });
+    assert.ok(divEl);
+    const hDiv = divEl.querySelector('.agent-a2ui-divider.is-orientation-horizontal');
+    assert.ok(hDiv);
+    assert.equal(hDiv.getAttribute("role"), "separator");
+    assert.equal(hDiv.getAttribute("aria-orientation"), "horizontal");
+    assert.equal(hDiv.classList.contains("is-inset"), true);
+    assert.equal(hDiv.classList.contains("is-spacing-lg"), true);
+    const vDiv = divEl.querySelector('.agent-a2ui-row > .agent-a2ui-divider.is-orientation-vertical');
+    assert.ok(vDiv);
+    assert.equal(vDiv.getAttribute("aria-orientation"), "vertical");
+
+    // 3. Flat ID-referenced row/column layout (OpenAI/Gemini flat schema pattern) + consumed child dedupe + cycle guard
+    const flatSanitized = sanitizeA2UIBlocks([
+      { id: "hdr-row", type: "row", gap: "sm", align: "center", wrap: false, children: ["hdr-icon", "hdr-text", "spoofed", "cyc-a"] },
+      { id: "hdr-icon", type: "icon", name: "sparkles", size: "md", tone: "accent" },
+      { id: "hdr-text", type: "summary", title: "Həftəlik icmal", body: "Ümumi vəziyyət stabildir." },
+      { id: "spoofed", type: "approval_card", title: "Spoofed" },
+      { id: "cyc-a", type: "column", children: ["cyc-b", "cyc-a"] },
+      { id: "cyc-b", type: "column", children: ["cyc-a"] },
+    ]);
+    assert.equal(flatSanitized.length, 1, "Consumed ID-referenced children and cyclic-only nodes must not duplicate at root");
+    assert.equal(flatSanitized[0].type, "row");
+    assert.equal(flatSanitized[0].children.length, 2, "approval_card and cyclic empty nodes must be stripped");
+    assert.deepEqual(flatSanitized[0].children.map((c) => c.type), ["icon", "summary"]);
+    assert.equal(formatA2UIBlocksAsText(flatSanitized, azT).includes("Həftəlik icmal"), true);
+
+    // 4. Depth limit (max depth = 3) & child cap (max 8)
+    const deepNested = {
+      type: "column",
+      children: [{
+        type: "row",
+        children: [{
+          type: "column",
+          children: [{
+            type: "row",
+            children: [{ type: "summary", title: "Too deep" }],
+          }],
+        }],
+      }],
+    };
+    assert.equal(A2UI_MAX_LAYOUT_DEPTH, 3);
+    assert.equal(sanitizeA2UIBlocks([deepNested]).length, 0, "Containers exceeding max depth must be dropped");
+
+    const wideRow = {
+      type: "row",
+      children: Array.from({ length: 12 }, (_, i) => ({ type: "icon", name: "star", label: `S${i}` })),
+    };
+    const wideClean = sanitizeA2UIBlocks([wideRow]);
+    assert.equal(wideClean[0].children.length, A2UI_MAX_CHILDREN_PER_LAYOUT, "Children per layout must be capped at 8");
+
+    // 5. Checklist inside column still synchronizes with status progress
+    const nestedSync = sanitizeA2UIBlocks([
+      { type: "status", state: "pending", label: "İcra", detail: "0/2 tamamlandı", progress: 0 },
+      {
+        type: "column",
+        gap: "sm",
+        children: [
+          {
+            type: "list",
+            variant: "checklist",
+            items: [
+              { title: "Addım 1", meta: "Tamamlanıb" },
+              { title: "Addım 2", status: "todo" },
+            ],
+          },
+        ],
+      },
+    ]);
+    assert.equal(nestedSync[0].progress, 50);
+    assert.equal(nestedSync[0].detail, "1/2 tamamlandı");
+
+    // 6. Strict schema accepts row/column/divider/icon and rejects unknown properties or raw svg/style
+    assert.equal(
+      AgentModelTurnSchema.safeParse(makeTurn({
+        ui: [
+          makeUiBlock({ id: "r1", type: "row", gap: "md", align: "center", justify: "between", wrap: true, children: ["ic1", "d1"] }),
+          makeUiBlock({ id: "ic1", type: "icon", name: "shield", size: "md", tone: "success", label: "Təhlükəsiz" }),
+          makeUiBlock({ id: "d1", type: "divider", orientation: "vertical", inset: false, spacing: "sm" }),
+        ],
+      })).success,
+      true
+    );
+    assert.equal(
+      AgentModelTurnSchema.safeParse(makeTurn({
+        ui: [makeUiBlock({ type: "icon", name: "not-allowed" })],
+      })).success,
+      false
+    );
+  } finally {
+    dom.window.document.getElementById("root")?.replaceChildren();
+    globals.forEach((k, i) => {
+      if (prev[i][1]) Object.defineProperty(globalThis, k, prev[i][1]);
+      else delete globalThis[k];
+    });
+    dom.window.close();
+  }
+});
+
+test("Agent A2UI follow-up actions always render below final text and above copy/like/dislike with 5-language heading", async () => {
+  const expectedHeadings = {
+    az: "Hansı istiqamətdə davam edək?",
+    en: "Which direction should we take?",
+    tr: "Hangi yönde devam edelim?",
+    es: "¿En qué dirección seguimos?",
+    ru: "В каком направлении продолжим?",
+  };
+  for (const lang of LANGUAGES) {
+    assert.equal(TRANSLATIONS[lang].agent.a2ui.actionsHeading, expectedHeadings[lang], lang);
+  }
+
+  // CSS styling assertions for sentence case, contrast, spacing, and mobile wrapping
+  const agentCss = await fs.readFile(path.resolve("public/agent.css"), "utf8");
+  assert.match(
+    agentCss,
+    /\.agent-a2ui-actions-title\s*\{[\s\S]*font-size:\s*13\.5px;[\s\S]*text-transform:\s*none;[\s\S]*color:\s*var\(--text-primary\);/
+  );
+  assert.match(agentCss, /\.agent-a2ui-actions-region\s*\{[\s\S]*margin-top:\s*6px;/);
+  assert.match(agentCss, /\.agent-run-card\s*>\s*\.agent-a2ui-actions-region\s*\+\s*\.ask-message-actions\s*\{[\s\S]*margin-top:\s*0;/);
+  assert.match(agentCss, /\.agent-a2ui-action-btn\s*\{[\s\S]*max-width:\s*100%;[\s\S]*white-space:\s*normal;/);
+
+  // Unit check: splitA2UIActionsBlocks extracts top-level and column-nested actions & strips dangling divider
+  const sanitized = sanitizeA2UIBlocks([
+    {
+      type: "column",
+      children: [
+        { type: "info_card", title: "Əsas kart", body: "Məzmun" },
+        { type: "divider", orientation: "horizontal" },
+        { type: "actions", title: "NÖVBƏTİ ADDIMLAR", actions: [{ actionType: "follow_up", label: "A", prompt: "Do A" }] },
+      ],
+    },
+    { type: "actions", title: "Next steps", actions: [{ actionType: "follow_up", label: "B", prompt: "Do B" }] },
+  ]);
+  const split = splitA2UIActionsBlocks(sanitized);
+  assert.equal(split.contentBlocks.length, 1);
+  assert.equal(split.contentBlocks[0].children.length, 1);
+  assert.equal(split.contentBlocks[0].children[0].type, "info_card");
+  assert.equal(split.actionBlocks.length, 2);
+
+  // JSDOM check: legacy headings normalize across all 5 languages while custom headings persist safely
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost/agent" });
+  const globals = ["window", "document", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement", "Node", "Event", "CustomEvent", "sessionStorage", "localStorage"];
+  const prev = globals.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  try {
+    globals.forEach((k) => Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true }));
+    const legacyTitles = ["NÖVBƏTİ ADDIMLAR", "Next steps", "IMMEDIATE NEXT STEPS", "Sonraki adımlar", "Siguientes pasos", "Следующие шаги", null, ""];
+    for (const lang of LANGUAGES) {
+      const tr = (key, params = {}) => t(key, params, lang);
+      for (const rawTitle of legacyTitles) {
+        const el = renderA2UIBlocks(
+          [{ type: "actions", title: rawTitle, actions: [{ actionType: "follow_up", label: "Go", prompt: "Go" }] }],
+          { t: tr }
+        );
+        assert.equal(el?.querySelector(".agent-a2ui-actions-title")?.textContent, expectedHeadings[lang], `${lang}:${String(rawTitle)}`);
+      }
+      const customEl = renderA2UIBlocks(
+        [{ type: "actions", title: "<img src=x onerror=alert(1)> Xüsusi başlıq", actions: [{ actionType: "follow_up", label: "Go", prompt: "Go" }] }],
+        { t: tr }
+      );
+      assert.equal(customEl?.querySelector("img"), null);
+      assert.equal(customEl?.querySelector(".agent-a2ui-actions-title")?.textContent, "<img src=x onerror=alert(1)> Xüsusi başlıq");
+    }
+
+    // Full Agent workspace render order check (run.ui + inline ```a2ui``` + reload)
+    const threadId = randomUUID();
+    const runPosts = [];
+    const mainRun = {
+      runId: randomUUID(),
+      prompt: "Hesabat hazırla",
+      status: "completed",
+      createdAt: new Date().toISOString(),
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      ui: [
+        { type: "actions", title: "NÖVBƏTİ ADDIMLAR", actions: [{ actionType: "follow_up", label: "Xülasəni qısalt", style: "primary", prompt: "Qısalt" }] },
+        { type: "info_card", title: "Əsas nəticə", subtitle: "Qısa xülasə", body: "Məlumat hazırdır." },
+      ],
+      summary: [
+        "Yekun analitik cavab mətni.",
+        "```a2ui",
+        JSON.stringify({ type: "actions", title: "Next steps", actions: [{ actionType: "follow_up", label: "Təqdimat hazırla", prompt: "Təqdimat" }] }),
+        "```",
+        "Əlavə yekun qeyd.",
+      ].join("\n"),
+      steps: [],
+      approvals: [],
+      artifacts: [],
+    };
+
+    const user = makeTestUser("usr-handoff-order", "az");
+    const mockApi = async (url, opts = {}) => {
+      if (url === "/api/agent/connectors") return { connectors: { build: true, planner: true, ask: true } };
+      if (url === "/api/agent/threads") return { threads: [{ id: threadId, title: "Handoff sıralaması", status: "completed", updatedAt: mainRun.createdAt }] };
+      if (url === "/api/agent/runs/active") return { runs: [] };
+      if (url.startsWith(`/api/agent/threads/${threadId}`)) {
+        return {
+          thread: {
+            id: threadId,
+            title: "Handoff sıralaması",
+            status: "completed",
+            messages: [
+              { role: "user", content: mainRun.prompt, createdAt: mainRun.createdAt },
+              { role: "assistant", type: "agent_run", agentRunId: mainRun.runId, content: mainRun.summary, agentRun: mainRun },
+            ],
+          },
+        };
+      }
+      if (url === "/api/agent/runs" && opts.method === "POST") {
+        const body = typeof opts.body === "string" ? JSON.parse(opts.body) : (opts.body || {});
+        runPosts.push(body);
+        return { run: { runId: randomUUID(), threadId, prompt: body.prompt, status: "completed", summary: "OK", ui: [], steps: [], approvals: [], artifacts: [] } };
+      }
+      return {};
+    };
+    const makeWorkspace = () => createAgentWorkspace({
+      api: mockApi,
+      t: (key, params = {}) => t(key, params, "az"),
+      getLanguage: () => "az",
+      formatDate: (d) => String(d),
+      formatTime: (d) => String(d),
+      showToast: () => {},
+      renderRichText: (text) => {
+        const div = dom.window.document.createElement("div");
+        div.textContent = text;
+        return div;
+      },
+      isIdentityStale: () => false,
+      getState: () => ({ identityEpoch: 1, currentUser: user }),
+    });
+
+    const assertOrder = (root) => {
+      const card = root.querySelector(".agent-run-card");
+      assert.ok(card);
+      const children = [...card.children];
+      const mainUiIdx = children.findIndex((el) => el.classList.contains("agent-a2ui-stack") && !el.classList.contains("agent-a2ui-actions-region"));
+      const summaryIndices = children.map((el, i) => (el.classList.contains("agent-summary-block") ? i : -1)).filter((i) => i >= 0);
+      const actionsIdx = children.findIndex((el) => el.classList.contains("agent-a2ui-actions-region"));
+      const reactionsIdx = children.findIndex((el) => el.classList.contains("ask-message-actions"));
+      assert.ok(mainUiIdx >= 0, "main A2UI block must exist");
+      assert.ok(summaryIndices.length >= 2, "both summary text segments must exist");
+      assert.ok(actionsIdx > Math.max(...summaryIndices), "actions block must sit below final text");
+      assert.ok(reactionsIdx > actionsIdx, "copy/like/dislike icons must sit below actions block");
+      const titles = [...card.querySelectorAll(".agent-a2ui-actions-title")].map((el) => el.textContent);
+      assert.deepEqual(titles, ["Hansı istiqamətdə davam edək?", "Hansı istiqamətdə davam edək?"]);
+      return card;
+    };
+
+    const root = dom.window.document.getElementById("root");
+    const ws1 = makeWorkspace();
+    ws1.render(root);
+    await ws1.openThread(threadId);
+    const card1 = assertOrder(root);
+
+    // Follow-up click still submits normally
+    const followBtns = card1.querySelectorAll(".agent-a2ui-action-btn");
+    assert.equal(followBtns.length, 2);
+    followBtns[0].click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(runPosts.length, 1);
+    assert.equal(runPosts[0].prompt, "Qısalt");
+
+    // Simulated F5 reload keeps identical DOM order
+    root.replaceChildren();
+    const ws2 = makeWorkspace();
+    ws2.render(root);
+    await ws2.openThread(threadId);
+    assertOrder(root);
+  } finally {
+    dom.window.document.getElementById("root")?.replaceChildren();
+    globals.forEach((k, i) => {
+      if (prev[i][1]) Object.defineProperty(globalThis, k, prev[i][1]);
+      else delete globalThis[k];
+    });
+    dom.window.close();
+  }
+});
+
+test("GitHub batch approval: atomic backend verification, partial selection, approve all, decline all, F5 persistence, and 5-language parity", async (ctx) => {
+  // 1. 5-language exact parity for batch approval strings
+  for (const lang of LANGUAGES) {
+    const a = TRANSLATIONS[lang].agent.approvals;
+    assert.ok(a.batchTitle?.includes("{integration}") && a.batchTitle?.includes("{count}"), `${lang}.batchTitle`);
+    assert.ok(a.batchSelectAll?.trim(), `${lang}.batchSelectAll`);
+    assert.ok(a.batchApproveAll?.trim(), `${lang}.batchApproveAll`);
+    assert.ok(a.batchApproveSelected?.includes("{count}"), `${lang}.batchApproveSelected`);
+    assert.ok(a.batchRejectAll?.trim(), `${lang}.batchRejectAll`);
+    assert.ok(a.batchSelectedCount?.includes("{selected}") && a.batchSelectedCount?.includes("{total}"), `${lang}.batchSelectedCount`);
+    assert.ok(a.batchApprovedStatus?.includes("{integration}") && a.batchApprovedStatus?.includes("{count}"), `${lang}.batchApprovedStatus`);
+    assert.ok(a.batchPartialStatus?.includes("{approved}") && a.batchPartialStatus?.includes("{rejected}"), `${lang}.batchPartialStatus`);
+    assert.ok(a.batchRejectedStatus?.includes("{integration}") && a.batchRejectedStatus?.includes("{count}"), `${lang}.batchRejectedStatus`);
+    assert.ok(a.batchItemAria?.includes("{label}"), `${lang}.batchItemAria`);
+  }
+
+  // 2. Grouping invariant: single request stays single; multiple GitHub requests sharing batchId collapse into one batch
+  const singleGroups = groupAgentApprovals([{ actionId: "a1", kind: "external_tool", connector: "github", batchId: "b1" }]);
+  assert.equal(singleGroups.length, 1);
+  assert.equal(singleGroups[0].kind, "single");
+
+  const multiGroups = groupAgentApprovals([
+    { actionId: "a1", kind: "external_tool", connector: "github", batchId: "b2" },
+    { actionId: "a2", kind: "external_tool", connector: "github", batchId: "b2" },
+    { actionId: "a3", kind: "external_tool", connector: "github", batchId: "b2" },
+  ]);
+  assert.equal(multiGroups.length, 1);
+  assert.equal(multiGroups[0].kind, "batch");
+  assert.equal(multiGroups[0].actions.length, 3);
+
+  // 3. Mobile header CSS invariants (shadow-free, blur-free when idle/empty, subtle border on scroll)
+  const agentCss = await fs.readFile(path.join(process.cwd(), "public/agent.css"), "utf8");
+  assert.match(agentCss, /\.workspace\.workspace-agent:not\(\.is-empty\)\s*\.agent-topbar\.is-scrolled/);
+  assert.match(agentCss, /\.workspace\.workspace-agent\s*\.agent-sb-menu-btn,[\s\S]*?box-shadow:\s*none;/);
+
+  // 4. Backend batch approval end-to-end: partial selection, approve-all, reject-all, and strict anti-tamper checks
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-batch-appr-"));
+  ctx.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const buildJobStore = new DurableStore(dir, { cloud: false, scoped: true });
+  const chatRepository = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  await chatRepository.ensure();
+  const redis = createHashRedisFixture();
+
+  const ownerA = randomUUID();
+  const ownerB = randomUUID();
+  const userA = makeTestUser(ownerA, "az");
+  const userB = makeTestUser(ownerB, "az");
+
+  const calledFiles = [];
+  let treeCalls = 0;
+  const githubConnector = {
+    isConfigured: () => true,
+    isConnected: async () => true,
+    getStatus: async () => ({ configured: true, status: "connected", connected: true, accountLogin: "octo" }),
+    readFile: async (_owner, { owner, repo, path: filePath }) => {
+      calledFiles.push(`${owner}/${repo}:${filePath}`);
+      return { owner, repo, path: filePath, type: "file", content: `// content of ${filePath}` };
+    },
+    getRepoTree: async (_owner, { owner, repo }) => {
+      treeCalls += 1;
+      return { owner, repo, items: ["package.json", "src/http/agent-router.js"] };
+    },
+  };
+
+  let callCount = 0;
+  const mockVertex = () => ({
+    models: {
+      generateContent: async (req) => {
+        callCount += 1;
+        const lastPrompt = String(req?.contents?.at(-1)?.parts?.[0]?.text || "");
+        if (lastPrompt.includes("declinedByUser") || lastPrompt.includes("// content of")) {
+          return { text: JSON.stringify(makeTurn({ summary: "Tamamlandı.", done: true, codingPromptSuggested: false, codingPromptSummary: null })) };
+        }
+        return {
+          text: JSON.stringify(makeTurn({
+            toolCalls: [
+              {
+                name: "github_read_file",
+                statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                repoOwner: "jeselemana", repoName: "helmer", repoPath: "src/http/agent-router.js", repoRef: null, githubState: null, perPage: null,
+              },
+              {
+                name: "github_read_file",
+                statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                repoOwner: "jeselemana", repoName: "helmer", repoPath: "package.json", repoRef: null, githubState: null, perPage: null,
+              },
+              {
+                name: "github_get_repo_tree",
+                statusFilter: null, priorityOnly: null, strategyId: null, jobId: null, query: null,
+                tasks: null, taskId: null, taskTitle: null, taskTimeframe: null, taskStatus: null, taskPriority: null,
+                briefTitle: null, briefText: null, briefSummary: null, sectionUpdates: null,
+                repoOwner: "jeselemana", repoName: "helmer", repoPath: null, repoRef: null, githubState: null, perPage: null,
+              },
+            ],
+            done: false,
+            codingPromptSuggested: false,
+            codingPromptSummary: null,
+          })),
+        };
+      },
+    },
+  });
+
+  const service = createAgentService({
+    buildJobStore,
+    chatRepository,
+    githubConnector,
+    redis,
+    approvalSecret: "test-batch-appr-secret-123456",
+    getVertexClientFn: mockVertex,
+  });
+  ctx.after(() => service.shutdown());
+
+  let activeUser = userA;
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = activeUser;
+    req.ownerId = activeUser.id;
+    req.auth = { sessionId: "sess-batch", user: activeUser };
+    next();
+  });
+  app.use("/api/agent", createAgentRouter({ agentService: service }));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  ctx.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // Case A: Partial selection (2 approve, 1 reject) + tamper/security rejection checks
+  const runAStart = await service.startRun({
+    ownerId: ownerA,
+    prompt: "Inspect agent-router, package.json and repo tree",
+    connectors: ["github"],
+    idempotencyKey: "idem-batch-run-a-0001",
+    language: "az",
+    user: userA,
+  });
+  const runAAwait = await waitForStatus(service, ownerA, runAStart.run.runId, "awaiting_approval");
+  assert.equal(runAAwait.approvals.length, 3);
+  assert.equal(calledFiles.length, 0);
+  assert.equal(treeCalls, 0);
+  const sharedBatchId = runAAwait.approvals[0].batchId;
+  assert.ok(sharedBatchId && runAAwait.approvals.every((a) => a.batchId === sharedBatchId), "all turn external approvals share batchId");
+
+  const batchUrlA = `${base}/api/agent/runs/${runAAwait.runId}/approvals/batch`;
+  const mkItem = (a, decision, overrides = {}) => ({
+    actionId: a.actionId,
+    approvalToken: a.approvalToken,
+    decision,
+    threadId: runAAwait.threadId,
+    toolName: a.toolName,
+    connector: a.connector,
+    paramsHash: a.paramsHash,
+    ...overrides,
+  });
+
+  // Unknown field rejected by Zod .strict()
+  const extraFieldRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-extra-0001" },
+    body: JSON.stringify({
+      threadId: runAAwait.threadId,
+      decisions: [mkItem(runAAwait.approvals[0], "approve")],
+      unexpected: true,
+    }),
+  });
+  assert.equal(extraFieldRes.status, 400);
+
+  // Duplicate actionId rejected
+  const dupIdRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-dupid-0001" },
+    body: JSON.stringify({
+      threadId: runAAwait.threadId,
+      decisions: [mkItem(runAAwait.approvals[0], "approve"), mkItem(runAAwait.approvals[0], "reject")],
+    }),
+  });
+  assert.equal(dupIdRes.status, 400);
+
+  // Tampered paramsHash on item 2 aborts ENTIRE batch atomically (zero partial commit!)
+  const tamperedRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-tamp-00001" },
+    body: JSON.stringify({
+      threadId: runAAwait.threadId,
+      decisions: [
+        mkItem(runAAwait.approvals[0], "approve"),
+        mkItem(runAAwait.approvals[1], "approve", { paramsHash: "f".repeat(64) }),
+        mkItem(runAAwait.approvals[2], "reject"),
+      ],
+    }),
+  });
+  assert.equal(tamperedRes.status, 409);
+  assert.equal((await tamperedRes.json()).code, "APPROVAL_PARAMS_MISMATCH");
+
+  // Mismatched envelope vs item threadId rejected (400 VALIDATION_ERROR)
+  const wrongThreadEnvelopeRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-thr-000001" },
+    body: JSON.stringify({
+      threadId: randomUUID(),
+      decisions: runAAwait.approvals.map((a) => mkItem(a, "approve")),
+    }),
+  });
+  assert.equal(wrongThreadEnvelopeRes.status, 400);
+
+  // Wrong threadId across envelope and items rejected against locked run (409 APPROVAL_PARAMS_MISMATCH)
+  const wrongThreadId = randomUUID();
+  const wrongThreadRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-thr-000002" },
+    body: JSON.stringify({
+      threadId: wrongThreadId,
+      decisions: runAAwait.approvals.map((a) => mkItem(a, "approve", { threadId: wrongThreadId })),
+    }),
+  });
+  assert.equal(wrongThreadRes.status, 409);
+
+  // Cross-tenant attempt rejected
+  activeUser = userB;
+  const crossRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-cross-0001" },
+    body: JSON.stringify({
+      threadId: runAAwait.threadId,
+      decisions: runAAwait.approvals.map((a) => mkItem(a, "approve")),
+    }),
+  });
+  assert.equal(crossRes.status, 404);
+  activeUser = userA;
+
+  // Still 0 executions and all 3 still pending after failed tamper attempts
+  const stillPendingRun = await service.getRun(ownerA, runAAwait.runId);
+  assert.equal(stillPendingRun.status, "awaiting_approval");
+  assert.ok(stillPendingRun.approvals.every((a) => a.status === "pending"));
+  assert.equal(calledFiles.length, 0);
+  assert.equal(treeCalls, 0);
+
+  // Partial approve: approve item 0 & 2, reject item 1 (package.json)
+  const partialDecisions = [
+    mkItem(runAAwait.approvals[0], "approve"),
+    mkItem(runAAwait.approvals[1], "reject"),
+    mkItem(runAAwait.approvals[2], "approve"),
+  ];
+  const partialRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-part-00001" },
+    body: JSON.stringify({ threadId: runAAwait.threadId, decisions: partialDecisions }),
+  });
+  assert.equal(partialRes.status, 200);
+
+  // Idempotent replay succeeds with replayed: true
+  const replayRes = await fetch(batchUrlA, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-part-00001" },
+    body: JSON.stringify({ threadId: runAAwait.threadId, decisions: partialDecisions }),
+  });
+  assert.equal(replayRes.status, 200);
+  assert.equal((await replayRes.json()).replayed, true);
+
+  const runADone = await waitForStatus(service, ownerA, runAAwait.runId, "completed");
+  assert.deepEqual(calledFiles, ["jeselemana/helmer:src/http/agent-router.js"], "only selected file read tool executes");
+  assert.equal(treeCalls, 1, "selected repo tree executes once");
+  assert.equal(runADone.approvals[0].status, "executed");
+  assert.equal(runADone.approvals[1].status, "rejected");
+  assert.equal(runADone.approvals[2].status, "executed");
+
+  // Case B: Approve all (all 3 execute)
+  calledFiles.length = 0;
+  treeCalls = 0;
+  const runBStart = await service.startRun({
+    ownerId: ownerA,
+    prompt: "Inspect all three again",
+    connectors: ["github"],
+    idempotencyKey: "idem-batch-run-b-0001",
+    language: "az",
+    user: userA,
+  });
+  const runBAwait = await waitForStatus(service, ownerA, runBStart.run.runId, "awaiting_approval");
+  const allApproveRes = await fetch(`${base}/api/agent/runs/${runBAwait.runId}/approvals/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-all-000001" },
+    body: JSON.stringify({
+      threadId: runBAwait.threadId,
+      decisions: runBAwait.approvals.map((a) => ({
+        actionId: a.actionId,
+        approvalToken: a.approvalToken,
+        decision: "approve",
+        threadId: runBAwait.threadId,
+        toolName: a.toolName,
+        connector: a.connector,
+        paramsHash: a.paramsHash,
+      })),
+    }),
+  });
+  assert.equal(allApproveRes.status, 200);
+  const runBDone = await waitForStatus(service, ownerA, runBAwait.runId, "completed");
+  assert.equal(calledFiles.length, 2);
+  assert.equal(treeCalls, 1);
+  assert.ok(runBDone.approvals.every((a) => a.status === "executed"));
+
+  // Case C: Decline all (0 tool calls)
+  calledFiles.length = 0;
+  treeCalls = 0;
+  const runCStart = await service.startRun({
+    ownerId: ownerA,
+    prompt: "Decline all three",
+    connectors: ["github"],
+    idempotencyKey: "idem-batch-run-c-0001",
+    language: "az",
+    user: userA,
+  });
+  const runCAwait = await waitForStatus(service, ownerA, runCStart.run.runId, "awaiting_approval");
+  const allRejectRes = await fetch(`${base}/api/agent/runs/${runCAwait.runId}/approvals/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "idem-batch-rej-000001" },
+    body: JSON.stringify({
+      threadId: runCAwait.threadId,
+      decisions: runCAwait.approvals.map((a) => ({
+        actionId: a.actionId,
+        approvalToken: a.approvalToken,
+        decision: "reject",
+        threadId: runCAwait.threadId,
+        toolName: a.toolName,
+        connector: a.connector,
+        paramsHash: a.paramsHash,
+      })),
+    }),
+  });
+  assert.equal(allRejectRes.status, 200);
+  const runCDone = await waitForStatus(service, ownerA, runCAwait.runId, "completed");
+  assert.equal(calledFiles.length, 0);
+  assert.equal(treeCalls, 0);
+  assert.ok(runCDone.approvals.every((a) => a.status === "rejected"));
+  assert.ok(callCount > 0);
+
+  // 5. Frontend JSDOM test: batch card renders once, F5 preserves partial selection, settles to compact status line
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost/agent" });
+  const globals = ["window", "document", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement", "Node", "Event", "CustomEvent", "sessionStorage", "localStorage"];
+  const prev = globals.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  try {
+    for (const k of globals) {
+      Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true });
+    }
+    const threadId = randomUUID();
+    const runId = randomUUID();
+    const batchId = randomUUID();
+    const uiApprovals = [
+      {
+        actionId: randomUUID(),
+        batchId,
+        kind: "external_tool",
+        toolName: "github_read_file",
+        connector: "github",
+        integrationName: "GitHub",
+        paramsHash: "1".repeat(64),
+        status: "pending",
+        titleKey: "agent.approvals.externalTitle",
+        titleParams: { integration: "GitHub" },
+        detailKey: "agent.approvals.externalDetails.githubReadFile",
+        detailParams: { repo: "jeselemana/helmer", path: "src/http/agent-router.js" },
+        approvalToken: "tok_batch_item_1_12345678",
+      },
+      {
+        actionId: randomUUID(),
+        batchId,
+        kind: "external_tool",
+        toolName: "github_read_file",
+        connector: "github",
+        integrationName: "GitHub",
+        paramsHash: "2".repeat(64),
+        status: "pending",
+        titleKey: "agent.approvals.externalTitle",
+        titleParams: { integration: "GitHub" },
+        detailKey: "agent.approvals.externalDetails.githubReadFile",
+        detailParams: { repo: "jeselemana/helmer", path: "package.json" },
+        approvalToken: "tok_batch_item_2_12345678",
+      },
+      {
+        actionId: randomUUID(),
+        batchId,
+        kind: "external_tool",
+        toolName: "github_get_repo_tree",
+        connector: "github",
+        integrationName: "GitHub",
+        paramsHash: "3".repeat(64),
+        status: "pending",
+        titleKey: "agent.approvals.externalTitle",
+        titleParams: { integration: "GitHub" },
+        detailKey: "agent.approvals.externalDetails.githubRepoTree",
+        detailParams: { repo: "jeselemana/helmer" },
+        approvalToken: "tok_batch_item_3_12345678",
+      },
+    ];
+    let currentApprovals = uiApprovals;
+    const batchPosts = [];
+    const mockApi = async (url, init = {}) => {
+      if (url.endsWith("/approvals/batch") && init.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}"));
+        batchPosts.push(body);
+        const byId = new Map(body.decisions.map((d) => [d.actionId, d.decision]));
+        currentApprovals = uiApprovals.map((a) => ({
+          ...a,
+          status: byId.get(a.actionId) === "approve" ? "executed" : "rejected",
+          approvalToken: undefined,
+        }));
+        return {
+          run: {
+            runId,
+            threadId,
+            status: "completed",
+            prompt: "Inspect repo",
+            steps: [],
+            approvals: currentApprovals,
+            ui: [],
+            artifacts: [],
+            summary: "Tamamlandı.",
+          },
+        };
+      }
+      if (url === `/api/agent/threads/${threadId}`) {
+        return {
+          thread: {
+            id: threadId,
+            title: "GitHub batch",
+            status: currentApprovals.some((a) => a.status === "pending") ? "awaiting_approval" : "completed",
+            messages: [
+              { role: "user", content: "Inspect repo", createdAt: new Date().toISOString() },
+              {
+                role: "assistant",
+                type: "agent_run",
+                agentRunId: runId,
+                content: "",
+                agentRun: {
+                  runId,
+                  threadId,
+                  status: currentApprovals.some((a) => a.status === "pending") ? "awaiting_approval" : "completed",
+                  prompt: "Inspect repo",
+                  steps: [],
+                  approvals: currentApprovals,
+                  ui: [],
+                  artifacts: [],
+                  summary: "",
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (url === "/api/agent/threads") return { threads: [] };
+      if (url === "/api/agent/runs/active") return { runs: [] };
+      if (url === "/api/agent/connectors") return { connectors: {} };
+      return {};
+    };
+
+    const makeWs = () => createAgentWorkspace({
+      api: mockApi,
+      t: (key, params = {}) => t(key, params, "az"),
+      getLanguage: () => "az",
+      formatDate: (d) => String(d),
+      formatTime: (d) => String(d),
+      showToast: () => {},
+      renderRichText: (text) => {
+        const div = dom.window.document.createElement("div");
+        div.textContent = text;
+        return div;
+      },
+      isIdentityStale: () => false,
+      getState: () => ({ identityEpoch: 1, currentUser: userA }),
+    });
+
+    const root = dom.window.document.getElementById("root");
+    const ws1 = makeWs();
+    let ws2 = null;
+    try {
+      ws1.render(root);
+      await ws1.openThread(threadId);
+
+      // One combined card (not 3 separate cards)
+      assert.equal(root.querySelectorAll(".agent-ext-batch-card").length, 1);
+      assert.equal(root.querySelectorAll(".agent-ext-approval-card").length, 1);
+      assert.equal(root.querySelectorAll(".agent-ext-batch-item").length, 3);
+      const approveBtn1 = root.querySelector("[data-batch-approve='true']");
+      assert.equal(approveBtn1.textContent, "Hamısına icazə ver");
+
+      // Uncheck 2nd item (package.json) -> button updates to "Seçilənlərə icazə ver (2)"
+      const cb2 = root.querySelector(`[data-batch-action-id='${uiApprovals[1].actionId}']`);
+      cb2.checked = false;
+      cb2.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      assert.equal(approveBtn1.textContent, "Seçilənlərə icazə ver (2)");
+
+      // Simulate F5 reload: new workspace instance restores pending group AND unchecked item!
+      root.replaceChildren();
+      ws2 = makeWs();
+      ws2.render(root);
+      await ws2.openThread(threadId);
+      assert.equal(root.querySelectorAll(".agent-ext-batch-card").length, 1);
+      const cb2After = root.querySelector(`[data-batch-action-id='${uiApprovals[1].actionId}']`);
+      assert.equal(cb2After.checked, false, "F5 reload must preserve unchecked item");
+      const approveBtn2 = root.querySelector("[data-batch-approve='true']");
+      assert.equal(approveBtn2.textContent, "Seçilənlərə icazə ver (2)");
+
+      // Submit partial selection -> compact status line "2 icazə verildi, 1 imtina edildi"
+      approveBtn2.click();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(batchPosts.length, 1);
+      assert.equal(batchPosts[0].decisions.filter((d) => d.decision === "approve").length, 2);
+      assert.equal(batchPosts[0].decisions.filter((d) => d.decision === "reject").length, 1);
+      assert.equal(root.querySelectorAll(".agent-ext-batch-card").length, 0);
+      const statusText = root.querySelector(".agent-ext-batch-status .agent-ext-approval-status-text")?.textContent;
+      assert.equal(statusText, "2 icazə verildi, 1 imtina edildi");
+    } finally {
+      ws1.clearUserState?.();
+      ws2?.clearUserState?.();
+    }
+  } finally {
+    dom.window.document.getElementById("root")?.replaceChildren();
+    globals.forEach((k, i) => {
+      if (prev[i][1]) Object.defineProperty(globalThis, k, prev[i][1]);
+      else delete globalThis[k];
+    });
+    dom.window.close();
+  }
+});
+
+test("Audit hardening regressions: A2UI icon/bound safety, handoff fulfillment guard, and modal cleanup on thread switch", async (ctx) => {
+  // 1. A2UI prototype-property icon rejection & oversized array bounding
+  const protoIcons = sanitizeA2UIBlocks([
+    { type: "icon", name: "toString" },
+    { type: "icon", name: "constructor" },
+    { type: "icon", name: "__proto__" },
+    { type: "icon", name: "hasOwnProperty" },
+    { type: "icon", name: "shield" },
+  ], 24);
+  assert.equal(protoIcons.length, 1);
+  assert.equal(protoIcons[0].name, "shield");
+
+  const oversized = Array.from({ length: 120 }, (_, i) => ({
+    id: `blk-${i}`,
+    type: "summary",
+    title: `Title ${i}`,
+    body: `Body ${i}`,
+    tone: "neutral",
+  }));
+  const bounded = sanitizeA2UIBlocks(oversized, 24);
+  assert.equal(bounded.length, 24);
+
+  // ID-referenced child beyond index 63 must not resolve
+  const sneakyRef = [
+    { id: "root-row", type: "row", children: ["late-child"] },
+    ...Array.from({ length: 65 }, (_, i) => ({ id: `pad-${i}`, type: "divider" })),
+    { id: "late-child", type: "summary", title: "Late", body: "Should be dropped" },
+  ];
+  const sneakyClean = sanitizeA2UIBlocks(sneakyRef, 24);
+  assert.equal(sneakyClean.some((b) => b.type === "row"), false, "IDs beyond the 64-item bound must not resolve");
+
+  // 2. acceptedCodingHandoffRunId on a run without codingAgentHandoff must NOT enable fulfillment mode
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-audit-hardening-"));
+  ctx.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const buildJobStore = new DurableStore(dir, { cloud: false, scoped: true });
+  const chatRepository = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  await chatRepository.ensure();
+  const redis = createHashRedisFixture();
+
+  const ownerId = randomUUID();
+  const user = makeTestUser(ownerId, "az");
+  const mockVertex = () => ({
+    models: {
+      generateContent: async () => ({
+        text: JSON.stringify(makeTurn({
+          summary: "Done.",
+          done: true,
+        })),
+      }),
+    },
+  });
+
+  const service = createAgentService({
+    buildJobStore,
+    chatRepository,
+    redis,
+    approvalSecret: "test-audit-hardening-secret-123456",
+    getVertexClientFn: mockVertex,
+  });
+  ctx.after(() => service.shutdown());
+
+  const firstRun = await service.startRun({
+    ownerId,
+    prompt: "Plain greeting without handoff",
+    idempotencyKey: "idem-plain-run-00001",
+    language: "az",
+    user,
+  });
+  const firstDone = await waitForStatus(service, ownerId, firstRun.run.runId, "completed");
+  assert.equal(firstDone.codingAgentHandoff ?? null, null);
+
+  const plainFollowUp = await service.startRun({
+    ownerId,
+    threadId: firstDone.threadId,
+    prompt: "Follow up without handoff",
+    acceptedCodingHandoffRunId: firstDone.runId,
+    idempotencyKey: "idem-no-handoff-00001",
+    language: "az",
+    user,
+  });
+  const plainDone = await waitForStatus(service, ownerId, plainFollowUp.run.runId, "completed");
+  assert.notEqual(plainDone.isCodingHandoffFulfillment, true);
+
+  // 3. Open A2UI modals are closed automatically on startNewThread()
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "http://localhost/agent" });
+  const globals = ["window", "document", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement", "Node", "Event", "CustomEvent", "sessionStorage", "localStorage"];
+  const prev = globals.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  try {
+    for (const k of globals) {
+      Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true });
+    }
+    const root = dom.window.document.getElementById("root");
+    const ws = createAgentWorkspace({
+      api: async () => ({}),
+      t: (key, params = {}) => t(key, params, "az"),
+      getLanguage: () => "az",
+      formatDate: (d) => String(d),
+      formatTime: (d) => String(d),
+      showToast: () => {},
+      renderRichText: (text) => {
+        const div = dom.window.document.createElement("div");
+        div.textContent = text;
+        return div;
+      },
+      isIdentityStale: () => false,
+      getState: () => ({ identityEpoch: 1, currentUser: user }),
+    });
+    try {
+      ws.render(root);
+      const modalEl = renderA2UIBlocks([{
+        type: "modal",
+        title: "Details",
+        label: "Open",
+        body: "Extended detail body",
+      }], { t: (key, params = {}) => t(key, params, "az") });
+      root.appendChild(modalEl);
+      modalEl.querySelector(".agent-a2ui-modal-open-btn").click();
+      assert.equal(dom.window.document.querySelectorAll(".agent-a2ui-modal-backdrop").length, 1);
+
+      ws.startNewThread();
+      assert.equal(dom.window.document.querySelectorAll(".agent-a2ui-modal-backdrop").length, 0, "startNewThread must close active A2UI modals");
+    } finally {
+      ws.clearUserState?.();
+    }
+  } finally {
+    dom.window.document.getElementById("root")?.replaceChildren();
+    globals.forEach((k, i) => {
+      if (prev[i][1]) Object.defineProperty(globalThis, k, prev[i][1]);
+      else delete globalThis[k];
+    });
+    dom.window.close();
+  }
 });

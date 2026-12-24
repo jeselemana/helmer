@@ -595,6 +595,7 @@ export const CodingAgentHandoffSchema = z.object({
   connector: z.literal("github"),
   repo: z.string().regex(GITHUB_REPO_SLUG_RE).refine((v) => !v.includes("..")).nullable(),
   summary: z.string().min(1).max(240),
+  accepted: z.boolean().optional(),
 }).strict();
 
 export function sanitizeCodingAgentHandoff(raw) {
@@ -602,13 +603,73 @@ export function sanitizeCodingAgentHandoff(raw) {
   const repo = raw.repo ? sanitizeGitHubRepoSlug(raw.repo) : null;
   const summary = stripControlChars(raw.summary || "").slice(0, 240);
   if (!summary) return null;
-  const parsed = CodingAgentHandoffSchema.safeParse({
+  const candidate = {
     kind: "coding_prompt",
     connector: "github",
     repo,
     summary,
-  });
+    ...(raw.accepted === true ? { accepted: true } : {}),
+  };
+  const parsed = CodingAgentHandoffSchema.safeParse(candidate);
   return parsed.success ? parsed.data : null;
+}
+
+function normalizeHandoffComparisonText(text) {
+  return stripControlChars(String(text || ""))
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function handoffTokens(text) {
+  return new Set(
+    normalizeHandoffComparisonText(text)
+      .split(" ")
+      .filter((token) => token.length >= 3)
+  );
+}
+
+export function collectAcceptedCodingHandoffs(threadMessages) {
+  if (!Array.isArray(threadMessages)) return [];
+  const items = [];
+  for (const msg of threadMessages) {
+    const handoff = msg?.agentRun?.codingAgentHandoff;
+    if (handoff && handoff.accepted === true && handoff.kind === "coding_prompt") {
+      const sanitized = sanitizeCodingAgentHandoff(handoff);
+      if (sanitized) {
+        items.push({ repo: sanitized.repo || null, summary: sanitized.summary });
+      }
+    }
+  }
+  return items;
+}
+
+export function isDuplicateAcceptedCodingHandoff(candidate, acceptedList) {
+  if (!candidate || !Array.isArray(acceptedList) || acceptedList.length === 0) return false;
+  const candNorm = normalizeHandoffComparisonText(candidate.summary);
+  if (!candNorm) return false;
+  const candTokens = handoffTokens(candidate.summary);
+  const candRepo = candidate.repo ? String(candidate.repo).toLowerCase() : null;
+
+  for (const prev of acceptedList) {
+    const prevNorm = normalizeHandoffComparisonText(prev.summary);
+    if (!prevNorm) continue;
+    const prevRepo = prev.repo ? String(prev.repo).toLowerCase() : null;
+    if (prevRepo && candRepo && prevRepo !== candRepo) continue;
+    if (candNorm === prevNorm || candNorm.includes(prevNorm) || prevNorm.includes(candNorm)) {
+      return true;
+    }
+    const prevTokens = handoffTokens(prev.summary);
+    if (candTokens.size >= 2 && prevTokens.size >= 2) {
+      let overlap = 0;
+      for (const tok of candTokens) {
+        if (prevTokens.has(tok)) overlap += 1;
+      }
+      if (overlap / Math.min(candTokens.size, prevTokens.size) >= 0.5) return true;
+    }
+  }
+  return false;
 }
 
 const AGENT_GEMINI_TURN_SCHEMA = Object.freeze({
@@ -691,14 +752,27 @@ Execution & Tool Rules:
 - For every toolCall object, populate unused fields with null.
 
 Declarative A2UI Output Rules (ui field, optional):
-- You may return structured UI blocks in the optional \`ui\` array using ONLY the locked component catalog:
-  - \`summary\`: concise summary block (eyebrow, title, body, tone: neutral|info|success|warning)
-  - \`info_card\`: compact key-value card (title, subtitle, badge, body, tone, fields[])
-  - \`list\`: structured list (title, variant: bullet|numbered|checklist|sources, items[])
-  - \`status\`: progress/status line (state: working|pending|success|warning|error|neutral, label, detail, progress 0-100)
-  - \`chart\`: minimalist declarative chart for numeric comparisons, time/growth trends, percentage/share breakdowns, and financial/KPI projections (chartType: bar|line|area|donut|sparkline|kpi, title, subtitle, orientation: vertical|horizontal, unit, value, delta, seriesLabel, secondarySeriesLabel, data: [{ label, value, secondaryValue, meta }]). Use 3–12 clean points with real or clearly labeled projected figures only.
-  - \`actions\`: safe action buttons (title, actions[] with actionType: follow_up|copy|open_url|open_connectors)
-- NEVER output raw HTML, JavaScript, script tags, or approval_card blocks. Approval cards are created strictly by the server.
+- Return structured blocks in \`ui\` using ONLY the locked catalog (never raw HTML/JS/SVG or approval_card):
+  - \`summary\`: eyebrow, title, body, tone (neutral|info|success|warning).
+  - \`info_card\`: title, subtitle, badge, body, tone, fields[].
+  - \`list\`: title, variant (bullet|numbered|checklist|sources), items[] ({title, description, meta, status, checked, url}). For completed checklist items set \`status: "done"\` and \`checked: true\`.
+  - \`status\`: state (working|pending|success|warning|error|neutral), label, detail, progress (0–100). Keep progress synced with completed checklist items.
+  - \`chart\`: chartType (bar|line|area|donut|sparkline|kpi), title, subtitle, orientation, unit, value, delta, seriesLabel, secondarySeriesLabel, data[].
+  - \`table\`: title, subtitle, badge, columns[] ({key, label, align, sortable}), rows[][] (compact sortable comparison).
+  - \`tabs\`: title, subtitle, defaultTab, tabs[] (2–4 items: {id, label, badge, title, body, fields[], items[]}).
+  - \`timeline\`: title, subtitle, items[] (vertical milestones: {title, meta, description, status, url}).
+  - \`modal\`: title, subtitle, badge, label (trigger), body, fields[], items[], actions[] (long detail without cluttering chat).
+  - \`choice_picker\`: title, subtitle, selectionMode (single|multiple), options[] ({value, label, description, selected}), submitLabel, promptTemplate.
+  - \`slider\`: title, label, unit, min, max, step, defaultNumber, submitLabel, promptTemplate.
+  - \`date_picker\`: title, label, defaultDate, minDate, maxDate, submitLabel, promptTemplate.
+  - \`prompt_card\`: title, prompt (full copyable text), description (optional note), copyLabel (optional).
+  - \`actions\`: title, actions[] (follow_up|copy|open_url|open_connectors).
+  - \`row\`: horizontal layout (id, children[] referencing sibling block IDs, gap: xs|sm|md|lg, align: start|center|end|stretch, justify: start|center|end|between, wrap). Max depth 3.
+  - \`column\`: vertical layout (id, children[] referencing sibling block IDs, gap: xs|sm|md|lg, align: start|center|end|stretch). Max depth 3.
+  - \`divider\`: subtle hairline separator (orientation: horizontal|vertical, inset, spacing: sm|md|lg).
+  - \`icon\`: whitelisted stroke icon ONLY (name: check|check-circle|alert|info|clock|calendar|sparkles|search|chart|file|folder|link|arrow-right|shield|star|zap|target|layers|code|mail|globe|users|trending-up|trending-down, size: sm|md|lg, tone: default|muted|accent|success|warning|danger, label).
+- Use \`row\`, \`column\`, \`divider\`, \`icon\` only when real visual structure helps (e.g. side-by-side mini KPIs, subtle section divider, heading/status icon). Never emit raw HTML, inline CSS, SVG markup, or icon URLs.
+- Ready-to-copy prompt rule: whenever giving the user a prompt meant to be copied/pasted elsewhere or sent to an agent, ALWAYS return it in a \`prompt_card\` block instead of raw text or a markdown codeblock.
 - For simple greetings or short direct answers, leave \`ui\` null or [] and respond concisely in \`summary\`.
 - When a user declines a third-party integration (declinedByUser: true), do NOT call that integration again — respond briefly and naturally acknowledging their choice.
 - Populate unused fields inside \`ui\` blocks with null.`;
@@ -963,6 +1037,7 @@ function stripSecretsFromRun(run, { includeApprovalTokens = false, tokenFor = nu
             paramsHash: typeof action.paramsHash === "string" ? action.paramsHash : null,
             detailKey: typeof action.detailKey === "string" ? action.detailKey : "",
             detailParams: action.detailParams && typeof action.detailParams === "object" ? action.detailParams : {},
+            ...(typeof action.batchId === "string" && UUID_RE.test(action.batchId) ? { batchId: action.batchId } : {}),
           } : {}),
           status: action.status,
           titleKey: action.titleKey,
@@ -3103,6 +3178,7 @@ export function createAgentService({
     const signal = controller.signal;
     const modelImprovement = user?.settings?.modelImprovement !== false;
     const threadHasExternalConnectorData = hasExternalConnectorHistory(threadMessages);
+    const acceptedCodingHandoffs = collectAcceptedCodingHandoffs(threadMessages);
     const untrustedConnectorsReadInRun = new Set();
     const startedAt = Date.now();
     const modulesTouched = new Set();
@@ -3404,6 +3480,24 @@ export function createAgentService({
           }
         }
 
+        if (run.isCodingHandoffFulfillment === true) {
+          const lastIdx = conversation.length - 1;
+          conversation[lastIdx] = {
+            role: "user",
+            content: `${conversation[lastIdx].content}\n\nCoding-agent prompt fulfillment rule: Return the ready-to-paste executable prompt directly inside an A2UI \`prompt_card\` block in \`ui\`. Do NOT offer to prepare another prompt. Set codingPromptSuggested to false and codingPromptSummary to null.`,
+          };
+        } else if (acceptedCodingHandoffs.length > 0) {
+          const lastIdx = conversation.length - 1;
+          const summaryList = acceptedCodingHandoffs.slice(-5).map((item) => ({
+            repo: item.repo,
+            summary: item.summary,
+          }));
+          conversation[lastIdx] = {
+            role: "user",
+            content: `${conversation[lastIdx].content}\n\nAlready-accepted coding-agent prompt offers in this thread (do NOT repeat codingPromptSuggested: true for the same issue; only set codingPromptSuggested: true if the user reports a completely new and separate serious technical issue): ${JSON.stringify(summaryList)}`,
+          };
+        }
+
         const runProfile = {
           modelPlanMs: 0,
           searchApiMs: 0,
@@ -3428,6 +3522,7 @@ export function createAgentService({
           untrustedConnectorsReadInRun,
           declinedConnectorsInRun: new Set(),
           threadHasExternalConnectorData,
+          acceptedCodingHandoffs,
           authorizedDriveFiles,
           ownerConnectors,
           language,
@@ -3583,6 +3678,7 @@ export function createAgentService({
     untrustedConnectorsReadInRun = new Set(),
     declinedConnectorsInRun = new Set(),
     threadHasExternalConnectorData = false,
+    acceptedCodingHandoffs = [],
     authorizedDriveFiles = null,
     ownerConnectors = null,
     language = "az",
@@ -3621,7 +3717,13 @@ export function createAgentService({
       const followUpInstruction = allDeclined
         ? "The user declined permission for the requested third-party integration(s). Do NOT call them again. Give one short, calm, natural reply acknowledging their choice and offer to continue without that integration. Set done: true."
         : hasExternalConnectorResults
-          ? `Answer the user's request clearly in summary (and optional structured ui blocks from the locked catalog) using the verified tool results above, and keep artifacts empty ([]). Set done: true when finished.${hasGithubResults ? " Only if a serious code issue (bug, security vulnerability, crash, race condition, regression, or critical error) was found, set codingPromptSuggested to true and codingPromptSummary to a brief single-line summary; otherwise set codingPromptSuggested to false and codingPromptSummary to null." : ""}`
+          ? `Answer the user's request clearly in summary (and optional structured ui blocks from the locked catalog) using the verified tool results above, and keep artifacts empty ([]). Set done: true when finished.${
+              run.isCodingHandoffFulfillment === true
+                ? " Return the ready-to-paste coding-agent prompt directly in an A2UI prompt_card block inside ui, and set codingPromptSuggested to false and codingPromptSummary to null."
+                : hasGithubResults
+                  ? ` Only if a serious code issue (bug, security vulnerability, crash, race condition, regression, or critical error) was found, set codingPromptSuggested to true and codingPromptSummary to a brief single-line summary; otherwise set codingPromptSuggested to false and codingPromptSummary to null.${acceptedCodingHandoffs.length > 0 ? " Do NOT set codingPromptSuggested to true for an issue whose coding prompt was already accepted earlier in this thread; only suggest it for a completely new and separate serious technical issue." : ""}`
+                  : ""
+            }`
           : hasWebSearchResults && webSearchSatisfied
             ? `Sufficient web sources have been collected. Do NOT call deep_research_start again; synthesize the final answer directly in ui (locked A2UI catalog) or artifacts. Leave metrics null unless counts were explicitly asked for. Do NOT repeat the card content in summary — leave summary empty ("") or at most 1 short next-step sentence. Set done: true.`
             : `Produce the clean structured result in ui (locked A2UI catalog) or artifacts. Leave metrics null unless counts were explicitly asked for. Do NOT repeat the card content in summary — leave summary empty ("") or at most 1 short next-step sentence. Set done: true when finished.`;
@@ -3918,17 +4020,24 @@ export function createAgentService({
         const suggestedSummary = "codingPromptSummary" in turn && typeof turn.codingPromptSummary === "string"
           ? turn.codingPromptSummary.trim()
           : "";
-        if (hasUsedGithub && suggested) {
+        if (run.isCodingHandoffFulfillment === true) {
+          run.codingAgentHandoff = null;
+        } else if (hasUsedGithub && suggested) {
           const fallbackRepo = run.connectorContext?.githubRepo
             ? `${run.connectorContext.githubRepo.owner}/${run.connectorContext.githubRepo.name}`
             : null;
           const rawSummary = suggestedSummary || (trimmedSummary.split(/(?<=[.!?])\s+/)[0] || "");
-          run.codingAgentHandoff = sanitizeCodingAgentHandoff({
+          const candidateHandoff = sanitizeCodingAgentHandoff({
             kind: "coding_prompt",
             connector: "github",
             repo: run.lastGithubRepo || fallbackRepo,
             summary: rawSummary,
           });
+          if (candidateHandoff && isDuplicateAcceptedCodingHandoff(candidateHandoff, acceptedCodingHandoffs)) {
+            run.codingAgentHandoff = null;
+          } else {
+            run.codingAgentHandoff = candidateHandoff;
+          }
         } else {
           run.codingAgentHandoff = null;
         }
@@ -4436,6 +4545,12 @@ export function createAgentService({
       if (newApprovals.length > 0) {
         // Persist compact checkpoint for third-party tool approvals so execution survives page reload / replica restart.
         if (newExternalApprovalIds.length > 0) {
+          const externalBatchId = randomUUID();
+          for (const approvalItem of newApprovals) {
+            if (approvalItem && approvalItem.kind === "external_tool") {
+              approvalItem.batchId = externalBatchId;
+            }
+          }
           run.checkpoint = {
             version: 1,
             turnIdx,
@@ -4545,12 +4660,16 @@ export function createAgentService({
       await executionContext.run(runCtx, async () => {
         const githubEnabled = Array.isArray(run.requestedConnectors) && run.requestedConnectors.includes("github");
         const googleDriveEnabled = Array.isArray(run.requestedConnectors) && run.requestedConnectors.includes("google-drive");
-        const [authorizedDriveFiles, ownerConnectors] = await Promise.all([
+        const [authorizedDriveFiles, ownerConnectors, resumedThread] = await Promise.all([
           googleDriveEnabled && googleDriveConnector?.listAuthorizedFiles
             ? googleDriveConnector.listAuthorizedFiles(ownerId, { requireConnected: true }).catch(() => null)
             : Promise.resolve(null),
           readOwnerConnectors(ownerId).catch(() => normalizeAgentConnectors(null)),
+          run.threadId
+            ? chatRepository.getById(run.threadId, ownerId, { scope: "agent", coalesce: false }).catch(() => null)
+            : Promise.resolve(null),
         ]);
+        const acceptedCodingHandoffs = collectAcceptedCodingHandoffs(resumedThread?.messages);
 
         const conversation = Array.isArray(cp?.conversation) && cp.conversation.length > 0
           ? cp.conversation.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "") }))
@@ -4572,6 +4691,7 @@ export function createAgentService({
           untrustedConnectorsReadInRun: new Set(Array.isArray(cp?.untrustedConnectorsRead) ? cp.untrustedConnectorsRead : []),
           declinedConnectorsInRun: new Set(Array.isArray(cp?.declinedConnectors) ? cp.declinedConnectors : []),
           threadHasExternalConnectorData,
+          acceptedCodingHandoffs,
           authorizedDriveFiles,
           ownerConnectors,
           language,
@@ -4735,7 +4855,7 @@ export function createAgentService({
       return writeOwnerConnector(ownerId, connectorId, patch);
     },
 
-    async startRun({ ownerId, prompt, threadId = null, language = "az", connectors = [], continuationOfRunId = null, connectorContext = null, idempotencyKey, user = null, sessionId = null, privacySnapshot = null }) {
+    async startRun({ ownerId, prompt, threadId = null, language = "az", connectors = [], continuationOfRunId = null, acceptedCodingHandoffRunId = null, connectorContext = null, idempotencyKey, user = null, sessionId = null, privacySnapshot = null }) {
       if (!ownerId) throw Object.assign(new Error("Auth required"), { code: "AUTH_REQUIRED", status: 401 });
       if (user && user.settings?.personalIntelligence !== true) {
         throw Object.assign(new Error("Personalization required"), { code: "PERSONALIZATION_REQUIRED", status: 403 });
@@ -4783,6 +4903,9 @@ export function createAgentService({
       const safeContinuationRunId = continuationOfRunId && UUID_RE.test(String(continuationOfRunId))
         ? String(continuationOfRunId)
         : null;
+      const safeAcceptedHandoffRunId = acceptedCodingHandoffRunId && UUID_RE.test(String(acceptedCodingHandoffRunId))
+        ? String(acceptedCodingHandoffRunId)
+        : null;
       const safeConnectorContext = connectorContext && typeof connectorContext === "object"
         ? {
             ...(connectorContext.githubRepo ? {
@@ -4810,6 +4933,7 @@ export function createAgentService({
         mode: "auto",
         ...(explicitConnectors.length > 0 ? { connectors: explicitConnectors } : {}),
         ...(safeContinuationRunId ? { continuationOfRunId: safeContinuationRunId } : {}),
+        ...(safeAcceptedHandoffRunId ? { acceptedCodingHandoffRunId: safeAcceptedHandoffRunId } : {}),
         ...(safeConnectorContext && Object.keys(safeConnectorContext).length > 0 ? { connectorContext: safeConnectorContext } : {}),
       });
 
@@ -4893,6 +5017,46 @@ export function createAgentService({
           }
         }
 
+        // Strict IDOR verification & persistent acceptance when user clicks Yes on coding handoff card
+        let isCodingHandoffFulfillment = false;
+        if (safeAcceptedHandoffRunId) {
+          if (!activeThread) {
+            throw Object.assign(new Error("Agent thread not found"), { code: "NOT_FOUND", status: 404 });
+          }
+          const handoffPrevRun = existingRuns.find(
+            (r) => r && r.runId === safeAcceptedHandoffRunId && r.ownerId === ownerId && r.threadId === activeThread.id
+          );
+          if (!handoffPrevRun) {
+            throw Object.assign(new Error("Previous run not found"), { code: "NOT_FOUND", status: 404 });
+          }
+          if (handoffPrevRun.codingAgentHandoff) {
+            const acceptedHandoff = sanitizeCodingAgentHandoff({
+              ...handoffPrevRun.codingAgentHandoff,
+              accepted: true,
+            });
+            if (acceptedHandoff) {
+              isCodingHandoffFulfillment = true;
+              const updatedHandoffRun = {
+                ...handoffPrevRun,
+                codingAgentHandoff: acceptedHandoff,
+              };
+              await persistRun(updatedHandoffRun, { syncThread: true });
+              const updatedMsgIdx = Array.isArray(activeThread.messages)
+                ? activeThread.messages.findIndex((m) => m?.agentRunId === safeAcceptedHandoffRunId)
+                : -1;
+              if (updatedMsgIdx >= 0) {
+                activeThread.messages[updatedMsgIdx] = {
+                  ...activeThread.messages[updatedMsgIdx],
+                  agentRun: {
+                    ...activeThread.messages[updatedMsgIdx].agentRun,
+                    codingAgentHandoff: acceptedHandoff,
+                  },
+                };
+              }
+            }
+          }
+        }
+
         const runId = randomUUID();
         const now = Date.now();
         const userMessage = {
@@ -4971,6 +5135,7 @@ export function createAgentService({
           usedConnectors: [],
           lastGithubRepo: null,
           codingAgentHandoff: null,
+          isCodingHandoffFulfillment,
           plan: [],
           steps: [],
           artifacts: [],
@@ -5537,6 +5702,321 @@ export function createAgentService({
           return {
             run: stripSecretsFromRun(claimedTarget, { includeApprovalTokens: true, tokenFor: approvalTokenFor }),
             action: { actionId: claimedAction.actionId, status: claimedAction.status, resultSummary: claimedAction.resultSummary },
+            replayed: false,
+          };
+        }));
+      } finally {
+        await releaseDistLock();
+      }
+    },
+
+    async decideApprovalsBatch({
+      ownerId,
+      runId,
+      threadId,
+      decisions,
+      idempotencyKey,
+      note = "",
+      user = null,
+      sessionId = null,
+      privacySnapshot = null,
+    }) {
+      if (
+        !ownerId ||
+        !UUID_RE.test(String(runId || "")) ||
+        !UUID_RE.test(String(threadId || "")) ||
+        !Array.isArray(decisions) ||
+        decisions.length === 0 ||
+        decisions.length > 20 ||
+        !idempotencyKey
+      ) {
+        throw Object.assign(new Error("Invalid batch approval request"), { code: "VALIDATION_ERROR", status: 400 });
+      }
+
+      const seenIds = new Set();
+      for (const item of decisions) {
+        if (
+          !item ||
+          !UUID_RE.test(String(item.actionId || "")) ||
+          (item.decision !== "approve" && item.decision !== "reject") ||
+          seenIds.has(item.actionId) ||
+          !UUID_RE.test(String(item.threadId || "")) ||
+          String(item.threadId) !== String(threadId)
+        ) {
+          throw Object.assign(new Error("Invalid batch approval item"), { code: "VALIDATION_ERROR", status: 400 });
+        }
+        seenIds.add(item.actionId);
+      }
+
+      // Pre-load run and verify every item's HMAC token bound to paramsHash before taking the lock.
+      const preRuns = await readOwnerRunsRaw(ownerId);
+      const preTarget = preRuns.find((r) => r && r.runId === runId && r.ownerId === ownerId);
+      if (!preTarget) {
+        throw Object.assign(new Error("Run not found"), { code: "NOT_FOUND", status: 404 });
+      }
+      if (String(preTarget.threadId) !== String(threadId)) {
+        throw Object.assign(new Error("Approval thread mismatch"), { code: "APPROVAL_PARAMS_MISMATCH", status: 409 });
+      }
+      for (const item of decisions) {
+        const preAction = (preTarget.approvals || []).find((a) => a.actionId === item.actionId);
+        const expectedParamsHashForToken = preAction?.kind === "external_tool" ? (preAction.paramsHash || "") : "";
+        if (!preAction || !verifyApprovalToken(ownerId, runId, item.actionId, item.approvalToken, expectedParamsHashForToken)) {
+          throw Object.assign(new Error("Invalid approval token"), { code: "APPROVAL_TOKEN_INVALID", status: 403 });
+        }
+      }
+
+      const distLockKey = redisApprovalLockKey(ownerId, runId);
+      const distLockToken = randomUUID();
+      let distLockHeld = false;
+      if (redis?.isReady && typeof redis.set === "function") {
+        const acquired = await redis.set(distLockKey, distLockToken, { NX: true, EX: AGENT_APPROVAL_LOCK_TTL_SECONDS }).catch(() => null);
+        if (!acquired) {
+          throw Object.assign(new Error("Approval decision already in progress"), { code: "APPROVAL_ALREADY_DECIDED", status: 409 });
+        }
+        distLockHeld = true;
+      }
+
+      const releaseDistLock = async () => {
+        if (!distLockHeld || !redis?.isReady) return;
+        distLockHeld = false;
+        try {
+          if (typeof redis.eval === "function") {
+            await redis.eval(
+              "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+              { keys: [distLockKey], arguments: [distLockToken] },
+            );
+          } else if (typeof redis.get === "function" && typeof redis.del === "function") {
+            const current = await redis.get(distLockKey);
+            if (current === distLockToken) await redis.del(distLockKey);
+          }
+        } catch {}
+      };
+
+      const lockKey = `${ownerId}:${runId}`;
+      const cleanNote = String(note || "").trim().slice(0, 500);
+      try {
+        return await withRunLock(lockKey, () => runLocks.runInLock(sha256(lockKey), async () => {
+          const applyBatchTransition = (runsList) => {
+            if (isTombstone(runsList)) return { modified: false, value: runsList, result: { outcome: "not_found" } };
+            const list = Array.isArray(runsList) ? runsList : [];
+            const target = list.find((r) => r && r.runId === runId && r.ownerId === ownerId);
+            if (!target) return { modified: false, value: list, result: { outcome: "not_found" } };
+            if (String(target.threadId) !== String(threadId)) {
+              return {
+                modified: false,
+                value: list,
+                result: {
+                  outcome: "params_mismatch",
+                  error: Object.assign(new Error("Approval thread mismatch"), { code: "APPROVAL_PARAMS_MISMATCH", status: 409 }),
+                },
+              };
+            }
+
+            // Phase 1: Validate every item atomically against authoritative locked state (zero TOCTOU / zero partial commit).
+            const resolved = [];
+            let allReplay = true;
+            let anyReplay = false;
+            for (const item of decisions) {
+              const action = (target.approvals || []).find((a) => a.actionId === item.actionId);
+              if (!action) {
+                return { modified: false, value: list, result: { outcome: "not_found" } };
+              }
+              if (action.kind !== "external_tool") {
+                return {
+                  modified: false,
+                  value: list,
+                  result: {
+                    outcome: "params_mismatch",
+                    error: Object.assign(new Error("Batch approval only supports external tool actions"), { code: "APPROVAL_PARAMS_MISMATCH", status: 409 }),
+                  },
+                };
+              }
+              if (!verifyApprovalToken(ownerId, runId, item.actionId, item.approvalToken, action.paramsHash || "")) {
+                return { modified: false, value: list, result: { outcome: "token_invalid" } };
+              }
+              if (String(item.threadId) !== String(target.threadId)) {
+                return {
+                  modified: false,
+                  value: list,
+                  result: {
+                    outcome: "params_mismatch",
+                    error: Object.assign(new Error("Approval thread mismatch"), { code: "APPROVAL_PARAMS_MISMATCH", status: 409 }),
+                  },
+                };
+              }
+              try {
+                verifyExternalToolApprovalAction(action, {
+                  expectedToolName: item.toolName,
+                  expectedConnector: item.connector,
+                  expectedParamsHash: item.paramsHash,
+                  requireCallerMatch: true,
+                });
+              } catch (verifyErr) {
+                return { modified: false, value: list, result: { outcome: "params_mismatch", error: verifyErr } };
+              }
+              if (action.status === "executing") {
+                return { modified: false, value: list, result: { outcome: "conflict" } };
+              }
+              if (action.status !== "pending") {
+                if (action.decisionIdempotencyKey && action.decisionIdempotencyKey === idempotencyKey) {
+                  const recordedDecision = action.decisionType
+                    ? action.decisionType
+                    : (action.status === "rejected" ? "reject" : "approve");
+                  if (recordedDecision !== item.decision) {
+                    return { modified: false, value: list, result: { outcome: "idempotency_conflict" } };
+                  }
+                  anyReplay = true;
+                } else {
+                  return { modified: false, value: list, result: { outcome: "conflict" } };
+                }
+              } else {
+                allReplay = false;
+                if (TERMINAL_RUN_STATUSES.has(target.status)) {
+                  return { modified: false, value: list, result: { outcome: "conflict" } };
+                }
+                if (item.decision === "approve") {
+                  const extConn = action.connector || externalConnectorForToolName(action.toolName);
+                  if (!extConn || !Array.isArray(target.requestedConnectors) || !target.requestedConnectors.includes(extConn)) {
+                    return { modified: false, value: list, result: { outcome: "connector_disabled" } };
+                  }
+                }
+              }
+              resolved.push({ item, action });
+            }
+
+            if (allReplay && anyReplay) {
+              return {
+                modified: false,
+                value: list,
+                result: {
+                  outcome: "replay",
+                  target: structuredClone(target),
+                  actions: resolved.map(({ action }) => structuredClone(action)),
+                },
+              };
+            }
+            if (anyReplay && !allReplay) {
+              return { modified: false, value: list, result: { outcome: "idempotency_conflict" } };
+            }
+
+            // Phase 2: All checks passed — commit all transitions atomically.
+            const now = Date.now();
+            let firstApprovedConnector = null;
+            for (const { item, action } of resolved) {
+              if (item.decision === "approve") {
+                action.status = "approved";
+                if (!firstApprovedConnector) firstApprovedConnector = action.connector || externalConnectorForToolName(action.toolName);
+              } else {
+                action.status = "rejected";
+                const step = (target.steps || []).find((s) => s.actionId === action.actionId);
+                if (step) step.status = "rejected";
+              }
+              action.note = cleanNote;
+              action.decisionType = item.decision;
+              action.decisionIdempotencyKey = idempotencyKey;
+              action.decidedAt = now;
+            }
+
+            const stillPendingExternal = (target.approvals || []).some((a) => a.kind === "external_tool" && a.status === "pending");
+            if (!stillPendingExternal) {
+              target.status = "working";
+              target.leaseExpiresAt = now + leaseTtlMs;
+              target.statusHintKey = firstApprovedConnector
+                ? (firstApprovedConnector === "github" ? "agent.statusHints.readingGithub" : "agent.statusHints.readingGoogleDrive")
+                : "agent.statusHints.responding";
+            }
+            target.updatedAt = now;
+            target.sequence = (target.sequence || 0) + 1;
+
+            return {
+              modified: true,
+              value: list,
+              result: {
+                outcome: "external_batch_decided",
+                target: structuredClone(target),
+                actions: resolved.map(({ action }) => structuredClone(action)),
+                resumeNow: !stillPendingExternal,
+              },
+            };
+          };
+
+          let claimResult;
+          if (buildJobStore) {
+            claimResult = await buildJobStore.mutate(tenantJobStoreKey(ownerId), (current) => {
+              const out = applyBatchTransition(current);
+              return { value: out.value, result: out.result };
+            });
+          } else {
+            const runs = await readOwnerRunsRaw(ownerId);
+            claimResult = applyBatchTransition(runs).result;
+          }
+
+          if (claimResult.outcome === "not_found") {
+            throw Object.assign(new Error("Run or approval action not found"), { code: "NOT_FOUND", status: 404 });
+          }
+          if (claimResult.outcome === "token_invalid") {
+            throw Object.assign(new Error("Invalid approval token"), { code: "APPROVAL_TOKEN_INVALID", status: 403 });
+          }
+          if (claimResult.outcome === "idempotency_conflict") {
+            throw Object.assign(new Error("Idempotency key conflict"), { code: "IDEMPOTENCY_CONFLICT", status: 409 });
+          }
+          if (claimResult.outcome === "params_mismatch") {
+            throw claimResult.error || Object.assign(new Error("Approval parameters mismatch"), { code: "APPROVAL_PARAMS_MISMATCH", status: 409 });
+          }
+          if (claimResult.outcome === "conflict") {
+            throw Object.assign(new Error("Approval already decided"), { code: "APPROVAL_ALREADY_DECIDED", status: 409 });
+          }
+          if (claimResult.outcome === "connector_disabled") {
+            throw Object.assign(new Error("Connector is disabled"), { code: "CONNECTOR_DISABLED", status: 403 });
+          }
+
+          const formatActionSummary = (a) => ({
+            actionId: a.actionId,
+            kind: "external_tool",
+            toolName: a.toolName,
+            connector: a.connector,
+            status: a.status,
+            resultSummary: a.resultSummary,
+          });
+
+          if (claimResult.outcome === "replay") {
+            return {
+              run: stripSecretsFromRun(claimResult.target, { includeApprovalTokens: true, tokenFor: approvalTokenFor }),
+              actions: claimResult.actions.map(formatActionSummary),
+              replayed: true,
+            };
+          }
+
+          const targetRun = claimResult.target;
+          await writeRunToRedisHash(targetRun);
+          await persistRun(targetRun, { syncThread: true });
+          const safeSnapshot = stripSecretsFromRun(targetRun, { includeApprovalTokens: true, tokenFor: approvalTokenFor });
+          emitEvent(runId, ownerId, {
+            type: "approval_updated",
+            run: safeSnapshot,
+          });
+
+          if (claimResult.resumeNow && !activeRuns.has(runId)) {
+            ensureCancelSub();
+            const emitter = new EventEmitter();
+            emitter.setMaxListeners(0);
+            const controller = new AbortController();
+            let resolveDone;
+            const donePromise = new Promise((resolve) => { resolveDone = resolve; });
+            const entry = { run: targetRun, controller, emitter, donePromise, resolveDone };
+            activeRuns.set(runId, entry);
+            void resumeExternalToolBatch({
+              run: targetRun,
+              entry,
+              user,
+              sessionId,
+              privacySnapshot,
+            });
+          }
+
+          return {
+            run: safeSnapshot,
+            actions: claimResult.actions.map(formatActionSummary),
             replayed: false,
           };
         }));

@@ -2,15 +2,20 @@
 
 import {
   adaptLegacyArtifactsToA2UI,
+  closeActiveA2UIModals,
   formatA2UIBlocksAsText,
+  groupAgentApprovals,
   parseA2UIContent,
   renderA2UIApprovalCard,
+  renderA2UIBatchApprovalCard,
   renderA2UIBlocks,
   sanitizeA2UIBlocks,
+  splitA2UIActionsBlocks,
 } from "./agent-a2ui.js";
 
 const SESSION_THREAD_KEY = "helmer_active_agent_thread";
 const SESSION_PENDING_CONNECTOR_KEY = "helmer_agent_pending_connector_run";
+const SESSION_BATCH_SELECTION_PREFIX = "helmer_agent_batch_sel:";
 const SIDEBAR_COLLAPSED_KEY = "helmer_agent_sidebar_collapsed";
 const RECOVERY_SEEN_KEY_PREFIX = "helmer_agent_recovery_seen_v1:";
 const RECOVERY_SEEN_MAX_ENTRIES = 100;
@@ -45,6 +50,7 @@ function sanitizeCodingAgentHandoffClient(raw, usedConnectors) {
     connector: "github",
     repo,
     summary,
+    ...(raw.accepted === true ? { accepted: true } : {}),
   };
 }
 const GOOGLE_DRIVE_ALLOWED_PICKER_MIMES = [
@@ -756,8 +762,81 @@ export function createAgentWorkspace({
   const savingConnectors = new Set();
   const notifiedDirectSteps = new Set();
   const approvalNotes = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const batchSelections = new Map();
   const runFeedback = new Map();
   const codingHandoffStates = new Map();
+
+  function batchSelectionStorageKey(runId, groupKey) {
+    const userId = getState().currentUser?.id || "";
+    if (!userId || !runId || !groupKey) return "";
+    return `${SESSION_BATCH_SELECTION_PREFIX}${userId}:${runId}:${groupKey}`;
+  }
+
+  function getBatchSelection(run, group) {
+    const pendingActions = (group?.actions || []).filter((a) => String(a?.status || "pending") === "pending");
+    const pendingIds = pendingActions.map((a) => a.actionId).filter(Boolean);
+    const cacheKey = `${run?.runId || ""}:${group?.groupKey || ""}`;
+    if (batchSelections.has(cacheKey)) {
+      const existing = batchSelections.get(cacheKey);
+      const valid = new Set(pendingIds.filter((id) => existing.has(id)));
+      batchSelections.set(cacheKey, valid);
+      return valid;
+    }
+    const storageKey = batchSelectionStorageKey(run?.runId, group?.groupKey);
+    if (storageKey) {
+      try {
+        const raw = sessionStorage.getItem(storageKey);
+        if (raw !== null) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const allowed = new Set(pendingIds);
+            const restored = new Set(parsed.filter((id) => typeof id === "string" && allowed.has(id)));
+            batchSelections.set(cacheKey, restored);
+            return restored;
+          }
+        }
+      } catch {
+        // Ignore storage read errors and default to all selected.
+      }
+    }
+    const initial = new Set(pendingIds);
+    batchSelections.set(cacheKey, initial);
+    return initial;
+  }
+
+  function persistBatchSelection(run, group, selectedSet) {
+    const cacheKey = `${run?.runId || ""}:${group?.groupKey || ""}`;
+    batchSelections.set(cacheKey, selectedSet);
+    const storageKey = batchSelectionStorageKey(run?.runId, group?.groupKey);
+    if (!storageKey) return;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify([...selectedSet]));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }
+
+  function clearBatchSelection(runId, groupKey) {
+    batchSelections.delete(`${runId || ""}:${groupKey || ""}`);
+    const storageKey = batchSelectionStorageKey(runId, groupKey);
+    if (!storageKey) return;
+    try {
+      sessionStorage.removeItem(storageKey);
+    } catch {}
+  }
+
+  function clearAllStoredBatchSelections() {
+    batchSelections.clear();
+    try {
+      const toRemove = [];
+      for (let i = 0; i < sessionStorage.length; i += 1) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith(SESSION_BATCH_SELECTION_PREFIX)) toRemove.push(k);
+      }
+      for (const k of toRemove) sessionStorage.removeItem(k);
+    } catch {}
+  }
 
   function refreshZeroCards() {
     if (!rootContainer || !rootContainer.isConnected) return;
@@ -1777,6 +1856,10 @@ export function createAgentWorkspace({
       } else {
         nextScroll.scrollTop = prevScrollTop;
       }
+      const nextTopbar = rootContainer.querySelector(".agent-topbar");
+      if (nextTopbar) {
+        nextTopbar.classList.toggle("is-scrolled", nextScroll.scrollTop > 4);
+      }
     }
     const nextActivityBody = rootContainer.querySelector(".agent-activity-body");
     if (nextActivityBody) {
@@ -1957,6 +2040,7 @@ export function createAgentWorkspace({
     const expectedUserId = state.currentUser?.id || null;
     if (!expectedUserId || !isPersonalizationEnabled()) return;
 
+    closeActiveA2UIModals();
     stopLiveSync();
     loadingThread = true;
     connectorsOpen = false;
@@ -1992,6 +2076,7 @@ export function createAgentWorkspace({
   }
 
   function startNewThread() {
+    closeActiveA2UIModals();
     stopLiveSync();
     activeThreadId = null;
     activeThread = null;
@@ -2285,6 +2370,7 @@ export function createAgentWorkspace({
     const {
       connectorsOverride = null,
       continuationOfRunId = null,
+      acceptedCodingHandoffRunId = null,
       connectorContext = null,
       skipUserBubble = false,
     } = options || {};
@@ -2426,6 +2512,7 @@ export function createAgentWorkspace({
         ...(prevThreadId && UUID_RE.test(prevThreadId) ? { threadId: prevThreadId } : {}),
         ...(requestedExternal.length > 0 ? { connectors: requestedExternal } : {}),
         ...(continuationOfRunId && UUID_RE.test(continuationOfRunId) ? { continuationOfRunId } : {}),
+        ...(acceptedCodingHandoffRunId && UUID_RE.test(acceptedCodingHandoffRunId) ? { acceptedCodingHandoffRunId } : {}),
         ...(connectorContext ? { connectorContext } : {}),
       };
       const res = await api("/api/agent/runs", {
@@ -2581,6 +2668,61 @@ export function createAgentWorkspace({
     }
   }
 
+  async function decideApprovalBatch(run, group, mode) {
+    const pendingActions = (group?.actions || []).filter((a) => String(a?.status || "pending") === "pending");
+    if (!run?.runId || !run?.threadId || pendingActions.length === 0) return;
+    if (pendingActions.some((a) => !a?.actionId || !a?.approvalToken || decidingActions.has(a.actionId))) return;
+
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId) return;
+
+    const selectedSet = mode === "reject_all" ? new Set() : getBatchSelection(run, group);
+    if (mode !== "reject_all" && selectedSet.size === 0) return;
+
+    for (const a of pendingActions) decidingActions.add(a.actionId);
+    repaint();
+
+    try {
+      const idempotencyKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID().replaceAll("-", "");
+      const decisions = pendingActions.map((a) => ({
+        actionId: a.actionId,
+        approvalToken: a.approvalToken,
+        decision: selectedSet.has(a.actionId) ? "approve" : "reject",
+        threadId: run.threadId,
+        toolName: a.toolName,
+        connector: a.connector,
+        paramsHash: a.paramsHash,
+      }));
+      const endpoint = `/api/agent/runs/${encodeURIComponent(run.runId)}/approvals/batch`;
+      const res = await api(endpoint, {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          threadId: run.threadId,
+          decisions,
+        }),
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      clearBatchSelection(run.runId, group.groupKey);
+      if (res?.run) {
+        upsertRunSnapshot(res.run);
+        if (res.run.status === "working" || res.run.status === "awaiting_approval") {
+          ensureStreamForRun(res.run.runId);
+        }
+      }
+      void loadThreads();
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.errors.approvalFailed"), "error");
+      }
+    } finally {
+      for (const a of pendingActions) decidingActions.delete(a.actionId);
+      repaint();
+    }
+  }
+
   async function deleteThread(threadId, event) {
     event?.stopPropagation();
     if (!threadId || !UUID_RE.test(threadId)) return;
@@ -2613,6 +2755,7 @@ export function createAgentWorkspace({
   }
 
   function clearUserState() {
+    closeActiveA2UIModals();
     stopLiveSync();
     threads = [];
     activeThreadId = null;
@@ -2630,6 +2773,7 @@ export function createAgentWorkspace({
     savingConnectors.clear();
     notifiedDirectSteps.clear();
     approvalNotes.clear();
+    clearAllStoredBatchSelections();
     runFeedback.clear();
     codingHandoffStates.clear();
     activityOpen = false;
@@ -3857,7 +4001,7 @@ export function createAgentWorkspace({
     const runId = run?.runId;
     if (!runId || submitting) return;
     const currentState = codingHandoffStates.get(runId);
-    if (currentState === "busy" || currentState === "completed") return;
+    if (currentState === "busy" || currentState === "completed" || handoff?.accepted === true) return;
     const state = getState();
     const epoch = state.identityEpoch;
     const expectedUserId = state.currentUser?.id || null;
@@ -3873,13 +4017,19 @@ export function createAgentWorkspace({
       ? t("agent.codingHandoff.promptWithRepo", { repo: handoff.repo, summary: handoff.summary })
       : t("agent.codingHandoff.promptWithoutRepo", { summary: handoff.summary });
 
-    await submitPrompt(followUpPrompt, { connectorsOverride: [] });
+    await submitPrompt(followUpPrompt, {
+      connectorsOverride: [],
+      acceptedCodingHandoffRunId: UUID_RE.test(runId) ? runId : null,
+    });
     if (isIdentityStale(epoch, expectedUserId)) return;
 
     if (lastError) {
       codingHandoffStates.delete(runId);
     } else {
       codingHandoffStates.set(runId, "completed");
+      if (run.codingAgentHandoff && typeof run.codingAgentHandoff === "object") {
+        run.codingAgentHandoff = { ...run.codingAgentHandoff, accepted: true };
+      }
     }
     repaint();
   }
@@ -3891,7 +4041,7 @@ export function createAgentWorkspace({
 
     const handoffState = codingHandoffStates.get(run.runId) || "idle";
     const isBusy = handoffState === "busy";
-    const isDone = handoffState === "completed";
+    const isDone = handoffState === "completed" || handoff.accepted === true;
 
     const bar = el("div", `agent-coding-handoff${isDone ? " is-completed" : ""}${isBusy ? " is-busy" : ""}`);
     bar.dataset.runId = run.runId || "";
@@ -4094,29 +4244,51 @@ export function createAgentWorkspace({
       block.appendChild(notice);
     }
 
-    // 4. Inline approval cards — minimalist card for third-party tools, diff card for workspace writes
+    // 4. Inline approval cards — batch card for multiple external requests from the same turn/connector,
+    //    minimalist single card for single third-party tools, diff card for workspace writes
     if (Array.isArray(run.approvals) && run.approvals.length > 0) {
-      for (const action of run.approvals) {
-        if (action.kind === "external_tool") {
-          const extCard = renderA2UIApprovalCard(run, action, {
+      const groupedApprovals = groupAgentApprovals(run.approvals);
+      for (const entry of groupedApprovals) {
+        if (entry.kind === "batch") {
+          const isBatchBusy = entry.actions.some((a) => decidingActions.has(a.actionId));
+          const selectedIds = getBatchSelection(run, entry);
+          const batchCard = renderA2UIBatchApprovalCard(run, entry, {
             t,
-            isBusy: decidingActions.has(action.actionId),
+            isBusy: isBatchBusy,
+            selectedIds,
             createBrandSvg: createThirdPartyBrandSvg,
             createSvgIcon,
-            onApprove: (r, a) => void decideApproval(r, a, "approve"),
-            onReject: (r, a) => void decideApproval(r, a, "reject"),
+            onToggleItem: (g) => persistBatchSelection(run, g, selectedIds),
+            onToggleAll: (g) => persistBatchSelection(run, g, selectedIds),
+            onApproveSelected: (r, g) => void decideApprovalBatch(r, g, "selected"),
+            onRejectAll: (r, g) => void decideApprovalBatch(r, g, "reject_all"),
             markEntrance,
           });
-          block.appendChild(extCard);
+          block.appendChild(batchCard);
         } else {
-          const card = buildApprovalCard(run, action);
-          markEntrance(card, action.actionId ? `approval:${action.actionId}` : null);
-          block.appendChild(card);
+          const action = entry.action;
+          if (action.kind === "external_tool") {
+            const extCard = renderA2UIApprovalCard(run, action, {
+              t,
+              isBusy: decidingActions.has(action.actionId),
+              createBrandSvg: createThirdPartyBrandSvg,
+              createSvgIcon,
+              onApprove: (r, a) => void decideApproval(r, a, "approve"),
+              onReject: (r, a) => void decideApproval(r, a, "reject"),
+              markEntrance,
+            });
+            block.appendChild(extCard);
+          } else {
+            const card = buildApprovalCard(run, action);
+            markEntrance(card, action.actionId ? `approval:${action.actionId}` : null);
+            block.appendChild(card);
+          }
         }
       }
     }
 
     // 4a. Locked-catalog A2UI blocks (structured run.ui, with legacy run.artifacts adapter)
+    //     Separate `actions` / handoff blocks so they always render beneath the final text and above copy/like/dislike.
     const structuredUi = sanitizeA2UIBlocks(run.ui, 16);
     const a2uiBlocks = structuredUi.length > 0
       ? structuredUi
@@ -4130,8 +4302,11 @@ export function createAgentWorkspace({
       markEntrance,
       seenPrefix: run.runId ? `a2ui:${run.runId}` : "a2ui",
     };
-    if (a2uiBlocks.length > 0) {
-      const a2uiEl = renderA2UIBlocks(a2uiBlocks, a2uiOptions);
+    const { contentBlocks: mainA2uiBlocks, actionBlocks: uiActionBlocks } = splitA2UIActionsBlocks(a2uiBlocks);
+    /** @type {any[]} */
+    const deferredActionBlocks = [...uiActionBlocks];
+    if (mainA2uiBlocks.length > 0) {
+      const a2uiEl = renderA2UIBlocks(mainA2uiBlocks, a2uiOptions);
       if (a2uiEl) block.appendChild(a2uiEl);
     }
 
@@ -4149,8 +4324,12 @@ export function createAgentWorkspace({
         // Only render closed inline A2UI blocks or streaming placeholder while working.
         segments.forEach((seg, segIdx) => {
           if (seg.kind === "blocks") {
-            const segEl = renderA2UIBlocks(seg.blocks, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
-            if (segEl) block.appendChild(segEl);
+            const { contentBlocks: inlineContent, actionBlocks: inlineActions } = splitA2UIActionsBlocks(seg.blocks);
+            if (inlineActions.length > 0) deferredActionBlocks.push(...inlineActions);
+            if (inlineContent.length > 0) {
+              const segEl = renderA2UIBlocks(inlineContent, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
+              if (segEl) block.appendChild(segEl);
+            }
           } else if (seg.kind === "streaming_placeholder") {
             const ph = el("div", "agent-a2ui-streaming", t("agent.a2ui.streamingBlock"));
             ph.setAttribute("role", "status");
@@ -4160,8 +4339,12 @@ export function createAgentWorkspace({
       } else {
         segments.forEach((seg, segIdx) => {
           if (seg.kind === "blocks") {
-            const segEl = renderA2UIBlocks(seg.blocks, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
-            if (segEl) block.appendChild(segEl);
+            const { contentBlocks: inlineContent, actionBlocks: inlineActions } = splitA2UIActionsBlocks(seg.blocks);
+            if (inlineActions.length > 0) deferredActionBlocks.push(...inlineActions);
+            if (inlineContent.length > 0) {
+              const segEl = renderA2UIBlocks(inlineContent, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
+              if (segEl) block.appendChild(segEl);
+            }
           } else if (seg.kind === "text" && seg.text.trim()) {
             const summaryWrap = el("div", "agent-summary-block");
             markEntrance(summaryWrap, run.runId ? `summary:${run.runId}:${segIdx}` : null);
@@ -4172,18 +4355,30 @@ export function createAgentWorkspace({
       }
     }
 
+    // 5b. Handoff / follow-up actions block — always beneath final text and immediately above copy/like/dislike
+    if (deferredActionBlocks.length > 0) {
+      const actionsEl = renderA2UIBlocks(deferredActionBlocks, {
+        ...a2uiOptions,
+        seenPrefix: `${a2uiOptions.seenPrefix}:actions`,
+      });
+      if (actionsEl) {
+        actionsEl.classList.add("agent-a2ui-actions-region");
+        block.appendChild(actionsEl);
+      }
+    }
+
+    // 5c. Minimal GitHub serious code-issue handoff card — always above copy/like/dislike (desktop & mobile)
+    const handoffBar = buildCodingAgentHandoffBar(run);
+    if (handoffBar) {
+      block.appendChild(handoffBar);
+    }
+
     // 6. Ask-identical reaction icons (Copy, Like, Dislike) under completed responses
     if (run.status !== "working" && (!run.connectorAction || hasSummary || a2uiBlocks.length > 0)) {
       const responseActions = buildRunResponseActions(run);
       if (responseActions) {
         block.appendChild(responseActions);
       }
-    }
-
-    // 6b. Minimal GitHub serious code-issue handoff bar directly beneath the assistant message
-    const handoffBar = buildCodingAgentHandoffBar(run);
-    if (handoffBar) {
-      block.appendChild(handoffBar);
     }
 
     if (run.status === "failed" || run.status === "stopped") {
@@ -4861,6 +5056,9 @@ export function createAgentWorkspace({
     main.appendChild(topbar);
 
     const scroll = el("div", "agent-scroll");
+    scroll.addEventListener("scroll", () => {
+      topbar.classList.toggle("is-scrolled", scroll.scrollTop > 4);
+    }, { passive: true });
 
     if (isGuest) {
       const guestCard = el("div", "agent-guest-card");
