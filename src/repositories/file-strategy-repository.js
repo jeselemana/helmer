@@ -5,7 +5,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   isR2Configured,
-  loadJSONFromR2,
   readStrategyObject,
   writeStrategyObject,
   deleteStrategyObject,
@@ -13,6 +12,7 @@ import {
   writeTenantObject,
   listTenantObjects,
 } from "../http/r2-storage.js";
+import { readLegacyMigrationMarker, writeLegacyMigrationMarker } from "./legacy-migration-marker.js";
 import { TenantLockManager } from "./tenant-lock.js";
 import { storageCorruption, writeJsonAtomically } from "./atomic-json-store.js";
 import { invalidateUserContextCache } from "../services/ai/personal-context.js";
@@ -47,6 +47,8 @@ export class FileStrategyRepository {
     this.filePath = filePath;
     this.redis = redis;
     this.cloud = options.cloud ?? isR2Configured();
+    this.hasCustomCloudReads = Boolean(options.readCloud);
+    this.hasCustomCloudWrites = Boolean(options.writeCloud);
     this.readCloud = options.readCloud || readStrategyObject;
     this.writeCloud = options.writeCloud || writeStrategyObject;
     this.deleteCloud = options.deleteCloud || deleteStrategyObject;
@@ -65,6 +67,24 @@ export class FileStrategyRepository {
         ? (path.basename(filePath) === "strategies" ? filePath : path.join(filePath, "strategies"))
         : path.join(process.cwd(), "data", "strategies");
     }
+    this.migrationMarkerPath = path.join(this.strategiesDir, ".migration_done");
+    this.migrationMarkerRedisKey = "helmer:migration:strategies-v1:done";
+    this.migrationMarkerCloudKey = "migrations/strategies-v1.done.json";
+    this.readLegacyCloud = options.readLegacyCloud !== undefined
+      ? options.readLegacyCloud
+      : ((this.cloud && !this.hasCustomCloudReads && isR2Configured())
+        ? () => readTenantObject("strategies.json", { force: false })
+        : null);
+    this.readMigrationMarkerCloud = options.readMigrationMarkerCloud !== undefined
+      ? options.readMigrationMarkerCloud
+      : ((this.cloud && !this.hasCustomCloudReads && isR2Configured())
+        ? () => readTenantObject(this.migrationMarkerCloudKey, { force: false })
+        : null);
+    this.writeMigrationMarkerCloud = options.writeMigrationMarkerCloud !== undefined
+      ? options.writeMigrationMarkerCloud
+      : ((this.cloud && !this.hasCustomCloudWrites && isR2Configured())
+        ? (marker) => writeTenantObject(this.migrationMarkerCloudKey, marker, null).catch(() => false)
+        : null);
 
     const baseLockDir = this.strategiesDir
       ? path.dirname(this.strategiesDir)
@@ -125,7 +145,10 @@ export class FileStrategyRepository {
    */
   async ensureMigrated() {
     if (!this._migrationPromise) {
-      this._migrationPromise = this.migrateLegacyStrategiesIfPresent();
+      this._migrationPromise = this.migrateLegacyStrategiesIfPresent().catch((err) => {
+        this._migrationPromise = null;
+        throw err;
+      });
     }
     return this._migrationPromise;
   }
@@ -134,10 +157,30 @@ export class FileStrategyRepository {
    * Migrate legacy monolithic strategies.json / Redis / R2 into per-tenant shards.
    */
   async migrateLegacyStrategiesIfPresent() {
+    let localLegacyExists = false;
+    if (this.legacyFilePath) {
+      try {
+        await fs.access(this.legacyFilePath);
+        localLegacyExists = true;
+      } catch {}
+    }
+
+    const hasDurableMarker = await readLegacyMigrationMarker({
+      localMarkerPath: this.migrationMarkerPath,
+      redis: this.redis,
+      redisKey: this.migrationMarkerRedisKey,
+      readCloudMarker: this.readMigrationMarkerCloud,
+    });
+
+    if (hasDurableMarker && !localLegacyExists) {
+      return { migratedCount: 0, tenantsCount: 0, skipped: true };
+    }
+
     let legacyRecords = null;
+    let legacyCloudReadFailed = false;
 
     // 1. Check local legacy file
-    if (this.legacyFilePath) {
+    if (this.legacyFilePath && localLegacyExists) {
       try {
         const raw = await fs.readFile(this.legacyFilePath, "utf8");
         const parsed = JSON.parse(raw);
@@ -151,20 +194,22 @@ export class FileStrategyRepository {
       }
     }
 
-    // 2. Check R2 legacy object if not found locally
-    if ((!legacyRecords || legacyRecords.length === 0) && (this.cloud ?? isR2Configured())) {
+    // 2. Check R2 legacy object if not found locally and migration was not already marked done
+    if (!hasDurableMarker && (!legacyRecords || legacyRecords.length === 0) && typeof this.readLegacyCloud === "function") {
       try {
-        const r2Data = await loadJSONFromR2("strategies.json");
+        const r2Res = await this.readLegacyCloud();
+        const r2Data = Array.isArray(r2Res) ? r2Res : r2Res?.record;
         if (Array.isArray(r2Data) && r2Data.length > 0) {
           legacyRecords = r2Data;
         }
       } catch (err) {
+        legacyCloudReadFailed = true;
         console.error("Error reading legacy R2 strategies.json:", err?.message || err);
       }
     }
 
-    // 3. Check legacy Redis global key if still empty
-    if ((!legacyRecords || legacyRecords.length === 0) && this.redis?.isReady) {
+    // 3. Check legacy Redis global key if still empty and migration was not already marked done
+    if (!hasDurableMarker && (!legacyRecords || legacyRecords.length === 0) && this.redis?.isReady) {
       try {
         const rawRedis = await this.redis.get("marketify:store:strategies");
         if (rawRedis) {
@@ -179,6 +224,15 @@ export class FileStrategyRepository {
     }
 
     if (!legacyRecords || !Array.isArray(legacyRecords) || legacyRecords.length === 0) {
+      if (!legacyCloudReadFailed) {
+        await writeLegacyMigrationMarker({
+          localMarkerPath: this.migrationMarkerPath,
+          redis: this.redis,
+          redisKey: this.migrationMarkerRedisKey,
+          writeCloudMarker: this.writeMigrationMarkerCloud,
+          marker: { empty: true, migratedCount: 0, tenantsCount: 0 },
+        });
+      }
       return { migratedCount: 0, tenantsCount: 0 };
     }
 
@@ -297,6 +351,16 @@ export class FileStrategyRepository {
         const backupPath = `${this.legacyFilePath}.migrated`;
         await fs.rename(this.legacyFilePath, backupPath).catch(() => {});
       } catch {}
+    }
+
+    if (!migrationIncomplete && !legacyCloudReadFailed) {
+      await writeLegacyMigrationMarker({
+        localMarkerPath: this.migrationMarkerPath,
+        redis: this.redis,
+        redisKey: this.migrationMarkerRedisKey,
+        writeCloudMarker: this.writeMigrationMarkerCloud,
+        marker: { migratedCount: migratedRecordsCount, tenantsCount: byOwner.size },
+      });
     }
 
     console.log(`[FileStrategyRepository] Successfully migrated ${migratedRecordsCount} records across ${byOwner.size} tenants.`);

@@ -4,7 +4,6 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
   isR2Configured,
-  loadJSONFromR2,
   readChatObject,
   writeChatObject,
   deleteChatObject,
@@ -12,6 +11,7 @@ import {
   readTenantObject,
   writeTenantObject,
 } from "../http/r2-storage.js";
+import { readLegacyMigrationMarker, writeLegacyMigrationMarker } from "./legacy-migration-marker.js";
 import { TenantLockManager } from "./tenant-lock.js";
 import { storageCorruption, writeJsonAtomically } from "./atomic-json-store.js";
 import { invalidateUserContextCache, syncCachedTenantChats } from "../services/ai/personal-context.js";
@@ -61,6 +61,24 @@ export class FileChatRepository {
     }
     this.baseDir = this.chatsDir;
     this.chatOwnersDir = path.join(this.chatsDir, ".chat-owners");
+    this.migrationMarkerPath = path.join(this.chatsDir, ".migration_done");
+    this.migrationMarkerRedisKey = "helmer:migration:chats-v1:done";
+    this.migrationMarkerCloudKey = "migrations/chats-v1.done.json";
+    this.readLegacyCloud = options.readLegacyCloud !== undefined
+      ? options.readLegacyCloud
+      : ((this.cloud && !this.hasCustomCloudReads && isR2Configured())
+        ? () => readTenantObject("chats.json", { force: false })
+        : null);
+    this.readMigrationMarkerCloud = options.readMigrationMarkerCloud !== undefined
+      ? options.readMigrationMarkerCloud
+      : ((this.cloud && !this.hasCustomCloudReads && isR2Configured())
+        ? () => readTenantObject(this.migrationMarkerCloudKey, { force: false })
+        : null);
+    this.writeMigrationMarkerCloud = options.writeMigrationMarkerCloud !== undefined
+      ? options.writeMigrationMarkerCloud
+      : ((this.cloud && !this.hasCustomCloudWrites && isR2Configured())
+        ? (marker) => writeTenantObject(this.migrationMarkerCloudKey, marker, null).catch(() => false)
+        : null);
 
     const baseLockDir = this.chatsDir
       ? path.dirname(this.chatsDir)
@@ -121,7 +139,10 @@ export class FileChatRepository {
    */
   async ensureMigrated() {
     if (!this._migrationPromise) {
-      this._migrationPromise = this.migrateLegacyChatsIfPresent();
+      this._migrationPromise = this.migrateLegacyChatsIfPresent().catch((err) => {
+        this._migrationPromise = null;
+        throw err;
+      });
     }
     return this._migrationPromise;
   }
@@ -130,10 +151,30 @@ export class FileChatRepository {
    * Migrate legacy monolithic chats.json / Redis / R2 into per-tenant shards.
    */
   async migrateLegacyChatsIfPresent() {
+    let localLegacyExists = false;
+    if (this.legacyFilePath) {
+      try {
+        await fs.access(this.legacyFilePath);
+        localLegacyExists = true;
+      } catch {}
+    }
+
+    const hasDurableMarker = await readLegacyMigrationMarker({
+      localMarkerPath: this.migrationMarkerPath,
+      redis: this.redis,
+      redisKey: this.migrationMarkerRedisKey,
+      readCloudMarker: this.readMigrationMarkerCloud,
+    });
+
+    if (hasDurableMarker && !localLegacyExists) {
+      return { migratedCount: 0, tenantsCount: 0, skipped: true };
+    }
+
     let legacyRecords = null;
+    let legacyCloudReadFailed = false;
 
     // 1. Check local legacy file
-    if (this.legacyFilePath) {
+    if (this.legacyFilePath && localLegacyExists) {
       try {
         const raw = await fs.readFile(this.legacyFilePath, "utf8");
         const parsed = JSON.parse(raw);
@@ -147,20 +188,22 @@ export class FileChatRepository {
       }
     }
 
-    // 2. Check R2 legacy object if not found locally
-    if ((!legacyRecords || legacyRecords.length === 0) && (this.cloud ?? isR2Configured())) {
+    // 2. Check R2 legacy object if not found locally and migration was not already marked done
+    if (!hasDurableMarker && (!legacyRecords || legacyRecords.length === 0) && typeof this.readLegacyCloud === "function") {
       try {
-        const r2Data = await loadJSONFromR2("chats.json");
+        const r2Res = await this.readLegacyCloud();
+        const r2Data = Array.isArray(r2Res) ? r2Res : r2Res?.record;
         if (Array.isArray(r2Data) && r2Data.length > 0) {
           legacyRecords = r2Data;
         }
       } catch (err) {
+        legacyCloudReadFailed = true;
         console.error("Error reading legacy R2 chats.json:", err?.message || err);
       }
     }
 
-    // 3. Check legacy Redis global key if still empty
-    if ((!legacyRecords || legacyRecords.length === 0) && this.redis?.isReady) {
+    // 3. Check legacy Redis global key if still empty and migration was not already marked done
+    if (!hasDurableMarker && (!legacyRecords || legacyRecords.length === 0) && this.redis?.isReady) {
       try {
         const rawRedis = await this.redis.get("marketify:store:chats");
         if (rawRedis) {
@@ -175,6 +218,15 @@ export class FileChatRepository {
     }
 
     if (!legacyRecords || !Array.isArray(legacyRecords) || legacyRecords.length === 0) {
+      if (!legacyCloudReadFailed) {
+        await writeLegacyMigrationMarker({
+          localMarkerPath: this.migrationMarkerPath,
+          redis: this.redis,
+          redisKey: this.migrationMarkerRedisKey,
+          writeCloudMarker: this.writeMigrationMarkerCloud,
+          marker: { empty: true, migratedCount: 0, tenantsCount: 0 },
+        });
+      }
       return { migratedCount: 0, tenantsCount: 0 };
     }
 
@@ -197,35 +249,53 @@ export class FileChatRepository {
     const isCloud = this.cloud ?? isR2Configured();
     for (const [ownerId, records] of byOwner.entries()) {
       const tenantKey = this.tenantKey(ownerId);
-      const { records: existing, etag, tombstone } = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false }).catch(() => ({ records: [], etag: null, tombstone: false }));
+      const snapshot = await this.readTenantDataWithEtag(ownerId, tenantKey, { coalesce: false }).catch(() => null);
+      if (!snapshot) {
+        migrationIncomplete = true;
+        continue;
+      }
+      const { records: existing, etag, tombstone } = snapshot;
       if (tombstone) {
         continue;
       }
       const mergeWithSnapshot = (snapshotRecords) => {
+        let prunedFromExisting = 0;
         const base = Array.isArray(snapshotRecords)
           ? snapshotRecords.map((chat) => {
               const copy = structuredClone(chat);
-              pruneExpiredGroundedResults(copy);
+              prunedFromExisting += pruneExpiredGroundedResults(copy);
               return copy;
             })
           : [];
         const existingIds = new Set(base.map((r) => r.id));
         const mergedList = [...base];
-        let added = 0;
+        const addedIds = [];
         for (const rec of records) {
           const copy = structuredClone(rec);
           pruneExpiredGroundedResults(copy);
           if (!existingIds.has(copy.id)) {
             mergedList.push(copy);
             existingIds.add(copy.id);
-            added++;
+            addedIds.push(copy.id);
           }
         }
-        return { mergedList, added };
+        return { mergedList, added: addedIds.length, addedIds, prunedFromExisting };
       };
 
-      let { mergedList: merged, added: finalAdded } = mergeWithSnapshot(existing);
+      let {
+        mergedList: merged,
+        added: finalAdded,
+        addedIds: finalAddedIds,
+        prunedFromExisting,
+      } = mergeWithSnapshot(existing);
+
+      // Nothing new to migrate and nothing expired to prune: skip cloud/local/Redis/index writes.
+      if (finalAdded === 0 && prunedFromExisting === 0) {
+        continue;
+      }
+
       let committed = !isCloud;
+      let skippedWrite = false;
       let tombstoned = false;
 
       if (isCloud) {
@@ -254,8 +324,14 @@ export class FileChatRepository {
           }
           currentEtag = fresh.etag || null;
           const nextMerge = mergeWithSnapshot(Array.isArray(freshRecord) ? freshRecord : []);
+          if (nextMerge.added === 0 && nextMerge.prunedFromExisting === 0) {
+            committed = true;
+            skippedWrite = true;
+            break;
+          }
           currentMerged = nextMerge.mergedList;
           finalAdded = nextMerge.added;
+          finalAddedIds = nextMerge.addedIds;
           merged = currentMerged;
         }
       }
@@ -275,6 +351,10 @@ export class FileChatRepository {
         continue;
       }
 
+      if (skippedWrite) {
+        continue;
+      }
+
       migratedRecordsCount += finalAdded;
       this.syncedShardTags.delete(tenantKey);
       await this.writeLocalTenant(tenantKey, merged);
@@ -282,17 +362,9 @@ export class FileChatRepository {
       if (this.redis?.isReady) {
         await this.redis.set(this.tenantRedisKey(ownerId), JSON.stringify(merged)).catch(() => {});
       }
-      const pendingIndex = [];
-      for (const migratedRecord of merged) {
-        if (!migratedRecord?.id || !/^[0-9a-f-]{36}$/i.test(migratedRecord.id)) continue;
-        if (finalAdded === 0) {
-          try {
-            const localIdx = JSON.parse(await fs.readFile(this.chatOwnerFilePath(migratedRecord.id), "utf8"));
-            if (localIdx?.ownerHash === tenantKey) continue;
-          } catch {}
-        }
-        pendingIndex.push(migratedRecord.id);
-      }
+      const pendingIndex = finalAddedIds.filter(
+        (chatId) => chatId && /^[0-9a-f-]{36}$/i.test(chatId),
+      );
       const INDEX_BATCH_SIZE = 20;
       for (let i = 0; i < pendingIndex.length; i += INDEX_BATCH_SIZE) {
         await Promise.all(
@@ -309,6 +381,16 @@ export class FileChatRepository {
         const backupPath = `${this.legacyFilePath}.migrated`;
         await fs.rename(this.legacyFilePath, backupPath).catch(() => {});
       } catch {}
+    }
+
+    if (!migrationIncomplete && !legacyCloudReadFailed) {
+      await writeLegacyMigrationMarker({
+        localMarkerPath: this.migrationMarkerPath,
+        redis: this.redis,
+        redisKey: this.migrationMarkerRedisKey,
+        writeCloudMarker: this.writeMigrationMarkerCloud,
+        marker: { migratedCount: migratedRecordsCount, tenantsCount: byOwner.size },
+      });
     }
 
     console.log(`[FileChatRepository] Successfully migrated ${migratedRecordsCount} chats across ${byOwner.size} tenants.`);

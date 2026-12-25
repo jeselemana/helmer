@@ -78,6 +78,7 @@ import { createAgentRouter } from "./src/http/agent-router.js";
 import { createCloudTasksService } from "./src/services/infra/cloud-tasks.js";
 import { createInternalTasksRouter } from "./src/http/internal-tasks-router.js";
 import { coordinateServerShutdown } from "./src/services/infra/shutdown.js";
+import { syncCoreStores } from "./src/services/infra/startup-sync.js";
 import { createGitHubConnector } from "./src/services/connectors/github-connector.js";
 import { createGoogleDriveConnector } from "./src/services/connectors/google-drive-connector.js";
 import { createConnectorsRouter } from "./src/http/connectors-router.js";
@@ -378,7 +379,7 @@ const adminUsernames = new Set([
   ...staticAdminIds,
 ]);
 
-async function refreshAdminIdentities() {
+async function refreshAdminIdentities(preloadedStore = null) {
   const candidateNames = new Set(
     String(process.env.ADMIN_USERNAMES || '')
       .split(',')
@@ -387,7 +388,10 @@ async function refreshAdminIdentities() {
   );
   if (candidateNames.size === 0) return;
   try {
-    const { users } = await userRepository.readStore({ force: true });
+    const store = Array.isArray(preloadedStore?.users)
+      ? preloadedStore
+      : await userRepository.readStore({ force: true });
+    const { users } = store;
     const nextResolvedIds = new Set();
     for (const u of users || []) {
       const uName = (u.username || '').toLowerCase().replace(/^@+/, '');
@@ -410,35 +414,20 @@ async function refreshAdminIdentities() {
     }
   } catch {}
 }
-refreshAdminIdentities().catch(() => {});
 
 async function syncAllStores() {
-  if (isR2Configured()) {
-    console.log("☁️ Cloudflare R2 storage active. Starting initial sync...");
-  }
-  const syncResults = await Promise.allSettled([
-    isR2Configured() && typeof userRepository.syncFromR2 === "function" ? userRepository.syncFromR2() : userRepository.readStore(),
-    isR2Configured() && typeof authStore.syncFromR2 === "function" ? authStore.syncFromR2() : (authStore.read ? authStore.read() : Promise.resolve()),
-    strategyRepository.readAll(),
-    chatRepository.readAll(),
-    plannerRepository.readAll(),
-    typeof aiLearningRepository?.readStore === "function" ? aiLearningRepository.readStore() : Promise.resolve(),
-    typeof telemetryRepository?.readStore === "function" ? telemetryRepository.readStore() : Promise.resolve(),
-  ]);
-
-  const failed = syncResults.filter((r) => r.status === "rejected");
-  if (failed.length > 0) {
-    if (isProduction) throw new Error("Required storage initialization failed");
-    console.warn("Storage initialization failed", { count: failed.length });
-  } else {
-    console.log("✅ All persistent stores synchronized from storage.");
-  }
-
-  await refreshAdminIdentities();
-  userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore, agentService: agentAccountCleanup }).catch(() => {});
-  guestRetention.prune().catch(() => {});
-  strategyRepository.pruneInactiveGroundedData().catch(() => {});
-  chatRepository.pruneInactiveGroundedData().catch(() => {});
+  return syncCoreStores({
+    r2Configured: isR2Configured(),
+    isProduction,
+    userRepository,
+    authStore,
+    strategyRepository,
+    chatRepository,
+    plannerRepository,
+    aiLearningRepository,
+    telemetryRepository,
+    refreshAdminIdentities,
+  });
 }
 
 // Periodic background check for expired account deletion (every 1 hour, leader-locked across replicas)
