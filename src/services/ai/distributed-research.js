@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { assertPlatformEnabled } from '../security/provider-policy.js';
 import { ResearchService } from './research-service.js';
 import { PrivacyPolicy, executionContext } from '../security/privacy-policy.js';
@@ -7,6 +8,9 @@ import { runWithLeaderLock } from '../security/leader-lock.js';
 
 const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', 'deleted'].includes(status);
 const revoked = () => Object.assign(new Error('Execution authorization revoked'), { code: 'EXECUTION_REVOKED', status: 403 });
+const queuedOwnerKey = ownerId => `helmer:research:queued:${createHash('sha256').update(String(ownerId)).digest('hex')}`;
+const fgCountKey = jobId => `helmer:research:fg-count:${jobId}`;
+const LUA_DECR_FLOOR_ZERO = "local v = tonumber(redis.call('get', KEYS[1]) or '0'); if v <= 1 then redis.call('del', KEYS[1]); return 0 else return redis.call('decr', KEYS[1]) end";
 
 export class DistributedResearchService extends ResearchService {
   constructor({ jobStore, redis = null, pubsubHub = null, userRepository = undefined, authStore = undefined, recoveryIntervalMs = 60000, acceptNewJobs = true, ...options }) {
@@ -22,7 +26,9 @@ export class DistributedResearchService extends ResearchService {
     this.hubUnsubscribes = new Set();
     this.cancelUnsubscribe = null;
     this.promoteUnsubscribe = null;
+    this.pendingSignalPromises = new Set();
     this.stopping = false;
+    this.deferCloudTasksEnqueue = true;
     if (this.redis?.isReady || this.pubsubHub?.isSupported?.()) this.initDistributedSignals().catch(() => {});
     this.recoveryTimer = setInterval(() => this.resumeOrphanedJobs().catch(() => {}), recoveryIntervalMs);
     this.recoveryTimer.unref();
@@ -114,6 +120,7 @@ export class DistributedResearchService extends ResearchService {
       await job.executionLease?.lease.assertOwned?.();
       if (!current || current.ownerId !== job.ownerId ||
           (terminal(current.status) && !current.completionPending) || !isWithinGroundedRetention(current.createdAt)) throw revoked();
+      if (current.backgroundPromoted) job.backgroundPromoted = true;
       job.executionFence = (current.executionFence || 0) + 1;
       return { value: { ...current, executionFence: job.executionFence }, result: job.executionFence };
     });
@@ -139,7 +146,7 @@ export class DistributedResearchService extends ResearchService {
   }
 
   snapshot(job) {
-    return Object.fromEntries(['executionFence', 'id', 'messageId', 'ownerId', 'sessionId', 'chatId', 'limitOperationId', 'backgroundPromoted', 'userCancelled', 'prompt', 'language', 'googleSearchEnabled', 'strategyId', 'briefId', 'taskId', 'strategyContext', 'taskContext', 'privacySnapshot', 'status', 'steps', 'sources', 'verifiedResearchSources', 'artifacts', 'content', 'error', 'groundingMetadata', 'createdAt', 'deadlineAt', 'checkpoint', 'usageByModel', 'model', 'provider'].map(key => [key, structuredClone(job[key])]));
+    return Object.fromEntries(['executionFence', 'id', 'messageId', 'ownerId', 'sessionId', 'chatId', 'limitOperationId', 'backgroundPromoted', 'dispatchMode', 'dispatchState', 'retryPending', 'taskAttemptId', 'userCancelled', 'prompt', 'language', 'googleSearchEnabled', 'strategyId', 'briefId', 'taskId', 'strategyContext', 'taskContext', 'privacySnapshot', 'status', 'steps', 'sources', 'verifiedResearchSources', 'artifacts', 'content', 'error', 'groundingMetadata', 'createdAt', 'deadlineAt', 'checkpoint', 'usageByModel', 'model', 'provider'].map(key => [key, structuredClone(job[key])]));
   }
 
   readCheckpoint(jobId, ownerId) {
@@ -194,10 +201,19 @@ export class DistributedResearchService extends ResearchService {
         status: 429,
       });
     }
+    const useCloudTasks = Boolean(this.cloudTasks?.isEnabled?.());
+    if (useCloudTasks && this.redis?.isReady && await this.redis.get(queuedOwnerKey(args.ownerId)).catch(() => null)) {
+      throw Object.assign(new Error('Execution busy'), {
+        code: 'EXECUTION_BUSY',
+        limitReason: 'RESEARCH_ALREADY_RUNNING',
+        status: 429,
+      });
+    }
     this.pendingOwners.add(args.ownerId);
     const controller = new AbortController();
     const request = executionContext.getStore();
     let lease;
+    let queuedMarkerSet = false;
     /** @type {{lease: object, controller: AbortController, intent?: {id: string}, backgroundReservation?: {release(): Promise<unknown>}}} */
     let admission;
     try {
@@ -207,6 +223,60 @@ export class DistributedResearchService extends ResearchService {
       // Per-call lease is passed through args rather than shared mutable callback state.
       admission = { lease, controller };
       const result = await super.createResearchJob({ ...args, sessionId: request?.sessionId, executionLease: admission });
+      if (useCloudTasks) {
+        if (this.redis?.isReady) {
+          await this.redis.set(queuedOwnerKey(args.ownerId), result.jobId, { EX: 30 }).catch(() => {});
+          queuedMarkerSet = true;
+        }
+        try {
+          await this.cloudTasks.enqueueResearchTask({
+            ownerId: args.ownerId,
+            jobId: result.jobId,
+            mode: 'start',
+          });
+        } catch (enqueueErr) {
+          const createdJob = this.activeJobs.get(result.jobId);
+          if (createdJob) {
+            this.clearForegroundTimers(createdJob);
+            createdJob.detachLease?.();
+            this.activeJobs.delete(result.jobId);
+          }
+          if (queuedMarkerSet && this.redis?.isReady) {
+            await this.redis.del(queuedOwnerKey(args.ownerId)).catch(() => {});
+          }
+          await this.persistCheckpoint(result.jobId, {
+            ownerId: args.ownerId,
+            status: 'failed',
+            dispatchState: 'dispatch_failed',
+            error: 'Research dispatch failed.',
+            prompt: null,
+            strategyContext: null,
+            taskContext: null,
+            checkpoint: null,
+          }, { control: true }).catch(() => {});
+          await this.jobStore?.removeActive?.({ id: result.jobId, ownerId: args.ownerId }).catch(() => {});
+          throw Object.assign(new Error('Failed to dispatch Research task'), {
+            code: 'EXECUTION_UNAVAILABLE',
+            status: 503,
+            cause: enqueueErr,
+          });
+        }
+        // Hand off ownership cleanly from the API replica to the Cloud Tasks worker.
+        const createdJob = this.activeJobs.get(result.jobId);
+        if (createdJob) {
+          this.clearForegroundTimers(createdJob);
+          createdJob.detachLease?.();
+          this.activeJobs.delete(result.jobId);
+        }
+        if (typeof request?.releaseExecutionLeaseForCloudTasks === 'function') {
+          await request.releaseExecutionLeaseForCloudTasks();
+        } else {
+          if (request && !request.mutationPending && !request.mutationCommitted) {
+            request.isBackgroundJob = false;
+          }
+          await lease?.release?.();
+        }
+      }
       return result;
     } catch (error) {
       const failedJobId = admission?.intent?.id;
@@ -216,7 +286,12 @@ export class DistributedResearchService extends ResearchService {
         failedJob.abortController.abort(error);
         this.activeJobs.delete(failedJobId);
       }
-      if (admission?.intent) await this.persistCheckpoint(admission.intent.id, { ownerId: args.ownerId, status: 'failed', error: 'Research initialization failed.', prompt: null, strategyContext: null, taskContext: null, checkpoint: null }, { worker: { ...admission.intent, executionLease: admission } }).catch(() => {});
+      if (queuedMarkerSet && this.redis?.isReady) {
+        await this.redis.del(queuedOwnerKey(args.ownerId)).catch(() => {});
+      }
+      if (admission?.intent && error?.code !== 'EXECUTION_UNAVAILABLE') {
+        await this.persistCheckpoint(admission.intent.id, { ownerId: args.ownerId, status: 'failed', error: 'Research initialization failed.', prompt: null, strategyContext: null, taskContext: null, checkpoint: null }, { worker: { ...admission.intent, executionLease: admission } }).catch(() => {});
+      }
       await admission?.backgroundReservation?.release().catch(() => {});
       if (request && !request.mutationPending && !request.mutationCommitted) {
         request.isBackgroundJob = false;
@@ -227,9 +302,9 @@ export class DistributedResearchService extends ResearchService {
     } finally { this.pendingOwners.delete(args.ownerId); }
   }
 
-  async executeJob(jobId) {
+  async executeJob(jobId, options = {}) {
     const job = this.activeJobs.get(jobId);
-    if (!job) return;
+    if (!job) return { outcome: 'not_found' };
     let checking = false;
     const authority = setInterval(async () => {
       if (checking) return;
@@ -239,15 +314,22 @@ export class DistributedResearchService extends ResearchService {
     authority.unref();
     let delegated = false;
     let isRestart = false;
+    let result = { outcome: 'completed' };
     try {
       if (job.executionFence === undefined) await this.claimJob(job);
       await this.assertJobAuthorized(job);
       delegated = true;
-      await super.executeJob(jobId);
+      result = await super.executeJob(jobId, options);
     } catch (error) {
       job.abortController.abort(error);
-      isRestart = job.abortController.signal.reason?.code === 'RESEARCH_RESTART' || error?.code === 'RESEARCH_RESTART';
-      job.status = isRestart ? 'pending' : 'cancelled';
+      const code = String(job.abortController.signal.reason?.code || error?.code || '');
+      const transientRestart = ['RESEARCH_RESTART', 'SERVER_SHUTDOWN', 'TASK_CLIENT_DISCONNECTED'].includes(code);
+      const uncertain = Boolean(job.checkpoint?.synthesisDispatch && !job.checkpoint?.synthesis);
+      isRestart = options.cloudTaskMode
+        ? Boolean(transientRestart && !options.isFinalAttempt && !uncertain && !job.userCancelled)
+        : code === 'RESEARCH_RESTART';
+      job.status = isRestart ? 'pending' : (transientRestart && options.cloudTaskMode ? 'interrupted' : 'cancelled');
+      job.retryPending = isRestart;
       job.error = isRestart ? null : (job.language === 'en' ? 'Research was canceled.' : 'Araşdırma dayandırıldı.');
       await this.persistJobMessage(job).catch(() => {});
       await this.broadcast(jobId, {
@@ -256,6 +338,11 @@ export class DistributedResearchService extends ResearchService {
         error: job.error,
         steps: job.steps,
       });
+      result = {
+        outcome: isRestart ? 'retry' : (transientRestart && options.cloudTaskMode ? 'terminal_exhausted' : 'domain_error'),
+        status: job.status,
+        code: code || 'RESEARCH_FAILED',
+      };
     } finally {
       clearInterval(authority);
       if (!delegated && job.backgroundReservation) {
@@ -269,6 +356,214 @@ export class DistributedResearchService extends ResearchService {
       }
       job.detachLease?.();
       await job.executionLease?.lease.release();
+    }
+    return result;
+  }
+
+  async executeQueuedTask({ ownerId, jobId, attemptId, signal = null, isFinalAttempt = true } = {}) {
+    if (!ownerId || !jobId || !this.jobStore) return { outcome: 'not_found' };
+    const saved = await this.readCheckpoint(jobId, ownerId);
+    if (!saved || saved.ownerId !== ownerId || saved.status === 'deleted') {
+      return { outcome: 'not_found' };
+    }
+    if (!isWithinGroundedRetention(saved.createdAt)) {
+      await this.persistCheckpoint(jobId, {
+        ownerId, status: 'deleted', prompt: null, content: null, checkpoint: null,
+        strategyContext: null, taskContext: null, sources: [], steps: [], groundingMetadata: null,
+      }, { control: true }).catch(() => {});
+      return { outcome: 'already_terminal', status: 'deleted' };
+    }
+    if (terminal(saved.status) && !saved.completionPending) {
+      return { outcome: 'already_terminal', status: saved.status };
+    }
+    if (this.redis?.isReady) {
+      const queuedVal = await this.redis.get(queuedOwnerKey(ownerId)).catch(() => null);
+      if (queuedVal === jobId) {
+        await this.redis.del(queuedOwnerKey(ownerId)).catch(() => {});
+      }
+    }
+    if (this.pendingOwners.has(ownerId) || this.hasActiveJobForOwner(ownerId)) {
+      return { outcome: 'lease_busy' };
+    }
+
+    const controller = new AbortController();
+    const onExternalAbort = () => {
+      if (!controller.signal.aborted) {
+        controller.abort(signal?.reason || Object.assign(new Error('Task aborted'), { code: 'TASK_CLIENT_DISCONNECTED', transient: true }));
+      }
+    };
+    if (signal) {
+      if (signal.aborted) onExternalAbort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    this.pendingOwners.add(ownerId);
+    let lease = null;
+    try {
+      try {
+        lease = await acquireOwnerExecutionLease(this.redis, ownerId, controller, { lane: 'research' });
+      } catch (leaseErr) {
+        if (leaseErr?.code === 'EXECUTION_BUSY' || leaseErr?.status === 429) {
+          if (!controller.signal.aborted) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            if (!controller.signal.aborted) {
+              try {
+                lease = await acquireOwnerExecutionLease(this.redis, ownerId, controller, { lane: 'research' });
+              } catch (retryErr) {
+                if (retryErr?.code === 'EXECUTION_BUSY' || retryErr?.status === 429) {
+                  return { outcome: 'lease_busy' };
+                }
+                throw retryErr;
+              }
+            }
+          }
+          if (!lease) return { outcome: 'lease_busy' };
+        } else {
+          throw leaseErr;
+        }
+      }
+
+      const job = {
+        ...saved,
+        steps: saved.steps?.length ? saved.steps : this.createInitialSteps(saved.language),
+        modelImprovement: false,
+        startedAt: Date.now(),
+        subscribers: new Set(),
+        foregroundStreams: 0,
+        foregroundAttachTimer: null,
+        foregroundDisconnectTimer: null,
+        taskAttemptId: attemptId,
+        abortController: controller,
+        executionLease: { lease, controller },
+      };
+
+      if (saved.completionPending) {
+        await this.claimJob(job);
+        if (saved.status !== 'cancelled') {
+          job.status = 'completed';
+          if (await this.publishCompletion(job)) {
+            await this.backgroundExecutionLimiter?.commitExisting({
+              ownerId: job.ownerId,
+              kind: 'research',
+              operationId: job.limitOperationId || job.id,
+              outcome: 'completed',
+            }).catch(() => {});
+            const completionHooks = this.recordCompletion(job);
+            if (completionHooks) {
+              let hookTimer;
+              await Promise.race([
+                Promise.resolve(completionHooks).catch(() => {}),
+                new Promise((resolve) => {
+                  hookTimer = setTimeout(resolve, 2000);
+                  hookTimer.unref?.();
+                }),
+              ]).finally(() => clearTimeout(hookTimer));
+            }
+            return { outcome: 'completed', status: 'completed' };
+          }
+          return { outcome: 'retry', code: 'COMPLETION_PUBLISH_RETRY' };
+        }
+        job.status = 'cancelled';
+        job.content = '';
+        job.groundingMetadata = null;
+        await this.rollbackJobArtifacts(job).catch(() => {});
+        await this.persistCheckpoint(job.id, {
+          ...this.snapshot(job),
+          artifacts: [], prompt: null, strategyContext: null, taskContext: null, checkpoint: null, completionPending: false,
+        }, { worker: job });
+        await this.backgroundExecutionLimiter?.releaseUnowned({
+          ownerId: job.ownerId,
+          kind: 'research',
+          operationId: job.limitOperationId || job.id,
+        }).catch(() => {});
+        return { outcome: 'cancelled', status: 'cancelled' };
+      }
+
+      if (saved.checkpoint?.synthesisDispatch && !saved.checkpoint?.synthesis) {
+        job.status = 'failed';
+        job.error = 'Research dispatch uncertain.';
+        await this.claimJob(job).catch(() => {});
+        await this.persistJobMessage(job).catch(() => {});
+        await this.backgroundExecutionLimiter?.releaseUnowned({
+          ownerId: job.ownerId,
+          kind: 'research',
+          operationId: job.limitOperationId || job.id,
+        }).catch(() => {});
+        return { outcome: 'domain_error', status: 'failed', code: 'RESEARCH_DISPATCH_UNCERTAIN' };
+      }
+
+      if (saved.version !== 1 || !saved.privacySnapshot || !saved.deadlineAt || saved.deadlineAt <= Date.now()) {
+        job.status = 'interrupted';
+        await this.claimJob(job).catch(() => {});
+        await this.persistJobMessage(job).catch(() => {});
+        await this.backgroundExecutionLimiter?.releaseUnowned({
+          ownerId: job.ownerId,
+          kind: 'research',
+          operationId: job.limitOperationId || job.id,
+        }).catch(() => {});
+        return { outcome: 'domain_error', status: 'interrupted', code: 'EXECUTION_TIMEOUT' };
+      }
+
+      if (this.redis?.isReady) {
+        const fgCountRaw = await this.redis.get(fgCountKey(jobId)).catch(() => null);
+        const fgCount = Number.parseInt(String(fgCountRaw || '0'), 10);
+        if (Number.isSafeInteger(fgCount) && fgCount > 0) {
+          job.foregroundStreams = fgCount;
+        }
+      }
+
+      await this.claimJob(job);
+      await this.assertJobAuthorized(job);
+      if (this.backgroundExecutionLimiter && job.backgroundPromoted) {
+        job.backgroundReservation = await this.backgroundExecutionLimiter.reserve({
+          ownerId: job.ownerId,
+          kind: 'research',
+          operationId: job.limitOperationId || job.id,
+          allowReclaim: true,
+        });
+      }
+      if (this.backgroundExecutionLimiter && !job.backgroundPromoted && job.foregroundStreams === 0) {
+        job.foregroundAttachTimer = setTimeout(() => {
+          job.foregroundAttachTimer = null;
+          void this.handleForegroundDisconnect(job);
+        }, this.foregroundAttachGraceMs);
+        job.foregroundAttachTimer.unref?.();
+      }
+      this.activeJobs.set(job.id, job);
+      const context = {
+        ownerId: job.ownerId,
+        privacySnapshot: job.privacySnapshot,
+        signal: job.abortController.signal,
+        controller: job.abortController,
+        guest: false,
+        isBackgroundJob: true,
+        assertAuthorized: () => this.assertJobAuthorized(job),
+        onProviderUsage: usage => this.recordProviderUsage(job, usage),
+      };
+      const execPromise = executionContext.run(context, () =>
+        this.executeJob(job.id, { attemptId, isFinalAttempt, cloudTaskMode: true, externalSignal: signal }),
+      );
+      job.executionPromise = execPromise;
+      this.runningJobPromises.add(execPromise);
+      try {
+        return await execPromise;
+      } finally {
+        this.runningJobPromises.delete(execPromise);
+      }
+    } catch (error) {
+      if (error?.code === 'EXECUTION_REVOKED') {
+        await this.persistCheckpoint(jobId, {
+          ownerId, status: 'cancelled', prompt: null, content: null, checkpoint: null,
+          strategyContext: null, taskContext: null, sources: [], groundingMetadata: null,
+        }, { control: true }).catch(() => {});
+        await this.jobStore?.removeActive?.({ id: jobId, ownerId }).catch(() => {});
+        return { outcome: 'domain_error', status: 'cancelled', code: 'EXECUTION_REVOKED' };
+      }
+      await lease?.release?.().catch(() => {});
+      throw error;
+    } finally {
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
+      this.pendingOwners.delete(ownerId);
     }
   }
 
@@ -313,19 +608,76 @@ export class DistributedResearchService extends ResearchService {
     }).catch(() => {});
   }
 
+  trackSignalPromise(promise, timeoutMs = 1500) {
+    if (!promise) return Promise.resolve();
+    let timer;
+    const bounded = Promise.race([
+      Promise.resolve(promise).catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+      this.pendingSignalPromises.delete(bounded);
+    });
+    this.pendingSignalPromises.add(bounded);
+    return bounded;
+  }
+
+  syncForegroundSignal(jobId, ownerId, action, { local = false, timeoutMs = 1500 } = {}) {
+    if (!this.redis?.isReady || !jobId || !ownerId) return Promise.resolve();
+    const ops = [];
+    if (action === 'attach') {
+      if (typeof this.redis.incr === 'function') {
+        ops.push(this.redis.incr(fgCountKey(jobId)).then(() => this.redis.expire?.(fgCountKey(jobId), 900)).catch(() => {}));
+      }
+      if (!local && typeof this.redis.publish === 'function') {
+        ops.push(this.redis.publish('helmer:research:fg-stream', JSON.stringify({ jobId, ownerId, action: 'attach' })).catch(() => {}));
+      }
+    } else if (action === 'detach') {
+      if (typeof this.redis.eval === 'function') {
+        ops.push(this.redis.eval(LUA_DECR_FLOOR_ZERO, { keys: [fgCountKey(jobId)], arguments: [] }).catch(() => {}));
+      }
+      if (!local && typeof this.redis.publish === 'function') {
+        ops.push(this.redis.publish('helmer:research:fg-stream', JSON.stringify({ jobId, ownerId, action: 'detach' })).catch(() => {}));
+      }
+    }
+    if (!ops.length) return Promise.resolve();
+    return this.trackSignalPromise(Promise.allSettled(ops), timeoutMs);
+  }
+
   attachForegroundStream(jobId, ownerId) {
-    if (super.attachForegroundStream(jobId, ownerId)) return true;
+    if (super.attachForegroundStream(jobId, ownerId)) {
+      void this.syncForegroundSignal(jobId, ownerId, 'attach', { local: true });
+      return true;
+    }
     if (this.redis?.isReady && jobId && ownerId) {
-      void this.redis.publish('helmer:research:fg-stream', JSON.stringify({ jobId, ownerId, action: 'attach' })).catch(() => {});
+      void this.syncForegroundSignal(jobId, ownerId, 'attach', { local: false });
       return true;
     }
     return false;
   }
 
   detachForegroundStream(jobId, ownerId) {
-    if (super.detachForegroundStream(jobId, ownerId)) return true;
+    if (super.detachForegroundStream(jobId, ownerId)) {
+      void this.syncForegroundSignal(jobId, ownerId, 'detach', { local: true });
+      return true;
+    }
     if (this.redis?.isReady && jobId && ownerId) {
-      void this.redis.publish('helmer:research:fg-stream', JSON.stringify({ jobId, ownerId, action: 'detach' })).catch(() => {});
+      void this.syncForegroundSignal(jobId, ownerId, 'detach', { local: false });
+      return true;
+    }
+    return false;
+  }
+
+  async detachForegroundStreamAsync(jobId, ownerId, { timeoutMs = 1500 } = {}) {
+    if (super.detachForegroundStream(jobId, ownerId)) {
+      await this.syncForegroundSignal(jobId, ownerId, 'detach', { local: true, timeoutMs });
+      return true;
+    }
+    if (this.redis?.isReady && jobId && ownerId) {
+      await this.syncForegroundSignal(jobId, ownerId, 'detach', { local: false, timeoutMs });
       return true;
     }
     return false;
@@ -345,17 +697,69 @@ export class DistributedResearchService extends ResearchService {
     if (remote.backgroundPromoted) {
       return { ok: true, background: true, alreadyBackground: true, jobId };
     }
+    let reservation = null;
+    if (remote.status === 'pending' && remote.dispatchMode === 'cloud_tasks') {
+      try {
+        if (this.backgroundExecutionLimiter) {
+          reservation = await this.backgroundExecutionLimiter.reserve({
+            ownerId,
+            kind: 'research',
+            operationId: remote.limitOperationId || jobId,
+            allowReclaim,
+          });
+        }
+        const casOutcome = await this.mutateCheckpoint(jobId, ownerId, (current) => {
+          if (!current || current.ownerId !== ownerId || current.status === 'deleted') {
+            return { result: 'not_found' };
+          }
+          if (terminal(current.status)) {
+            return { result: 'terminal' };
+          }
+          if (current.backgroundPromoted) {
+            return { result: 'already' };
+          }
+          if (current.status !== 'pending') {
+            return { result: 'running_now' };
+          }
+          return {
+            value: { ...current, backgroundPromoted: true, updatedAt: Date.now() },
+            result: 'promoted',
+          };
+        });
+        if (casOutcome === 'promoted') {
+          reservation?.stopHeartbeat?.();
+          return { ok: true, background: true, jobId };
+        }
+        if (casOutcome === 'already') {
+          reservation?.stopHeartbeat?.();
+          return { ok: true, background: true, alreadyBackground: true, jobId };
+        }
+        if (casOutcome === 'not_found') {
+          if (reservation) await reservation.release().catch(() => {});
+          throw Object.assign(new Error('Araşdırma işi tapılmadı.'), { code: 'NOT_FOUND', status: 404 });
+        }
+        if (casOutcome === 'terminal') {
+          if (reservation) await reservation.release().catch(() => {});
+          throw Object.assign(new Error('Araşdırma işi artıq tamamlanıb.'), { code: 'JOB_ALREADY_FINISHED', status: 409 });
+        }
+        // 'running_now': worker claimed job concurrently; fall through to Redis pubsub ack reusing reservation.
+      } catch (err) {
+        if (reservation) await reservation.release().catch(() => {});
+        throw err;
+      }
+    }
     if (!this.redis?.isReady) {
+      if (reservation) await reservation.release().catch(() => {});
       throw Object.assign(new Error('Execution unavailable'), { code: 'EXECUTION_UNAVAILABLE', status: 503 });
     }
-    let reservation = null;
     const ackKey = `helmer:research:promote-ack:${jobId}`;
     try {
-      if (this.backgroundExecutionLimiter) {
+      if (!reservation && this.backgroundExecutionLimiter) {
         reservation = await this.backgroundExecutionLimiter.reserve({
           ownerId,
           kind: 'research',
           operationId: remote.limitOperationId || jobId,
+          allowReclaim,
         });
       }
       await this.redis.del(ackKey).catch(() => {});
@@ -494,6 +898,7 @@ export class DistributedResearchService extends ResearchService {
 
   async resumeOrphanedJobs() {
     if (!this.acceptNewJobs || this.stopping || this.recovering || !this.jobStore) return;
+    if (this.cloudTasks?.isEnabled?.() || process.env.CLOUD_TASKS_ENABLED === 'true') return;
     this.recovering = true;
     try {
       await runWithLeaderLock({
@@ -508,7 +913,7 @@ export class DistributedResearchService extends ResearchService {
       for (const entry of page.records) {
         if (this.stopping) break;
         const saved = entry.value;
-        if (!saved || !isWithinGroundedRetention(saved.createdAt) ||
+        if (!saved || saved.dispatchMode === 'cloud_tasks' || !isWithinGroundedRetention(saved.createdAt) ||
             (terminal(saved.status) && !saved.completionPending) || this.activeJobs.has(saved.id)) continue;
         if (this.openAIClient && saved.provider !== 'openai' && !saved.completionPending) continue;
         if (!this.openAIClient && saved.provider === 'openai' && !saved.completionPending) continue;
@@ -634,17 +1039,16 @@ export class DistributedResearchService extends ResearchService {
   async shutdown({ drainMs = 4500 } = {}) {
     this.stopping = true;
     clearInterval(this.recoveryTimer);
-    for (const job of this.activeJobs.values()) if (!terminal(job.status)) job.abortController.abort(Object.assign(new Error('Research worker shutting down'), { code: 'RESEARCH_RESTART' }));
-    if (drainMs > 0) {
-      let timer;
+    await super.shutdown({ drainMs });
+    if (this.pendingSignalPromises.size > 0) {
+      let sigTimer;
       await Promise.race([
-        this.waitForAllJobs(),
+        Promise.allSettled([...this.pendingSignalPromises]),
         new Promise((resolve) => {
-          timer = setTimeout(resolve, drainMs);
+          sigTimer = setTimeout(resolve, 1000);
+          sigTimer.unref?.();
         }),
-      ]).finally(() => clearTimeout(timer));
-    } else {
-      await this.waitForAllJobs();
+      ]).finally(() => clearTimeout(sigTimer));
     }
     try { this.cancelUnsubscribe?.(); } catch {}
     this.cancelUnsubscribe = null;

@@ -388,7 +388,7 @@ export function createAgentRouter({
     deadline.unref?.();
 
     writeEvent({ type: "snapshot", run: initialRun });
-    if (["completed", "stopped", "failed"].includes(initialRun.status)) {
+    if (["completed", "stopped", "failed", "awaiting_approval"].includes(initialRun.status)) {
       cleanup();
       return res.end();
     }
@@ -396,7 +396,10 @@ export function createAgentRouter({
     unsubscribe = agentService.subscribe(runId, ownerId, (event) => {
       if (closed) return;
       writeEvent(event);
-      if (["done", "cancelled", "failed"].includes(event?.type)) {
+      if (
+        ["done", "cancelled", "failed", "awaiting_approval"].includes(event?.type) ||
+        event?.run?.status === "awaiting_approval"
+      ) {
         cleanup();
         if (!res.writableEnded && !res.destroyed) res.end();
       }

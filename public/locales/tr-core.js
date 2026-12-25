@@ -314,6 +314,8 @@ export default {
     },
     "status": {
       "idle": "Hazır",
+      "queued": "Sırada",
+      "retry_pending": "Yeniden deneniyor",
       "working": "Çalışıyor",
       "awaiting_approval": "Onay bekliyor",
       "completed": "Tamamlandı",

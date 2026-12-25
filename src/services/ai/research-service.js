@@ -443,6 +443,7 @@ export class ResearchService {
     openAIClient = null,
     artifactRepository = null,
     backgroundExecutionLimiter = null,
+    cloudTasks = null,
     foregroundAttachGraceMs = 3000,
     foregroundDisconnectGraceMs = 1500,
   }) {
@@ -454,14 +455,41 @@ export class ResearchService {
     this.openAIClient = openAIClient;
     this.artifactRepository = artifactRepository;
     this.backgroundExecutionLimiter = backgroundExecutionLimiter || null;
+    this.cloudTasks = cloudTasks || null;
     this.foregroundAttachGraceMs = Number.isFinite(foregroundAttachGraceMs) ? Math.max(0, foregroundAttachGraceMs) : 3000;
     this.foregroundDisconnectGraceMs = Number.isFinite(foregroundDisconnectGraceMs) ? Math.max(0, foregroundDisconnectGraceMs) : 1500;
     this.activeJobs = new Map();
     this.runningJobPromises = new Set();
+    this.stopping = false;
   }
 
   async waitForAllJobs() {
     await Promise.allSettled(Array.from(this.runningJobPromises));
+  }
+
+  async shutdown({ drainMs = 4500 } = {}) {
+    this.stopping = true;
+    const restartErr = Object.assign(new Error("Research worker shutting down"), {
+      code: "RESEARCH_RESTART",
+      transient: true,
+    });
+    for (const job of this.activeJobs.values()) {
+      this.clearForegroundTimers(job);
+      if (!["completed", "failed", "cancelled", "interrupted", "deleted"].includes(job.status)) {
+        job.abortController?.abort(restartErr);
+      }
+    }
+    if (drainMs > 0) {
+      let timer;
+      await Promise.race([
+        this.waitForAllJobs(),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, drainMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    } else {
+      await this.waitForAllJobs();
+    }
   }
 
   async recordProviderUsage(job, usage) {
@@ -823,11 +851,40 @@ export class ResearchService {
       updatedAt: now,
     };
 
+    const useCloudTasks = Boolean(this.cloudTasks?.isEnabled?.());
     const intendedChatId = chatId || randomUUID();
     const limitOperationId = String(operationId || "").trim() || jobId;
     const initialBackgroundPromoted = !this.backgroundExecutionLimiter;
     const startedAt = Date.now();
-    const intent = { id: jobId, messageId, ownerId, sessionId, chatId: intendedChatId, limitOperationId, backgroundPromoted: initialBackgroundPromoted, prompt: researchPrompt, language, googleSearchEnabled: allowGoogleSearch, strategyContext, taskContext, strategyId: effectiveStrategyId, briefId: effectiveBriefId, taskId: effectiveTaskId, privacySnapshot: privacySnapshot(user), status: 'pending', steps, sources: [], verifiedResearchSources: true, artifacts: [], content: '', createdAt: now, deadlineAt: startedAt + 10 * 60 * 1000, checkpoint: {} };
+    const intent = {
+      id: jobId,
+      messageId,
+      ownerId,
+      sessionId,
+      chatId: intendedChatId,
+      limitOperationId,
+      backgroundPromoted: initialBackgroundPromoted,
+      dispatchMode: useCloudTasks ? "cloud_tasks" : "in_process",
+      dispatchState: useCloudTasks ? "queued" : "running",
+      prompt: researchPrompt,
+      language,
+      googleSearchEnabled: allowGoogleSearch,
+      strategyContext,
+      taskContext,
+      strategyId: effectiveStrategyId,
+      briefId: effectiveBriefId,
+      taskId: effectiveTaskId,
+      privacySnapshot: privacySnapshot(user),
+      status: "pending",
+      steps,
+      sources: [],
+      verifiedResearchSources: true,
+      artifacts: [],
+      content: "",
+      createdAt: now,
+      deadlineAt: startedAt + 10 * 60 * 1000,
+      checkpoint: {},
+    };
     Object.assign(intent, { model, provider });
     executionLease?.lease.signal?.throwIfAborted();
     executionLease?.controller?.signal.throwIfAborted();
@@ -863,6 +920,8 @@ export class ResearchService {
         limitOperationId,
         userCancelled: false,
         backgroundPromoted: initialBackgroundPromoted,
+        dispatchMode: useCloudTasks ? "cloud_tasks" : "in_process",
+        dispatchState: useCloudTasks ? "queued" : "running",
         backgroundReservation: null,
         foregroundStreams: 0,
         foregroundAttachTimer: null,
@@ -906,7 +965,7 @@ export class ResearchService {
 
       this.activeJobs.set(jobId, job);
 
-      if (this.backgroundExecutionLimiter) {
+      if (!useCloudTasks && this.backgroundExecutionLimiter) {
         job.foregroundAttachTimer = setTimeout(() => {
           job.foregroundAttachTimer = null;
           void this.handleForegroundDisconnect(job);
@@ -926,6 +985,36 @@ export class ResearchService {
       job?.detachLease?.();
       await job?.backgroundReservation?.release().catch(() => {});
       throw initError;
+    }
+
+    if (useCloudTasks) {
+      // DistributedResearchService performs Cloud Tasks enqueue & creation-lease handoff.
+      if (!this.deferCloudTasksEnqueue) {
+        try {
+          await this.cloudTasks.enqueueResearchTask({ ownerId, jobId, mode: "start" });
+        } catch (enqueueErr) {
+          this.clearForegroundTimers(job);
+          job.status = "failed";
+          job.dispatchState = "dispatch_failed";
+          job.error = ui[normalizeLanguage(language)].researchProgress.failed;
+          await this.persistJobMessage(job).catch(() => {});
+          if (this.activeJobs.get(jobId) === job) this.activeJobs.delete(jobId);
+          job?.detachLease?.();
+          await job?.backgroundReservation?.release().catch(() => {});
+          throw Object.assign(new Error("Failed to dispatch Research task"), {
+            code: "EXECUTION_UNAVAILABLE",
+            status: 503,
+            cause: enqueueErr,
+          });
+        }
+        if (this.activeJobs.get(jobId) === job) this.activeJobs.delete(jobId);
+        job?.detachLease?.();
+      }
+      return {
+        jobId,
+        chatId: savedChat.id,
+        message: assistantMessage,
+      };
     }
 
     // Run execution asynchronously in background worker with dedicated execution context
@@ -960,25 +1049,38 @@ export class ResearchService {
     };
   }
 
-  async executeJob(jobId) {
+  async executeJob(jobId, { attemptId = null, isFinalAttempt = true, cloudTaskMode = false, externalSignal = null } = {}) {
     const job = this.activeJobs.get(jobId);
-    if (!job) return;
+    if (!job) return { outcome: "not_found" };
 
     let leaseTimer = null;
     let leaseToken = null;
     let completedPublished = false;
     let isRestart = false;
     let userCancelledAbort = false;
+    let taskResult = { outcome: "completed" };
     const leaseKey = `helmer:research:lease:${jobId}`;
+    const onExternalAbort = () => {
+      if (!job.abortController?.signal?.aborted) {
+        job.abortController?.abort(
+          externalSignal?.reason || Object.assign(new Error("Task aborted"), { code: "TASK_CLIENT_DISCONNECTED", transient: true }),
+        );
+      }
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort();
+      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
 
     if (this.redis?.isReady) {
-      leaseToken = randomUUID();
+      leaseToken = attemptId || randomUUID();
       job.researchLeaseToken = leaseToken;
       const acquired = await this.redis.set(leaseKey, leaseToken, { NX: true, PX: 60000 });
       if (!acquired) {
+        if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
         console.warn(`[Deep Research] Job ${jobId} already leased by another replica.`);
-        this.activeJobs.delete(jobId);
-        return;
+        if (this.activeJobs.get(jobId) === job) this.activeJobs.delete(jobId);
+        return { outcome: "lease_busy" };
       }
       leaseTimer = setInterval(async () => {
         try {
@@ -1192,7 +1294,10 @@ export class ResearchService {
       job.abortController.signal.throwIfAborted();
       await this.assertJobAuthorized?.(job);
       job.status = "completed";
-      if (await this.persistJobMessage(job) === false) return;
+      if (await this.persistJobMessage(job) === false) {
+        taskResult = { outcome: "completed", status: "completion_pending" };
+        return taskResult;
+      }
       completedPublished = true;
       markProviderCostMilestone(executionContext.getStore(), "ai_result_committed");
 
@@ -1205,20 +1310,53 @@ export class ResearchService {
         steps: job.steps,
       });
 
-      this.recordCompletion(job, response);
+      const completionHooks = this.recordCompletion(job, response);
+      if (cloudTaskMode && completionHooks) {
+        let hookTimer;
+        await Promise.race([
+          completionHooks,
+          new Promise((resolve) => {
+            hookTimer = setTimeout(resolve, 2000);
+            hookTimer.unref?.();
+          }),
+        ]).finally(() => clearTimeout(hookTimer));
+      }
+      taskResult = { outcome: "completed", status: "completed" };
     } catch (error) {
       const abortReason = job.abortController?.signal?.reason || error;
-      isRestart = abortReason?.code === "RESEARCH_RESTART";
-      userCancelledAbort = Boolean(job.userCancelled || abortReason?.code === "USER_CANCELLED");
+      const reasonCode = String(abortReason?.code || error?.code || "");
+      const isTransientRestart =
+        ["RESEARCH_RESTART", "SERVER_SHUTDOWN", "TASK_CLIENT_DISCONNECTED"].includes(reasonCode) ||
+        (cloudTaskMode && (abortReason?.transient === true || error?.transient === true));
+      const uncertainDispatch = Boolean(job.checkpoint?.synthesisDispatch && !job.checkpoint?.synthesis);
+      const canRetry = Boolean(cloudTaskMode && isTransientRestart && !isFinalAttempt && !uncertainDispatch && !job.userCancelled);
+      isRestart = !cloudTaskMode
+        ? reasonCode === "RESEARCH_RESTART"
+        : canRetry;
+      userCancelledAbort = Boolean(job.userCancelled || reasonCode === "USER_CANCELLED");
       const isAborted = Boolean(job.abortController?.signal?.aborted);
-      job.status = isRestart ? "pending" : isAborted ? "cancelled" : "failed";
-      job.error = isRestart
-        ? null
-        : isAborted
-          ? ui[normalizeLanguage(job.language)].researchWasCanceled
-          : error?.code === "GROUNDING_UNAVAILABLE"
-            ? copy.unverified
-            : copy.failed;
+      if (canRetry) {
+        job.status = "pending";
+        job.retryPending = true;
+        job.dispatchState = "retry_pending";
+        job.error = null;
+        taskResult = { outcome: "retry", status: "pending", code: reasonCode || "RESEARCH_RESTART" };
+      } else {
+        job.retryPending = false;
+        job.status = isRestart ? "pending" : (isTransientRestart ? "interrupted" : (isAborted ? "cancelled" : "failed"));
+        job.error = isRestart
+          ? null
+          : isAborted
+            ? ui[normalizeLanguage(job.language)].researchWasCanceled
+            : error?.code === "GROUNDING_UNAVAILABLE"
+              ? copy.unverified
+              : copy.failed;
+        taskResult = {
+          outcome: isRestart ? "retry" : (isTransientRestart ? "terminal_exhausted" : "domain_error"),
+          status: job.status,
+          code: uncertainDispatch ? "RESEARCH_DISPATCH_UNCERTAIN" : (reasonCode || "RESEARCH_FAILED"),
+        };
+      }
 
       if (!isRestart) {
         await this.rollbackJobArtifacts(job);
@@ -1238,6 +1376,7 @@ export class ResearchService {
         steps: job.steps,
       });
     } finally {
+      if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
       this.clearForegroundTimers(job);
       if (job.backgroundReservation) {
         if (completedPublished) {
@@ -1258,11 +1397,15 @@ export class ResearchService {
           { keys: [leaseKey], arguments: [leaseToken] }
         ).catch(() => {});
       }
+      if (cloudTaskMode && this.activeJobs.get(jobId) === job && job.status === "pending") {
+        this.activeJobs.delete(jobId);
+      }
       // Keep completed/failed job in memory for 1 hour to handle reconnects cleanly
       setTimeout(() => {
         if (this.activeJobs.get(jobId) === job) this.activeJobs.delete(jobId);
       }, 60 * 60 * 1000).unref();
     }
+    return taskResult;
   }
 
   broadcast(jobId, eventData) {
@@ -1454,34 +1597,34 @@ export class ResearchService {
 
     const isModelImprovement = job.modelImprovement === true;
     const isRestricted = true;
+    const pending = [];
 
     if (this.learningLoop) {
       const interactionId = this.learningLoop.createInteractionId();
-      logWithoutBlocking(
-        this.learningLoop.recordInteraction({
-          id: interactionId,
-          ownerId: job.ownerId,
-          mode: "ask_research",
-          taskType: "deep_research",
-          userPrompt: isRestricted ? "[Zəruri əməliyyat qeydi - Məzmun ötürülmür]" : job.prompt,
-          relevantContext: isRestricted ? null : { sourcesCount: job.sources?.length || 0 },
-          modelProvider: job.provider || "openai",
-          modelName: job.model || SOL_RESPONSES_MODEL,
-          modelResponse: isRestricted ? "[Məzmun gizlədilib - Töhfə deaktivdir]" : job.content,
-          usage,
-          latencyMs,
-          requestStatus: "success",
-          groundingActive: true,
-          onlyNecessaryData: isRestricted,
-          modelImprovement: isModelImprovement,
-          privacySnapshot: job.privacySnapshot,
-        }),
-        "Deep Research interaction logging",
-      );
+      const learningPromise = this.learningLoop.recordInteraction({
+        id: interactionId,
+        ownerId: job.ownerId,
+        mode: "ask_research",
+        taskType: "deep_research",
+        userPrompt: isRestricted ? "[Zəruri əməliyyat qeydi - Məzmun ötürülmür]" : job.prompt,
+        relevantContext: isRestricted ? null : { sourcesCount: job.sources?.length || 0 },
+        modelProvider: job.provider || "openai",
+        modelName: job.model || SOL_RESPONSES_MODEL,
+        modelResponse: isRestricted ? "[Məzmun gizlədilib - Töhfə deaktivdir]" : job.content,
+        usage,
+        latencyMs,
+        requestStatus: "success",
+        groundingActive: true,
+        onlyNecessaryData: isRestricted,
+        modelImprovement: isModelImprovement,
+        privacySnapshot: job.privacySnapshot,
+      });
+      logWithoutBlocking(learningPromise, "Deep Research interaction logging");
+      pending.push(learningPromise);
     }
 
     if (this.telemetryService) {
-      this.telemetryService
+      const telemetryPromise = this.telemetryService
         .trackAskQuery({
           ownerId: job.ownerId,
           model: job.model || SOL_RESPONSES_MODEL,
@@ -1496,10 +1639,13 @@ export class ResearchService {
           privacySnapshot: job.privacySnapshot,
         })
         .catch(() => {});
+      pending.push(telemetryPromise);
     }
+    return pending.length ? Promise.allSettled(pending) : Promise.resolve([]);
   }
 
   async resumeOrphanedJobs() {
+    if (this.cloudTasks?.isEnabled?.() || process.env.CLOUD_TASKS_ENABLED === "true") return;
     try {
       const allChats = await this.chatRepository.readAll();
       for (const chat of allChats) {

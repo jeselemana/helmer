@@ -1753,9 +1753,13 @@ export function createAgentWorkspace({
     }
   }
 
+  function isRunExecuting(status) {
+    return status === "working" || status === "queued" || status === "retry_pending";
+  }
+
   function getIndicatorState() {
     const hasAwaiting = activeRuns.some((r) => r?.status === "awaiting_approval");
-    const hasWorking = activeRuns.some((r) => r?.status === "working");
+    const hasWorking = activeRuns.some((r) => isRunExecuting(r?.status));
     const status = hasAwaiting ? "awaiting_approval" : hasWorking ? "working" : "idle";
     return { active: hasAwaiting || hasWorking, status, count: activeRuns.length };
   }
@@ -1775,7 +1779,7 @@ export function createAgentWorkspace({
 
   function upsertRunSnapshot(updatedRun) {
     if (!updatedRun?.runId) return;
-    const isActive = updatedRun.status === "working" || updatedRun.status === "awaiting_approval";
+    const isActive = isRunExecuting(updatedRun.status) || updatedRun.status === "awaiting_approval";
     const others = activeRuns.filter((r) => r.runId !== updatedRun.runId);
     activeRuns = isActive ? [updatedRun, ...others] : others;
     emitIndicator();
@@ -1851,7 +1855,7 @@ export function createAgentWorkspace({
       const latestRun = getLatestRunFromThread();
       if (rootContainer.classList.contains("is-empty")) {
         nextScroll.scrollTop = 0;
-      } else if (wasNearBottom && latestRun?.status === "working") {
+      } else if (wasNearBottom && isRunExecuting(latestRun?.status)) {
         nextScroll.scrollTop = nextScroll.scrollHeight;
       } else {
         nextScroll.scrollTop = prevScrollTop;
@@ -1967,13 +1971,25 @@ export function createAgentWorkspace({
               if (payload?.run) {
                 upsertRunSnapshot(payload.run);
                 repaint();
-                if (["done", "cancelled", "failed"].includes(payload.type)) {
+                if (
+                  ["done", "cancelled", "failed", "awaiting_approval"].includes(payload.type) ||
+                  payload.run.status === "awaiting_approval"
+                ) {
                   stopLiveSync();
                   void loadThreads();
                   return;
                 }
               }
             } catch {}
+          }
+        }
+        // Clean SSE EOF: clear stale streamRunId and poll if the run is still executing (e.g. Cloud Tasks retry).
+        if (!controller.signal.aborted && !isIdentityStale(epoch, expectedUserId) && streamRunId === runId) {
+          streamController = null;
+          streamRunId = null;
+          const current = getLatestRunFromThread();
+          if (current && current.runId === runId && isRunExecuting(current.status)) {
+            startPollingFallback();
           }
         }
       } catch (err) {
@@ -2062,7 +2078,7 @@ export function createAgentWorkspace({
       if (data?.thread) {
         activeThread = data.thread;
         const latest = getLatestRunFromThread();
-        if (latest && (latest.status === "working" || latest.status === "awaiting_approval")) {
+        if (latest && isRunExecuting(latest.status)) {
           ensureStreamForRun(latest.runId);
         }
       }
@@ -2541,7 +2557,7 @@ export function createAgentWorkspace({
       submitting = false;
       if (run) {
         upsertRunSnapshot(run);
-        if (run.status === "working" || run.status === "awaiting_approval") {
+        if (isRunExecuting(run.status)) {
           ensureStreamForRun(run.runId);
         }
       }
@@ -2644,7 +2660,7 @@ export function createAgentWorkspace({
       approvalNotes.delete(action.actionId);
       if (res?.run) {
         upsertRunSnapshot(res.run);
-        if (res.run.status === "working" || res.run.status === "awaiting_approval") {
+        if (isRunExecuting(res.run.status)) {
           ensureStreamForRun(res.run.runId);
         }
       }
@@ -2708,7 +2724,7 @@ export function createAgentWorkspace({
       clearBatchSelection(run.runId, group.groupKey);
       if (res?.run) {
         upsertRunSnapshot(res.run);
-        if (res.run.status === "working" || res.run.status === "awaiting_approval") {
+        if (isRunExecuting(res.run.status)) {
           ensureStreamForRun(res.run.runId);
         }
       }
@@ -2842,7 +2858,7 @@ export function createAgentWorkspace({
   }
 
   function buildStatusPill(status) {
-    const safeStatus = ["idle", "working", "awaiting_approval", "completed", "stopped", "failed"].includes(status) ? status : "idle";
+    const safeStatus = ["idle", "queued", "retry_pending", "working", "awaiting_approval", "completed", "stopped", "failed"].includes(status) ? status : "idle";
     const pill = el("span", `agent-status-pill is-${safeStatus}`);
     pill.append(el("span", "agent-status-dot"), el("span", "", t(`agent.status.${safeStatus}`)));
     return pill;
@@ -2853,7 +2869,7 @@ export function createAgentWorkspace({
   }
 
   function buildComposer({ isZeroState = false, activeRun = null } = {}) {
-    const isWorking = Boolean(activeRun && activeRun.status === "working");
+    const isWorking = Boolean(activeRun && isRunExecuting(activeRun.status));
     const form = /** @type {HTMLFormElement} */ (el("form", "ask-composer agent-ask-composer"));
     form.setAttribute("novalidate", "");
 
@@ -4069,7 +4085,7 @@ export function createAgentWorkspace({
       ? "google-drive"
       : (noticeData.source === "github" ? "github" : null);
     if (!source) return null;
-    if (run.status !== "working" && run.status !== "awaiting_approval") return null;
+    if (!isRunExecuting(run.status) && run.status !== "awaiting_approval") return null;
 
     const notice = el("div", "agent-large-source-notice");
     notice.setAttribute("role", "status");
@@ -4110,17 +4126,21 @@ export function createAgentWorkspace({
       : [];
 
     // 1. Live single-line working indicator (shows context only when actually reading context)
-    if (run.status === "working") {
+    if (isRunExecuting(run.status)) {
       const liveRow = el("div", "agent-live-status");
       const liveLeft = el("div", "agent-live-status-left");
       const latestStep = steps.length > 0 ? steps[steps.length - 1] : null;
       const hintText = run.statusHintKey && run.statusHintKey.startsWith("agent.statusHints.")
         ? t(run.statusHintKey)
         : "";
-      const liveText = (run.workingNote && run.workingNote.trim())
-        || (latestStep ? t(`agent.tools.${latestStep.toolName}`) : hintText || t("agent.statusHints.responding"));
+      const liveText = run.status === "queued"
+        ? t("agent.status.queued")
+        : run.status === "retry_pending"
+          ? t("agent.status.retry_pending")
+          : ((run.workingNote && run.workingNote.trim())
+            || (latestStep ? t(`agent.tools.${latestStep.toolName}`) : hintText || t("agent.statusHints.responding")));
       liveLeft.append(
-        el("span", "agent-status-dot is-working"),
+        el("span", `agent-status-dot is-${run.status}`),
         el("span", "agent-live-status-text", liveText)
       );
       liveRow.appendChild(liveLeft);
@@ -4163,7 +4183,7 @@ export function createAgentWorkspace({
       block.appendChild(wrap);
     }
 
-    if (run.status !== "working" && visibleCompletedSteps.length > 0) {
+    if (!isRunExecuting(run.status) && visibleCompletedSteps.length > 0) {
       // 2. Collapsed-by-default thin disclosure row once finished or paused (non-GitHub steps only)
       const isExpanded = expandedRuns.has(run.runId);
       const disclosure = el("div", `agent-steps-disclosure${isExpanded ? " is-expanded" : ""}`);

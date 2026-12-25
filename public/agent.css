@@ -377,14 +377,20 @@
   flex-shrink: 0;
 }
 
-.agent-status-pill.is-working {
+.agent-status-pill.is-working,
+.agent-status-pill.is-queued,
+.agent-status-pill.is-retry_pending {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 26%, transparent);
   color: var(--accent);
 }
 
 .agent-status-pill.is-working .agent-status-dot,
-.agent-status-dot.is-working {
+.agent-status-pill.is-queued .agent-status-dot,
+.agent-status-pill.is-retry_pending .agent-status-dot,
+.agent-status-dot.is-working,
+.agent-status-dot.is-queued,
+.agent-status-dot.is-retry_pending {
   background: var(--accent);
   animation: agent-dot-pulse 1.8s ease-in-out infinite;
 }

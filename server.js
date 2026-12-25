@@ -8,6 +8,7 @@ import { createAskHandler, createAskCancelHandler } from './src/http/ask-handler
 import { createAskRunStreamHandler } from './src/http/ask-run-stream.js';
 import { createAskResponsesService } from './src/services/ai/ask-responses.js';
 import { createAskRunManager } from './src/services/ai/ask-run-manager.js';
+import { createAskWorker } from './src/services/ai/ask-worker.js';
 import { readTenantObject } from "./src/http/r2-storage.js";
 import { z } from "zod";
 import { EmptyBodySchema } from "./src/domain/strategy.js";
@@ -74,6 +75,9 @@ import { DistributedResearchService as ResearchService } from "./src/services/ai
 import { createResearchRouter } from "./src/http/research-router.js";
 import { createAgentService } from "./src/services/ai/agent-service.js";
 import { createAgentRouter } from "./src/http/agent-router.js";
+import { createCloudTasksService } from "./src/services/infra/cloud-tasks.js";
+import { createInternalTasksRouter } from "./src/http/internal-tasks-router.js";
+import { coordinateServerShutdown } from "./src/services/infra/shutdown.js";
 import { createGitHubConnector } from "./src/services/connectors/github-connector.js";
 import { createGoogleDriveConnector } from "./src/services/connectors/google-drive-connector.js";
 import { createConnectorsRouter } from "./src/http/connectors-router.js";
@@ -116,6 +120,15 @@ await ensureStartupRedisConnection(redis, process.env);
 
 const app = express();
 app.disable("x-powered-by");
+const cloudTasks = createCloudTasksService();
+// Mount Cloud Tasks worker endpoints BEFORE session/auth, CORS, CSRF, public rate-limiter and aiPolicy.
+let internalTasksHandler = null;
+app.use("/internal/tasks", (req, res, next) => {
+  if (!internalTasksHandler) {
+    return res.status(503).json({ code: "INTERNAL_TASKS_NOT_READY" });
+  }
+  return internalTasksHandler(req, res, next);
+});
 const trustProxyHopsRaw = Number(process.env.TRUST_PROXY_HOPS);
 const trustProxyHops = Number.isInteger(trustProxyHopsRaw) && trustProxyHopsRaw >= 0 && trustProxyHopsRaw <= 5 ? trustProxyHopsRaw : 1;
 app.set("trust proxy", localRuntime ? false : trustProxyHops);
@@ -651,6 +664,8 @@ const strategyRouter = createStrategyRouter(strategyRepository, learningLoop, {
   telemetryService, redis, pubsubHub, buildJobStore, splitView,
   buildCompletionEmails,
   backgroundExecutionLimiter,
+  cloudTasks,
+  userRepository,
   detachBuildOnDisconnect: BUILD_BACKGROUND_EXECUTION_ENABLED,
   preflightProviderCheck: true,
   hasActiveJobForOwner: ownerId => researchService.hasActiveJobForOwner(ownerId),
@@ -1200,10 +1215,23 @@ function foregroundAskRateLimit(req, res, next) {
 }
 
 const generateAsk = createAskResponsesService();
+const askWorker = createAskWorker({
+  chatRepository,
+  learningLoop,
+  telemetryService,
+  generateAsk,
+  sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
+  askRunManager,
+  redis,
+  userRepository,
+  aiPolicy,
+  cleanupQueue,
+});
 
 const researchService = new ResearchService({
   jobStore: researchJobStore, redis, pubsubHub, userRepository, authStore,
   backgroundExecutionLimiter,
+  cloudTasks,
   acceptNewJobs: Boolean(openai),
   openAIClient: openai,
   chatRepository,
@@ -1242,6 +1270,16 @@ const agentService = createAgentService({
   aiPolicy,
   learningLoop,
   telemetryService,
+  cloudTasks,
+  userRepository,
+});
+internalTasksHandler = createInternalTasksRouter({
+  redis,
+  agentService,
+  researchService,
+  buildWorker: strategyRouter.buildWorker,
+  askWorker,
+  isShuttingDown: () => shuttingDown,
 });
 app.use("/api/agent", createAgentRouter({
   agentService,
@@ -1280,6 +1318,9 @@ app.post("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowPar
   generateAsk,
   cleanupQueue,
   askRunManager,
+  cloudTasks,
+  askWorker,
+  redis,
 }));
 
 // 🧠 ADMIN PANEL – YALNIZ SƏNİN ÜÇÜN
@@ -1442,6 +1483,11 @@ async function startServer() {
     buildCompletionEmails.start();
     console.log(`✅ Helmer is live on port ${PORT}`);
   });
+  // Node 24 defaults requestTimeout to 300s (5m); raise above Cloud Tasks HTTP max (1800s).
+  server.requestTimeout = 1_920_000;
+  server.timeout = 0;
+  server.headersTimeout = 65_000;
+  server.keepAliveTimeout = 61_000;
 
   // Keep-alive self-ping is disabled on Cloud Run (K_SERVICE) and local runtime.
   const keepAlive = (localRuntime || process.env.K_SERVICE) ? null : setInterval(() => {
@@ -1470,14 +1516,17 @@ async function startServer() {
     const strategyShutdown = strategyRouter.shutdown?.({ commitGraceMs: 4500, abortGraceMs: 3000 }).catch(error => console.error('Strategy shutdown failed', { code: error?.code })) || Promise.resolve();
     const researchShutdown = researchService.shutdown({ drainMs: 4500 }).catch(error => console.error('Research shutdown failed', { code: error?.code }));
     const agentShutdown = agentService.shutdown({ drainMs: 3500 }).catch(error => console.error('Agent shutdown failed', { code: error?.code }));
+    const internalTasksDrain = internalTasksHandler?.drain?.({ drainMs: 4500 }).catch(error => console.error('Internal tasks drain failed', { code: error?.code })) || Promise.resolve();
     const splitShutdown = Promise.resolve().then(() => splitView.shutdown?.()).catch(() => {});
     const cleanupShutdown = cleanupQueue.shutdown?.({ drainMs: 1500 }).catch(() => {}) || Promise.resolve();
     const emailShutdown = emailService.drain?.(1500).catch(() => {}) || Promise.resolve();
 
+    let shutdownCoordinator = null;
     const finishExit = async () => {
       if (exitStarted) return;
       exitStarted = true;
-      await Promise.allSettled([askShutdown, strategyShutdown, researchShutdown, agentShutdown, splitShutdown, cleanupShutdown, emailShutdown]);
+      shutdownCoordinator?.clearTimers?.();
+      await Promise.allSettled([askShutdown, strategyShutdown, researchShutdown, agentShutdown, internalTasksDrain, splitShutdown, cleanupShutdown, emailShutdown]);
       await pubsubHub.shutdown().catch(() => {});
       if (redis?.isOpen) {
         await Promise.race([
@@ -1487,11 +1536,14 @@ async function startServer() {
       }
       process.exit(0);
     };
-    server.close(() => { void finishExit(); });
-    server.closeIdleConnections?.();
-    // Close active SSE/keep-alive streams cleanly before Cloud Run's 10s SIGKILL window.
-    setTimeout(() => { server.closeAllConnections?.(); }, 5_500).unref();
-    setTimeout(() => { void finishExit(); }, 8_500).unref();
+    shutdownCoordinator = coordinateServerShutdown({
+      server,
+      drains: [askShutdown, strategyShutdown, researchShutdown, agentShutdown, internalTasksDrain],
+      postDrainCloseDelayMs: 100,
+      closeAllBackstopMs: 5_500,
+      hardExitBackstopMs: 8_500,
+      finishExit,
+    });
   };
   process.once("SIGTERM", () => shutdown("SIGTERM"));
   process.once("SIGINT", () => shutdown("SIGINT"));

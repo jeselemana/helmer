@@ -602,10 +602,16 @@ export class AiPolicy {
         req.securityContext.signal = controller.signal;
         req.securityContext.assertLease = lease.assertOwned;
         let memoryTimer;
+        let leaseReleased = false;
+        const releaseOwnerLeaseOnly = async () => {
+          if (leaseReleased) return;
+          leaseReleased = true;
+          await lease.release();
+        };
         const releaseLease = async () => {
           clearTimeout(memoryTimer);
           controller.abort();
-          await lease.release();
+          await releaseOwnerLeaseOnly();
         };
         const requestTimeout = aiRequestTimeoutMs(req);
         if (requestTimeout !== null) {
@@ -641,6 +647,11 @@ export class AiPolicy {
           memoryTimer = setTimeout(() => controller.abort(fail('EXECUTION_TIMEOUT')), buildConfig.executionTimeoutMs);
           memoryTimer.unref?.();
           return { signal: controller.signal, assertOwned: lease.assertOwned, release: releaseLease };
+        };
+        req.securityContext.releaseExecutionLeaseForCloudTasks = async () => {
+          req.securityContext.isBackgroundJob = false;
+          req.securityContext.detachedBackground = false;
+          await releaseOwnerLeaseOnly();
         };
         const finishRequest = () => {
           if (!req.securityContext.isBackgroundJob && !askBackgroundActive) void releaseLease();
@@ -680,25 +691,12 @@ export class AiPolicy {
           } catch { throw fail('EXECUTION_UNAVAILABLE'); }
         };
       }
-      const finish = async () => {
-        if (finished) return; finished = true;
-        clearTimeout(timer);
-        controller?.abort();
-        const canRetryAfterPreCommitFailure =
-          handlerEntered &&
-          !replayResult &&
-          (res.statusCode >= 500 || req.securityContext?.preCommitFailure || req.securityContext?.explicitCancel || (isAsk && (req.securityContext?.askTerminalFailure || res.destroyed || req.aborted))) &&
-          !req.securityContext?.mutationPending &&
-          !req.securityContext?.mutationCommitted &&
-          !req.securityContext?.isBackgroundJob;
-        const finalState = replayResult
-          ? 'completed'
-          : !handlerEntered
-            ? 'rejected'
-            : canRetryAfterPreCommitFailure
-              ? 'retryable'
-              : 'started';
-        if (requestKey && requestRecord && !(idempotentPersisted && replayResult)) await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; redis.call('set',KEYS[1],ARGV[2],'EX',900); return 1", { keys: [requestKey], arguments: [requestRecord, JSON.stringify({ state: finalState, fingerprint, result: replayResult })] }).catch(() => {});
+      let renewal;
+      let ownerLeasesReleased = false;
+      const releaseOwnerLeasesOnly = async () => {
+        if (ownerLeasesReleased) return;
+        ownerLeasesReleased = true;
+        clearInterval(renewal);
         const releaseOps = [];
         if (lock) {
           if (lockLane) {
@@ -736,6 +734,28 @@ export class AiPolicy {
           if (ownerKey) this.releasingOwnerLocks.set(ownerKey, releasePromise);
           await releasePromise;
         }
+      };
+      const finish = async () => {
+        if (finished) return; finished = true;
+        clearInterval(renewal);
+        clearTimeout(timer);
+        controller?.abort();
+        const canRetryAfterPreCommitFailure =
+          handlerEntered &&
+          !replayResult &&
+          (res.statusCode >= 500 || req.securityContext?.preCommitFailure || req.securityContext?.explicitCancel || (isAsk && (req.securityContext?.askTerminalFailure || res.destroyed || req.aborted))) &&
+          !req.securityContext?.mutationPending &&
+          !req.securityContext?.mutationCommitted &&
+          !req.securityContext?.isBackgroundJob;
+        const finalState = replayResult
+          ? 'completed'
+          : !handlerEntered
+            ? 'rejected'
+            : canRetryAfterPreCommitFailure
+              ? 'retryable'
+              : 'started';
+        if (requestKey && requestRecord && !(idempotentPersisted && replayResult)) await this.redis.eval("if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end; redis.call('set',KEYS[1],ARGV[2],'EX',900); return 1", { keys: [requestKey], arguments: [requestRecord, JSON.stringify({ state: finalState, fingerprint, result: replayResult })] }).catch(() => {});
+        await releaseOwnerLeasesOnly();
       };
       let timer;
       try {
@@ -909,7 +929,7 @@ export class AiPolicy {
         };
         req.securityContext.route = reqPath;
         req.securityContext.controller = controller; req.securityContext.signal = controller.signal;
-        const renewal = setInterval(async () => {
+        renewal = setInterval(async () => {
           try {
             const ok = sharedAskLease
               ? await sharedAskLease.renew()
@@ -950,6 +970,11 @@ export class AiPolicy {
             assertOwned: req.securityContext.assertLease,
             release: async () => { clearInterval(renewal); await finish(); },
           };
+        };
+        req.securityContext.releaseExecutionLeaseForCloudTasks = async () => {
+          req.securityContext.isBackgroundJob = false;
+          req.securityContext.detachedBackground = false;
+          await releaseOwnerLeasesOnly();
         };
         const finishRequest = () => {
           if (!req.securityContext.isBackgroundJob && !askBackgroundActive) { clearInterval(renewal); void finish(); }

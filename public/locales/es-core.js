@@ -314,6 +314,8 @@ export default {
     },
     "status": {
       "idle": "Listo",
+      "queued": "En cola",
+      "retry_pending": "Reintentando",
       "working": "Trabajando",
       "awaiting_approval": "Te necesita",
       "completed": "Hecho",

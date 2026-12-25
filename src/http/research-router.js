@@ -282,13 +282,25 @@ export function createResearchRouter({ researchService, chatRepository = undefin
       unsubscribe?.();
       if (streamAttached) {
         streamAttached = false;
-        researchService.detachForegroundStream?.(jobId, ownerId);
+        if (typeof researchService.detachForegroundStreamAsync === "function") {
+          void researchService.detachForegroundStreamAsync(jobId, ownerId);
+        } else {
+          researchService.detachForegroundStream?.(jobId, ownerId);
+        }
       }
     };
-    const close = () => {
+    const close = async () => {
       if (closed || ending) return;
       ending = true;
       clearInterval(heartbeat);
+      if (streamAttached) {
+        streamAttached = false;
+        if (typeof researchService.detachForegroundStreamAsync === "function") {
+          await researchService.detachForegroundStreamAsync(jobId, ownerId).catch(() => {});
+        } else {
+          researchService.detachForegroundStream?.(jobId, ownerId);
+        }
+      }
       if (!res.writableEnded && !res.destroyed) res.end();
     };
     res.once("close", cleanup);
