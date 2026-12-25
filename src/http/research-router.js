@@ -123,6 +123,7 @@ export function createResearchRouter({ researchService, chatRepository = undefin
         });
       }
       if (error?.code === "EXECUTION_REVOKED" || error?.status === 403) {
+        console.warn("[Research Router] Create rejected:", { code: error?.code, status: error?.status });
         return res.status(403).json({
           error: "Seçilmiş kontekstə giriş icazəsi ləğv edilib.",
           code: "EXECUTION_REVOKED",

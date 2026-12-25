@@ -1843,7 +1843,7 @@ test("Security Audit 2: Parallel promotion race at 7/8 quota & cross-replica Res
       headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID(), "X-Test-Owner": h.ownerA },
       body: JSON.stringify({ prompt: "Cross-replica foreground SSE at 8/8" }),
     });
-    assert.equal(createRes.status, 202);
+    assert.equal(createRes.status, 202, await createRes.clone().text());
     const { jobId: fgJobId } = await createRes.json();
     const crossSse = await fetch(`${r1}/api/ask/research/jobs/${fgJobId}/stream`, { headers: { "X-Test-Owner": h.ownerA } });
     await resStarted.promise;
@@ -1861,7 +1861,7 @@ test("Security Audit 2: Parallel promotion race at 7/8 quota & cross-replica Res
       headers: { "Content-Type": "application/json", "Idempotency-Key": randomUUID(), "X-Test-Owner": h.ownerA },
       body: JSON.stringify({ prompt: "Cross-replica aborted SSE at 8/8" }),
     });
-    assert.equal(createRes2.status, 202);
+    assert.equal(createRes2.status, 202, await createRes2.clone().text());
     const { jobId: abortJobId } = await createRes2.json();
     const sseAbort = new AbortController();
     const crossSse2 = await fetch(`${r1}/api/ask/research/jobs/${abortJobId}/stream`, {
