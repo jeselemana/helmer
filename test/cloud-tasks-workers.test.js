@@ -33,6 +33,16 @@ import { FileChatRepository } from "../src/repositories/file-chat-repository.js"
 import { DurableStore } from "../src/services/security/durable-store.js";
 import { ResearchJobStore } from "../src/services/security/research-job-store.js";
 import { createAgentService } from "../src/services/ai/agent-service.js";
+import { createAskRunManager } from "../src/services/ai/ask-run-manager.js";
+import {
+  ASK_TASK_INPUT_MAX_BYTES,
+  ASK_TASK_INPUT_TTL_SECONDS,
+  askTaskInputKey,
+  createAskWorker,
+} from "../src/services/ai/ask-worker.js";
+import { createAskHandler } from "../src/http/ask-handler.js";
+import { createAskResponsesService } from "../src/services/ai/ask-responses.js";
+import { ASK_HELIUM_MODEL } from "../src/services/ai/ask-helium.js";
 import { BuildCompletionEmails } from "../src/services/build-completion-emails.js";
 import { strategyFixture } from "./helpers/build-fixtures.js";
 
@@ -2170,4 +2180,737 @@ test("22. Build AiPolicy Cloud Tasks handoff releases build lane lease while SSE
   assert.equal(buildLeaseDuringOpenStream, null, "Build lane lease must be released while SSE stream stays open");
   assert.equal(streamSignalAbortedAfterEnqueue, false, "req.securityContext.signal must NOT abort during open SSE handoff");
   assert.equal(workerOutcome?.outcome, "completed", "Cloud Tasks worker must complete on attempt 1 without lease_busy");
+});
+
+function createAskFakeRedis() {
+  const base = createLaneAwareFakeRedis();
+  const store = base._rawStore;
+  const setCalls = [];
+  const zsets = new Map();
+  const published = [];
+  const origSet = base.set.bind(base);
+  const origEval = base.eval.bind(base);
+
+  base.set = async (key, value, opts = {}) => {
+    setCalls.push({ key, opts });
+    return origSet(key, value, opts);
+  };
+  base.publish = async (channel, payload) => {
+    published.push({ channel, payload });
+    return 1;
+  };
+  base.zRem = async (key, member) => {
+    const s = zsets.get(key);
+    if (!s) return 0;
+    return s.delete(member) ? 1 : 0;
+  };
+  base.eval = async (script, opts = {}) => {
+    const { keys = [], arguments: args = [] } = opts;
+    // admitSharedAskAtomic
+    if (script.includes("return {'OK'}")) {
+      const requestKey = keys[1];
+      const ownerKey = keys[4];
+      const zKey = keys[5];
+      const [candidate, token, _win, _l1, _l2, barrier, leaseMs] = args;
+      const existing = store.get(requestKey);
+      if (existing) return ["EXISTS", existing];
+      const owner = store.get(ownerKey);
+      if (owner && owner !== barrier) return ["BUSY"];
+      store.set(requestKey, candidate);
+      let s = zsets.get(zKey);
+      if (!s) { s = new Map(); zsets.set(zKey, s); }
+      s.set(token, Date.now() + Number(leaseMs));
+      store.set(ownerKey, barrier);
+      return ["OK"];
+    }
+    // registerRun / registerQueuedRun atomic Lua
+    if (script.includes("local raw = redis.call('get', KEYS[3])")) {
+      if (keys[0] && store.get(keys[0])) return 0;
+      if (keys[1] && store.get(keys[1])) return 0;
+      store.set(keys[3], args[1]);
+      store.set(keys[4], args[1]);
+      if (keys[5]) store.set(keys[5], args[1]);
+      return 1;
+    }
+    // acquireSharedAskLease
+    if (script.includes("zremrangebyscore") && script.includes("zadd") && !script.includes("zscore")) {
+      const ownerKey = keys[0];
+      const zKey = keys[1];
+      const [barrier, token, leaseMs] = args;
+      const owner = store.get(ownerKey);
+      if (owner && owner !== barrier) return 0;
+      let s = zsets.get(zKey);
+      if (!s) { s = new Map(); zsets.set(zKey, s); }
+      s.set(token, Date.now() + Number(leaseMs));
+      store.set(ownerKey, barrier);
+      return 1;
+    }
+    // sharedAskLease isOwned / renew
+    if (script.includes("zscore")) {
+      const ownerKey = keys[0];
+      const zKey = keys[1];
+      const [barrier, token, leaseMs] = args;
+      const s = zsets.get(zKey);
+      const exp = s?.get(token);
+      if (store.get(ownerKey) !== barrier || !exp || exp <= Date.now()) return 0;
+      if (script.includes("zadd") && s) s.set(token, Date.now() + Number(leaseMs));
+      return 1;
+    }
+    // sharedAskLease release
+    if (script.includes("zrem") && script.includes("zcard")) {
+      const ownerKey = keys[0];
+      const zKey = keys[1];
+      const [barrier, token] = args;
+      const s = zsets.get(zKey);
+      s?.delete(token);
+      if (store.get(ownerKey) === barrier && (!s || s.size === 0)) {
+        store.delete(ownerKey);
+      }
+      return 1;
+    }
+    // AiPolicy rate-limit sorted-set script
+    if (script.includes("reserveMinuteRate") || script.includes("oldest")) {
+      return 0;
+    }
+    // ask-run-manager cancel cleanup (safeRedisDelIfEqual)
+    if (script.includes("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1])")) {
+      if (store.get(keys[0]) === args[0]) {
+        store.delete(keys[0]);
+        return 1;
+      }
+      return 0;
+    }
+    return origEval(script, opts);
+  };
+  base._setCalls = setCalls;
+  base._published = published;
+  return base;
+}
+
+function makeFakeLearningLoop() {
+  const interactions = [];
+  const signals = [];
+  return {
+    interactions,
+    signals,
+    createInteractionId: () => randomUUID(),
+    async recordInteraction(entry) {
+      interactions.push(entry);
+      return entry;
+    },
+    async recordSignal(id, ownerId, patch) {
+      signals.push({ id, ownerId, patch });
+    },
+  };
+}
+
+function makeFakeTelemetry() {
+  const calls = [];
+  return {
+    calls,
+    async trackAskQuery(entry) {
+      calls.push(entry);
+    },
+  };
+}
+
+test("23. Registered Ask enqueue: <1KB base64 payload, ask-<runId>-start, dispatchDeadline 300s, ALREADY_EXISTS dedupe, and AiPolicy releaseExecutionLeaseForCloudTasks handoff", async (t) => {
+  const captured = [];
+  let dupMode = false;
+  const client = createRestTasksClient({
+    auth: { getAccessToken: async () => "mock-token" },
+    apiOrigin: "https://cloudtasks.googleapis.com",
+    fetchImpl: async (_url, init) => {
+      const parsed = JSON.parse(init.body);
+      captured.push(parsed.task);
+      if (dupMode) {
+        return new Response(JSON.stringify({ error: { status: "ALREADY_EXISTS", message: "exists" } }), { status: 409 });
+      }
+      return new Response(JSON.stringify({ name: parsed.task.name }), { status: 200 });
+    },
+  });
+  const ct = createCloudTasksService({ env: VALID_TASKS_ENV, tasksClient: client });
+  const runId = randomUUID();
+  const chatId = randomUUID();
+  const res1 = await ct.enqueueAskTask({ ownerId: "usr_1", runId, chatId });
+  assert.equal(res1.deduplicated, false);
+  assert.equal(res1.taskId, `ask-${runId}-start`);
+  assert.equal(captured[0].dispatchDeadline, "300s");
+  assert.equal(captured[0].httpRequest.dispatchDeadline, undefined);
+  assert.equal(captured[0].httpRequest.url, `${VALID_TASKS_ENV.INTERNAL_TASK_BASE_URL}/internal/tasks/ask-run`);
+  const decoded = Buffer.from(captured[0].httpRequest.body, "base64").toString("utf8");
+  assert.ok(Buffer.byteLength(decoded, "utf8") < 1024);
+  assert.deepEqual(Object.keys(JSON.parse(decoded)).sort(), ["chatId", "dispatchedAt", "ownerId", "runId"]);
+
+  dupMode = true;
+  const res2 = await ct.enqueueAskTask({ ownerId: "usr_1", runId, chatId });
+  assert.equal(res2.deduplicated, true);
+
+  // Verify AiPolicy handoff releases sharedAskLease without aborting req.securityContext.signal
+  const redis = createAskFakeRedis();
+  const aiPolicy = new AiPolicy({
+    redis,
+    env: { ...process.env, NODE_ENV: "test", SESSION_SECRET: "test-secret-0123456789" },
+    allowParallelAskChats: true,
+  });
+  const ownerId = randomUUID();
+  const user = { id: ownerId, email: "ask@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1 };
+  let abortedDuringHandoff = null;
+  let leaseAfterHandoff = "unset";
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = user;
+    req.ownerId = ownerId;
+    req.auth = { user };
+    req.securityContext = { ownerId, userId: ownerId, sessionId: "s-1" };
+    next();
+  });
+  app.use(aiPolicy.middleware());
+  app.post("/api/ask", async (req, res) => {
+    await req.securityContext.releaseExecutionLeaseForCloudTasks();
+    abortedDuringHandoff = req.securityContext.signal.aborted;
+    leaseAfterHandoff = await redis.get(`security:owner-execution:${ownerId}`);
+    res.status(200).json({ ok: true });
+  });
+  const { baseUrl } = await startTestApp(t, app, "/");
+  const hRes = await fetch(`${baseUrl}/api/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": `ask-handoff-${randomUUID().replace(/-/g, "").slice(0, 16)}` },
+    body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+  });
+  assert.equal(hRes.status, 200);
+  assert.equal(abortedDuringHandoff, false);
+  assert.equal(leaseAfterHandoff, null);
+});
+
+test("24. POST /api/ask Cloud Tasks proxy preserves SSE stream and non-stream JSON 200 contracts", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-ask-proxy-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createAskFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const askRunManager = createAskRunManager({ redis });
+  t.after(() => askRunManager.dispose());
+  const learningLoop = makeFakeLearningLoop();
+  const telemetryService = makeFakeTelemetry();
+  const ownerId = randomUUID();
+  const user = { id: ownerId, email: "ask@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1, privacyEpoch: 0, settings: { modelImprovement: true } };
+
+  const askWorker = createAskWorker({
+    chatRepository: chatRepo,
+    learningLoop,
+    telemetryService,
+    askRunManager,
+    redis,
+    userRepository: { findById: async () => user },
+    sanitizeGroundingMetadata: (m) => m,
+    generateAsk: async ({ onChunk }) => {
+      await onChunk?.("Hel");
+      await onChunk?.("lo!");
+      return { text: "Hello!", provider: "openai", model: "gpt-6.1-terra", usage: { total_tokens: 10 } };
+    },
+  });
+
+  const cloudTasks = {
+    isEnabled: () => true,
+    enqueueAskTask: async (args) => {
+      setTimeout(() => {
+        void askWorker.executeQueuedTask({ ...args, attemptId: randomUUID(), isFinalAttempt: true });
+      }, 20);
+      return { ok: true, taskId: `ask-${args.runId}-start` };
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = user;
+    req.ownerId = ownerId;
+    req.auth = { user };
+    req.securityContext = {
+      ownerId, userId: ownerId, sessionId: "s-1",
+      markMutationPending() {},
+      releaseExecutionLeaseForCloudTasks: async () => {},
+    };
+    next();
+  });
+  app.post("/api/ask", createAskHandler({
+    chatRepository: chatRepo,
+    learningLoop,
+    telemetryService,
+    sanitizeGroundingMetadata: (m) => m,
+    generateAsk: async () => { throw new Error("Must not execute inline when Cloud Tasks enabled"); },
+    configured: () => true,
+    askRunManager,
+    cloudTasks,
+    askWorker,
+    redis,
+  }));
+
+  const { baseUrl } = await startTestApp(t, app, "/");
+
+  // SSE stream contract
+  const sseRes = await fetch(`${baseUrl}/api/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream", "Idempotency-Key": `ask-sse-${randomUUID().replace(/-/g, "").slice(0, 16)}` },
+    body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "say hello" }] }),
+  });
+  assert.equal(sseRes.status, 200);
+  assert.ok(sseRes.headers.get("content-type")?.includes("text/event-stream"));
+  assert.ok(sseRes.headers.get("x-helmer-ask-run-id"));
+  const sseText = await sseRes.text();
+  assert.match(sseText, /"chunk":"Hel"/);
+  assert.match(sseText, /"chunk":"lo!"/);
+  assert.match(sseText, /"done":true/);
+
+  // Non-stream JSON contract
+  const jsonRes = await fetch(`${baseUrl}/api/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": `ask-json-${randomUUID().replace(/-/g, "").slice(0, 16)}` },
+    body: JSON.stringify({ stream: false, messages: [{ role: "user", content: "say hello json" }] }),
+  });
+  assert.equal(jsonRes.status, 200);
+  const jsonBody = await jsonRes.json();
+  assert.equal(jsonBody.reply, "Hello!");
+  assert.equal(jsonBody.done, true);
+  assert.ok(jsonBody.chat?.id);
+});
+
+test("25. Ask pre-enqueue disconnect skips enqueue and SSE proxy disconnect lets worker complete and persist", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-ask-disc-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createAskFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const askRunManager = createAskRunManager({ redis });
+  t.after(() => askRunManager.dispose());
+  const learningLoop = makeFakeLearningLoop();
+  const telemetryService = makeFakeTelemetry();
+  const ownerId = randomUUID();
+  const user = { id: ownerId, email: "disc@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1, privacyEpoch: 0, settings: { modelImprovement: false } };
+
+  let enqueueCount = 0;
+  let capturedTask = null;
+  let workerFinished = false;
+  const askWorker = createAskWorker({
+    chatRepository: chatRepo,
+    learningLoop,
+    telemetryService,
+    askRunManager,
+    redis,
+    userRepository: { findById: async () => user },
+    sanitizeGroundingMetadata: (m) => m,
+    generateAsk: async ({ onChunk }) => {
+      await new Promise((r) => setTimeout(r, 120));
+      await onChunk?.("6");
+      return { text: "6", provider: "openai", model: "gpt-6.1-terra", usage: { total_tokens: 5 } };
+    },
+  });
+
+  // Pre-enqueue disconnect: enqueue must NOT be called, queued run and Redis input cleaned
+  const preReq = {
+    ownerId, user, auth: { user }, aborted: true,
+    body: { stream: true, messages: [{ role: "user", content: "hi" }] },
+    headers: { accept: "text/event-stream", "idempotency-key": `ask-pre-${randomUUID().replace(/-/g, "").slice(0, 16)}` },
+    get: (k) => preReq.headers[k.toLowerCase()],
+    securityContext: { ownerId, userId: ownerId },
+    on() {}, off() {}, once() {},
+  };
+  const preRes = {
+    destroyed: true, writableEnded: false, headersSent: false,
+    setHeader() {}, status() { return this; }, json() { return this; }, end() {}, on() {}, off() {}, once() {},
+  };
+  const preHandler = createAskHandler({
+    chatRepository: chatRepo, learningLoop, telemetryService,
+    sanitizeGroundingMetadata: (m) => m,
+    generateAsk: async () => { throw new Error("nope"); },
+    configured: () => true,
+    askRunManager, askWorker, redis,
+    cloudTasks: { isEnabled: () => true, enqueueAskTask: async () => { enqueueCount += 1; return { ok: true }; } },
+  });
+  await preHandler(preReq, preRes);
+  assert.equal(enqueueCount, 0, "Pre-enqueue disconnect must skip enqueue");
+
+  // SSE proxy disconnect after enqueue: worker still finishes and persists
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = user; req.ownerId = ownerId; req.auth = { user };
+    req.securityContext = { ownerId, userId: ownerId, sessionId: "s-disc", markMutationPending() {}, releaseExecutionLeaseForCloudTasks: async () => {} };
+    next();
+  });
+  app.post("/api/ask", createAskHandler({
+    chatRepository: chatRepo, learningLoop, telemetryService,
+    sanitizeGroundingMetadata: (m) => m,
+    generateAsk: async () => { throw new Error("nope"); },
+    configured: () => true,
+    askRunManager, askWorker, redis,
+    cloudTasks: {
+      isEnabled: () => true,
+      enqueueAskTask: async (args) => {
+        capturedTask = args;
+        setTimeout(() => {
+          void askWorker.executeQueuedTask({ ...args, attemptId: randomUUID(), isFinalAttempt: true }).then(() => { workerFinished = true; });
+        }, 80);
+        return { ok: true, taskId: `ask-${args.runId}-start` };
+      },
+    },
+  }));
+  const { baseUrl } = await startTestApp(t, app, "/");
+  const abortCtrl = new AbortController();
+  const fetchPromise = fetch(`${baseUrl}/api/ask`, {
+    method: "POST",
+    signal: abortCtrl.signal,
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream", "Idempotency-Key": `ask-pdisc-${randomUUID().replace(/-/g, "").slice(0, 16)}` },
+    body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "3+3" }] }),
+  }).catch(() => null);
+  await new Promise((r) => setTimeout(r, 25));
+  abortCtrl.abort();
+  await fetchPromise;
+
+  const deadline = Date.now() + 2000;
+  while (!workerFinished && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(workerFinished, true);
+  assert.ok(capturedTask?.runId);
+  const finalSnap = await askRunManager.getRun(ownerId, capturedTask.runId);
+  assert.equal(finalSnap?.status, "completed");
+  assert.equal(finalSnap?.partialContent, "6");
+  assert.equal(await redis.get(askTaskInputKey(ownerId, capturedTask.runId)), null, "Redis task input must be deleted in finally");
+});
+
+test("26. Redis task-input EX 900 TTL, maxBytes 413 guard, enqueue failure dispatch_failed + DEL, and worker finally DEL", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-ask-input-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createAskFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const askRunManager = createAskRunManager({ redis });
+  t.after(() => askRunManager.dispose());
+  const learningLoop = makeFakeLearningLoop();
+  const telemetryService = makeFakeTelemetry();
+  const ownerId = randomUUID();
+  const runId = randomUUID();
+  const user = { id: ownerId, email: "inp@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1, privacyEpoch: 0 };
+
+  const askWorker = createAskWorker({
+    chatRepository: chatRepo, learningLoop, telemetryService, askRunManager, redis,
+    userRepository: { findById: async () => user },
+    generateAsk: async () => ({ text: "ok", provider: "openai", model: "gpt-6.1-terra" }),
+  });
+
+  // EX 900 TTL
+  await askWorker.saveTaskInput(ownerId, runId, { messages: [{ role: "user", content: "hi" }] });
+  const setCall = redis._setCalls.find((c) => c.key === askTaskInputKey(ownerId, runId));
+  assert.equal(setCall?.opts?.EX, ASK_TASK_INPUT_TTL_SECONDS);
+  assert.equal(ASK_TASK_INPUT_TTL_SECONDS, 900);
+
+  // maxBytes guard -> 413 FILE_TOO_LARGE
+  await assert.rejects(
+    () => askWorker.saveTaskInput(ownerId, randomUUID(), { blob: "x".repeat(ASK_TASK_INPUT_MAX_BYTES + 1024) }),
+    (err) => err?.code === "FILE_TOO_LARGE" && err?.status === 413,
+  );
+
+  // Enqueue failure -> dispatch_failed + DEL
+  let failedRunId = null;
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = user; req.ownerId = ownerId; req.auth = { user };
+    req.securityContext = { ownerId, userId: ownerId, sessionId: "s-err" };
+    next();
+  });
+  app.post("/api/ask", createAskHandler({
+    chatRepository: chatRepo, learningLoop, telemetryService,
+    sanitizeGroundingMetadata: (m) => m,
+    generateAsk: async () => { throw new Error("nope"); },
+    configured: () => true,
+    askRunManager, askWorker, redis,
+    cloudTasks: {
+      isEnabled: () => true,
+      enqueueAskTask: async ({ runId: rId }) => {
+        failedRunId = rId;
+        throw new Error("Cloud Tasks API down");
+      },
+    },
+  }));
+  const { baseUrl } = await startTestApp(t, app, "/");
+  const failRes = await fetch(`${baseUrl}/api/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": `ask-enqfail-${randomUUID().replace(/-/g, "").slice(0, 16)}` },
+    body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+  });
+  assert.equal(failRes.status, 503);
+  assert.ok(failedRunId);
+  assert.equal(await redis.get(askTaskInputKey(ownerId, failedRunId)), null);
+  const failedSnap = await askRunManager.getRun(ownerId, failedRunId);
+  assert.equal(failedSnap?.stage, "dispatch_failed");
+  assert.equal(failedSnap?.status, "failed");
+});
+
+test("27. Ask pre_dispatch transient retry (503 -> stopped 200) vs dispatched interruption (interrupted 200, no 2nd LLM call)", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-ask-retry-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createAskFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const askRunManager = createAskRunManager({ redis });
+  t.after(() => askRunManager.dispose());
+  const learningLoop = makeFakeLearningLoop();
+  const telemetryService = makeFakeTelemetry();
+  const ownerId = randomUUID();
+  const user = { id: ownerId, email: "rt@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1, privacyEpoch: 0 };
+
+  // pre_dispatch transient failure (USER_STORE_UNAVAILABLE)
+  let throwStore = true;
+  const run1 = randomUUID();
+  const w1 = createAskWorker({
+    chatRepository: chatRepo, learningLoop, telemetryService, askRunManager, redis,
+    userRepository: { findById: async () => { if (throwStore) throw new Error("db down"); return user; } },
+    generateAsk: async () => ({ text: "ok", provider: "openai", model: "gpt-6.1-terra" }),
+  });
+  await w1.saveTaskInput(ownerId, run1, { messages: [{ role: "user", content: "hi" }], expectedAuthVersion: 1, expectedPrivacyEpoch: 0 });
+  await askRunManager.registerQueuedRun({ runId: run1, ownerId, chatId: randomUUID(), prompt: "hi" });
+  const rNonFinal = await w1.executeQueuedTask({ ownerId, runId: run1, attemptId: randomUUID(), isFinalAttempt: false });
+  assert.equal(rNonFinal.outcome, "retry");
+  assert.ok(await redis.get(askTaskInputKey(ownerId, run1)), "Input must stay for retry");
+  const rFinal = await w1.executeQueuedTask({ ownerId, runId: run1, attemptId: randomUUID(), isFinalAttempt: true });
+  assert.equal(rFinal.outcome, "terminal_exhausted");
+  assert.equal((await askRunManager.getRun(ownerId, run1))?.status, "failed");
+  assert.equal(await redis.get(askTaskInputKey(ownerId, run1)), null, "Input must be deleted on final attempt");
+
+  // dispatched interruption: must NOT call LLM a 2nd time
+  throwStore = false;
+  let llmCalls = 0;
+  const run2 = randomUUID();
+  const w2 = createAskWorker({
+    chatRepository: chatRepo, learningLoop, telemetryService, askRunManager, redis,
+    userRepository: { findById: async () => user },
+    generateAsk: async () => {
+      llmCalls += 1;
+      throw Object.assign(new Error("shutdown"), { code: "SERVER_SHUTDOWN", transient: true });
+    },
+  });
+  await w2.saveTaskInput(ownerId, run2, { messages: [{ role: "user", content: "hi" }], expectedAuthVersion: 1, expectedPrivacyEpoch: 0 });
+  await askRunManager.registerQueuedRun({ runId: run2, ownerId, chatId: randomUUID(), prompt: "hi" });
+  const dispOut = await w2.executeQueuedTask({ ownerId, runId: run2, attemptId: randomUUID(), isFinalAttempt: false });
+  assert.equal(dispOut.status, "interrupted", JSON.stringify(dispOut));
+  assert.equal(dispOut.outcome, "domain_error");
+  assert.equal(llmCalls, 1);
+  assert.equal((await askRunManager.getRun(ownerId, run2))?.status, "interrupted");
+  assert.equal(await redis.get(askTaskInputKey(ownerId, run2)), null);
+});
+
+test("28. TASK_LEASE_LOST protects live takeover worker and stops Helium->Terra fallback loop immediately", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-ask-lease-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createAskFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const askRunManager = createAskRunManager({ redis });
+  t.after(() => askRunManager.dispose());
+  const learningLoop = makeFakeLearningLoop();
+  const telemetryService = makeFakeTelemetry();
+  const ownerId = randomUUID();
+  const user = { id: ownerId, email: "ll@test.local", status: "active", emailVerifiedAt: new Date().toISOString(), authVersion: 1, privacyEpoch: 0 };
+
+  // Fallback loop guard in createAskResponsesService
+  let openAICalls = 0;
+  const gen = createAskResponsesService({
+    getVertexClient: () => ({
+      models: {
+        generateContentStream: async () => {
+          throw Object.assign(new Error("lease lost"), { code: "TASK_LEASE_LOST", heliumFallbackEligible: true });
+        },
+      },
+    }),
+    getClient: () => ({
+      responses: {
+        create: async () => { openAICalls += 1; return {}; },
+      },
+    }),
+  });
+  await assert.rejects(
+    () => gen({ model: ASK_HELIUM_MODEL, messages: [{ role: "user", content: "hi" }], ownerId }),
+    (err) => err?.code === "TASK_LEASE_LOST",
+  );
+  assert.equal(openAICalls, 0, "TASK_LEASE_LOST must never fall back to OpenAI");
+
+  // Live takeover protection in askWorker
+  const runId = randomUUID();
+  const attemptOld = randomUUID();
+  const attemptNew = randomUUID();
+  const worker = createAskWorker({
+    chatRepository: chatRepo, learningLoop, telemetryService, askRunManager, redis,
+    userRepository: { findById: async () => user },
+    generateAsk: async () => {
+      // Simulate another worker taking over the run record while attemptOld loses its lease
+      const cur = await askRunManager.getRunInternal(ownerId, runId);
+      await redis.set(`helmer:ask:run:${ownerId}:${runId}`, JSON.stringify({ ...cur, activeAttemptId: attemptNew, status: "running" }), { EX: 600 });
+      throw Object.assign(new Error("lease lost"), { code: "TASK_LEASE_LOST", transient: true });
+    },
+  });
+  await worker.saveTaskInput(ownerId, runId, { messages: [{ role: "user", content: "hi" }], expectedAuthVersion: 1, expectedPrivacyEpoch: 0 });
+  await askRunManager.registerQueuedRun({ runId, ownerId, chatId: randomUUID(), prompt: "hi" });
+  await worker.executeQueuedTask({ ownerId, runId, attemptId: attemptOld, isFinalAttempt: true });
+  const latest = await askRunManager.getRunInternal(ownerId, runId);
+  assert.equal(latest?.status, "running", "Stale attempt must not overwrite live takeover worker");
+  assert.equal(latest?.activeAttemptId, attemptNew);
+});
+
+test("29. privacyEpoch mismatch / revoked user aborts Ask worker with zero LLM call and deletes input", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-ask-priv-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createAskFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const askRunManager = createAskRunManager({ redis });
+  t.after(() => askRunManager.dispose());
+  const learningLoop = makeFakeLearningLoop();
+  const telemetryService = makeFakeTelemetry();
+  const ownerId = randomUUID();
+  const runId = randomUUID();
+  let llmCalls = 0;
+  const worker = createAskWorker({
+    chatRepository: chatRepo, learningLoop, telemetryService, askRunManager, redis,
+    userRepository: { findById: async () => ({ id: ownerId, status: "active", authVersion: 1, privacyEpoch: 5 }) },
+    generateAsk: async () => { llmCalls += 1; return { text: "bad" }; },
+  });
+  await worker.saveTaskInput(ownerId, runId, { messages: [{ role: "user", content: "secret" }], expectedAuthVersion: 1, expectedPrivacyEpoch: 4 });
+  await askRunManager.registerQueuedRun({ runId, ownerId, chatId: randomUUID(), prompt: "secret" });
+  const out = await worker.executeQueuedTask({ ownerId, runId, attemptId: randomUUID(), isFinalAttempt: true });
+  assert.equal(out.code, "EXECUTION_REVOKED");
+  assert.equal(llmCalls, 0);
+  assert.equal(await redis.get(askTaskInputKey(ownerId, runId)), null);
+});
+
+test("30. Post-hooks and terminal publish are awaited before HTTP 200; Guest Ask disconnect aborts LLM", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-ask-hooks-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createAskFakeRedis();
+  const chatRepo = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const askRunManager = createAskRunManager({ redis });
+  t.after(() => askRunManager.dispose());
+  const ownerId = randomUUID();
+  const runId = randomUUID();
+  let learningDone = false;
+  let telemetryDone = false;
+  let publishDone = false;
+  const origPub = redis.publish.bind(redis);
+  redis.publish = async (ch, payload) => {
+    await new Promise((r) => setTimeout(r, 40));
+    publishDone = true;
+    return origPub(ch, payload);
+  };
+  const worker = createAskWorker({
+    chatRepository: chatRepo,
+    learningLoop: {
+      createInteractionId: () => randomUUID(),
+      async recordInteraction() { await new Promise((r) => setTimeout(r, 50)); learningDone = true; },
+      async recordSignal() {},
+    },
+    telemetryService: {
+      async trackAskQuery() { await new Promise((r) => setTimeout(r, 50)); telemetryDone = true; },
+    },
+    askRunManager,
+    redis,
+    userRepository: { findById: async () => ({ id: ownerId, status: "active", authVersion: 1, privacyEpoch: 0 }) },
+    generateAsk: async () => ({ text: "done", provider: "openai", model: "gpt-6.1-terra", usage: { total_tokens: 4 } }),
+  });
+  await worker.saveTaskInput(ownerId, runId, {
+    messages: [{ role: "user", content: "hi" }],
+    expectedAuthVersion: 1, expectedPrivacyEpoch: 0,
+    learningInteractionId: randomUUID(), learningPrompt: "hi", modelImprovement: false,
+  });
+  await askRunManager.registerQueuedRun({ runId, ownerId, chatId: randomUUID(), prompt: "hi" });
+  const out = await worker.executeQueuedTask({ ownerId, runId, attemptId: randomUUID(), isFinalAttempt: true });
+  assert.equal(out.outcome, "completed");
+  assert.equal(learningDone, true, "learningLoop must finish before returning 200");
+  assert.equal(telemetryDone, true, "telemetryService must finish before returning 200");
+  assert.equal(publishDone, true, "terminal redis.publish must finish before returning 200");
+
+  // Guest Ask disconnect must abort LLM immediately
+  let guestSignalAborted = false;
+  const guestApp = express();
+  guestApp.use(express.json());
+  guestApp.use((req, _res, next) => {
+    req.user = null; req.ownerId = "guest_abc"; req.guestOwnerId = "guest_abc";
+    req.securityContext = { ownerId: "guest_abc", isGuest: true };
+    next();
+  });
+  guestApp.post("/api/ask", createAskHandler({
+    chatRepository: chatRepo,
+    learningLoop: makeFakeLearningLoop(),
+    telemetryService: makeFakeTelemetry(),
+    sanitizeGroundingMetadata: (m) => m,
+    configured: () => true,
+    askRunManager,
+    generateAsk: async ({ signal }) => {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 1500);
+        signal?.addEventListener("abort", () => {
+          guestSignalAborted = true;
+          clearTimeout(timer);
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        }, { once: true });
+      });
+      return { text: "late", provider: "openai", model: "gpt-6.1-terra" };
+    },
+  }));
+  const { baseUrl } = await startTestApp(t, guestApp, "/");
+  const ac = new AbortController();
+  const gPromise = fetch(`${baseUrl}/api/ask`, {
+    method: "POST",
+    signal: ac.signal,
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream", "Idempotency-Key": `guest-ask-${randomUUID().replace(/-/g, "").slice(0, 16)}` },
+    body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "hi" }] }),
+  }).catch(() => null);
+  await new Promise((r) => setTimeout(r, 40));
+  ac.abort();
+  await gPromise;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(guestSignalAborted, true, "Guest Ask disconnect must abort LLM signal immediately");
+});
+
+test("31. POST /internal/tasks/ask-run enforces fail-closed OIDC 403 and strict schema rejects unknown fields with 200 ignored", async (t) => {
+  const validToken = "header.payload.valid_ask_token_123456";
+  let nextClaims = makeValidIdTokenPayload();
+  const router = createInternalTasksRouter({
+    env: VALID_TASKS_ENV,
+    verifyIdToken: async ({ idToken }) => {
+      if (idToken !== validToken) throw new Error("bad sig");
+      return nextClaims;
+    },
+    askWorker: {
+      executeQueuedTask: async () => ({ outcome: "completed", status: "completed" }),
+    },
+  });
+  const { baseUrl } = await startTestApp(t, router);
+  const url = `${baseUrl}/internal/tasks/ask-run`;
+  const body = JSON.stringify({ ownerId: "usr_1", runId: randomUUID() });
+
+  // No token + forged headers -> 403
+  let res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CloudTasks-QueueName": "helmer-background-tasks" },
+    body,
+  });
+  assert.equal(res.status, 403);
+
+  // Wrong audience -> 403
+  nextClaims = makeValidIdTokenPayload({ aud: "https://evil.example.com" });
+  res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${validToken}` },
+    body,
+  });
+  assert.equal(res.status, 403);
+
+  // Valid token + unknown extra field -> 200 ignored (strict schema)
+  nextClaims = makeValidIdTokenPayload();
+  res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${validToken}` },
+    body: JSON.stringify({ ownerId: "usr_1", runId: randomUUID(), prompt: "forbidden-extra" }),
+  });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.ignored, true);
+  assert.equal(data.reason, "invalid_payload");
 });

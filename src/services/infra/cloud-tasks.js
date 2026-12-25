@@ -9,6 +9,7 @@ const MAX_TASK_ID_LENGTH = 500;
 const MAX_PAYLOAD_BYTES = 1024;
 const MIN_DEADLINE_SECONDS = 15;
 const MAX_DEADLINE_SECONDS = 1800;
+const ASK_DISPATCH_DEADLINE_SECONDS = 300;
 
 const FORBIDDEN_PAYLOAD_KEYS = new Set([
   "prompt",
@@ -533,6 +534,27 @@ export function createCloudTasksService({
     });
   };
 
+  const enqueueAskTask = async ({ ownerId, runId, chatId = null } = {}) => {
+    const cfg = requireConfig();
+    if (!ownerId || !runId) {
+      throw Object.assign(new Error("ownerId and runId are required"), { code: "VALIDATION_ERROR", status: 400 });
+    }
+    const cleanChatId = chatId ? String(chatId).trim() : null;
+    const taskId = ["ask", runId, "start"];
+    const payload = {
+      ownerId: String(ownerId),
+      runId: String(runId),
+      ...(cleanChatId ? { chatId: cleanChatId } : {}),
+      dispatchedAt: Date.now(),
+    };
+    return enqueueTask({
+      path: "/internal/tasks/ask-run",
+      taskId,
+      payload,
+      dispatchDeadlineSeconds: ASK_DISPATCH_DEADLINE_SECONDS,
+    });
+  };
+
   return {
     isEnabled,
     getConfig: () => resolveCloudTasksConfig(env),
@@ -540,6 +562,7 @@ export function createCloudTasksService({
     enqueueAgentTask,
     enqueueResearchTask,
     enqueueBuildTask,
+    enqueueAskTask,
   };
 }
 
@@ -559,4 +582,8 @@ export function enqueueResearchTask(args, options = {}) {
 
 export function enqueueBuildTask(args, options = {}) {
   return (options.cloudTasks || getDefaultCloudTasksService()).enqueueBuildTask(args);
+}
+
+export function enqueueAskTask(args, options = {}) {
+  return (options.cloudTasks || getDefaultCloudTasksService()).enqueueAskTask(args);
 }

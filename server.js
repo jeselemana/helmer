@@ -8,6 +8,7 @@ import { createAskHandler, createAskCancelHandler } from './src/http/ask-handler
 import { createAskRunStreamHandler } from './src/http/ask-run-stream.js';
 import { createAskResponsesService } from './src/services/ai/ask-responses.js';
 import { createAskRunManager } from './src/services/ai/ask-run-manager.js';
+import { createAskWorker } from './src/services/ai/ask-worker.js';
 import { readTenantObject } from "./src/http/r2-storage.js";
 import { z } from "zod";
 import { EmptyBodySchema } from "./src/domain/strategy.js";
@@ -1214,6 +1215,18 @@ function foregroundAskRateLimit(req, res, next) {
 }
 
 const generateAsk = createAskResponsesService();
+const askWorker = createAskWorker({
+  chatRepository,
+  learningLoop,
+  telemetryService,
+  generateAsk,
+  sanitizeGroundingMetadata: sanitizeAskGroundingMetadata,
+  askRunManager,
+  redis,
+  userRepository,
+  aiPolicy,
+  cleanupQueue,
+});
 
 const researchService = new ResearchService({
   jobStore: researchJobStore, redis, pubsubHub, userRepository, authStore,
@@ -1265,6 +1278,7 @@ internalTasksHandler = createInternalTasksRouter({
   agentService,
   researchService,
   buildWorker: strategyRouter.buildWorker,
+  askWorker,
   isShuttingDown: () => shuttingDown,
 });
 app.use("/api/agent", createAgentRouter({
@@ -1304,6 +1318,9 @@ app.post("/api/ask", createAskExecutionGuard({ redis, allowGuest: true, allowPar
   generateAsk,
   cleanupQueue,
   askRunManager,
+  cloudTasks,
+  askWorker,
+  redis,
 }));
 
 // 🧠 ADMIN PANEL – YALNIZ SƏNİN ÜÇÜN

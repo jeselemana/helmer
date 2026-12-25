@@ -44,6 +44,13 @@ const BuildTaskPayloadSchema = z.object({
   dispatchedAt: z.number().finite().optional(),
 }).strict();
 
+const AskTaskPayloadSchema = z.object({
+  ownerId: z.string().regex(OWNER_ID_RE),
+  runId: z.string().regex(UUID_RE),
+  chatId: z.string().regex(UUID_RE).optional(),
+  dispatchedAt: z.number().finite().optional(),
+}).strict();
+
 function safeEqualStrings(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
   const bufA = Buffer.from(a, "utf8");
@@ -152,6 +159,7 @@ export function createInternalTasksRouter({
   agentService = null,
   researchService = null,
   buildWorker = null,
+  askWorker = null,
   isShuttingDown = () => false,
   leaseTtlSeconds = 75,
 } = {}) {
@@ -522,6 +530,31 @@ export function createInternalTasksRouter({
               buildId: data.buildId,
               jobType: data.jobType,
               revisionKey: data.revisionKey || "v1",
+              attemptId,
+              signal,
+              isFinalAttempt,
+              retryCount,
+              maxAttempts,
+              taskName,
+              lease,
+            })
+        : null,
+    }).catch(next),
+  );
+
+  router.post("/ask-run", (req, res, next) =>
+    handleTaskRequest({
+      req,
+      res,
+      scope: "ask",
+      schema: AskTaskPayloadSchema,
+      resourceKey: "runId",
+      executor: askWorker?.executeQueuedTask
+        ? ({ data, attemptId, signal, isFinalAttempt, retryCount, maxAttempts, taskName, lease }) =>
+            askWorker.executeQueuedTask({
+              ownerId: data.ownerId,
+              runId: data.runId,
+              chatId: data.chatId || null,
               attemptId,
               signal,
               isFinalAttempt,

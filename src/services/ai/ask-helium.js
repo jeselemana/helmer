@@ -340,6 +340,14 @@ export function createAskHeliumService({
       if (finishReason === "MAX_TOKENS") throw responsesFailure("AI_MAX_TOKENS", 503);
       if (finishReason !== "STOP") throw responsesFailure("AI_INVALID_OUTPUT", 502);
     } catch (error) {
+      if (
+        error?.code === "TASK_LEASE_LOST" ||
+        error?.code === "SERVER_SHUTDOWN" ||
+        error?.code === "TASK_CLIENT_DISCONNECTED" ||
+        signal?.reason?.code === "TASK_LEASE_LOST"
+      ) {
+        throw error;
+      }
       assertExecutionActive(undefined, signal);
       let mapped;
       if (deadline.signal.aborted && error?.name === "AbortError") {

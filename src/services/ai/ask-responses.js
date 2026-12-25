@@ -145,6 +145,14 @@ export function createAskResponsesService({ getClient = getOpenAIClient, getVert
       try {
         return await generateAskHelium(options);
       } catch (error) {
+        if (
+          error?.code === "TASK_LEASE_LOST" ||
+          error?.code === "SERVER_SHUTDOWN" ||
+          error?.code === "TASK_CLIENT_DISCONNECTED" ||
+          options?.signal?.reason?.code === "TASK_LEASE_LOST"
+        ) {
+          throw error;
+        }
         assertExecutionActive(error, options?.signal);
         if (!error?.heliumFallbackEligible) throw error;
         await options.onModelFallback?.({

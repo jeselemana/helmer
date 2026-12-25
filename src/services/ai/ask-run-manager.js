@@ -62,6 +62,8 @@ function serializeRunRecord(record) {
       : "",
     sequence: Number.isInteger(record.sequence) ? record.sequence : 0,
     dispatchState: record.dispatchState || "pre_dispatch",
+    dispatchMode: record.dispatchMode || null,
+    activeAttemptId: record.activeAttemptId || null,
     dispatchUncertain: Boolean(record.dispatchUncertain),
     startedAt: record.startedAt,
     updatedAt: record.updatedAt || record.startedAt,
@@ -70,6 +72,24 @@ function serializeRunRecord(record) {
     error: sanitizeError(record.error),
     workerInstanceId: record.workerInstanceId || null,
   });
+}
+
+const ACTIVE_LIST_STATUSES = new Set(["queued", "retry_pending", "running"]);
+
+async function awaitPublishWithTimeout(promise, timeoutMs = 1500) {
+  if (!promise) return;
+  let timer;
+  try {
+    await Promise.race([
+      Promise.resolve(promise).catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function safeRedisSet(redis, key, value, ttlSeconds) {
@@ -128,6 +148,7 @@ export function createAskRunManager({
   const recentCancels = new Map(); // key -> { ts: number, expiresAt: number }
   const recentTerminalByChat = new Map(); // `${ownerId}:${chatId}` -> { record, expiresAt }
   const recentTerminalById = new Map(); // `${ownerId}:${runId}` -> { record, expiresAt }
+  const externalListeners = new Map(); // runId -> Set<{ ownerId, listener }>
   let cancelHubUnsub = null;
   let cancelHubPromise = null;
   let disposed = false;
@@ -249,6 +270,300 @@ export function createAskRunManager({
   };
 
   return {
+    async registerQueuedRun({
+      runId,
+      ownerId,
+      chatId = null,
+      idempotencyKey = "",
+      prompt = "",
+      model = ASK_RESPONSES_MODEL,
+      thinkingLevel = null,
+      requestTimeoutMs = 180000,
+      requestStartedAt = Date.now(),
+    }) {
+      if (!ownerId || !runId || !UUID_RE.test(runId)) {
+        throw Object.assign(new Error("Invalid run registration"), { code: "VALIDATION_ERROR", status: 400 });
+      }
+      const normalizedRunId = runId.toLowerCase();
+      const normalizedChatId = chatId && UUID_RE.test(chatId) ? chatId.toLowerCase() : null;
+      const idemHash = hashIdempotencyKey(idempotencyKey);
+      const runCancel = cancelRunKey(ownerId, normalizedRunId);
+      const idemCancel = idemHash ? cancelIdemKey(ownerId, idemHash) : null;
+      const chatCancel = normalizedChatId ? cancelChatKey(ownerId, normalizedChatId) : null;
+      const supportsAtomicLua = Boolean(
+        redis?.isReady &&
+        typeof redis.eval === "function" &&
+        (typeof redis.sendCommand === "function" || redis.supportsAtomicLua === true)
+      );
+
+      let localCancelled = Boolean(recentCancels.has(runCancel) || (idemCancel && recentCancels.has(idemCancel)));
+      if (!localCancelled && chatCancel) {
+        const chatEntry = recentCancels.get(chatCancel);
+        if (chatEntry && chatEntry.ts >= requestStartedAt) localCancelled = true;
+      }
+      if (localCancelled) {
+        return { runId: normalizedRunId, chatId: normalizedChatId, alreadyCancelled: true };
+      }
+
+      const effectiveTtl = Math.max(60, Math.ceil((Number(requestTimeoutMs) || 180000) / 1000) + 180);
+      const startedIso = new Date(requestStartedAt).toISOString();
+      const record = {
+        runId: normalizedRunId,
+        ownerId,
+        chatId: normalizedChatId,
+        status: "queued",
+        stage: "queued",
+        statusText: "",
+        model: String(model || ASK_RESPONSES_MODEL).slice(0, 100),
+        thinkingLevel: typeof thinkingLevel === "string" ? thinkingLevel.slice(0, 20) : null,
+        promptPreview: String(prompt || "").trim().slice(0, 2000),
+        partialContent: "",
+        sequence: 0,
+        dispatchState: "pre_dispatch",
+        dispatchMode: "cloud_tasks",
+        activeAttemptId: null,
+        dispatchUncertain: false,
+        startedAt: startedIso,
+        updatedAt: startedIso,
+        completedAt: null,
+        chatRevision: null,
+        error: null,
+        workerInstanceId,
+      };
+      const serialized = serializeRunRecord(record);
+
+      if (supportsAtomicLua) {
+        const keys = [
+          runCancel,
+          idemCancel || "",
+          chatCancel || "",
+          activeRunKey(ownerId, normalizedRunId),
+          latestRunKey(ownerId),
+          ...(normalizedChatId ? [activeChatKey(ownerId, normalizedChatId)] : []),
+        ];
+        const registered = await redis.eval(`
+          if redis.call('get', KEYS[1]) then return 0 end
+          if KEYS[2] ~= '' and redis.call('get', KEYS[2]) then return 0 end
+          if KEYS[3] ~= '' then
+            local raw = redis.call('get', KEYS[3])
+            if raw then
+              local ts = tonumber(string.match(raw, '"ts"%s*:%s*(%d+)'))
+              if ts and ts >= tonumber(ARGV[1]) then return 0 end
+            end
+          end
+          redis.call('set', KEYS[4], ARGV[2], 'EX', tonumber(ARGV[3]))
+          redis.call('set', KEYS[5], ARGV[2], 'EX', tonumber(ARGV[3]))
+          if KEYS[6] then
+            redis.call('set', KEYS[6], ARGV[2], 'EX', tonumber(ARGV[3]))
+          end
+          return 1
+        `, {
+          keys,
+          arguments: [String(requestStartedAt), serialized, String(effectiveTtl)],
+        });
+        if (registered === 0) {
+          return { runId: normalizedRunId, chatId: normalizedChatId, alreadyCancelled: true };
+        }
+      } else {
+        if (await hasCancelSignal({
+          ownerId,
+          runId: normalizedRunId,
+          chatId: normalizedChatId,
+          idemHash,
+          requestStartedAt,
+        })) {
+          return { runId: normalizedRunId, chatId: normalizedChatId, alreadyCancelled: true };
+        }
+        const writes = [
+          safeRedisSet(redis, activeRunKey(ownerId, normalizedRunId), serialized, effectiveTtl),
+          safeRedisSet(redis, latestRunKey(ownerId), serialized, effectiveTtl),
+        ];
+        if (normalizedChatId) {
+          writes.push(safeRedisSet(redis, activeChatKey(ownerId, normalizedChatId), serialized, effectiveTtl));
+        }
+        await Promise.all(writes);
+      }
+
+      if (normalizedChatId) {
+        recentTerminalByChat.delete(`${ownerId}:${normalizedChatId}`);
+        await awaitPublishWithTimeout(safeRedisDel(redis, chatTerminalKey(ownerId, normalizedChatId)), 1500);
+      }
+      return { runId: normalizedRunId, chatId: normalizedChatId, alreadyCancelled: false };
+    },
+
+    async clearQueuedRun({ ownerId, runId, chatId = null } = {}) {
+      if (!ownerId || !runId || !UUID_RE.test(runId)) return;
+      const normalizedRunId = runId.toLowerCase();
+      const normalizedChatId = chatId && UUID_RE.test(chatId) ? chatId.toLowerCase() : null;
+      const raw = await safeRedisGet(redis, activeRunKey(ownerId, normalizedRunId));
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.ownerId !== ownerId || parsed?.status !== "queued") return;
+      } catch {
+        return;
+      }
+      const deletes = [
+        safeRedisDelIfEqual(redis, activeRunKey(ownerId, normalizedRunId), raw),
+        safeRedisDelIfEqual(redis, latestRunKey(ownerId), raw),
+      ];
+      if (normalizedChatId) {
+        deletes.push(safeRedisDelIfEqual(redis, activeChatKey(ownerId, normalizedChatId), raw));
+      }
+      await awaitPublishWithTimeout(Promise.all(deletes), 1500);
+      externalListeners.delete(normalizedRunId);
+    },
+
+    async isRunCancelled({ ownerId, runId = null, chatId = null, idempotencyKey = "", requestStartedAt = 0 } = {}) {
+      if (!ownerId) return false;
+      return hasCancelSignal({
+        ownerId,
+        runId: runId && UUID_RE.test(runId) ? runId.toLowerCase() : null,
+        chatId: chatId && UUID_RE.test(chatId) ? chatId.toLowerCase() : null,
+        idemHash: hashIdempotencyKey(idempotencyKey),
+        requestStartedAt: Number(requestStartedAt) || 0,
+      });
+    },
+
+    async markRetryPending({ ownerId, runId, chatId = null, expectedAttemptId = null, reasonCode = null, ttlSeconds = 900 } = {}) {
+      if (!ownerId || !runId || !UUID_RE.test(runId)) return false;
+      const normalizedRunId = runId.toLowerCase();
+      const normalizedChatId = chatId && UUID_RE.test(chatId) ? chatId.toLowerCase() : null;
+      const raw = await safeRedisGet(redis, activeRunKey(ownerId, normalizedRunId));
+      if (!raw) return false;
+      let current;
+      try {
+        current = JSON.parse(raw);
+      } catch {
+        return false;
+      }
+      if (!current || current.ownerId !== ownerId || TERMINAL_STATUSES.has(current.status)) {
+        return false;
+      }
+      if (current.activeAttemptId && expectedAttemptId && current.activeAttemptId !== expectedAttemptId) {
+        return false;
+      }
+      const next = {
+        ...current,
+        status: "retry_pending",
+        stage: "retry_pending",
+        statusText: "",
+        dispatchState: "pre_dispatch",
+        dispatchMode: current.dispatchMode || "cloud_tasks",
+        activeAttemptId: null,
+        error: reasonCode ? sanitizeError({ code: reasonCode, message: "Sorğu yenidən cəhd edilir.", retryable: true }) : null,
+        updatedAt: new Date().toISOString(),
+        sequence: (Number.isInteger(current.sequence) ? current.sequence : 0) + 1,
+      };
+      const serialized = serializeRunRecord(next);
+      const effectiveTtl = Math.max(60, Math.ceil(Number(ttlSeconds) || 900));
+      const writes = [
+        safeRedisSet(redis, activeRunKey(ownerId, normalizedRunId), serialized, effectiveTtl),
+        safeRedisSet(redis, latestRunKey(ownerId), serialized, effectiveTtl),
+      ];
+      if (normalizedChatId || next.chatId) {
+        writes.push(safeRedisSet(redis, activeChatKey(ownerId, normalizedChatId || next.chatId), serialized, effectiveTtl));
+      }
+      await awaitPublishWithTimeout(Promise.all(writes), 1500);
+      return true;
+    },
+
+    async markTerminalExternal({
+      ownerId,
+      runId,
+      chatId = null,
+      status = "stopped",
+      stage = status,
+      code = "ASK_INTERRUPTED",
+      message = "Sorğunu tamamlamaq mümkün olmadı.",
+      retryable = true,
+      dispatchUncertain = false,
+      expectedAttemptId = null,
+    } = {}) {
+      if (!ownerId || !runId || !UUID_RE.test(runId)) return false;
+      const normalizedRunId = runId.toLowerCase();
+      const raw = await safeRedisGet(redis, activeRunKey(ownerId, normalizedRunId));
+      let current = null;
+      if (raw) {
+        try {
+          current = JSON.parse(raw);
+        } catch {
+          current = null;
+        }
+      }
+      if (current && current.ownerId !== ownerId) return false;
+      if (current && TERMINAL_STATUSES.has(current.status)) return false;
+      if (current?.activeAttemptId && expectedAttemptId && current.activeAttemptId !== expectedAttemptId) {
+        return false;
+      }
+      const nowIso = new Date().toISOString();
+      const effectiveChatId = (chatId && UUID_RE.test(chatId) ? chatId.toLowerCase() : null) || current?.chatId || null;
+      const safeStatus = ["completed", "failed", "cancelled", "interrupted", "stopped"].includes(status) ? status : "failed";
+      const next = {
+        runId: normalizedRunId,
+        ownerId,
+        chatId: effectiveChatId,
+        status: safeStatus,
+        stage: String(stage || safeStatus).slice(0, 60),
+        statusText: "",
+        model: current?.model || ASK_RESPONSES_MODEL,
+        thinkingLevel: current?.thinkingLevel || null,
+        promptPreview: current?.promptPreview || "",
+        partialContent: current?.partialContent || "",
+        sequence: (Number.isInteger(current?.sequence) ? current.sequence : 0) + 1,
+        dispatchState: safeStatus === "interrupted" && dispatchUncertain ? "dispatched" : "settled",
+        dispatchMode: current?.dispatchMode || "cloud_tasks",
+        activeAttemptId: null,
+        dispatchUncertain: Boolean(dispatchUncertain),
+        startedAt: current?.startedAt || nowIso,
+        updatedAt: nowIso,
+        completedAt: nowIso,
+        chatRevision: current?.chatRevision || null,
+        error: safeStatus === "completed" ? null : sanitizeError({ code, message, retryable }),
+        workerInstanceId,
+      };
+      const serialized = serializeRunRecord(next);
+      rememberLocalTerminal(ownerId, sanitizeRunMetadata(next));
+      const writes = [
+        safeRedisSet(redis, activeRunKey(ownerId, normalizedRunId), serialized, terminalTtlSeconds),
+      ];
+      if (effectiveChatId) {
+        writes.push(safeRedisSet(redis, chatTerminalKey(ownerId, effectiveChatId), serialized, terminalTtlSeconds));
+        if (raw) writes.push(safeRedisDelIfEqual(redis, activeChatKey(ownerId, effectiveChatId), raw));
+      }
+      if (raw) writes.push(safeRedisDelIfEqual(redis, latestRunKey(ownerId), raw));
+      await awaitPublishWithTimeout(Promise.all(writes), 1500);
+
+      const eventPayload = {
+        type: safeStatus === "stopped" ? "failed" : safeStatus,
+        runId: normalizedRunId,
+        chatId: effectiveChatId,
+        status: safeStatus,
+        stage: next.stage,
+        code: next.error?.code || code,
+        error: next.error?.message || message,
+        retryable: next.error?.retryable !== false,
+        dispatchUncertain: Boolean(dispatchUncertain),
+        partialContent: next.partialContent,
+        sequence: next.sequence,
+      };
+      const listeners = externalListeners.get(normalizedRunId);
+      if (listeners) {
+        for (const item of listeners) {
+          if (item.ownerId === ownerId) {
+            try { item.listener(eventPayload); } catch {}
+          }
+        }
+      }
+      if (redis?.isReady && typeof redis.publish === "function") {
+        await awaitPublishWithTimeout(
+          redis.publish(askEventsChannel(normalizedRunId), JSON.stringify({ ...eventPayload, ownerId })),
+          1500,
+        );
+      }
+      return true;
+    },
+
     async registerRun({
       runId,
       ownerId,
@@ -259,6 +574,8 @@ export function createAskRunManager({
       thinkingLevel = null,
       requestTimeoutMs = 180000,
       requestStartedAt = Date.now(),
+      attemptId = null,
+      dispatchMode = null,
       onCancel = null,
     }) {
       if (!ownerId || !runId || !UUID_RE.test(runId)) {
@@ -305,6 +622,8 @@ export function createAskRunManager({
         partialContent: "",
         sequence: 0,
         dispatchState: "pre_dispatch",
+        dispatchMode: dispatchMode || null,
+        activeAttemptId: attemptId || null,
         dispatchUncertain: false,
         startedAt: startedIso,
         updatedAt: startedIso,
@@ -446,10 +765,19 @@ export function createAskRunManager({
         try {
           entry.emitter.emit("event", localPayload);
         } catch {}
+        const ext = externalListeners.get(normalizedRunId);
+        if (ext) {
+          for (const item of ext) {
+            if (item.ownerId === ownerId) {
+              try { item.listener(localPayload); } catch {}
+            }
+          }
+        }
         if (redis?.isReady && typeof redis.publish === "function") {
           const wirePayload = { ...localPayload, ownerId };
-          void redis.publish(askEventsChannel(normalizedRunId), JSON.stringify(wirePayload)).catch(() => {});
+          return redis.publish(askEventsChannel(normalizedRunId), JSON.stringify(wirePayload)).catch(() => {});
         }
+        return null;
       };
 
       const runFlush = async ({ terminal = false } = {}) => {
@@ -600,7 +928,7 @@ export function createAskRunManager({
           entry.completedAt = new Date().toISOString();
           entry.sequence += 1;
           await flushSnapshot({ terminal: true });
-          emitEvent({
+          await awaitPublishWithTimeout(emitEvent({
             type: "done",
             done: true,
             status: "completed",
@@ -616,7 +944,7 @@ export function createAskRunManager({
             ...(agentHandoff ? { agentHandoff } : {}),
             ...(restrictedFeature ? { restrictedFeature: true } : {}),
             sequence: entry.sequence,
-          });
+          }), 1500);
         },
         async fail({ code = "ASK_FAILED", message = "Cavabı hazırlamaq mümkün olmadı.", retryable = true } = {}) {
           if (TERMINAL_STATUSES.has(entry.status)) return;
@@ -628,7 +956,7 @@ export function createAskRunManager({
           entry.completedAt = new Date().toISOString();
           entry.sequence += 1;
           await flushSnapshot({ terminal: true });
-          emitEvent({
+          await awaitPublishWithTimeout(emitEvent({
             type: "failed",
             status: "failed",
             stage: "failed",
@@ -637,7 +965,7 @@ export function createAskRunManager({
             retryable: entry.error.retryable,
             partialContent: entry.partialContent,
             sequence: entry.sequence,
-          });
+          }), 1500);
         },
         async markCancelled() {
           if (TERMINAL_STATUSES.has(entry.status)) return;
@@ -649,7 +977,7 @@ export function createAskRunManager({
           entry.completedAt = new Date().toISOString();
           entry.sequence += 1;
           await flushSnapshot({ terminal: true });
-          emitEvent({
+          await awaitPublishWithTimeout(emitEvent({
             type: "cancelled",
             status: "cancelled",
             stage: "cancelled",
@@ -657,7 +985,7 @@ export function createAskRunManager({
             error: entry.error.message,
             partialContent: entry.partialContent,
             sequence: entry.sequence,
-          });
+          }), 1500);
         },
         async markInterrupted({
           code = "ASK_INTERRUPTED",
@@ -673,7 +1001,7 @@ export function createAskRunManager({
           entry.completedAt = new Date().toISOString();
           entry.sequence += 1;
           await flushSnapshot({ terminal: true });
-          emitEvent({
+          await awaitPublishWithTimeout(emitEvent({
             type: "interrupted",
             status: "interrupted",
             stage: "interrupted",
@@ -682,7 +1010,7 @@ export function createAskRunManager({
             dispatchUncertain: entry.dispatchUncertain,
             partialContent: entry.partialContent,
             sequence: entry.sequence,
-          });
+          }), 1500);
         },
         checkCancelled: async () => {
           if (cancelTriggered) return true;
@@ -783,6 +1111,33 @@ export function createAskRunManager({
       }
     },
 
+    async getRunInternal(ownerId, runId) {
+      if (!ownerId || !runId || !UUID_RE.test(runId)) return null;
+      const normalizedRunId = runId.toLowerCase();
+      // Read authoritative Redis state first so cross-replica takeovers are never masked by stale localEntry.
+      const raw = await safeRedisGet(redis, activeRunKey(ownerId, normalizedRunId));
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.ownerId === ownerId && String(parsed.runId || "").toLowerCase() === normalizedRunId) {
+            return parsed;
+          }
+        } catch {}
+      }
+      const localEntry = runsById.get(normalizedRunId);
+      if (localEntry && localEntry.ownerId === ownerId) {
+        return {
+          ...sanitizeRunMetadata(localEntry),
+          ownerId: localEntry.ownerId,
+          activeAttemptId: localEntry.activeAttemptId || null,
+          dispatchMode: localEntry.dispatchMode || null,
+        };
+      }
+      pruneLocalCaches();
+      const cached = recentTerminalById.get(`${ownerId}:${normalizedRunId}`);
+      return cached ? { ...cached.record, ownerId } : null;
+    },
+
     async getRun(ownerId, runId) {
       if (!ownerId || !runId || !UUID_RE.test(runId)) return null;
       const normalizedRunId = runId.toLowerCase();
@@ -854,7 +1209,7 @@ export function createAskRunManager({
       if (rawLatest) {
         try {
           const parsed = JSON.parse(rawLatest);
-          if (parsed && parsed.ownerId === ownerId && parsed.runId && !result.has(parsed.runId) && parsed.status === "running") {
+          if (parsed && parsed.ownerId === ownerId && parsed.runId && !result.has(parsed.runId) && ACTIVE_LIST_STATUSES.has(parsed.status)) {
             result.set(parsed.runId, sanitizeRunMetadata(parsed));
           }
         } catch {}
@@ -868,14 +1223,6 @@ export function createAskRunManager({
       const snapshot = await this.getRun(ownerId, normalizedRunId);
       if (!snapshot) return null;
 
-      const localEntry = runsById.get(normalizedRunId);
-      if (localEntry && localEntry.ownerId === ownerId) {
-        localEntry.emitter.on("event", listener);
-        return () => {
-          localEntry.emitter.off("event", listener);
-        };
-      }
-
       if (pubsubHub?.isSupported?.()) {
         return pubsubHub.subscribe(askEventsChannel(normalizedRunId), (raw) => {
           try {
@@ -887,7 +1234,27 @@ export function createAskRunManager({
         });
       }
 
-      return () => {};
+      const localEntry = runsById.get(normalizedRunId);
+      if (localEntry && localEntry.ownerId === ownerId) {
+        localEntry.emitter.on("event", listener);
+        return () => {
+          localEntry.emitter.off("event", listener);
+        };
+      }
+
+      const item = { ownerId, listener };
+      let set = externalListeners.get(normalizedRunId);
+      if (!set) {
+        set = new Set();
+        externalListeners.set(normalizedRunId, set);
+      }
+      set.add(item);
+      return () => {
+        const cur = externalListeners.get(normalizedRunId);
+        if (!cur) return;
+        cur.delete(item);
+        if (cur.size === 0) externalListeners.delete(normalizedRunId);
+      };
     },
 
     async shutdown({ drainMs = 3500 } = {}) {
