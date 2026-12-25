@@ -252,6 +252,7 @@ test("3. Per-call AbortController timeout: partial batch skips slow query; singl
   // (a) Multi-query batch with 1 slow query + 2 fast queries
   let turnIdx = 0;
   let capturedToolText = "";
+  let slowAbortMs = null;
   const profiles = [];
 
   const { service: batchService } = await makeFixture(t, {
@@ -263,8 +264,10 @@ test("3. Per-call AbortController timeout: partial batch skips slow query; singl
           if (req?.config?.tools?.[0]?.googleSearch) {
             const q = String(req.contents?.[0]?.parts?.[0]?.text || "");
             if (q.includes("SLOW")) {
+              const slowStartedAt = Date.now();
               return new Promise((_resolve, reject) => {
                 req.config?.abortSignal?.addEventListener("abort", () => {
+                  slowAbortMs = Date.now() - slowStartedAt;
                   reject(Object.assign(new Error("Aborted by timeout"), { name: "AbortError" }));
                 }, { once: true });
               });
@@ -300,7 +303,6 @@ test("3. Per-call AbortController timeout: partial batch skips slow query; singl
   });
 
   const ownerA = randomUUID();
-  const t0 = Date.now();
   const startedA = await batchService.startRun({
     ownerId: ownerA,
     prompt: "Multi query with slow source",
@@ -308,10 +310,12 @@ test("3. Per-call AbortController timeout: partial batch skips slow query; singl
     language: "en",
   });
   const doneA = await waitForStatus(batchService, ownerA, startedA.run.runId, "completed");
-  const elapsedA = Date.now() - t0;
 
   assert.equal(doneA.status, "completed");
-  assert.equal(elapsedA < 400, true, `Expected partial timeout skip < 400ms, got ${elapsedA}ms`);
+  // Measure the parallel search batch and per-call abort directly so unrelated
+  // disk fsync / status-polling jitter under parallel CI load does not flake.
+  assert.equal(typeof slowAbortMs === "number" && slowAbortMs < 400, true, `Expected SLOW query abort < 400ms, got ${slowAbortMs}ms`);
+  assert.equal(profiles[0].searchApiMs < 400, true, `Expected partial timeout skip < 400ms, got ${profiles[0].searchApiMs}ms`);
   assert.equal(profiles[0].timedOutCalls, 1);
   assert.ok(capturedToolText.includes("Fast result for FAST query A"));
   assert.ok(capturedToolText.includes("Fast result for FAST query B"));
