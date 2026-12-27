@@ -533,6 +533,33 @@ export function createAgentWorkspace({
   let viewTransitionTimer = null;
   let lastKnownOwnerId = null;
   const recoverySeenFallbackByOwner = new Map();
+  const slotSigMap = new WeakMap();
+  const historySigMap = new WeakMap();
+  const activityLiveSigMap = new WeakMap();
+  const sidebarRunsSigMap = new WeakMap();
+  const composerSubmitStateMap = new WeakMap();
+  const msgSigMap = new WeakMap();
+
+  function stableSig(value) {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return "";
+    }
+  }
+
+  function isComposerWorking() {
+    if (!activeThread && !loadingThread && !connectorsOpen) return false;
+    const latestRun = getLatestRunFromThread();
+    return Boolean(latestRun && isRunExecuting(latestRun.status));
+  }
+
+  function migrateSeenRunKeys(fromRunId, toRunId) {
+    if (!fromRunId || !toRunId || fromRunId === toRunId) return;
+    if (seenBlocks.has(`run:${fromRunId}`)) {
+      seenBlocks.add(`run:${toRunId}`);
+    }
+  }
 
   function cancelViewTransitionTimer() {
     if (viewTransitionTimer) {
@@ -1202,7 +1229,8 @@ export function createAgentWorkspace({
       if (data?.connectors && typeof data.connectors === "object") {
         connectors = { ...defaultConnectors(), ...data.connectors };
         connectorsLoadedForUser = expectedUserId;
-        repaint();
+        if (connectorsOpen) repaint();
+        else patchInPlace();
       }
     } catch {}
     return connectors;
@@ -1900,6 +1928,498 @@ export function createAgentWorkspace({
     }
   }
 
+  function applyComposerSubmitState(submitBtn, activeRun) {
+    const isWorking = Boolean(activeRun && isRunExecuting(activeRun.status));
+    const canCancel = Boolean(isWorking && activeRun?.runId && UUID_RE.test(activeRun.runId));
+    const mode = isWorking ? "stop" : "send";
+    const disabled = isWorking ? !canCancel : (submitting || !draft.trim());
+    const lang = getLanguage();
+    const runId = canCancel ? activeRun.runId : null;
+    const prev = composerSubmitStateMap.get(submitBtn);
+    if (
+      prev &&
+      prev.mode === mode &&
+      prev.disabled === disabled &&
+      prev.runId === runId &&
+      prev.lang === lang
+    ) {
+      return;
+    }
+
+    submitBtn.classList.toggle("is-stop", isWorking);
+    submitBtn.classList.toggle("is-generating", isWorking);
+    submitBtn.disabled = disabled;
+
+    if (!prev || prev.mode !== mode || prev.lang !== lang) {
+      if (isWorking) {
+        submitBtn.type = "button";
+        submitBtn.setAttribute("aria-label", t("agent.stop"));
+        submitBtn.title = t("agent.stop");
+        const stopIcon = createAskStopSvg();
+        stopIcon.setAttribute("fill", "currentColor");
+        stopIcon.classList.add("ask-stop-icon");
+        submitBtn.replaceChildren(stopIcon);
+      } else {
+        submitBtn.type = "submit";
+        submitBtn.setAttribute("aria-label", t("agent.send"));
+        submitBtn.title = t("agent.send");
+        submitBtn.replaceChildren(el("span", "ask-submit-icon", "↑"));
+      }
+    }
+
+    composerSubmitStateMap.set(submitBtn, { mode, canCancel, disabled, runId, lang });
+  }
+
+  function patchComposerSubmit(activeRun) {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const submitBtn = rootContainer.querySelector(".agent-ask-composer .ask-submit");
+    if (submitBtn instanceof HTMLElement && submitBtn.tagName === "BUTTON") {
+      applyComposerSubmitState(submitBtn, activeRun);
+    }
+  }
+
+  function patchComposerPlusCount() {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const countEl = rootContainer.querySelector(".agent-plus-item-count");
+    if (countEl instanceof HTMLElement) {
+      const activeCount = CONNECTOR_IDS.filter((id) => connectors[id]?.enabled).length;
+      const nextText = t("agent.connectors.activeCount", { active: activeCount, total: CONNECTOR_IDS.length });
+      if (countEl.textContent !== nextText) countEl.textContent = nextText;
+    }
+  }
+
+  function patchTopbar() {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const state = getState();
+    const isGuest = !state?.currentUser;
+    const personalizationOff = !isGuest && !isPersonalizationEnabled();
+    const hasRunWorkspace = !isGuest && !personalizationOff;
+
+    const left = rootContainer.querySelector(".agent-topbar-left");
+    if (left instanceof HTMLElement) {
+      const wantTitle = Boolean(hasRunWorkspace && activeThread && activeThread.title);
+      const existingTitle = left.querySelector(".agent-topbar-title");
+      if (wantTitle) {
+        const nextTitle = cleanDisplayTitle(activeThread.title);
+        if (existingTitle instanceof HTMLElement) {
+          if (existingTitle.textContent !== nextTitle) existingTitle.textContent = nextTitle;
+        } else {
+          const titleEl = el("span", "agent-topbar-title", nextTitle);
+          const existingPill = left.querySelector(".agent-status-pill");
+          if (existingPill) left.insertBefore(titleEl, existingPill);
+          else left.appendChild(titleEl);
+        }
+      } else if (existingTitle) {
+        existingTitle.remove();
+      }
+
+      const wantStatus = Boolean(hasRunWorkspace && activeThread && activeThread.status && activeThread.status !== "idle");
+      const existingPill = left.querySelector(".agent-status-pill");
+      if (wantStatus) {
+        const nextClass = `agent-status-pill is-${activeThread.status}`;
+        const nextDotClass = `agent-status-dot is-${activeThread.status}`;
+        const nextText = t(`agent.status.${activeThread.status}`);
+        if (existingPill instanceof HTMLElement) {
+          if (existingPill.className !== nextClass) existingPill.className = nextClass;
+          const dot = existingPill.querySelector(".agent-status-dot");
+          if (dot instanceof HTMLElement && dot.className !== nextDotClass) dot.className = nextDotClass;
+          const label = existingPill.lastElementChild;
+          if (label instanceof HTMLElement && label !== dot && label.textContent !== nextText) {
+            label.textContent = nextText;
+          }
+        } else {
+          left.appendChild(buildStatusPill(activeThread.status));
+        }
+      } else if (existingPill) {
+        existingPill.remove();
+      }
+    }
+
+    const actions = rootContainer.querySelector(".agent-topbar-actions");
+    if (actions instanceof HTMLElement && hasRunWorkspace) {
+      const wantNewBtn = Boolean(activeThread || connectorsOpen);
+      const existingNewBtn = actions.querySelector(".agent-new-chat-btn");
+      if (wantNewBtn && !existingNewBtn) {
+        const newBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-icon-btn agent-new-chat-btn"));
+        newBtn.type = "button";
+        newBtn.setAttribute("aria-label", t("agent.newChat"));
+        newBtn.append(
+          createSvgIcon([
+            { d: "M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" },
+            { d: "M7 5a9 9 0 0 0-4 8 9 9 0 0 0 9 9 9 9 0 0 0 8.5-5" },
+          ], 17, "0 0 24 24", 1.75),
+          el("span", "agent-icon-tooltip", t("agent.newChat"))
+        );
+        newBtn.addEventListener("click", startNewThreadAnimated);
+        const actBtn = actions.querySelector("[data-agent-activity-toggle]");
+        if (actBtn) actions.insertBefore(newBtn, actBtn);
+        else actions.appendChild(newBtn);
+      } else if (!wantNewBtn && existingNewBtn) {
+        existingNewBtn.remove();
+      }
+
+      const actBtn = actions.querySelector("[data-agent-activity-toggle]");
+      if (actBtn instanceof HTMLElement) {
+        actBtn.classList.toggle("is-active", activityOpen);
+        actBtn.setAttribute("aria-expanded", String(activityOpen));
+        const existingCount = actBtn.querySelector(".agent-activity-count");
+        if (activeRuns.length > 0) {
+          const nextCount = String(activeRuns.length);
+          if (existingCount instanceof HTMLElement) {
+            if (existingCount.textContent !== nextCount) existingCount.textContent = nextCount;
+          } else {
+            actBtn.appendChild(el("span", "agent-activity-count", nextCount));
+          }
+        } else if (existingCount) {
+          existingCount.remove();
+        }
+      }
+    }
+  }
+
+  function patchSidebar() {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const aside = rootContainer.querySelector(".agent-adaptive-sidebar");
+    if (!(aside instanceof HTMLElement)) return;
+    const state = getState();
+    const isGuest = !state?.currentUser;
+    const personalizationOff = !isGuest && !isPersonalizationEnabled();
+    const hasRunWorkspace = !isGuest && !personalizationOff;
+
+    const agentItem = aside.querySelector(".agent-sb-item.is-active[aria-current='page']");
+    if (agentItem instanceof HTMLElement) {
+      const existingDot = agentItem.querySelector(".agent-sb-live-dot");
+      if (activeRuns.length > 0 && hasRunWorkspace) {
+        const liveStatus = activeRuns.some((r) => r.status === "awaiting_approval") ? "awaiting_approval" : "working";
+        const nextClass = `agent-sb-live-dot is-${liveStatus}`;
+        if (existingDot instanceof HTMLElement) {
+          if (existingDot.className !== nextClass) existingDot.className = nextClass;
+        } else {
+          agentItem.appendChild(el("span", nextClass));
+        }
+      } else if (existingDot) {
+        existingDot.remove();
+      }
+    }
+
+    const railActBtn = aside.querySelector(".agent-sb-rail-activity");
+    if (railActBtn instanceof HTMLElement) {
+      const existingBadge = railActBtn.querySelector(".agent-sb-rail-badge");
+      if (activeRuns.length > 0 && hasRunWorkspace) {
+        const nextText = String(activeRuns.length);
+        if (existingBadge instanceof HTMLElement) {
+          if (existingBadge.textContent !== nextText) existingBadge.textContent = nextText;
+        } else {
+          railActBtn.appendChild(el("span", "agent-sb-rail-badge", nextText));
+        }
+      } else if (existingBadge) {
+        existingBadge.remove();
+      }
+    }
+
+    const runsLabelWrap = aside.querySelector(".agent-sb-runs-label-wrap");
+    if (runsLabelWrap instanceof HTMLElement) {
+      const existingPill = runsLabelWrap.querySelector(".agent-sb-live-pill");
+      if (activeRuns.length > 0 && hasRunWorkspace) {
+        const nextText = String(activeRuns.length);
+        if (existingPill instanceof HTMLElement) {
+          if (existingPill.textContent !== nextText) existingPill.textContent = nextText;
+        } else {
+          runsLabelWrap.appendChild(el("span", "agent-sb-live-pill", nextText));
+        }
+      } else if (existingPill) {
+        existingPill.remove();
+      }
+    }
+
+    const runsList = aside.querySelector(".agent-sb-runs-list");
+    if (runsList instanceof HTMLElement) {
+      populateSidebarRunsList(runsList, { isGuest, personalizationOff });
+    }
+
+    const runsSection = aside.querySelector(".agent-sb-runs");
+    if (runsSection instanceof HTMLElement) {
+      const existingViewAll = runsSection.querySelector(".agent-sb-view-all");
+      if (hasRunWorkspace && threads.length > 8) {
+        const nextText = `${t("agent.sidebar.viewAllActivity")} (${threads.length})`;
+        if (existingViewAll instanceof HTMLElement) {
+          if (existingViewAll.textContent !== nextText) existingViewAll.textContent = nextText;
+        } else {
+          const viewAllBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-view-all", nextText));
+          viewAllBtn.type = "button";
+          viewAllBtn.addEventListener("click", () => {
+            if (isDrawerViewport()) setSidebarDrawerOpen(false);
+            setActivityOpen(true);
+          });
+          runsSection.appendChild(viewAllBtn);
+        }
+      } else if (existingViewAll) {
+        existingViewAll.remove();
+      }
+    }
+  }
+
+  function patchActivityPanel() {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const panel = rootContainer.querySelector(".agent-activity-panel");
+    if (!(panel instanceof HTMLElement)) return;
+    const body = panel.querySelector(".agent-activity-body");
+    if (body instanceof HTMLElement) {
+      const existingLive = body.querySelector("[data-agent-activity-live]");
+      if (activeRuns.length > 0) {
+        const lang = getLanguage();
+        const sig = stableSig({
+          lang,
+          activeThreadId,
+          runs: activeRuns.slice(0, 4).map((run) => ({
+            id: run.runId,
+            threadId: run.threadId,
+            status: run.status || "working",
+            prompt: cleanDisplayTitle(run.prompt),
+            stepsCount: Array.isArray(run.steps) ? run.steps.length : 0,
+          })),
+        });
+        if (existingLive instanceof HTMLElement) {
+          if (activityLiveSigMap.get(existingLive) !== sig) {
+            const nextLive = buildActivityLiveSection();
+            if (nextLive) {
+              activityLiveSigMap.set(nextLive, sig);
+              body.replaceChild(nextLive, existingLive);
+            }
+          }
+        } else {
+          const nextLive = buildActivityLiveSection();
+          if (nextLive) {
+            activityLiveSigMap.set(nextLive, sig);
+            body.insertBefore(nextLive, body.firstChild);
+          }
+        }
+      } else if (existingLive) {
+        existingLive.remove();
+      }
+    }
+    const liveGroups = panel.querySelector(".agent-history-groups");
+    if (liveGroups instanceof HTMLElement) {
+      renderHistoryRows(liveGroups);
+    }
+  }
+
+  function patchZeroState() {
+    if (!rootContainer || !rootContainer.isConnected) return;
+    const zero = rootContainer.querySelector(".agent-zero-state");
+    if (!(zero instanceof HTMLElement)) return;
+    refreshZeroCards();
+
+    const existingErr = zero.querySelector(":scope > .agent-error-card");
+    if (lastError) {
+      if (existingErr instanceof HTMLElement) {
+        const span = existingErr.querySelector("span");
+        if (span && span.textContent !== lastError) span.textContent = lastError;
+      } else {
+        const err = el("div", "agent-error-card");
+        err.style.marginTop = "16px";
+        err.style.width = "100%";
+        err.appendChild(el("span", "", lastError));
+        const resumeBtn = zero.querySelector("[data-agent-resume-run]");
+        if (resumeBtn) zero.insertBefore(err, resumeBtn);
+        else zero.appendChild(err);
+      }
+    } else if (existingErr) {
+      existingErr.remove();
+    }
+
+    const existingResume = zero.querySelector("[data-agent-resume-run]");
+    if (activeRuns.length > 0) {
+      const nextText = `${t("agent.openActiveRun")} (${activeRuns.length})`;
+      if (existingResume instanceof HTMLElement) {
+        if (existingResume.textContent !== nextText) existingResume.textContent = nextText;
+      } else {
+        const resumeBtn = el("button", "agent-pill-btn", nextText);
+        resumeBtn.type = "button";
+        resumeBtn.setAttribute("data-agent-resume-run", "true");
+        resumeBtn.style.marginTop = "20px";
+        resumeBtn.addEventListener("click", () => {
+          if (activeRuns[0]?.threadId) void openThread(activeRuns[0].threadId);
+        });
+        zero.appendChild(resumeBtn);
+      }
+    } else if (existingResume) {
+      existingResume.remove();
+    }
+
+    const dockInner = rootContainer.querySelector(".agent-composer-dock-inner");
+    if (dockInner instanceof HTMLElement) {
+      const existingBanner = dockInner.querySelector(".agent-recovery-banner");
+      if (recoveryNotice) {
+        const existingRunId = existingBanner instanceof HTMLElement ? existingBanner.dataset.runId : null;
+        if (!existingBanner || existingRunId !== recoveryNotice.runId) {
+          const nextBanner = buildRecoveryBanner();
+          if (nextBanner) {
+            if (existingBanner) dockInner.replaceChild(nextBanner, existingBanner);
+            else dockInner.insertBefore(nextBanner, dockInner.firstChild);
+          }
+        }
+      } else if (existingBanner) {
+        existingBanner.remove();
+      }
+    }
+  }
+
+  function patchThreadMessages(threadWrap) {
+    const activeMessages = Array.isArray(activeThread?.messages) ? activeThread.messages : [];
+    /** @type {Array<{ key: string, kind: "user", content: any, sig: string, idx: number } | { key: string, kind: "run", run: any, idx: number } | { key: string, kind: "error", error: any, sig: string }>} */
+    const desired = [];
+    activeMessages.forEach((msg, idx) => {
+      if (msg.role === "user") {
+        desired.push({
+          key: `user:${idx}`,
+          kind: "user",
+          content: msg.content,
+          sig: stableSig({ role: "user", content: msg.content }),
+          idx,
+        });
+      } else if (msg.type === "agent_run" && msg.agentRun) {
+        desired.push({
+          key: `run:${idx}`,
+          kind: "run",
+          run: msg.agentRun,
+          idx,
+        });
+      }
+    });
+    if (lastError) {
+      desired.push({
+        key: "thread-error",
+        kind: "error",
+        error: lastError,
+        sig: stableSig({ error: lastError }),
+      });
+    }
+
+    const existingByKey = new Map();
+    for (const child of [...threadWrap.children]) {
+      const key = child.getAttribute("data-agent-msg-key");
+      if (key) existingByKey.set(key, child);
+      else child.remove();
+    }
+
+    const desiredKeys = new Set(desired.map((item) => item.key));
+    for (const [key, node] of existingByKey) {
+      if (!desiredKeys.has(key)) {
+        node.remove();
+        existingByKey.delete(key);
+      }
+    }
+
+    let cursor = threadWrap.firstElementChild;
+    for (const item of desired) {
+      const existing = existingByKey.get(item.key);
+      if (existing) {
+        if (item.kind === "run") {
+          const prevRunId = existing.getAttribute("data-agent-run-id");
+          if (prevRunId && item.run.runId && prevRunId !== item.run.runId) {
+            migrateSeenRunKeys(prevRunId, item.run.runId);
+          }
+          patchRunBlock(existing, item.run);
+        } else if (item.kind === "user") {
+          if (msgSigMap.get(existing) !== item.sig) {
+            existing.textContent = item.content;
+            msgSigMap.set(existing, item.sig);
+          }
+        } else if (item.kind === "error") {
+          if (msgSigMap.get(existing) !== item.sig) {
+            const span = existing.querySelector("span");
+            if (span) span.textContent = item.error;
+            msgSigMap.set(existing, item.sig);
+          }
+        }
+        if (existing !== cursor) {
+          threadWrap.insertBefore(existing, cursor);
+        } else {
+          cursor = cursor.nextElementSibling;
+        }
+      } else {
+        let nextNode;
+        if (item.kind === "user") {
+          nextNode = el("div", "agent-user-request", item.content);
+          nextNode.setAttribute("data-agent-msg-key", item.key);
+          msgSigMap.set(nextNode, item.sig);
+          markEntrance(nextNode, `user:${activeThread?.id || "new"}:${item.idx}`);
+        } else if (item.kind === "run") {
+          nextNode = buildRunBlock(item.run);
+          nextNode.setAttribute("data-agent-msg-key", item.key);
+        } else {
+          nextNode = el("div", "agent-error-card");
+          nextNode.setAttribute("data-agent-msg-key", item.key);
+          msgSigMap.set(nextNode, item.sig);
+          nextNode.appendChild(el("span", "", item.error));
+        }
+        threadWrap.insertBefore(nextNode, cursor);
+      }
+    }
+  }
+
+  function patchInPlace() {
+    if (!rootContainer || !rootContainer.isConnected) return false;
+    const state = getState();
+    const isGuest = !state?.currentUser;
+    const personalizationOff = !isGuest && !isPersonalizationEnabled();
+    const isZeroState = !activeThread && !loadingThread && !connectorsOpen;
+    const hasRunWorkspace = !isGuest && !personalizationOff;
+
+    if (!hasRunWorkspace || connectorsOpen || loadingThread) return false;
+    if (!rootContainer.querySelector(".agent-shell")) return false;
+    const scroll = rootContainer.querySelector(".agent-scroll");
+    if (!(scroll instanceof HTMLElement)) return false;
+
+    const currentlyZero = rootContainer.classList.contains("is-empty");
+    const currentlyMessages = rootContainer.classList.contains("has-messages");
+
+    if (isZeroState) {
+      if (!currentlyZero || !rootContainer.querySelector(".agent-zero-state")) return false;
+      patchTopbar();
+      patchZeroState();
+      patchComposerPlusCount();
+      patchComposerSubmit(null);
+      patchSidebar();
+      patchActivityPanel();
+      return true;
+    }
+
+    if (!currentlyMessages) return false;
+    const threadWrap = scroll.querySelector(".agent-thread");
+    if (!(threadWrap instanceof HTMLElement)) return false;
+    if (!rootContainer.querySelector(".agent-ask-composer")) return false;
+
+    const wasNearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 56;
+
+    patchTopbar();
+    patchThreadMessages(threadWrap);
+    const latestRun = getLatestRunFromThread();
+    patchComposerSubmit(latestRun);
+    patchComposerPlusCount();
+    patchSidebar();
+    patchActivityPanel();
+
+    if (wasNearBottom && isRunExecuting(latestRun?.status)) {
+      const targetTop = scroll.scrollHeight;
+      if (targetTop - scroll.scrollTop - scroll.clientHeight > 2) {
+        scroll.scrollTop = targetTop;
+      }
+    }
+    const topbar = rootContainer.querySelector(".agent-topbar");
+    if (topbar) {
+      topbar.classList.toggle("is-scrolled", scroll.scrollTop > 4);
+    }
+    return true;
+  }
+
+  function patchInPlaceOrRepaint() {
+    if (!patchInPlace()) {
+      repaint();
+    }
+  }
+
   function ensureStreamForRun(runId) {
     if (!runId || !UUID_RE.test(runId) || streamRunId === runId) return;
     stopLiveSync();
@@ -1924,7 +2444,7 @@ export function createAgentWorkspace({
           if (isIdentityStale(epoch, expectedUserId)) return;
           if (data?.run) {
             upsertRunSnapshot(data.run);
-            repaint();
+            patchInPlaceOrRepaint();
             if (["completed", "stopped", "failed"].includes(data.run.status)) {
               stopLiveSync();
               void loadThreads();
@@ -1970,7 +2490,7 @@ export function createAgentWorkspace({
               const payload = JSON.parse(raw);
               if (payload?.run) {
                 upsertRunSnapshot(payload.run);
-                repaint();
+                patchInPlaceOrRepaint();
                 if (
                   ["done", "cancelled", "failed", "awaiting_approval"].includes(payload.type) ||
                   payload.run.status === "awaiting_approval"
@@ -2014,11 +2534,13 @@ export function createAgentWorkspace({
       if (isIdentityStale(epoch, expectedUserId)) return [];
       threads = Array.isArray(data?.threads) ? data.threads : [];
       evaluateRecoveryNotice();
-      const liveGroups = rootContainer?.querySelector(".agent-activity-panel .agent-history-groups");
-      if (activityOpen && liveGroups instanceof HTMLElement) {
-        renderHistoryRows(liveGroups);
-      } else if (!activityOpen) {
-        repaint();
+      if (!patchInPlace()) {
+        const liveGroups = rootContainer?.querySelector(".agent-activity-panel .agent-history-groups");
+        if (activityOpen && liveGroups instanceof HTMLElement) {
+          renderHistoryRows(liveGroups);
+        } else if (!activityOpen) {
+          repaint();
+        }
       }
       return threads;
     } catch {
@@ -2042,7 +2564,7 @@ export function createAgentWorkspace({
       activeRuns = Array.isArray(data?.runs) ? data.runs : [];
       emitIndicator();
       void loadConnectors();
-      repaint();
+      patchInPlaceOrRepaint();
       return activeRuns;
     } catch {
       return activeRuns;
@@ -2174,7 +2696,7 @@ export function createAgentWorkspace({
           if (!data || data.action === pickerApi.Action.CANCEL) {
             if (inlineActionBusyRunId === run.runId) {
               inlineActionBusyRunId = null;
-              repaint();
+              patchInPlaceOrRepaint();
             }
             return;
           }
@@ -2190,7 +2712,7 @@ export function createAgentWorkspace({
           if (!pickedFiles.length) {
             if (inlineActionBusyRunId === run.runId) {
               inlineActionBusyRunId = null;
-              repaint();
+              patchInPlaceOrRepaint();
             }
             return;
           }
@@ -2210,7 +2732,7 @@ export function createAgentWorkspace({
               selectedLabels: added.map((f) => f.name).filter(Boolean),
             };
             upsertRunSnapshot({ ...run, connectorAction: nextAction });
-            repaint();
+            patchInPlaceOrRepaint();
 
             const connectorsList = Array.isArray(run.requestedConnectors) && run.requestedConnectors.length > 0
               ? run.requestedConnectors
@@ -2226,12 +2748,12 @@ export function createAgentWorkspace({
               const msg = driveFileErrorMessage(uploadErr);
               inlineActionErrorByRun.set(run.runId, msg);
               showToast(msg, "error");
-              repaint();
+              patchInPlaceOrRepaint();
             }
           } finally {
             if (!isIdentityStale(epoch, expectedUserId) && inlineActionBusyRunId === run.runId) {
               inlineActionBusyRunId = null;
-              repaint();
+              patchInPlaceOrRepaint();
             }
           }
         });
@@ -2263,7 +2785,7 @@ export function createAgentWorkspace({
     } finally {
       if (!pickerOpened) {
         inlineActionBusyRunId = null;
-        repaint();
+        patchInPlaceOrRepaint();
       }
     }
   }
@@ -2286,7 +2808,7 @@ export function createAgentWorkspace({
         selectedLabels: [label],
       },
     });
-    repaint();
+    patchInPlaceOrRepaint();
     try {
       const connectorsList = Array.isArray(run.requestedConnectors) && run.requestedConnectors.length > 0
         ? run.requestedConnectors
@@ -2300,7 +2822,7 @@ export function createAgentWorkspace({
     } finally {
       if (!isIdentityStale(epoch, expectedUserId)) {
         inlineActionBusyRunId = null;
-        repaint();
+        patchInPlaceOrRepaint();
       }
     }
   }
@@ -2323,7 +2845,7 @@ export function createAgentWorkspace({
         selectedLabels: [label],
       },
     });
-    repaint();
+    patchInPlaceOrRepaint();
     try {
       const connectorsList = Array.isArray(run.requestedConnectors) && run.requestedConnectors.length > 0
         ? run.requestedConnectors
@@ -2337,7 +2859,7 @@ export function createAgentWorkspace({
     } finally {
       if (!isIdentityStale(epoch, expectedUserId)) {
         inlineActionBusyRunId = null;
-        repaint();
+        patchInPlaceOrRepaint();
       }
     }
   }
@@ -2379,7 +2901,7 @@ export function createAgentWorkspace({
       ],
     };
     submitting = false;
-    repaint();
+    patchInPlaceOrRepaint();
   }
 
   async function submitPrompt(rawText = draft, options = {}) {
@@ -2517,7 +3039,7 @@ export function createAgentWorkspace({
         { role: "assistant", type: "agent_run", agentRunId: optimisticRunId, content: "", agentRun: optimisticRun },
       ],
     };
-    repaint();
+    patchInPlaceOrRepaint();
 
     try {
       const idempotencyKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID().replaceAll("-", "");
@@ -2556,12 +3078,13 @@ export function createAgentWorkspace({
       };
       submitting = false;
       if (run) {
+        migrateSeenRunKeys(optimisticRunId, run.runId);
         upsertRunSnapshot(run);
         if (isRunExecuting(run.status)) {
           ensureStreamForRun(run.runId);
         }
       }
-      repaint();
+      patchInPlaceOrRepaint();
       void loadThreads();
     } catch (err) {
       if (isIdentityStale(epoch, expectedUserId)) return;
@@ -2598,7 +3121,7 @@ export function createAgentWorkspace({
         for (const id of prevSelectedConnectors) selectedConnectors.add(id);
       }
       lastError = t("agent.errors.runFailed");
-      repaint();
+      patchInPlaceOrRepaint();
     }
   }
 
@@ -2617,7 +3140,7 @@ export function createAgentWorkspace({
       if (isIdentityStale(epoch, expectedUserId)) return;
       if (res?.run) upsertRunSnapshot(res.run);
       stopLiveSync();
-      repaint();
+      patchInPlaceOrRepaint();
       void loadThreads();
     } catch {
       if (!isIdentityStale(epoch, expectedUserId)) {
@@ -2635,7 +3158,7 @@ export function createAgentWorkspace({
     if (!expectedUserId) return;
 
     decidingActions.add(action.actionId);
-    repaint();
+    patchInPlaceOrRepaint();
 
     try {
       const idempotencyKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID().replaceAll("-", "");
@@ -2680,7 +3203,7 @@ export function createAgentWorkspace({
       }
     } finally {
       decidingActions.delete(action.actionId);
-      repaint();
+      patchInPlaceOrRepaint();
     }
   }
 
@@ -2698,7 +3221,7 @@ export function createAgentWorkspace({
     if (mode !== "reject_all" && selectedSet.size === 0) return;
 
     for (const a of pendingActions) decidingActions.add(a.actionId);
-    repaint();
+    patchInPlaceOrRepaint();
 
     try {
       const idempotencyKey = window.helmerSecurity?.idempotencyKey?.() || crypto.randomUUID().replaceAll("-", "");
@@ -2735,7 +3258,7 @@ export function createAgentWorkspace({
       }
     } finally {
       for (const a of pendingActions) decidingActions.delete(a.actionId);
-      repaint();
+      patchInPlaceOrRepaint();
     }
   }
 
@@ -2762,7 +3285,7 @@ export function createAgentWorkspace({
       }
       showToast(t("agent.activity.deletedToast"), "neutral");
       void syncActiveRuns();
-      repaint();
+      patchInPlaceOrRepaint();
     } catch {
       if (!isIdentityStale(epoch, expectedUserId)) {
         showToast(t("agent.errors.loadFailed"), "error");
@@ -2869,7 +3392,6 @@ export function createAgentWorkspace({
   }
 
   function buildComposer({ isZeroState = false, activeRun = null } = {}) {
-    const isWorking = Boolean(activeRun && isRunExecuting(activeRun.status));
     const form = /** @type {HTMLFormElement} */ (el("form", "ask-composer agent-ask-composer"));
     form.setAttribute("novalidate", "");
 
@@ -2967,36 +3489,24 @@ export function createAgentWorkspace({
     );
 
     const submit = /** @type {HTMLButtonElement} */ (el("button", "ask-submit"));
-    submit.classList.toggle("is-stop", isWorking);
-    submit.classList.toggle("is-generating", isWorking);
-
-    if (isWorking) {
-      const canCancel = Boolean(activeRun?.runId && UUID_RE.test(activeRun.runId));
-      submit.type = "button";
-      submit.disabled = !canCancel;
-      submit.setAttribute("aria-label", t("agent.stop"));
-      submit.title = t("agent.stop");
-      const stopIcon = createAskStopSvg();
-      stopIcon.setAttribute("fill", "currentColor");
-      stopIcon.classList.add("ask-stop-icon");
-      submit.appendChild(stopIcon);
-      submit.addEventListener("click", () => {
-        if (canCancel) void cancelActiveRun(activeRun.runId);
-      });
-    } else {
-      submit.type = "submit";
-      submit.disabled = submitting || !draft.trim();
-      submit.setAttribute("aria-label", t("agent.send"));
-      submit.title = t("agent.send");
-      submit.appendChild(el("span", "ask-submit-icon", "↑"));
-    }
+    applyComposerSubmitState(submit, activeRun);
+    submit.addEventListener("click", () => {
+      const st = composerSubmitStateMap.get(submit);
+      if (st?.mode === "stop" && st.canCancel && st.runId) {
+        void cancelActiveRun(st.runId);
+      }
+    });
 
     textarea.addEventListener("input", () => {
       draft = textarea.value;
       const isTyping = draft.trim().length > 0;
       inputWrap.classList.toggle("has-value", Boolean(draft));
-      if (!isWorking) {
+      if (!isComposerWorking()) {
         submit.disabled = submitting || !isTyping;
+        const st = composerSubmitStateMap.get(submit);
+        if (st && st.mode === "send") {
+          composerSubmitStateMap.set(submit, { ...st, disabled: submit.disabled });
+        }
       }
       const zeroEl = rootContainer?.querySelector(".agent-zero-state");
       if (zeroEl instanceof HTMLElement) {
@@ -3072,7 +3582,7 @@ export function createAgentWorkspace({
 
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!isWorking && !submitting && textarea.value.trim()) {
+      if (!isComposerWorking() && !submitting && textarea.value.trim()) {
         void submitPrompt(textarea.value);
       }
     });
@@ -4027,7 +4537,7 @@ export function createAgentWorkspace({
     }
 
     codingHandoffStates.set(runId, "busy");
-    repaint();
+    patchInPlaceOrRepaint();
 
     const followUpPrompt = handoff.repo
       ? t("agent.codingHandoff.promptWithRepo", { repo: handoff.repo, summary: handoff.summary })
@@ -4047,7 +4557,7 @@ export function createAgentWorkspace({
         run.codingAgentHandoff = { ...run.codingAgentHandoff, accepted: true };
       }
     }
-    repaint();
+    patchInPlaceOrRepaint();
   }
 
   function buildCodingAgentHandoffBar(run) {
@@ -4109,14 +4619,21 @@ export function createAgentWorkspace({
     return notice;
   }
 
-  function buildRunBlock(run) {
+  function buildRunSlotDescriptors(run) {
     const lang = getLanguage();
-    const block = el("div", "agent-run-card");
-    markEntrance(block, run.runId ? `run:${run.runId}` : null);
+    /** @type {Array<{ key: string, sig: string, create: () => Element, patch?: (existing: Element) => boolean }>} */
+    const slots = [];
 
-    const largeSourceNotice = buildLargeSourceNotice(run);
-    if (largeSourceNotice) {
-      block.appendChild(largeSourceNotice);
+    const noticeData = run?.largeSourceNotice;
+    const noticeSource = noticeData && typeof noticeData === "object"
+      ? (noticeData.source === "google-drive" ? "google-drive" : (noticeData.source === "github" ? "github" : null))
+      : null;
+    if (noticeSource && (isRunExecuting(run.status) || run.status === "awaiting_approval")) {
+      slots.push({
+        key: "large-source",
+        sig: stableSig({ source: noticeSource, lang }),
+        create: () => buildLargeSourceNotice(run),
+      });
     }
 
     const steps = Array.isArray(run.steps) ? run.steps : [];
@@ -4127,8 +4644,6 @@ export function createAgentWorkspace({
 
     // 1. Live single-line working indicator (shows context only when actually reading context)
     if (isRunExecuting(run.status)) {
-      const liveRow = el("div", "agent-live-status");
-      const liveLeft = el("div", "agent-live-status-left");
       const latestStep = steps.length > 0 ? steps[steps.length - 1] : null;
       const hintText = run.statusHintKey && run.statusHintKey.startsWith("agent.statusHints.")
         ? t(run.statusHintKey)
@@ -4139,113 +4654,166 @@ export function createAgentWorkspace({
           ? t("agent.status.retry_pending")
           : ((run.workingNote && run.workingNote.trim())
             || (latestStep ? t(`agent.tools.${latestStep.toolName}`) : hintText || t("agent.statusHints.responding")));
-      liveLeft.append(
-        el("span", `agent-status-dot is-${run.status}`),
-        el("span", "agent-live-status-text", liveText)
-      );
-      liveRow.appendChild(liveLeft);
-      block.appendChild(liveRow);
+      slots.push({
+        key: "live-status",
+        sig: stableSig({ status: run.status, liveText }),
+        create: () => {
+          const liveRow = el("div", "agent-live-status");
+          const liveLeft = el("div", "agent-live-status-left");
+          liveLeft.append(
+            el("span", `agent-status-dot is-${run.status}`),
+            el("span", "agent-live-status-text", liveText)
+          );
+          liveRow.appendChild(liveLeft);
+          return liveRow;
+        },
+        patch: (existing) => {
+          const dot = existing.querySelector(".agent-status-dot");
+          const textEl = existing.querySelector(".agent-live-status-text");
+          if (!(dot instanceof HTMLElement) || !(textEl instanceof HTMLElement)) return false;
+          const nextDotClass = `agent-status-dot is-${run.status}`;
+          if (dot.className !== nextDotClass) dot.className = nextDotClass;
+          if (textEl.textContent !== liveText) textEl.textContent = liveText;
+          return true;
+        },
+      });
     } else if (usedConnectors.length > 0) {
       // Minimal single-line indicator above the assistant message; popover contains ONLY connector logo(s).
-      const isOpen = openConnectedAppRunId === run.runId;
-      const wrap = el("div", `agent-connected-apps-wrap${isOpen ? " is-open" : ""}`);
-      wrap.dataset.runId = run.runId || "";
-      const trigger = /** @type {HTMLButtonElement} */ (el(
-        "button",
-        "agent-connected-apps-trigger",
-        formatPluralKey(t, lang, "agent.connectors.connectedApps", usedConnectors.length)
-      ));
-      trigger.type = "button";
-      trigger.setAttribute("aria-expanded", String(isOpen));
-      trigger.setAttribute("aria-haspopup", "true");
-      trigger.addEventListener("click", (event) => {
-        event.stopPropagation();
-        setOpenConnectedAppRun(openConnectedAppRunId === run.runId ? null : run.runId);
+      slots.push({
+        key: "connected-apps",
+        sig: stableSig({ runId: run.runId, usedConnectors, lang }),
+        create: () => {
+          const isOpen = openConnectedAppRunId === run.runId;
+          const wrap = el("div", `agent-connected-apps-wrap${isOpen ? " is-open" : ""}`);
+          wrap.dataset.runId = run.runId || "";
+          const trigger = /** @type {HTMLButtonElement} */ (el(
+            "button",
+            "agent-connected-apps-trigger",
+            formatPluralKey(t, lang, "agent.connectors.connectedApps", usedConnectors.length)
+          ));
+          trigger.type = "button";
+          trigger.setAttribute("aria-expanded", String(isOpen));
+          trigger.setAttribute("aria-haspopup", "true");
+          trigger.addEventListener("click", (event) => {
+            event.stopPropagation();
+            setOpenConnectedAppRun(openConnectedAppRunId === run.runId ? null : run.runId);
+          });
+
+          const popover = el("div", "agent-connected-apps-popover");
+          popover.setAttribute("role", "dialog");
+          popover.setAttribute("aria-label", t("agent.connectors.connectedAppsMenuLabel"));
+          popover.setAttribute("aria-hidden", String(!isOpen));
+          if ("inert" in popover) popover.inert = !isOpen;
+          for (const id of usedConnectors) {
+            const meta = THIRD_PARTY_CONNECTORS.find((item) => item.id === id);
+            const name = t(`agent.connectors.thirdParty.${meta?.i18nKey || id}.name`);
+            const logoWrap = el("span", "agent-connected-apps-logo");
+            logoWrap.setAttribute("role", "img");
+            logoWrap.setAttribute("aria-label", name);
+            logoWrap.title = name;
+            logoWrap.appendChild(createThirdPartyBrandSvg(id, 18));
+            popover.appendChild(logoWrap);
+          }
+
+          wrap.append(trigger, popover);
+          return wrap;
+        },
       });
-
-      const popover = el("div", "agent-connected-apps-popover");
-      popover.setAttribute("role", "dialog");
-      popover.setAttribute("aria-label", t("agent.connectors.connectedAppsMenuLabel"));
-      popover.setAttribute("aria-hidden", String(!isOpen));
-      if ("inert" in popover) popover.inert = !isOpen;
-      for (const id of usedConnectors) {
-        const meta = THIRD_PARTY_CONNECTORS.find((item) => item.id === id);
-        const name = t(`agent.connectors.thirdParty.${meta?.i18nKey || id}.name`);
-        const logoWrap = el("span", "agent-connected-apps-logo");
-        logoWrap.setAttribute("role", "img");
-        logoWrap.setAttribute("aria-label", name);
-        logoWrap.title = name;
-        logoWrap.appendChild(createThirdPartyBrandSvg(id, 18));
-        popover.appendChild(logoWrap);
-      }
-
-      wrap.append(trigger, popover);
-      block.appendChild(wrap);
     }
 
     if (!isRunExecuting(run.status) && visibleCompletedSteps.length > 0) {
       // 2. Collapsed-by-default thin disclosure row once finished or paused (non-GitHub steps only)
       const isExpanded = expandedRuns.has(run.runId);
-      const disclosure = el("div", `agent-steps-disclosure${isExpanded ? " is-expanded" : ""}`);
-      const trigger = el("button", "agent-steps-trigger");
-      trigger.type = "button";
-      trigger.setAttribute("aria-expanded", String(isExpanded));
+      const expandedToolIds = visibleCompletedSteps.filter((s) => expandedTools.has(s.id)).map((s) => s.id);
+      slots.push({
+        key: "steps",
+        sig: stableSig({
+          runId: run.runId,
+          status: run.status,
+          lang,
+          isExpanded,
+          expandedToolIds,
+          steps: visibleCompletedSteps.map((s) => ({
+            id: s.id,
+            module: s.module,
+            toolName: s.toolName,
+            count: s.count,
+            detail: s.detail,
+            status: s.status,
+          })),
+        }),
+        create: () => {
+          const disclosure = el("div", `agent-steps-disclosure${isExpanded ? " is-expanded" : ""}`);
+          const trigger = el("button", "agent-steps-trigger");
+          trigger.type = "button";
+          trigger.setAttribute("aria-expanded", String(isExpanded));
 
-      const dotStatus = run.status === "awaiting_approval"
-        ? "awaiting_approval"
-        : run.status === "failed" || run.status === "stopped"
-          ? run.status
-          : "completed";
-      const labelText = visibleCompletedSteps.length === 1
-        ? t(`agent.tools.${visibleCompletedSteps[0].toolName}`)
-        : formatPluralKey(t, lang, "agent.stepsDone", visibleCompletedSteps.length);
-      const chevron = createSvgIcon([{ d: "m6 9 6 6 6-6" }], 13);
-      chevron.classList.add("agent-tool-chevron");
+          const dotStatus = run.status === "awaiting_approval"
+            ? "awaiting_approval"
+            : run.status === "failed" || run.status === "stopped"
+              ? run.status
+              : "completed";
+          const labelText = visibleCompletedSteps.length === 1
+            ? t(`agent.tools.${visibleCompletedSteps[0].toolName}`)
+            : formatPluralKey(t, lang, "agent.stepsDone", visibleCompletedSteps.length);
+          const chevron = createSvgIcon([{ d: "m6 9 6 6 6-6" }], 13);
+          chevron.classList.add("agent-tool-chevron");
 
-      trigger.append(
-        el("span", `agent-status-dot is-${dotStatus}`),
-        el("span", "agent-steps-trigger-label", labelText),
-        chevron
-      );
+          trigger.append(
+            el("span", `agent-status-dot is-${dotStatus}`),
+            el("span", "agent-steps-trigger-label", labelText),
+            chevron
+          );
 
-      trigger.addEventListener("click", () => {
-        const nextOpen = !expandedRuns.has(run.runId);
-        if (nextOpen) expandedRuns.add(run.runId);
-        else expandedRuns.delete(run.runId);
-        disclosure.classList.toggle("is-expanded", nextOpen);
-        trigger.setAttribute("aria-expanded", String(nextOpen));
+          trigger.addEventListener("click", () => {
+            const nextOpen = !expandedRuns.has(run.runId);
+            if (nextOpen) expandedRuns.add(run.runId);
+            else expandedRuns.delete(run.runId);
+            disclosure.classList.toggle("is-expanded", nextOpen);
+            trigger.setAttribute("aria-expanded", String(nextOpen));
+          });
+
+          const collapse = el("div", "agent-accordion-panel");
+          const inner = el("div", "agent-accordion-inner");
+          const list = el("div", "agent-tools-list");
+          for (const step of visibleCompletedSteps) list.appendChild(buildToolRow(step));
+          inner.appendChild(list);
+          collapse.appendChild(inner);
+
+          disclosure.append(trigger, collapse);
+          return disclosure;
+        },
       });
-
-      const collapse = el("div", "agent-accordion-panel");
-      const inner = el("div", "agent-accordion-inner");
-      const list = el("div", "agent-tools-list");
-      for (const step of visibleCompletedSteps) list.appendChild(buildToolRow(step));
-      inner.appendChild(list);
-      collapse.appendChild(inner);
-
-      disclosure.append(trigger, collapse);
-      block.appendChild(disclosure);
     }
 
     // 3. Direct-executed mutations (when requireApproval is explicitly off)
     const directSteps = steps.filter((s) => s?.autoExecuted && s.status === "done");
     if (directSteps.length > 0) {
-      const directList = el("div", "agent-direct-actions");
-      for (const step of directSteps) {
-        const row = el("div", "agent-direct-action-row");
-        markEntrance(row, step.id ? `direct:${step.id}` : null);
-        const iconWrap = el("span", "agent-direct-check");
-        iconWrap.appendChild(createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 13, "0 0 24 24", 2.2));
-        const label = t(`agent.tools.${step.toolName}`);
-        const countPart = step.count > 0 ? ` · ${formatPluralKey(t, lang, "agent.tools.count", step.count)}` : "";
-        row.append(
-          iconWrap,
-          el("span", "agent-direct-action-text", `${label}${countPart}`),
-          el("span", "agent-direct-action-tag", t("agent.directExecuted"))
-        );
-        directList.appendChild(row);
-      }
-      block.appendChild(directList);
+      slots.push({
+        key: "direct",
+        sig: stableSig({
+          lang,
+          steps: directSteps.map((s) => ({ id: s.id, toolName: s.toolName, count: s.count })),
+        }),
+        create: () => {
+          const directList = el("div", "agent-direct-actions");
+          for (const step of directSteps) {
+            const row = el("div", "agent-direct-action-row");
+            markEntrance(row, step.id ? `direct:${step.id}` : null);
+            const iconWrap = el("span", "agent-direct-check");
+            iconWrap.appendChild(createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 13, "0 0 24 24", 2.2));
+            const label = t(`agent.tools.${step.toolName}`);
+            const countPart = step.count > 0 ? ` · ${formatPluralKey(t, lang, "agent.tools.count", step.count)}` : "";
+            row.append(
+              iconWrap,
+              el("span", "agent-direct-action-text", `${label}${countPart}`),
+              el("span", "agent-direct-action-tag", t("agent.directExecuted"))
+            );
+            directList.appendChild(row);
+          }
+          return directList;
+        },
+      });
     }
 
     // 3b. Blocked connector notice with quick link to Connectors
@@ -4253,15 +4821,21 @@ export function createAgentWorkspace({
       ? run.blockedConnectors.filter((id) => CONNECTOR_IDS.includes(id))
       : [];
     if (blockedIds.length > 0) {
-      const names = blockedIds.map((id) => t(`agent.connectors.items.${id}.name`)).join(", ");
-      const notice = el("div", "agent-connector-notice");
-      markEntrance(notice, run.runId ? `blocked:${run.runId}:${blockedIds.join(",")}` : null);
-      notice.appendChild(el("span", "agent-connector-notice-text", t("agent.connectors.blockedNotice", { names })));
-      const openConnBtn = el("button", "agent-pill-btn", t("agent.connectors.openButton"));
-      openConnBtn.type = "button";
-      openConnBtn.addEventListener("click", () => openConnectors(blockedIds[0]));
-      notice.appendChild(openConnBtn);
-      block.appendChild(notice);
+      slots.push({
+        key: "blocked",
+        sig: stableSig({ runId: run.runId, blockedIds, lang }),
+        create: () => {
+          const names = blockedIds.map((id) => t(`agent.connectors.items.${id}.name`)).join(", ");
+          const notice = el("div", "agent-connector-notice");
+          markEntrance(notice, run.runId ? `blocked:${run.runId}:${blockedIds.join(",")}` : null);
+          notice.appendChild(el("span", "agent-connector-notice-text", t("agent.connectors.blockedNotice", { names })));
+          const openConnBtn = el("button", "agent-pill-btn", t("agent.connectors.openButton"));
+          openConnBtn.type = "button";
+          openConnBtn.addEventListener("click", () => openConnectors(blockedIds[0]));
+          notice.appendChild(openConnBtn);
+          return notice;
+        },
+      });
     }
 
     // 4. Inline approval cards — batch card for multiple external requests from the same turn/connector,
@@ -4271,38 +4845,62 @@ export function createAgentWorkspace({
       for (const entry of groupedApprovals) {
         if (entry.kind === "batch") {
           const isBatchBusy = entry.actions.some((a) => decidingActions.has(a.actionId));
-          const selectedIds = getBatchSelection(run, entry);
-          const batchCard = renderA2UIBatchApprovalCard(run, entry, {
-            t,
-            isBusy: isBatchBusy,
-            selectedIds,
-            createBrandSvg: createThirdPartyBrandSvg,
-            createSvgIcon,
-            onToggleItem: (g) => persistBatchSelection(run, g, selectedIds),
-            onToggleAll: (g) => persistBatchSelection(run, g, selectedIds),
-            onApproveSelected: (r, g) => void decideApprovalBatch(r, g, "selected"),
-            onRejectAll: (r, g) => void decideApprovalBatch(r, g, "reject_all"),
-            markEntrance,
+          const key = `approval-batch:${entry.groupKey || entry.actions.map((a) => a.actionId).join(",")}`;
+          slots.push({
+            key,
+            sig: stableSig({
+              runId: run.runId,
+              threadId: run.threadId,
+              groupKey: entry.groupKey,
+              isBatchBusy,
+              lang,
+              actions: entry.actions,
+            }),
+            create: () => {
+              const selectedIds = getBatchSelection(run, entry);
+              return renderA2UIBatchApprovalCard(run, entry, {
+                t,
+                isBusy: isBatchBusy,
+                selectedIds,
+                createBrandSvg: createThirdPartyBrandSvg,
+                createSvgIcon,
+                onToggleItem: (g) => persistBatchSelection(run, g, selectedIds),
+                onToggleAll: (g) => persistBatchSelection(run, g, selectedIds),
+                onApproveSelected: (r, g) => void decideApprovalBatch(r, g, "selected"),
+                onRejectAll: (r, g) => void decideApprovalBatch(r, g, "reject_all"),
+                markEntrance,
+              });
+            },
           });
-          block.appendChild(batchCard);
         } else {
           const action = entry.action;
-          if (action.kind === "external_tool") {
-            const extCard = renderA2UIApprovalCard(run, action, {
-              t,
-              isBusy: decidingActions.has(action.actionId),
-              createBrandSvg: createThirdPartyBrandSvg,
-              createSvgIcon,
-              onApprove: (r, a) => void decideApproval(r, a, "approve"),
-              onReject: (r, a) => void decideApproval(r, a, "reject"),
-              markEntrance,
-            });
-            block.appendChild(extCard);
-          } else {
-            const card = buildApprovalCard(run, action);
-            markEntrance(card, action.actionId ? `approval:${action.actionId}` : null);
-            block.appendChild(card);
-          }
+          const isBusy = decidingActions.has(action.actionId);
+          const key = `approval:${action.actionId || "unknown"}`;
+          slots.push({
+            key,
+            sig: stableSig({
+              runId: run.runId,
+              isBusy,
+              lang,
+              action,
+            }),
+            create: () => {
+              if (action.kind === "external_tool") {
+                return renderA2UIApprovalCard(run, action, {
+                  t,
+                  isBusy,
+                  createBrandSvg: createThirdPartyBrandSvg,
+                  createSvgIcon,
+                  onApprove: (r, a) => void decideApproval(r, a, "approve"),
+                  onReject: (r, a) => void decideApproval(r, a, "reject"),
+                  markEntrance,
+                });
+              }
+              const card = buildApprovalCard(run, action);
+              markEntrance(card, action.actionId ? `approval:${action.actionId}` : null);
+              return card;
+            },
+          });
         }
       }
     }
@@ -4326,14 +4924,30 @@ export function createAgentWorkspace({
     /** @type {any[]} */
     const deferredActionBlocks = [...uiActionBlocks];
     if (mainA2uiBlocks.length > 0) {
-      const a2uiEl = renderA2UIBlocks(mainA2uiBlocks, a2uiOptions);
-      if (a2uiEl) block.appendChild(a2uiEl);
+      slots.push({
+        key: "a2ui-main",
+        sig: stableSig({ blocks: mainA2uiBlocks, lang }),
+        create: () => renderA2UIBlocks(mainA2uiBlocks, a2uiOptions) || el("div", "agent-a2ui-empty"),
+      });
     }
 
     // 4b. Inline connector action card (Connect / Select files / Select repo)
-    if (run.status !== "working" && run.connectorAction) {
-      const inlineCard = buildInlineConnectorActionCard(run);
-      if (inlineCard) block.appendChild(inlineCard);
+    if (run.status !== "working" && run.connectorAction && EXTERNAL_CONNECTOR_IDS.includes(run.connectorAction.connector)) {
+      const isBusy = inlineActionBusyRunId === run.runId;
+      const errorMsg = inlineActionErrorByRun.get(run.runId) || "";
+      slots.push({
+        key: "inline-connector",
+        sig: stableSig({
+          runId: run.runId,
+          connectorAction: run.connectorAction,
+          isBusy,
+          errorMsg,
+          githubConnecting,
+          googleDriveConnecting,
+          lang,
+        }),
+        create: () => buildInlineConnectorActionCard(run),
+      });
     }
 
     // 5. Summary & inline fenced ```a2ui``` blocks (graceful plain-text fallback on parse errors)
@@ -4347,13 +4961,22 @@ export function createAgentWorkspace({
             const { contentBlocks: inlineContent, actionBlocks: inlineActions } = splitA2UIActionsBlocks(seg.blocks);
             if (inlineActions.length > 0) deferredActionBlocks.push(...inlineActions);
             if (inlineContent.length > 0) {
-              const segEl = renderA2UIBlocks(inlineContent, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
-              if (segEl) block.appendChild(segEl);
+              slots.push({
+                key: `summary-inline:${segIdx}:blocks`,
+                sig: stableSig({ blocks: inlineContent, lang }),
+                create: () => renderA2UIBlocks(inlineContent, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` }) || el("div", "agent-a2ui-empty"),
+              });
             }
           } else if (seg.kind === "streaming_placeholder") {
-            const ph = el("div", "agent-a2ui-streaming", t("agent.a2ui.streamingBlock"));
-            ph.setAttribute("role", "status");
-            block.appendChild(ph);
+            slots.push({
+              key: `summary-inline:${segIdx}:placeholder`,
+              sig: stableSig({ lang }),
+              create: () => {
+                const ph = el("div", "agent-a2ui-streaming", t("agent.a2ui.streamingBlock"));
+                ph.setAttribute("role", "status");
+                return ph;
+              },
+            });
           }
         });
       } else {
@@ -4362,14 +4985,28 @@ export function createAgentWorkspace({
             const { contentBlocks: inlineContent, actionBlocks: inlineActions } = splitA2UIActionsBlocks(seg.blocks);
             if (inlineActions.length > 0) deferredActionBlocks.push(...inlineActions);
             if (inlineContent.length > 0) {
-              const segEl = renderA2UIBlocks(inlineContent, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` });
-              if (segEl) block.appendChild(segEl);
+              slots.push({
+                key: `summary-inline:${segIdx}:blocks`,
+                sig: stableSig({ blocks: inlineContent, lang }),
+                create: () => renderA2UIBlocks(inlineContent, { ...a2uiOptions, seenPrefix: `${a2uiOptions.seenPrefix}:inline:${segIdx}` }) || el("div", "agent-a2ui-empty"),
+              });
             }
           } else if (seg.kind === "text" && seg.text.trim()) {
-            const summaryWrap = el("div", "agent-summary-block");
-            markEntrance(summaryWrap, run.runId ? `summary:${run.runId}:${segIdx}` : null);
-            summaryWrap.appendChild(renderRichText(seg.text));
-            block.appendChild(summaryWrap);
+            slots.push({
+              key: `summary:${segIdx}:text`,
+              sig: stableSig({ text: seg.text, lang }),
+              create: () => {
+                const summaryWrap = el("div", "agent-summary-block");
+                markEntrance(summaryWrap, run.runId ? `summary:${run.runId}:${segIdx}` : null);
+                summaryWrap.appendChild(renderRichText(seg.text));
+                return summaryWrap;
+              },
+              patch: (existing) => {
+                if (!existing.classList.contains("agent-summary-block")) return false;
+                existing.replaceChildren(renderRichText(seg.text));
+                return true;
+              },
+            });
           }
         });
       }
@@ -4377,41 +5014,163 @@ export function createAgentWorkspace({
 
     // 5b. Handoff / follow-up actions block — always beneath final text and immediately above copy/like/dislike
     if (deferredActionBlocks.length > 0) {
-      const actionsEl = renderA2UIBlocks(deferredActionBlocks, {
-        ...a2uiOptions,
-        seenPrefix: `${a2uiOptions.seenPrefix}:actions`,
+      slots.push({
+        key: "deferred-actions",
+        sig: stableSig({ blocks: deferredActionBlocks, lang }),
+        create: () => {
+          const actionsEl = renderA2UIBlocks(deferredActionBlocks, {
+            ...a2uiOptions,
+            seenPrefix: `${a2uiOptions.seenPrefix}:actions`,
+          });
+          if (!actionsEl) return null;
+          actionsEl.classList.add("agent-a2ui-actions-region");
+          return actionsEl;
+        },
       });
-      if (actionsEl) {
-        actionsEl.classList.add("agent-a2ui-actions-region");
-        block.appendChild(actionsEl);
-      }
     }
 
     // 5c. Minimal GitHub serious code-issue handoff card — always above copy/like/dislike (desktop & mobile)
-    const handoffBar = buildCodingAgentHandoffBar(run);
-    if (handoffBar) {
-      block.appendChild(handoffBar);
+    const handoff = run.status === "completed" ? sanitizeCodingAgentHandoffClient(run.codingAgentHandoff, run.usedConnectors) : null;
+    if (handoff) {
+      const handoffState = codingHandoffStates.get(run.runId) || "idle";
+      slots.push({
+        key: "handoff",
+        sig: stableSig({ runId: run.runId, handoff, handoffState, lang }),
+        create: () => buildCodingAgentHandoffBar(run),
+      });
     }
 
     // 6. Ask-identical reaction icons (Copy, Like, Dislike) under completed responses
     if (run.status !== "working" && (!run.connectorAction || hasSummary || a2uiBlocks.length > 0)) {
-      const responseActions = buildRunResponseActions(run);
-      if (responseActions) {
-        block.appendChild(responseActions);
+      const copyText = formatRunAsCopyText(run);
+      if (copyText) {
+        const currentVote = runFeedback.get(run.runId) || null;
+        slots.push({
+          key: "response-actions",
+          sig: stableSig({ runId: run.runId, copyText, interactionId: run.interactionId || null, currentVote, lang }),
+          create: () => buildRunResponseActions(run),
+        });
       }
     }
 
     if (run.status === "failed" || run.status === "stopped") {
-      const errCard = el("div", "agent-error-card");
-      errCard.appendChild(el("span", "", t(run.error?.messageKey || (run.status === "stopped" ? "agent.errors.stoppedMessage" : "agent.errors.runFailed"))));
-      const retryBtn = el("button", "agent-pill-btn", t("agent.retry"));
-      retryBtn.type = "button";
-      retryBtn.addEventListener("click", () => void submitPrompt(run.prompt));
-      errCard.appendChild(retryBtn);
-      block.appendChild(errCard);
+      slots.push({
+        key: "error",
+        sig: stableSig({ status: run.status, messageKey: run.error?.messageKey || null, prompt: run.prompt || "", lang }),
+        create: () => {
+          const errCard = el("div", "agent-error-card");
+          errCard.appendChild(el("span", "", t(run.error?.messageKey || (run.status === "stopped" ? "agent.errors.stoppedMessage" : "agent.errors.runFailed"))));
+          const retryBtn = el("button", "agent-pill-btn", t("agent.retry"));
+          retryBtn.type = "button";
+          retryBtn.addEventListener("click", () => void submitPrompt(run.prompt));
+          errCard.appendChild(retryBtn);
+          return errCard;
+        },
+      });
     }
 
+    return slots;
+  }
+
+  function patchRunBlock(block, run) {
+    block.setAttribute("data-agent-run-id", run.runId || "");
+    const slots = buildRunSlotDescriptors(run);
+    const existingByKey = new Map();
+    for (const child of [...block.children]) {
+      const key = child.getAttribute("data-agent-slot");
+      if (key) existingByKey.set(key, child);
+      else child.remove();
+    }
+
+    const desiredKeys = new Set(slots.map((slot) => slot.key));
+    for (const [key, node] of existingByKey) {
+      if (!desiredKeys.has(key)) {
+        node.remove();
+        existingByKey.delete(key);
+      }
+    }
+
+    let cursor = block.firstElementChild;
+    for (const slot of slots) {
+      let existing = existingByKey.get(slot.key);
+      if (existing) {
+        if (slotSigMap.get(existing) !== slot.sig) {
+          const patched = typeof slot.patch === "function" ? slot.patch(existing) : false;
+          if (patched) {
+            slotSigMap.set(existing, slot.sig);
+          } else {
+            const nextNode = slot.create();
+            if (!nextNode) {
+              if (cursor === existing) cursor = existing.nextElementSibling;
+              existing.remove();
+              continue;
+            }
+            nextNode.setAttribute("data-agent-slot", slot.key);
+            slotSigMap.set(nextNode, slot.sig);
+            if (cursor === existing) cursor = nextNode;
+            block.replaceChild(nextNode, existing);
+            existing = nextNode;
+          }
+        }
+        if (existing !== cursor) {
+          block.insertBefore(existing, cursor);
+        } else {
+          cursor = cursor.nextElementSibling;
+        }
+      } else {
+        const nextNode = slot.create();
+        if (!nextNode) continue;
+        nextNode.setAttribute("data-agent-slot", slot.key);
+        slotSigMap.set(nextNode, slot.sig);
+        block.insertBefore(nextNode, cursor);
+      }
+    }
+  }
+
+  function buildRunBlock(run) {
+    const block = el("div", "agent-run-card");
+    block.setAttribute("data-agent-run-id", run.runId || "");
+    markEntrance(block, run.runId ? `run:${run.runId}` : null);
+    for (const slot of buildRunSlotDescriptors(run)) {
+      const node = slot.create();
+      if (!node) continue;
+      node.setAttribute("data-agent-slot", slot.key);
+      slotSigMap.set(node, slot.sig);
+      block.appendChild(node);
+    }
     return block;
+  }
+
+  function buildActivityLiveSection() {
+    const lang = getLanguage();
+    const liveSection = el("div", "agent-activity-section");
+    liveSection.setAttribute("data-agent-activity-live", "true");
+    liveSection.appendChild(el("div", "agent-section-label", t("agent.activity.liveSection")));
+    const liveList = el("div", "agent-history-list");
+    for (const run of activeRuns.slice(0, 4)) {
+      const row = el("div", `agent-history-item agent-live-row${run.threadId === activeThreadId ? " is-active" : ""}`);
+      row.setAttribute("role", "button");
+      row.setAttribute("tabindex", "0");
+      row.addEventListener("click", () => void openThread(run.threadId));
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          void openThread(run.threadId);
+        }
+      });
+      const dot = el("span", `agent-status-dot is-${run.status || "working"}`);
+      const copy = el("div", "agent-history-item-copy");
+      copy.appendChild(el("span", "agent-history-item-title", cleanDisplayTitle(run.prompt)));
+      const stepsCount = Array.isArray(run.steps) ? run.steps.length : 0;
+      const statusText = t(`agent.status.${run.status || "working"}`);
+      const metaParts = [statusText];
+      if (stepsCount > 0) metaParts.push(formatPluralKey(t, lang, "agent.stepsCount", stepsCount));
+      copy.appendChild(el("span", "agent-history-item-meta", metaParts.join(" · ")));
+      row.append(dot, copy);
+      liveList.appendChild(row);
+    }
+    liveSection.appendChild(liveList);
+    return liveSection;
   }
 
   function buildActivityPanel() {
@@ -4437,32 +5196,18 @@ export function createAgentWorkspace({
 
     // Active background runs (only render section when runs exist, keeping panel calm)
     if (activeRuns.length > 0) {
-      const liveSection = el("div", "agent-activity-section");
-      liveSection.appendChild(el("div", "agent-section-label", t("agent.activity.liveSection")));
-      const liveList = el("div", "agent-history-list");
-      for (const run of activeRuns.slice(0, 4)) {
-        const row = el("div", `agent-history-item agent-live-row${run.threadId === activeThreadId ? " is-active" : ""}`);
-        row.setAttribute("role", "button");
-        row.setAttribute("tabindex", "0");
-        row.addEventListener("click", () => void openThread(run.threadId));
-        row.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            void openThread(run.threadId);
-          }
-        });
-        const dot = el("span", `agent-status-dot is-${run.status || "working"}`);
-        const copy = el("div", "agent-history-item-copy");
-        copy.appendChild(el("span", "agent-history-item-title", cleanDisplayTitle(run.prompt)));
-        const stepsCount = Array.isArray(run.steps) ? run.steps.length : 0;
-        const statusText = t(`agent.status.${run.status || "working"}`);
-        const metaParts = [statusText];
-        if (stepsCount > 0) metaParts.push(formatPluralKey(t, lang, "agent.stepsCount", stepsCount));
-        copy.appendChild(el("span", "agent-history-item-meta", metaParts.join(" · ")));
-        row.append(dot, copy);
-        liveList.appendChild(row);
-      }
-      liveSection.appendChild(liveList);
+      const liveSection = buildActivityLiveSection();
+      activityLiveSigMap.set(liveSection, stableSig({
+        lang,
+        activeThreadId,
+        runs: activeRuns.slice(0, 4).map((run) => ({
+          id: run.runId,
+          threadId: run.threadId,
+          status: run.status || "working",
+          prompt: cleanDisplayTitle(run.prompt),
+          stepsCount: Array.isArray(run.steps) ? run.steps.length : 0,
+        })),
+      }));
       body.appendChild(liveSection);
     }
 
@@ -4490,11 +5235,26 @@ export function createAgentWorkspace({
   }
 
   function renderHistoryRows(listWrap) {
-    listWrap.replaceChildren();
+    const lang = getLanguage();
     const q = searchQuery.trim().toLowerCase();
     const filtered = q
       ? threads.filter((item) => String(item.title || "").toLowerCase().includes(q))
       : threads;
+    const sig = stableSig({
+      lang,
+      q,
+      activeThreadId,
+      items: filtered.map((item) => ({
+        id: item.id,
+        title: item.title || "",
+        status: item.status || "idle",
+        updatedAt: item.updatedAt || item.createdAt || "",
+        pendingApprovalCount: item.pendingApprovalCount || 0,
+      })),
+    });
+    if (historySigMap.get(listWrap) === sig && listWrap.childNodes.length > 0) return;
+    historySigMap.set(listWrap, sig);
+    listWrap.replaceChildren();
 
     if (!filtered.length) {
       listWrap.appendChild(el("div", "agent-activity-empty", t(q ? "agent.activity.emptySearch" : "agent.activity.emptyHistory")));
@@ -4556,6 +5316,106 @@ export function createAgentWorkspace({
 
       group.appendChild(list);
       listWrap.appendChild(group);
+    }
+  }
+
+  function populateSidebarRunsList(runsList, { isGuest, personalizationOff }) {
+    const lang = getLanguage();
+    const seenIds = new Set();
+    const liveRuns = (!isGuest && !personalizationOff) ? activeRuns.filter((r) => r?.threadId).slice(0, 3) : [];
+    for (const run of liveRuns) seenIds.add(run.threadId);
+    const recentThreads = (!isGuest && !personalizationOff)
+      ? threads.filter((item) => item?.id && !seenIds.has(item.id)).slice(0, 8)
+      : [];
+    const sig = stableSig({
+      lang,
+      isGuest,
+      personalizationOff,
+      activeThreadId,
+      liveRuns: liveRuns.map((run) => ({
+        threadId: run.threadId,
+        status: run.status || "working",
+        prompt: cleanDisplayTitle(run.prompt) || "",
+      })),
+      recentThreads: recentThreads.map((item) => ({
+        id: item.id,
+        title: item.title || "",
+        status: item.status || "idle",
+        updatedAt: item.updatedAt || item.createdAt || "",
+        pendingApprovalCount: item.pendingApprovalCount || 0,
+      })),
+    });
+    if (sidebarRunsSigMap.get(runsList) === sig && runsList.childNodes.length > 0) return;
+    sidebarRunsSigMap.set(runsList, sig);
+    runsList.replaceChildren();
+
+    if (isGuest) {
+      runsList.appendChild(el("div", "agent-sb-empty", t("agent.sidebar.emptyGuest")));
+    } else if (personalizationOff) {
+      runsList.appendChild(el("div", "agent-sb-empty", t("agent.activity.noLiveRun")));
+    } else if (!liveRuns.length && !recentThreads.length) {
+      runsList.appendChild(el("div", "agent-sb-empty", t("agent.activity.emptyHistory")));
+    } else {
+      for (const run of liveRuns) {
+        const row = el("div", `agent-sb-run-item is-live${run.threadId === activeThreadId ? " is-active" : ""}`);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.addEventListener("click", () => {
+          if (isDrawerViewport()) setSidebarDrawerOpen(false);
+          void openThread(run.threadId);
+        });
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (isDrawerViewport()) setSidebarDrawerOpen(false);
+            void openThread(run.threadId);
+          }
+        });
+        row.appendChild(el("span", `agent-status-dot is-${run.status || "working"}`));
+        const copy = el("div", "agent-sb-run-copy");
+        copy.append(
+          el("span", "agent-sb-run-title", cleanDisplayTitle(run.prompt) || t("agent.activity.threadDefault")),
+          el("span", "agent-sb-run-meta", t(`agent.status.${run.status || "working"}`))
+        );
+        row.appendChild(copy);
+        runsList.appendChild(row);
+      }
+
+      for (const item of recentThreads) {
+        const row = el("div", `agent-sb-run-item${item.id === activeThreadId ? " is-active" : ""}`);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.addEventListener("click", () => {
+          if (isDrawerViewport()) setSidebarDrawerOpen(false);
+          void openThread(item.id);
+        });
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (isDrawerViewport()) setSidebarDrawerOpen(false);
+            void openThread(item.id);
+          }
+        });
+        row.appendChild(el("span", `agent-status-dot is-${item.status || "idle"}`));
+        const copy = el("div", "agent-sb-run-copy");
+        const bucket = getDateGroupKey(item.updatedAt || item.createdAt);
+        const timeStr = item.updatedAt
+          ? (bucket === "earlier" ? formatDate(new Date(item.updatedAt)) : formatTime(new Date(item.updatedAt)))
+          : "";
+        const metaParts = [timeStr];
+        if (item.pendingApprovalCount > 0) metaParts.unshift(t("agent.activity.pendingCount", { count: item.pendingApprovalCount }));
+        copy.append(
+          el("span", "agent-sb-run-title", cleanDisplayTitle(item.title) || t("agent.activity.threadDefault")),
+          el("span", "agent-sb-run-meta", metaParts.filter(Boolean).join(" · "))
+        );
+        const delBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-run-delete"));
+        delBtn.type = "button";
+        delBtn.setAttribute("aria-label", t("agent.activity.deleteThread"));
+        delBtn.appendChild(createSvgIcon([{ d: "M18 6 6 18M6 6l12 12" }], 13, "0 0 24 24", 2));
+        delBtn.addEventListener("click", (event) => void deleteThread(item.id, event));
+        row.append(copy, delBtn);
+        runsList.appendChild(row);
+      }
     }
   }
 
@@ -4804,78 +5664,7 @@ export function createAgentWorkspace({
     runsSection.appendChild(runsHeader);
 
     const runsList = el("div", "agent-sb-runs-list");
-    if (isGuest) {
-      runsList.appendChild(el("div", "agent-sb-empty", t("agent.sidebar.emptyGuest")));
-    } else if (personalizationOff) {
-      runsList.appendChild(el("div", "agent-sb-empty", t("agent.activity.noLiveRun")));
-    } else if (!activeRuns.length && !threads.length) {
-      runsList.appendChild(el("div", "agent-sb-empty", t("agent.activity.emptyHistory")));
-    } else {
-      const seenIds = new Set();
-      for (const run of activeRuns.slice(0, 3)) {
-        if (!run?.threadId) continue;
-        seenIds.add(run.threadId);
-        const row = el("div", `agent-sb-run-item is-live${run.threadId === activeThreadId ? " is-active" : ""}`);
-        row.setAttribute("role", "button");
-        row.setAttribute("tabindex", "0");
-        row.addEventListener("click", () => {
-          if (isDrawerViewport()) setSidebarDrawerOpen(false);
-          void openThread(run.threadId);
-        });
-        row.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            if (isDrawerViewport()) setSidebarDrawerOpen(false);
-            void openThread(run.threadId);
-          }
-        });
-        row.appendChild(el("span", `agent-status-dot is-${run.status || "working"}`));
-        const copy = el("div", "agent-sb-run-copy");
-        copy.append(
-          el("span", "agent-sb-run-title", cleanDisplayTitle(run.prompt) || t("agent.activity.threadDefault")),
-          el("span", "agent-sb-run-meta", t(`agent.status.${run.status || "working"}`))
-        );
-        row.appendChild(copy);
-        runsList.appendChild(row);
-      }
-
-      const recentThreads = threads.filter((item) => item?.id && !seenIds.has(item.id)).slice(0, 8);
-      for (const item of recentThreads) {
-        const row = el("div", `agent-sb-run-item${item.id === activeThreadId ? " is-active" : ""}`);
-        row.setAttribute("role", "button");
-        row.setAttribute("tabindex", "0");
-        row.addEventListener("click", () => {
-          if (isDrawerViewport()) setSidebarDrawerOpen(false);
-          void openThread(item.id);
-        });
-        row.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            if (isDrawerViewport()) setSidebarDrawerOpen(false);
-            void openThread(item.id);
-          }
-        });
-        row.appendChild(el("span", `agent-status-dot is-${item.status || "idle"}`));
-        const copy = el("div", "agent-sb-run-copy");
-        const bucket = getDateGroupKey(item.updatedAt || item.createdAt);
-        const timeStr = item.updatedAt
-          ? (bucket === "earlier" ? formatDate(new Date(item.updatedAt)) : formatTime(new Date(item.updatedAt)))
-          : "";
-        const metaParts = [timeStr];
-        if (item.pendingApprovalCount > 0) metaParts.unshift(t("agent.activity.pendingCount", { count: item.pendingApprovalCount }));
-        copy.append(
-          el("span", "agent-sb-run-title", cleanDisplayTitle(item.title) || t("agent.activity.threadDefault")),
-          el("span", "agent-sb-run-meta", metaParts.filter(Boolean).join(" · "))
-        );
-        const delBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-run-delete"));
-        delBtn.type = "button";
-        delBtn.setAttribute("aria-label", t("agent.activity.deleteThread"));
-        delBtn.appendChild(createSvgIcon([{ d: "M18 6 6 18M6 6l12 12" }], 13, "0 0 24 24", 2));
-        delBtn.addEventListener("click", (event) => void deleteThread(item.id, event));
-        row.append(copy, delBtn);
-        runsList.appendChild(row);
-      }
-    }
+    populateSidebarRunsList(runsList, { isGuest, personalizationOff });
     runsSection.appendChild(runsList);
     if (!isGuest && !personalizationOff && threads.length > 8) {
       const viewAllBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-sb-view-all", `${t("agent.sidebar.viewAllActivity")} (${threads.length})`));
@@ -5196,6 +5985,7 @@ export function createAgentWorkspace({
       if (activeRuns.length > 0) {
         const resumeBtn = el("button", "agent-pill-btn", `${t("agent.openActiveRun")} (${activeRuns.length})`);
         resumeBtn.type = "button";
+        resumeBtn.setAttribute("data-agent-resume-run", "true");
         resumeBtn.style.marginTop = "20px";
         resumeBtn.addEventListener("click", () => void openThread(activeRuns[0].threadId));
         zero.appendChild(resumeBtn);
@@ -5207,14 +5997,20 @@ export function createAgentWorkspace({
       activeMessages.forEach((msg, idx) => {
         if (msg.role === "user") {
           const reqEl = el("div", "agent-user-request", msg.content);
+          reqEl.setAttribute("data-agent-msg-key", `user:${idx}`);
+          msgSigMap.set(reqEl, stableSig({ role: "user", content: msg.content }));
           markEntrance(reqEl, `user:${activeThread?.id || "new"}:${idx}`);
           threadWrap.appendChild(reqEl);
         } else if (msg.type === "agent_run" && msg.agentRun) {
-          threadWrap.appendChild(buildRunBlock(msg.agentRun));
+          const runEl = buildRunBlock(msg.agentRun);
+          runEl.setAttribute("data-agent-msg-key", `run:${idx}`);
+          threadWrap.appendChild(runEl);
         }
       });
       if (lastError) {
         const err = el("div", "agent-error-card");
+        err.setAttribute("data-agent-msg-key", "thread-error");
+        msgSigMap.set(err, stableSig({ error: lastError }));
         err.appendChild(el("span", "", lastError));
         threadWrap.appendChild(err);
       }
