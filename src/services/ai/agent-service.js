@@ -9,6 +9,7 @@ import { formatGeminiResponseSchema, privacySafeIdentifier } from "./llm-router.
 import { sanitizeAskGroundingMetadata } from "./ask-grounding.js";
 import { isGroundedAssistantMessage, isGroundedStrategyRecord } from "./grounded-chat-retention.js";
 import { isExplicitCrossChatRecall, relevance, tokens } from "./personal-context.js";
+import { ASK_HELIUM_DEFAULT_LOCATION, resolveAskHeliumLocation } from "./ask-helium.js";
 import {
   AGENT_HELIUM_MODEL,
   AGENT_SOL_MODEL,
@@ -48,6 +49,38 @@ const envResearchTimeout = Number(process.env.AGENT_RESEARCH_TIMEOUT_MS);
 const AGENT_RESEARCH_CALL_TIMEOUT_MS = Number.isSafeInteger(envResearchTimeout) && envResearchTimeout >= 1000 && envResearchTimeout <= 60_000
   ? envResearchTimeout
   : 25_000;
+const AGENT_MODEL_TURN_TIMEOUT_DEFAULT_MS = 50_000;
+const AGENT_MODEL_TURN_TIMEOUT_MIN_MS = 5_000;
+const AGENT_MODEL_TURN_TIMEOUT_MAX_MS = 120_000;
+const VERTEX_LOCATION_RE = /^(?:global|us|eu|[a-z]+-[a-z]+\d+)$/;
+
+export function resolveAgentModelTurnTimeoutMs(env = process.env) {
+  const raw = env?.AGENT_MODEL_TURN_TIMEOUT_MS;
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return AGENT_MODEL_TURN_TIMEOUT_DEFAULT_MS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return AGENT_MODEL_TURN_TIMEOUT_DEFAULT_MS;
+  }
+  return Math.min(
+    AGENT_MODEL_TURN_TIMEOUT_MAX_MS,
+    Math.max(AGENT_MODEL_TURN_TIMEOUT_MIN_MS, Math.floor(parsed))
+  );
+}
+
+export function resolveSafeAgentHeliumLocation(env = process.env) {
+  try {
+    const resolved = String(resolveAskHeliumLocation(env) || "").trim().toLowerCase();
+    if (resolved && VERTEX_LOCATION_RE.test(resolved)) {
+      return resolved;
+    }
+  } catch {}
+  console.warn("[AgentService] Invalid Ask Helium Vertex location; falling back to default.", {
+    fallback: ASK_HELIUM_DEFAULT_LOCATION,
+  });
+  return ASK_HELIUM_DEFAULT_LOCATION;
+}
 const AGENT_RESEARCH_STREAM_MAX_MS = 35_000;
 const AGENT_RESEARCH_MAX_OUTPUT_TOKENS = 1_400;
 const AGENT_RESEARCH_SUMMARY_MAX_CHARS = 2_400;
@@ -1319,6 +1352,7 @@ export function createAgentService({
   leaseTtlMs = AGENT_LEASE_TTL_MS,
   heartbeatIntervalMs = AGENT_HEARTBEAT_INTERVAL_MS,
   researchCallTimeoutMs = AGENT_RESEARCH_CALL_TIMEOUT_MS,
+  modelTurnTimeoutMs = undefined,
   researchCacheTtlMs = AGENT_RESEARCH_CACHE_TTL_MS,
   onRunProfile = null,
   workerInstanceId = process.env.K_REVISION ? `${process.env.K_REVISION}:${randomUUID().slice(0, 8)}` : randomUUID().slice(0, 12),
@@ -1355,6 +1389,59 @@ export function createAgentService({
   const safeResearchTimeoutMs = Number.isFinite(Number(researchCallTimeoutMs)) && Number(researchCallTimeoutMs) >= 20
     ? Number(researchCallTimeoutMs)
     : AGENT_RESEARCH_CALL_TIMEOUT_MS;
+  const safeModelTurnTimeoutMs = modelTurnTimeoutMs !== undefined && Number.isFinite(Number(modelTurnTimeoutMs)) && Number(modelTurnTimeoutMs) >= 20
+    ? Math.floor(Number(modelTurnTimeoutMs))
+    : resolveAgentModelTurnTimeoutMs(process.env);
+  const createRunProfile = () => ({
+    modelPlanMs: 0,
+    searchApiMs: 0,
+    parseSanitizeMs: 0,
+    modelSynthesizeMs: 0,
+    toolLoopCount: 0,
+    webSearchRounds: 0,
+    webSearchCalls: 0,
+    cacheHits: 0,
+    timedOutCalls: 0,
+    timeoutTriggered: false,
+    effectiveLocation: resolveSafeAgentHeliumLocation(process.env),
+    route: null,
+    routeReason: null,
+    totalMs: 0,
+    searchCalls: [],
+  });
+  const emitRunProfileSafe = (run, status, runProfile, startedAt) => {
+    if (!runProfile || runProfile._emitted || typeof onRunProfile !== "function") return;
+    runProfile._emitted = true;
+    runProfile.totalMs = Date.now() - startedAt;
+    try {
+      onRunProfile({
+        runId: run?.runId,
+        threadId: run?.threadId,
+        status,
+        modelPlanMs: runProfile.modelPlanMs,
+        searchApiMs: runProfile.searchApiMs,
+        modelSynthesizeMs: runProfile.modelSynthesizeMs,
+        toolLoopCount: runProfile.toolLoopCount,
+        webSearchRounds: runProfile.webSearchRounds,
+        webSearchCalls: runProfile.webSearchCalls,
+        cacheHits: runProfile.cacheHits,
+        timedOutCalls: runProfile.timedOutCalls,
+        timeoutTriggered: Boolean(runProfile.timeoutTriggered),
+        effectiveLocation: runProfile.effectiveLocation,
+        route: runProfile.route
+          ? {
+              model: runProfile.route.model,
+              provider: runProfile.route.provider,
+              effort: runProfile.route.effort,
+              vertexThinkingLevel: runProfile.route.vertexThinkingLevel ?? null,
+            }
+          : null,
+        routeReason: runProfile.routeReason || null,
+        totalMs: runProfile.totalMs,
+        searchCalls: runProfile.searchCalls,
+      });
+    } catch {}
+  };
   const safeResearchCacheTtlMs = Number.isFinite(Number(researchCacheTtlMs)) && Number(researchCacheTtlMs) >= 0
     ? Number(researchCacheTtlMs)
     : AGENT_RESEARCH_CACHE_TTL_MS;
@@ -2667,7 +2754,9 @@ export function createAgentService({
             return result;
           }
 
-          const vertex = getVertexClientFn("global");
+          const effectiveLocation = resolveSafeAgentHeliumLocation(process.env);
+          if (profile) profile.effectiveLocation = effectiveLocation;
+          const vertex = getVertexClientFn(effectiveLocation);
           const response = await vertex.models.generateContent({
             model: AGENT_HELIUM_MODEL,
             contents: [{ role: "user", parts: [{ text: query }] }],
@@ -2677,6 +2766,7 @@ export function createAgentService({
               maxOutputTokens: AGENT_RESEARCH_MAX_OUTPUT_TOKENS,
               tools: [{ googleSearch: {} }],
               abortSignal: attemptSignal,
+              httpOptions: { timeout: safeResearchTimeoutMs, retryOptions: { attempts: 1 } },
             },
           });
           assertExecutionActive(undefined, attemptSignal);
@@ -3081,16 +3171,27 @@ export function createAgentService({
     blockWebResearch = false,
     requestedGithub = false,
     requestedGoogleDrive = false,
+    stage = "plan",
+    isConnectorDiscoveryTurn = false,
+    isConnectorReadTurn = false,
+    profile = null,
   }) => {
+    const fallbackOpts = { stage, isConnectorDiscoveryTurn, isConnectorReadTurn };
     const effectiveRoute = lockedProvider === "google-vertex" && route.provider !== "google-vertex"
-      ? resolveAgentFallbackRoute(route)
+      ? resolveAgentFallbackRoute(route, fallbackOpts)
       : route;
     const tryOrder = lockedProvider === "google-vertex"
       ? [
           effectiveRoute,
-          { ...effectiveRoute, effort: "low", vertexThinkingLevel: "LOW", reason: "vertex_low_thinking_retry" },
+          {
+            ...effectiveRoute,
+            effort: "low",
+            vertexThinkingLevel: "LOW",
+            routeReason: "vertex_low_thinking_retry",
+            reason: "vertex_low_thinking_retry",
+          },
         ]
-      : [effectiveRoute, resolveAgentFallbackRoute(effectiveRoute)];
+      : [effectiveRoute, resolveAgentFallbackRoute(effectiveRoute, fallbackOpts)];
     const addenda = [
       githubEnabled ? AGENT_GITHUB_SYSTEM_ADDENDUM : "",
       googleDriveEnabled ? AGENT_GOOGLE_DRIVE_SYSTEM_ADDENDUM : "",
@@ -3131,14 +3232,39 @@ export function createAgentService({
       requestedGoogleDrive,
       allowBlockedToolParse: true,
     };
+    const recordRouteProfile = (candidate) => {
+      if (!profile || !candidate) return;
+      profile.route = {
+        model: candidate.model,
+        provider: candidate.provider,
+        effort: candidate.effort,
+        vertexThinkingLevel: candidate.vertexThinkingLevel ?? null,
+      };
+      profile.routeReason = candidate.routeReason || candidate.reason || null;
+    };
+    const makeTurnTimeoutError = () => Object.assign(
+      new Error("Agent model turn timed out"),
+      { code: "ASK_PROVIDER_TIMEOUT", status: 504 }
+    );
     let lastError = null;
 
     for (let i = 0; i < tryOrder.length; i++) {
       const candidate = tryOrder[i];
       assertExecutionActive(undefined, signal);
+      recordRouteProfile(candidate);
+      const attemptController = new AbortController();
+      const attemptSignal = signal
+        ? AbortSignal.any([signal, attemptController.signal])
+        : attemptController.signal;
+      const attemptTimer = setTimeout(() => {
+        attemptController.abort(makeTurnTimeoutError());
+      }, safeModelTurnTimeoutMs);
+      attemptTimer.unref?.();
       try {
         if (candidate.provider === "google-vertex") {
-          const vertex = getVertexClientFn("global");
+          const effectiveLocation = resolveSafeAgentHeliumLocation(process.env);
+          if (profile) profile.effectiveLocation = effectiveLocation;
+          const vertex = getVertexClientFn(effectiveLocation);
           const contents = messages.map((m) => ({
             role: m.role === "assistant" ? "model" : "user",
             parts: [{ text: String(m.content || "") }],
@@ -3152,9 +3278,11 @@ export function createAgentService({
               maxOutputTokens: 24576,
               responseMimeType: "application/json",
               responseSchema: activeGeminiSchema,
-              abortSignal: signal,
+              abortSignal: attemptSignal,
+              httpOptions: { timeout: safeModelTurnTimeoutMs, retryOptions: { attempts: 1 } },
             },
           });
+          assertExecutionActive(undefined, attemptSignal);
           const finishReason = response?.candidates?.[0]?.finishReason || null;
           const parsed = parseJsonTurn(extractGeminiText(response), { ...parseOpts, finishReason });
           if (!parsed) {
@@ -3178,12 +3306,12 @@ export function createAgentService({
           instructions: systemText,
           input,
           text: { format: zodTextFormat(activeOpenAISchema, schemaName) },
-        }, { signal, helmerStage: "agent_turn" });
+        }, { signal: attemptSignal, helmerStage: "agent_turn" });
 
         let terminal = null;
         let streamedText = "";
         for await (const event of stream) {
-          assertExecutionActive(undefined, signal);
+          assertExecutionActive(undefined, attemptSignal);
           if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
             streamedText += event.delta;
           }
@@ -3191,6 +3319,7 @@ export function createAgentService({
             terminal = event.response;
           }
         }
+        assertExecutionActive(undefined, attemptSignal);
         const finishReason = terminal?.incomplete_details?.reason || terminal?.status || null;
         const rawText = terminal ? responsesText(terminal) : streamedText;
         const parsed = parseJsonTurn(rawText, { ...parseOpts, finishReason });
@@ -3202,7 +3331,15 @@ export function createAgentService({
         if (err?.code === "TASK_LEASE_LOST" || signal?.reason?.code === "TASK_LEASE_LOST") {
           throw err?.code === "TASK_LEASE_LOST" ? err : signal.reason;
         }
-        const mapped = mapProviderFailure(err);
+        if (signal?.aborted) {
+          assertExecutionActive(err, signal);
+          throw mapProviderFailure(err);
+        }
+        const isPerCallTimeout = attemptController.signal.aborted && !signal?.aborted;
+        const mapped = isPerCallTimeout ? makeTurnTimeoutError() : mapProviderFailure(err);
+        if (isPerCallTimeout || mapped?.code === "ASK_PROVIDER_TIMEOUT" || mapped?.code === "AI_TIMEOUT") {
+          if (profile) profile.timeoutTriggered = true;
+        }
         console.error("[AgentService] Provider turn error:", {
           provider: candidate.provider,
           model: candidate.model,
@@ -3210,12 +3347,16 @@ export function createAgentService({
           code: typeof err?.code === "string" ? err.code : null,
           name: err?.name || null,
           mappedCode: mapped?.code || null,
+          timeoutTriggered: Boolean(isPerCallTimeout),
+          attempt: i + 1,
         });
         lastError = mapped;
         assertExecutionActive(mapped, signal);
         if (!isAgentFallbackEligibleError(mapped) || i === tryOrder.length - 1) {
           throw mapped;
         }
+      } finally {
+        clearTimeout(attemptTimer);
       }
     }
     throw lastError || Object.assign(new Error("Agent provider unavailable"), { code: "AI_PROVIDER_UNAVAILABLE", status: 503 });
@@ -3362,6 +3503,7 @@ export function createAgentService({
     const acceptedCodingHandoffs = collectAcceptedCodingHandoffs(threadMessages);
     const untrustedConnectorsReadInRun = new Set();
     const startedAt = Date.now();
+    const runProfile = createRunProfile();
     const modulesTouched = new Set();
     let taskResult = { outcome: "completed", status: "completed" };
 
@@ -3680,20 +3822,6 @@ export function createAgentService({
           };
         }
 
-        const runProfile = {
-          modelPlanMs: 0,
-          searchApiMs: 0,
-          parseSanitizeMs: 0,
-          modelSynthesizeMs: 0,
-          toolLoopCount: 0,
-          webSearchRounds: 0,
-          webSearchCalls: 0,
-          cacheHits: 0,
-          timedOutCalls: 0,
-          totalMs: 0,
-          searchCalls: [],
-        };
-
         const loopState = await runModelLoopFromState({
           run,
           conversation,
@@ -3721,6 +3849,7 @@ export function createAgentService({
         });
         lastRoute = loopState.lastRoute;
         if (loopState.pausedForApproval) {
+          emitRunProfileSafe(run, "awaiting_approval", runProfile, startedAt);
           taskResult = { outcome: "awaiting_approval", status: "awaiting_approval" };
           return taskResult;
         }
@@ -3740,12 +3869,7 @@ export function createAgentService({
           run: stripSecretsFromRun(run, { includeApprovalTokens: true, tokenFor: approvalTokenFor }),
         });
 
-        runProfile.totalMs = Date.now() - startedAt;
-        if (typeof onRunProfile === "function") {
-          try {
-            onRunProfile({ runId, threadId: run.threadId, status: finished.status, ...runProfile });
-          } catch {}
-        }
+        emitRunProfileSafe(run, finished.status, runProfile, startedAt);
 
         const isRestricted = !modelImprovement ||
           Boolean(run.groundedSearchUsed || run.groundedContextUsed) ||
@@ -3862,6 +3986,7 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        emitRunProfileSafe(run, "failed", runProfile, startedAt);
         taskResult = { outcome: "domain_error", status: "failed", code: "AGENT_TIMEOUT" };
       } else if (cancelled) {
         console.warn("[AgentService] Run stopped:", {
@@ -3903,6 +4028,7 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        emitRunProfileSafe(run, "failed", runProfile, startedAt);
         taskResult = { outcome: "domain_error", status: "failed", code: failed.error.code };
       }
     } finally {
@@ -4008,9 +4134,11 @@ export function createAgentService({
         modulesInvolved: [...modulesTouched],
         stage: "synthesize",
         isConnectorDiscoveryTurn: true,
+        isConnectorReadTurn: readResults.some((r) => GITHUB_TOOL_NAMES.includes(r.tool) || GOOGLE_DRIVE_TOOL_NAMES.includes(r.tool)),
+        hasMultiSourceData: readResults.length >= 2 || modulesTouched.size >= 2,
       });
       const route = lockedProvider === "google-vertex" && resumeRoute.provider !== "google-vertex"
-        ? resolveAgentFallbackRoute(resumeRoute)
+        ? resolveAgentFallbackRoute(resumeRoute, { stage: resumeRoute.stage, isConnectorDiscoveryTurn: true })
         : resumeRoute;
       lastRoute = route;
 
@@ -4151,6 +4279,8 @@ export function createAgentService({
       const stage = turnIdx === 0 ? "plan" : "synthesize";
       const lockedProvider = run.groundedProvider === "google-vertex" ? "google-vertex" : null;
       const isConnectorDiscoveryTurn = Boolean((githubEnabled || googleDriveEnabled) && turnIdx < maxTurns - 1 && totalToolCalls <= 4);
+      const isConnectorReadTurn = Boolean((githubEnabled || googleDriveEnabled) && turnIdx > 0 && untrustedConnectorsReadInRun.size > 0 && isConnectorDiscoveryTurn);
+      const hasMultiSourceData = modulesTouched.size >= 2 || totalToolCalls >= 2;
       const baseRoute = resolveAgentAutoRoute({
         prompt: run.prompt,
         historyCount: conversation.length,
@@ -4159,9 +4289,11 @@ export function createAgentService({
         modulesInvolved: [...modulesTouched],
         stage,
         isConnectorDiscoveryTurn,
+        isConnectorReadTurn,
+        hasMultiSourceData,
       });
       const route = lockedProvider === "google-vertex" && baseRoute.provider !== "google-vertex"
-        ? resolveAgentFallbackRoute(baseRoute)
+        ? resolveAgentFallbackRoute(baseRoute, { stage: baseRoute.stage, isConnectorDiscoveryTurn, isConnectorReadTurn })
         : baseRoute;
       lastRoute = route;
 
@@ -4202,8 +4334,15 @@ export function createAgentService({
           blockWebResearch,
           requestedGithub: githubEnabled,
           requestedGoogleDrive: googleDriveEnabled,
+          stage: route.stage || stage,
+          isConnectorDiscoveryTurn,
+          isConnectorReadTurn,
+          profile,
         });
         turn = res.turn;
+        if (res.routeUsed) {
+          lastRoute = res.routeUsed;
+        }
       } catch (turnErr) {
         if (onlyDeclinedResume && isAgentFallbackEligibleError(turnErr)) {
           run.workingNote = "";
@@ -4884,6 +5023,7 @@ export function createAgentService({
     }
     const cp = run.checkpoint && typeof run.checkpoint === "object" ? run.checkpoint : null;
     const startedAt = Date.now();
+    const runProfile = createRunProfile();
     const effectivePrivacySnapshot = privacySnapshot || cp?.privacySnapshot || null;
     const modelImprovement = Boolean(cp?.modelImprovement ?? (user?.settings?.modelImprovement !== false));
     const threadHasExternalConnectorData = Boolean(cp?.threadHasExternalConnectorData);
@@ -4977,12 +5117,14 @@ export function createAgentService({
             callsMetadata: Array.isArray(cp?.callsMetadata) ? cp.callsMetadata : [],
             completedReadResults: Array.isArray(cp?.completedReadResults) ? cp.completedReadResults : [],
           },
+          profile: runProfile,
         });
         if (loopState.pausedForApproval) {
           if (approvalKey) {
             run.lastCompletedResumeKey = approvalKey;
             await persistRun(run, { syncThread: false }).catch(() => {});
           }
+          emitRunProfileSafe(run, "awaiting_approval", runProfile, startedAt);
           taskResult = { outcome: "awaiting_approval", status: "awaiting_approval" };
           return taskResult;
         }
@@ -5010,6 +5152,7 @@ export function createAgentService({
           type: hasPending ? "awaiting_approval" : "done",
           run: stripSecretsFromRun(run, { includeApprovalTokens: true, tokenFor: approvalTokenFor }),
         });
+        emitRunProfileSafe(run, finished.status, runProfile, startedAt);
 
         const isRestricted = !modelImprovement ||
           Boolean(run.groundedSearchUsed || run.groundedContextUsed) ||
@@ -5122,6 +5265,7 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { checkpoint: null, status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        emitRunProfileSafe(run, "failed", runProfile, startedAt);
         taskResult = { outcome: "domain_error", status: "failed", code: "AGENT_TIMEOUT" };
       } else if (cancelled) {
         console.warn("[AgentService] Run stopped:", {
@@ -5159,6 +5303,7 @@ export function createAgentService({
         await persistRun(failed);
         Object.assign(run, { checkpoint: null, status: failed.status, completedAt: failed.completedAt, error: failed.error, updatedAt: failed.updatedAt, sequence: failed.sequence });
         emitEvent(runId, ownerId, { type: "failed", run: stripSecretsFromRun(run) });
+        emitRunProfileSafe(run, "failed", runProfile, startedAt);
         taskResult = { outcome: "domain_error", status: "failed", code: failed.error.code };
       }
     } finally {

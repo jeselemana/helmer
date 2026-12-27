@@ -1261,6 +1261,25 @@ const agentService = createAgentService({
   telemetryService,
   cloudTasks,
   userRepository,
+  onRunProfile: (profile) => {
+    console.log(JSON.stringify({
+      event: "agent_run_profile",
+      runId: profile?.runId || null,
+      status: profile?.status || null,
+      modelPlanMs: Number(profile?.modelPlanMs) || 0,
+      searchApiMs: Number(profile?.searchApiMs) || 0,
+      modelSynthesizeMs: Number(profile?.modelSynthesizeMs) || 0,
+      toolLoopCount: Number(profile?.toolLoopCount) || 0,
+      route: {
+        model: profile?.route?.model || null,
+        vertexThinkingLevel: profile?.route?.vertexThinkingLevel ?? null,
+      },
+      routeReason: profile?.routeReason || null,
+      effectiveLocation: profile?.effectiveLocation || null,
+      timeoutTriggered: Boolean(profile?.timeoutTriggered),
+      totalMs: Number(profile?.totalMs) || 0,
+    }));
+  },
 });
 internalTasksHandler = createInternalTasksRouter({
   redis,

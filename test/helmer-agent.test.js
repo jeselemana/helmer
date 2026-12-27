@@ -151,31 +151,45 @@ async function approveAllPendingExternal(service, ownerId, runId) {
   return current;
 }
 
-test("1. Auto routing: low/medium default to gemini-helium and high/complex route to gpt-6.2-sol with dynamic efforts", () => {
+test("1. Auto routing: stage/intent/structure-based routing caps plan/discovery/research at LOW and reserves HIGH for deep synthesize", () => {
   const trivial = resolveAgentAutoRoute({ prompt: "List tasks" });
   assert.equal(trivial.model, AGENT_HELIUM_MODEL);
   assert.equal(trivial.mode, "auto");
   assert.equal(trivial.effort, "minimal");
   assert.equal(trivial.vertexThinkingLevel, "MINIMAL");
+  assert.equal(trivial.routeReason, "stage=plan:trivial_minimal");
   assert.ok(AGENT_HELIUM_EFFORTS.includes(trivial.effort));
 
-  const medium = resolveAgentAutoRoute({
+  // Plan stage caps at LOW even when tools or keywords exist
+  const planSingleTool = resolveAgentAutoRoute({
     prompt: "Prioritet tapşırıqlarımı çıxar və bu həftə üçün plan qur",
     toolCount: 1,
+    stage: "plan",
+  });
+  assert.equal(planSingleTool.model, AGENT_HELIUM_MODEL);
+  assert.equal(planSingleTool.effort, "low");
+  assert.equal(planSingleTool.vertexThinkingLevel, "LOW");
+  assert.equal(planSingleTool.routeReason, "stage=plan:capped_low");
+
+  // Synthesize stage escalates to MEDIUM for multi-source/constrained comparison
+  const medium = resolveAgentAutoRoute({
+    prompt: "Compare multiple sources and prioritize tasks under strict budget and deadline constraints",
+    toolCount: 2,
+    stage: "synthesize",
   });
   assert.equal(medium.model, AGENT_HELIUM_MODEL);
   assert.equal(medium.effort, "medium");
   assert.equal(medium.vertexThinkingLevel, "MEDIUM");
 
+  // Synthesize stage allows HIGH ONLY for deep multi-variable strategic trade-off / root-cause analysis
   const highHelium = resolveAgentAutoRoute({
-    prompt: "Review the active brief carefully, compare all current priorities across the upcoming sprint, and summarize the main gaps and next steps cleanly.",
-    contextChars: 3500,
-    historyCount: 6,
-    toolCount: 2,
+    prompt: "Evaluate strategic trade-offs across competitor pricing and market positioning for our Q1 launch",
+    stage: "synthesize",
   });
   assert.equal(highHelium.model, AGENT_HELIUM_MODEL);
   assert.equal(highHelium.effort, "high");
   assert.equal(highHelium.vertexThinkingLevel, "HIGH");
+  assert.equal(highHelium.routeReason, "synth:deep_tradeoff_or_root_cause");
 
   const complex = resolveAgentAutoRoute({
     prompt: "Perform comprehensive market research and competitor analysis for our Q1 launch, then update our Build brief and add Planner tasks.",
@@ -199,15 +213,22 @@ test("1. Auto routing: low/medium default to gemini-helium and high/complex rout
   assert.equal(maxSol.model, AGENT_SOL_MODEL);
   assert.equal(maxSol.effort, "max");
 
-  // Bidirectional fallback routes
+  // Bidirectional stage-aware fallback routes
   const toSol = resolveAgentFallbackRoute(medium);
   assert.equal(toSol.model, AGENT_SOL_MODEL);
   assert.equal(toSol.fallbackFromModel, AGENT_HELIUM_MODEL);
 
-  const toHelium = resolveAgentFallbackRoute(maxSol);
-  assert.equal(toHelium.model, AGENT_HELIUM_MODEL);
-  assert.equal(toHelium.fallbackFromModel, AGENT_SOL_MODEL);
-  assert.equal(toHelium.vertexThinkingLevel, "HIGH");
+  // Plan/research fallback MUST cap at LOW even when primary Sol effort was max
+  const toHeliumResearch = resolveAgentFallbackRoute(maxSol);
+  assert.equal(toHeliumResearch.model, AGENT_HELIUM_MODEL);
+  assert.equal(toHeliumResearch.fallbackFromModel, AGENT_SOL_MODEL);
+  assert.equal(toHeliumResearch.vertexThinkingLevel, "LOW");
+
+  // Synthesize fallback allows HIGH for deep high-effort Sol routes
+  const toHeliumSynth = resolveAgentFallbackRoute(maxSol, { stage: "synthesize" });
+  assert.equal(toHeliumSynth.model, AGENT_HELIUM_MODEL);
+  assert.equal(toHeliumSynth.fallbackFromModel, AGENT_SOL_MODEL);
+  assert.equal(toHeliumSynth.vertexThinkingLevel, "HIGH");
 
   // Fallback eligibility rules
   assert.equal(isAgentFallbackEligibleError(Object.assign(new Error("down"), { code: "AI_PROVIDER_UNAVAILABLE" })), true);
