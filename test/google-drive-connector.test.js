@@ -2677,19 +2677,20 @@ test("Audit regression: Drive multi-replica CAS addAuthorizedFiles merge, tombst
   assert.equal(postRemoveRead.content, "alpha-v3");
   assert.equal(contentCalls, 3);
 
-  // 3. disconnect() fails closed when Redis throws or is offline
+  // 3. P1-4: disconnect() guarantees remote revoke + durable purge even when Redis throws or is offline (cacheSyncPending: true, no 503)
   redisThrow = true;
-  await assert.rejects(
-    () => drvA.disconnect(ownerId),
-    (err) => errCode(err) === "EXECUTION_UNAVAILABLE" && errStatus(err) === 503
-  );
+  const discErr = await drvA.disconnect(ownerId);
+  assert.equal(discErr.disconnected, true);
+  assert.equal(discErr.cacheSyncPending, true);
+  assert.equal(await drvA.isConnected(ownerId), false);
   redisThrow = false;
   redis.isReady = false;
-  await assert.rejects(
-    () => drvA.disconnect(ownerId),
-    (err) => errCode(err) === "EXECUTION_UNAVAILABLE" && errStatus(err) === 503
-  );
+  await drvA.exchangeCodeAndConnect({ ownerId, code: "ok", codeVerifier: generatePkcePair().codeVerifier });
+  const discOffline = await drvA.disconnect(ownerId);
+  assert.equal(discOffline.disconnected, true);
+  assert.equal(discOffline.cacheSyncPending, true);
   redis.isReady = true;
+  assert.equal(await drvA.isConnected(ownerId), false);
 
   // 4. Reconnect -> deleteAllByOwner tombstones and blocks resurrection from replica B
   await drvA.exchangeCodeAndConnect({ ownerId, code: "ok", codeVerifier: generatePkcePair().codeVerifier });

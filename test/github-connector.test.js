@@ -778,18 +778,20 @@ test("Agent UI: @ menu keyboard/click flow, Connected N apps minimal logo-only p
     const input = root.querySelector("textarea.ask-input");
     assert.ok(input);
 
-    // 1. Typing @ opens dropdown; GitHub active, other 3 disabled Coming soon
+    // 1. Typing @ opens dropdown; GitHub, Google Drive, Gmail, and Notion active, Word/Excel disabled Coming soon
     input.value = "@";
     input.selectionStart = 1;
     input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     const menu = root.querySelector(".agent-mention-menu");
     assert.equal(menu.classList.contains("is-open"), true);
     const options = [...menu.querySelectorAll(".agent-mention-item")];
-    assert.equal(options.length, 4);
+    assert.equal(options.length, 6);
     assert.equal(options[0].disabled, false); // GitHub
     assert.equal(options[1].disabled, false); // Google Drive
-    assert.equal(options[2].disabled, true);  // Microsoft Word
-    assert.equal(options[3].disabled, true);  // Microsoft Excel
+    assert.equal(options[2].disabled, false); // Gmail
+    assert.equal(options[3].disabled, false); // Notion
+    assert.equal(options[4].disabled, true);  // Microsoft Word
+    assert.equal(options[5].disabled, true);  // Microsoft Excel
 
     // Escape closes dropdown
     input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -1343,21 +1345,22 @@ test("Audit regression: safeEqualStrings handles multi-byte UTF-8, github/connec
     await ghB.getRepoTree(ownerId, { owner: "acme", repo: "audit-repo" });
     assert.equal(treeCalls, 1);
 
-    // disconnect() fails closed when Redis throws
+    // P1-4: disconnect() guarantees durable purge even when Redis throws or is offline (cacheSyncPending: true, no 503)
     redisThrowsOnWrite = true;
-    await assert.rejects(
-      () => ghA.disconnect(ownerId),
-      (err) => errCode(err) === "EXECUTION_UNAVAILABLE" && errStatus(err) === 503
-    );
+    const discErr = await ghA.disconnect(ownerId);
+    assert.equal(discErr.disconnected, true);
+    assert.equal(discErr.cacheSyncPending, true);
+    assert.equal(await ghA.isConnected(ownerId), false);
 
-    // disconnect() fails closed when Redis is offline (isReady: false)
+    // Reconnect while Redis is offline and verify disconnect still purges durably
     redisThrowsOnWrite = false;
     redis.isReady = false;
-    await assert.rejects(
-      () => ghA.disconnect(ownerId),
-      (err) => errCode(err) === "EXECUTION_UNAVAILABLE" && errStatus(err) === 503
-    );
+    await ghA.verifyAndConnectFromCode({ ownerId, code: "ok", requestedInstallationId: "88888" });
+    const discOffline = await ghA.disconnect(ownerId);
+    assert.equal(discOffline.disconnected, true);
+    assert.equal(discOffline.cacheSyncPending, true);
     redis.isReady = true;
+    assert.equal(await ghA.isConnected(ownerId), false);
 
     // Reconnect -> invalidates old cacheEpoch (fetches fresh v2.js) -> deleteAllByOwner bumps cacheEpoch and tombstones record
     await ghA.verifyAndConnectFromCode({ ownerId, code: "ok", requestedInstallationId: "88888" });

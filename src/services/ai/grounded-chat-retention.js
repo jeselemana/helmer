@@ -1,6 +1,31 @@
 import { createHash } from "node:crypto";
 
 export const MAX_GROUNDED_CHAT_RETENTION_MS = 730 * 86400000;
+export const DEFAULT_CONNECTOR_THREAD_RETENTION_DAYS = 90;
+
+export function resolveConnectorChatRetentionMs(env = process.env) {
+  const raw = Number(env?.AGENT_CONNECTOR_THREAD_RETENTION_DAYS);
+  const days = Number.isFinite(raw) && raw >= 1
+    ? Math.min(730, Math.floor(raw))
+    : DEFAULT_CONNECTOR_THREAD_RETENTION_DAYS;
+  return days * 86400000;
+}
+
+export function isConnectorAssistantMessage(message) {
+  if (!message || (message.role !== "assistant" && message.role !== "model")) return false;
+  return Boolean(
+    message.connectorDataUsed === true ||
+    (Array.isArray(message.usedConnectors) && message.usedConnectors.length > 0) ||
+    (Array.isArray(message.threadUsedConnectors) && message.threadUsedConnectors.length > 0) ||
+    (Array.isArray(message.agentRun?.usedConnectors) && message.agentRun.usedConnectors.length > 0)
+  );
+}
+
+export function isWithinConnectorRetention(createdAt, now = Date.now(), env = process.env) {
+  const created = Date.parse(createdAt);
+  const maxMs = resolveConnectorChatRetentionMs(env);
+  return Number.isFinite(created) && created > 0 && created <= now + 60000 && now - created < maxMs;
+}
 
 function hasGroundedMetadata(gm) {
   if (!gm || typeof gm !== "object") return false;
@@ -166,11 +191,21 @@ export function isExpiredGroundedStrategyRecord(record, now = Date.now()) {
   });
 }
 
-export function pruneExpiredGroundedResults(chat, now = Date.now()) {
+export function pruneExpiredGroundedResults(chat, now = Date.now(), env = process.env) {
   if (!Array.isArray(chat?.messages)) return 0;
   const retained = chat.messages.filter((message) => {
-    if (!isGroundedAssistantMessage(message)) return true;
-    return isWithinGroundedRetention(message.groundedAt ?? (message.createdAt || chat.createdAt), now);
+    if (isGroundedAssistantMessage(message)) {
+      if (!isWithinGroundedRetention(message.groundedAt ?? (message.createdAt || chat.createdAt), now)) {
+        return false;
+      }
+    }
+    if (isConnectorAssistantMessage(message)) {
+      const ts = message.connectorDataAt ?? message.updatedAt ?? message.createdAt ?? chat.createdAt;
+      if (!isWithinConnectorRetention(ts, now, env)) {
+        return false;
+      }
+    }
+    return true;
   });
   const removed = chat.messages.length - retained.length;
   if (removed) chat.messages = retained;

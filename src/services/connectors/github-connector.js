@@ -6,6 +6,7 @@ import {
   createHash,
   createSign,
   randomBytes,
+  randomUUID,
 } from "node:crypto";
 import { TenantLockManager } from "../../repositories/tenant-lock.js";
 import {
@@ -40,7 +41,8 @@ const DEFAULT_PER_PAGE = 20;
 const MAX_REPO_PAGES = 100;
 const MAX_PAGINATION_PAGES = 20;
 const GIT_SHA_RE = /^[0-9a-f]{40}$/i;
-const ENVELOPE_CACHE_TTL_SECONDS = 300;
+const ENVELOPE_CACHE_TTL_SECONDS = 60;
+const GITHUB_REVOKE_TIMEOUT_MS = 5_000;
 const TOKEN_CACHE_MAX_TTL_SECONDS = 45 * 60;
 const REPOS_CACHE_TTL_SECONDS = 120;
 const TREE_CACHE_TTL_SECONDS = 180;
@@ -296,6 +298,16 @@ export function createGitHubConnector({
   const inFlightTokenRefreshes = new Map(); // ownerId -> Promise<string>
   const inFlightReposFetches = new Map(); // ownerId -> Promise<{ totalCount, repositories }>
   const deletedOwners = new Set();
+  const recentDisconnects = new Map(); // ownerId -> expiresAt (skip stale Redis reads after cacheSyncPending)
+  const isRecentDisconnect = (ownerId) => {
+    const exp = recentDisconnects.get(ownerId);
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      recentDisconnects.delete(ownerId);
+      return false;
+    }
+    return true;
+  };
 
   const hasPersistentStore = () => Boolean(buildJobStore || (redis && typeof redis.get === "function"));
   const storeKey = (ownerId) => `github-connectors/${sha256(ownerId)}`;
@@ -493,49 +505,113 @@ export function createGitHubConnector({
     return url.toString();
   }
 
+  function isDisconnectedMarker(record) {
+    return Boolean(
+      record &&
+      typeof record === "object" &&
+      record.status === "disconnected" &&
+      typeof record.encrypted !== "string" &&
+      !isTombstone(record)
+    );
+  }
+
+  function buildDisconnectedMarker(ownerId, { cacheSyncPending = false, version = null } = {}) {
+    return {
+      ownerId,
+      status: "disconnected",
+      disconnectedAt: new Date().toISOString(),
+      version: version || randomUUID(),
+      cacheSyncPending: Boolean(cacheSyncPending),
+    };
+  }
+
+  async function reconcileDisconnectedRedis(ownerId, marker) {
+    if (!redis?.isReady || typeof redis.set !== "function") return false;
+    let synced = false;
+    try {
+      await redis.set(redisKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS });
+      await invalidateGitHubCaches(ownerId, { throwOnError: true });
+      synced = true;
+    } catch {
+      if (typeof redis.del === "function") {
+        try {
+          await redis.del(redisKey(ownerId));
+          synced = true;
+        } catch {}
+      }
+    }
+    if (synced && buildJobStore && isDisconnectedMarker(marker) && marker.cacheSyncPending === true) {
+      await buildJobStore.mutate(storeKey(ownerId), (current) => {
+        if (!isDisconnectedMarker(current) || current.version !== marker.version) {
+          return { value: current, result: false };
+        }
+        return { value: { ...current, cacheSyncPending: false }, result: true };
+      }).catch(() => {});
+    }
+    return synced;
+  }
+
   async function readStoredEnvelope(ownerId) {
     if (!ownerId || typeof ownerId !== "string" || deletedOwners.has(ownerId)) return null;
 
-    // 1. Redis-first lookup (including negative sentinel cache)
-    if (redis?.isReady && typeof redis.get === "function") {
+    // 1. Authoritative durable store check first when available (P1-4 multi-replica disconnect sync)
+    if (buildJobStore) {
+      try {
+        const stored = await buildJobStore.read(storeKey(ownerId));
+        if (isTombstone(stored) || isDisconnectedMarker(stored)) {
+          await reconcileDisconnectedRedis(ownerId, stored);
+          return null;
+        }
+        if (stored && stored.ownerId === ownerId && typeof stored.encrypted === "string") {
+          if (redis?.isReady && typeof redis.set === "function") {
+            let needsSync = true;
+            if (typeof redis.get === "function") {
+              try {
+                const raw = await redis.get(redisKey(ownerId));
+                if (raw && raw !== NONE_SENTINEL) {
+                  const parsed = JSON.parse(raw);
+                  if (
+                    parsed &&
+                    parsed.ownerId === ownerId &&
+                    parsed.connectionVersion === stored.connectionVersion &&
+                    parsed.status === stored.status &&
+                    parsed.updatedAt === stored.updatedAt
+                  ) {
+                    needsSync = false;
+                  }
+                }
+              } catch {}
+            }
+            if (needsSync) {
+              await redis.set(redisKey(ownerId), JSON.stringify(stored), { EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {});
+            }
+          }
+          return stored;
+        }
+        if (stored !== null && stored !== undefined) return null;
+      } catch {
+        return null;
+      }
+    }
+
+    // 2. Redis lookup (when no durable store is configured, or key never existed in this durable store instance)
+    if (!isRecentDisconnect(ownerId) && redis?.isReady && typeof redis.get === "function") {
       try {
         const raw = await redis.get(redisKey(ownerId));
         if (raw === NONE_SENTINEL) return null;
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && parsed.ownerId === ownerId && typeof parsed.encrypted === "string") {
+          if (parsed && !isTombstone(parsed) && !isDisconnectedMarker(parsed) && parsed.ownerId === ownerId && typeof parsed.encrypted === "string") {
             return parsed;
           }
         }
       } catch {}
     }
 
-    // 2. Durable store fallback on Redis miss (populates Redis + negative sentinel)
-    if (buildJobStore) {
-      try {
-        const stored = await buildJobStore.read(storeKey(ownerId));
-        if (isTombstone(stored) || stored === null || stored === undefined) {
-          if (redis?.isReady && typeof redis.set === "function") {
-            await redis.set(redisKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {});
-          }
-          return null;
-        }
-        if (stored && stored.ownerId === ownerId && typeof stored.encrypted === "string") {
-          if (redis?.isReady && typeof redis.set === "function") {
-            await redis.set(redisKey(ownerId), JSON.stringify(stored), { NX: true, EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {});
-          }
-          return stored;
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    }
-
     // 3. In-memory fallback ONLY when no persistent store (buildJobStore or redis) exists
     if (!hasPersistentStore()) {
       const mem = memoryRecords.get(ownerId);
-      if (mem && mem.ownerId === ownerId && typeof mem.encrypted === "string") {
+      if (mem && !isDisconnectedMarker(mem) && mem.ownerId === ownerId && typeof mem.encrypted === "string") {
         return mem;
       }
     }
@@ -543,7 +619,7 @@ export function createGitHubConnector({
   }
 
   function decryptEnvelope(envelope, ownerId) {
-    if (!envelope || isTombstone(envelope) || envelope.ownerId !== ownerId || typeof envelope.encrypted !== "string") {
+    if (!envelope || isTombstone(envelope) || isDisconnectedMarker(envelope) || envelope.ownerId !== ownerId || typeof envelope.encrypted !== "string") {
       return null;
     }
     try {
@@ -554,6 +630,7 @@ export function createGitHubConnector({
       const status = envelope.status === "needs_reauth" ? "needs_reauth" : "connected";
       return {
         status,
+        connectionVersion: typeof envelope.connectionVersion === "string" && envelope.connectionVersion ? envelope.connectionVersion : null,
         installationId: String(data.installationId),
         accountLogin: typeof data.accountLogin === "string" ? sanitizeControlChars(data.accountLogin, { preserveNewlines: false }).slice(0, 120) : "",
         accountId: Number.isFinite(Number(data.accountId)) ? Number(data.accountId) : null,
@@ -571,7 +648,7 @@ export function createGitHubConnector({
     return decryptEnvelope(envelope, ownerId);
   }
 
-  function buildEnvelope(ownerId, { status = "connected", installationData, connectedAt = undefined }) {
+  function buildEnvelope(ownerId, { status = "connected", installationData, connectedAt = undefined, connectionVersion = null }) {
     const nowIso = connectedAt || new Date().toISOString();
     const safePayload = {
       installationId: String(installationData.installationId),
@@ -583,6 +660,7 @@ export function createGitHubConnector({
     const envelope = {
       ownerId,
       version: 1,
+      connectionVersion: typeof connectionVersion === "string" && connectionVersion ? connectionVersion : randomUUID(),
       status: status === "needs_reauth" ? "needs_reauth" : "connected",
       encrypted: encryptPayload(safePayload, ownerId, resolvedKey),
       connectedAt: nowIso,
@@ -640,6 +718,7 @@ export function createGitHubConnector({
         const { safePayload, nowIso, envelope } = buildEnvelope(ownerId, {
           status: "connected",
           installationData,
+          connectionVersion: randomUUID(),
         });
         return {
           value: envelope,
@@ -654,6 +733,7 @@ export function createGitHubConnector({
         };
       });
       await invalidateGitHubCaches(ownerId);
+      recentDisconnects.delete(ownerId);
       return result;
     }));
   }
@@ -664,7 +744,7 @@ export function createGitHubConnector({
     const lockKey = sha256(`github-conn:${ownerId}`);
     await withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, async () => {
       await mutateEnvelope(ownerId, (current) => {
-        if (isTombstone(current) || !current) {
+        if (isTombstone(current) || isDisconnectedMarker(current) || !current) {
           return { skip: true, result: false };
         }
         const decrypted = decryptEnvelope(current, ownerId);
@@ -673,25 +753,115 @@ export function createGitHubConnector({
           status: "needs_reauth",
           installationData: decrypted,
           connectedAt: decrypted.connectedAt || undefined,
+          connectionVersion: decrypted.connectionVersion,
         });
         return { value: envelope, result: true };
       });
     }));
   }
 
-  async function clearInstallation(ownerId, { tombstone = false } = {}) {
-    if (!ownerId || typeof ownerId !== "string") return false;
-    if (tombstone) deletedOwners.add(ownerId);
-    if (!tombstone && redis && typeof redis.set === "function" && !redis.isReady) {
-      throw Object.assign(new Error("Redis unavailable during disconnect"), {
-        code: "EXECUTION_UNAVAILABLE",
-        status: 503,
+  async function revokeInstallationTokenBestEffort(token, { signal = undefined } = {}) {
+    if (!token || typeof token !== "string") return false;
+    const { signal: timedSignal, cleanup } = buildTimedSignal(signal, GITHUB_REVOKE_TIMEOUT_MS);
+    try {
+      const response = await fetchFn(`${GITHUB_API_ORIGIN}/installation/token`, {
+        method: "DELETE",
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": GITHUB_API_VERSION,
+          "User-Agent": GITHUB_USER_AGENT,
+          Authorization: `Bearer ${token}`,
+        },
+        redirect: "error",
+        signal: timedSignal,
       });
+      return response.ok || response.status === 204 || response.status === 401;
+    } catch {
+      return false;
+    } finally {
+      cleanup();
     }
+  }
+
+  async function revokeUserAccessTokenBestEffort(accessToken, { signal = undefined } = {}) {
+    if (!accessToken || typeof accessToken !== "string" || !clientId || !clientSecret) return false;
+    const { signal: timedSignal, cleanup } = buildTimedSignal(signal, GITHUB_REVOKE_TIMEOUT_MS);
+    try {
+      const basic = Buffer.from(`${clientId}:${clientSecret}`, "utf8").toString("base64");
+      const response = await fetchFn(`${GITHUB_API_ORIGIN}/applications/${encodeURIComponent(clientId)}/token`, {
+        method: "DELETE",
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": GITHUB_API_VERSION,
+          "User-Agent": GITHUB_USER_AGENT,
+          Authorization: `Basic ${basic}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ access_token: accessToken }),
+        redirect: "error",
+        signal: timedSignal,
+      });
+      return response.ok || response.status === 204 || response.status === 404;
+    } catch {
+      return false;
+    } finally {
+      cleanup();
+    }
+  }
+
+  async function clearInstallation(ownerId, { tombstone = false, signal = undefined } = {}) {
+    if (!ownerId || typeof ownerId !== "string") {
+      return { ok: true, status: "disconnected", connected: false, disconnected: true, remoteRevoked: false, cacheSyncPending: false };
+    }
+
     const lockKey = sha256(`github-conn:${ownerId}`);
-    return withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, async () => {
+    let cachedTokenToRevoke = null;
+    let cacheSyncPending = false;
+    const markerVersion = randomUUID();
+
+    await withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, async () => {
+      // P2-7: Capture cached installation access token BEFORE purging local/Redis caches or adding tombstone.
+      cachedTokenToRevoke = tokenCache.get(ownerId)?.token || null;
+      if (!cachedTokenToRevoke && redis?.isReady && typeof redis.get === "function") {
+        const encrypted = await redis.get(redisTokenKey(ownerId)).catch(() => null);
+        if (encrypted) {
+          try {
+            const decoded = decryptPayload(encrypted, `gh-inst-token:${ownerId}`, resolvedKey);
+            if (typeof decoded?.token === "string" && decoded.token) {
+              cachedTokenToRevoke = decoded.token;
+            }
+          } catch {}
+        }
+      }
+
       memoryRecords.delete(ownerId);
       tokenCache.delete(ownerId);
+      if (tombstone) deletedOwners.add(ownerId);
+
+      if (redis && typeof redis.set === "function") {
+        if (!redis.isReady) {
+          cacheSyncPending = true;
+          recentDisconnects.set(ownerId, Date.now() + ENVELOPE_CACHE_TTL_SECONDS * 1000);
+          console.warn("[GitHubConnector] Redis unavailable during disconnect; durable purge completed.");
+        } else {
+          try {
+            await redis.set(redisKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS });
+          } catch (err) {
+            cacheSyncPending = true;
+            recentDisconnects.set(ownerId, Date.now() + ENVELOPE_CACHE_TTL_SECONDS * 1000);
+            if (typeof redis.del === "function") {
+              await redis.del(redisKey(ownerId)).catch(() => {});
+            }
+            console.warn("[GitHubConnector] Redis cache sync failed during disconnect:", { name: err?.name, code: err?.code });
+          }
+        }
+      }
+      try {
+        await invalidateGitHubCaches(ownerId, { throwOnError: true });
+      } catch {
+        cacheSyncPending = true;
+        recentDisconnects.set(ownerId, Date.now() + ENVELOPE_CACHE_TTL_SECONDS * 1000);
+      }
 
       if (buildJobStore) {
         await buildJobStore.mutate(storeKey(ownerId), (current) => {
@@ -701,39 +871,32 @@ export function createGitHubConnector({
           return {
             value: tombstone
               ? { _tombstone: true, deletedAt: new Date().toISOString() }
-              : null,
+              : buildDisconnectedMarker(ownerId, { cacheSyncPending, version: markerVersion }),
             result: true,
           };
         });
       }
-
-      if (!tombstone) {
-        if (redis && typeof redis.set === "function") {
-          if (!redis.isReady) {
-            throw Object.assign(new Error("Redis unavailable during disconnect"), {
-              code: "EXECUTION_UNAVAILABLE",
-              status: 503,
-            });
-          }
-          try {
-            await redis.set(redisKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS });
-          } catch (err) {
-            throw Object.assign(new Error("Redis unavailable during disconnect"), {
-              code: "EXECUTION_UNAVAILABLE",
-              status: 503,
-              cause: err,
-            });
-          }
-        }
-        await invalidateGitHubCaches(ownerId, { throwOnError: true });
-      } else {
-        if (redis?.isReady && typeof redis.set === "function") {
-          await redis.set(redisKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {});
-        }
-        await invalidateGitHubCaches(ownerId, { throwOnError: false });
-      }
-      return true;
     }));
+
+    const remoteRevoked = cachedTokenToRevoke
+      ? await revokeInstallationTokenBestEffort(cachedTokenToRevoke, { signal })
+      : false;
+    if (cachedTokenToRevoke && !remoteRevoked) {
+      console.warn("[GitHubConnector] Remote installation token revocation failed (best-effort):", {
+        ownerHash: sha256(ownerId).slice(0, 12),
+        revokeFailed: true,
+        tombstone,
+      });
+    }
+
+    return {
+      ok: true,
+      status: "disconnected",
+      connected: false,
+      disconnected: true,
+      remoteRevoked,
+      cacheSyncPending,
+    };
   }
 
   async function callGitHubJson(url, { method = "GET", headers = {}, body = undefined, signal = undefined } = {}) {
@@ -835,48 +998,52 @@ export function createGitHubConnector({
       throw Object.assign(new Error("GitHub OAuth token exchange failed"), { code: "GITHUB_OAUTH_FAILED", status: 403 });
     }
 
-    // 2. Verify installation ownership strictly via /user/installations
-    const installsRes = await callGitHubJson(`${GITHUB_API_ORIGIN}/user/installations?per_page=100`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${userAccessToken}` },
-      signal,
-    });
-    if (!installsRes.ok || !Array.isArray(installsRes.data?.installations)) {
-      throw Object.assign(new Error("Unable to verify GitHub installations"), { code: "GITHUB_OAUTH_FAILED", status: 403 });
-    }
-
-    const numericAppId = Number(appId);
-    const appInstallations = installsRes.data.installations.filter(
-      (item) => item && Number(item.app_id) === numericAppId && INSTALLATION_ID_RE.test(String(item.id || ""))
-    );
-    if (appInstallations.length === 0) {
-      throw Object.assign(new Error("No matching GitHub App installation found"), {
-        code: "GITHUB_INSTALLATION_NOT_FOUND",
-        status: 403,
+    // 2. Verify installation ownership strictly via /user/installations, then immediately revoke temporary userAccessToken
+    try {
+      const installsRes = await callGitHubJson(`${GITHUB_API_ORIGIN}/user/installations?per_page=100`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${userAccessToken}` },
+        signal,
       });
-    }
+      if (!installsRes.ok || !Array.isArray(installsRes.data?.installations)) {
+        throw Object.assign(new Error("Unable to verify GitHub installations"), { code: "GITHUB_OAUTH_FAILED", status: 403 });
+      }
 
-    let chosen = null;
-    if (cleanRequestedId) {
-      chosen = appInstallations.find((item) => String(item.id) === cleanRequestedId) || null;
-      if (!chosen) {
-        // Blocks ?installation_id=<victim> IDOR hijacking
-        throw Object.assign(new Error("GitHub installation does not belong to this user"), {
-          code: "GITHUB_INSTALLATION_FORBIDDEN",
+      const numericAppId = Number(appId);
+      const appInstallations = installsRes.data.installations.filter(
+        (item) => item && Number(item.app_id) === numericAppId && INSTALLATION_ID_RE.test(String(item.id || ""))
+      );
+      if (appInstallations.length === 0) {
+        throw Object.assign(new Error("No matching GitHub App installation found"), {
+          code: "GITHUB_INSTALLATION_NOT_FOUND",
           status: 403,
         });
       }
-    } else {
-      chosen = appInstallations[0];
-    }
 
-    return saveInstallation(ownerId, {
-      installationId: String(chosen.id),
-      accountLogin: chosen.account?.login || "",
-      accountId: chosen.account?.id ?? null,
-      accountType: chosen.account?.type || "",
-      repositorySelection: chosen.repository_selection || "",
-    });
+      let chosen = null;
+      if (cleanRequestedId) {
+        chosen = appInstallations.find((item) => String(item.id) === cleanRequestedId) || null;
+        if (!chosen) {
+          // Blocks ?installation_id=<victim> IDOR hijacking
+          throw Object.assign(new Error("GitHub installation does not belong to this user"), {
+            code: "GITHUB_INSTALLATION_FORBIDDEN",
+            status: 403,
+          });
+        }
+      } else {
+        chosen = appInstallations[0];
+      }
+
+      return saveInstallation(ownerId, {
+        installationId: String(chosen.id),
+        accountLogin: chosen.account?.login || "",
+        accountId: chosen.account?.id ?? null,
+        accountType: chosen.account?.type || "",
+        repositorySelection: chosen.repository_selection || "",
+      });
+    } finally {
+      await revokeUserAccessTokenBestEffort(userAccessToken, { signal });
+    }
   }
 
   async function getInstallationAccessToken(ownerId, { forceRefresh = false, signal = undefined } = {}) {
@@ -1064,8 +1231,8 @@ export function createGitHubConnector({
     return Boolean(installation && installation.status === "connected");
   }
 
-  async function disconnect(ownerId) {
-    return clearInstallation(ownerId, { tombstone: false });
+  async function disconnect(ownerId, { signal = undefined } = {}) {
+    return clearInstallation(ownerId, { tombstone: false, signal });
   }
 
   async function deleteAllByOwner(ownerId) {
@@ -1075,16 +1242,29 @@ export function createGitHubConnector({
   async function readCachedRepos(ownerId, epoch = null) {
     if (!ownerId || !redis?.isReady || typeof redis.get !== "function") return null;
     try {
+      const envelope = await readStoredEnvelope(ownerId);
+      const installation = decryptEnvelope(envelope, ownerId);
       const activeEpoch = epoch !== null ? epoch : await getCacheEpoch(ownerId);
-      const encrypted = await redis.get(redisReposKey(ownerId, activeEpoch));
+      const reposKey = redisReposKey(ownerId, activeEpoch);
+      if (!envelope || !installation || installation.status !== "connected") {
+        if (typeof redis.del === "function") await redis.del(reposKey).catch(() => {});
+        return null;
+      }
+      const encrypted = await redis.get(reposKey);
       if (!encrypted) return null;
       const decoded = decryptPayload(encrypted, `gh-repos:${ownerId}`, resolvedKey);
-      if (decoded && Array.isArray(decoded.repositories)) {
-        return {
-          totalCount: Number.isFinite(Number(decoded.totalCount)) ? Number(decoded.totalCount) : decoded.repositories.length,
-          repositories: decoded.repositories,
-        };
+      if (!decoded || !Array.isArray(decoded.repositories)) return null;
+      if (
+        (decoded.connectionVersion && envelope.connectionVersion && decoded.connectionVersion !== envelope.connectionVersion) ||
+        (decoded.installationId && decoded.installationId !== installation.installationId)
+      ) {
+        if (typeof redis.del === "function") await redis.del(reposKey).catch(() => {});
+        return null;
       }
+      return {
+        totalCount: Number.isFinite(Number(decoded.totalCount)) ? Number(decoded.totalCount) : decoded.repositories.length,
+        repositories: decoded.repositories,
+      };
     } catch {}
     return null;
   }
@@ -1096,6 +1276,8 @@ export function createGitHubConnector({
 
   async function fetchAuthorizedRepos(ownerId, { signal = undefined, bypassCache = false } = {}) {
     const epoch = await getCacheEpoch(ownerId);
+    const activeEnv = await readStoredEnvelope(ownerId);
+    const activeInst = decryptEnvelope(activeEnv, ownerId);
     if (!bypassCache) {
       const cached = await readCachedRepos(ownerId, epoch);
       if (cached) return cached;
@@ -1149,8 +1331,22 @@ export function createGitHubConnector({
         }
       }
       const result = { totalCount: Math.max(totalCount, repos.length), repositories: repos };
-      if (redis?.isReady && typeof redis.set === "function" && (await getCacheEpoch(ownerId)) === epoch) {
-        const encrypted = encryptPayload(result, `gh-repos:${ownerId}`, resolvedKey);
+      if (
+        redis?.isReady &&
+        typeof redis.set === "function" &&
+        activeEnv?.connectionVersion &&
+        activeInst?.installationId &&
+        (await getCacheEpoch(ownerId)) === epoch
+      ) {
+        const encrypted = encryptPayload(
+          {
+            ...result,
+            connectionVersion: activeEnv.connectionVersion,
+            installationId: activeInst.installationId,
+          },
+          `gh-repos:${ownerId}`,
+          resolvedKey
+        );
         await redis.set(redisReposKey(ownerId, epoch), encrypted, { EX: REPOS_CACHE_TTL_SECONDS }).catch(() => {});
       }
       return result;

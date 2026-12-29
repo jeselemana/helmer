@@ -81,6 +81,8 @@ import { coordinateServerShutdown } from "./src/services/infra/shutdown.js";
 import { syncCoreStores } from "./src/services/infra/startup-sync.js";
 import { createGitHubConnector } from "./src/services/connectors/github-connector.js";
 import { createGoogleDriveConnector } from "./src/services/connectors/google-drive-connector.js";
+import { createComposioConnector } from "./src/services/connectors/composio-connector.js";
+import { createNotionConnector } from "./src/services/connectors/notion-connector.js";
 import { createConnectorsRouter } from "./src/http/connectors-router.js";
 import { createSplitViewRouter, guardSplitAsk } from "./src/http/split-view-router.js";
 import { createSplitView } from "./src/services/ai/split-view.js";
@@ -614,11 +616,22 @@ app.get(
   createBackgroundLimitStatusHandler({ backgroundExecutionLimiter }),
 );
 const agentAccountCleanup = {
+  disconnectAllForOwner: async (ownerId) => {
+    await Promise.allSettled([
+      agentService?.abortAllRunsForOwner?.(ownerId),
+      githubConnector?.disconnect?.(ownerId),
+      googleDriveConnector?.disconnect?.(ownerId),
+      composioConnector?.disconnect?.(ownerId),
+      notionConnector?.disconnect?.(ownerId),
+    ]);
+  },
   deleteAllByOwner: async (ownerId) => {
     await Promise.allSettled([
       agentService?.deleteAllByOwner?.(ownerId),
       githubConnector?.deleteAllByOwner?.(ownerId),
       googleDriveConnector?.deleteAllByOwner?.(ownerId),
+      composioConnector?.deleteAllByOwner?.(ownerId),
+      notionConnector?.deleteAllByOwner?.(ownerId),
     ]);
   },
 };
@@ -1245,6 +1258,18 @@ const googleDriveConnector = createGoogleDriveConnector({
   redis,
   authStore,
 });
+const composioConnector = createComposioConnector({
+  buildJobStore,
+  redis,
+  authStore,
+  appUrl: APP_URL,
+});
+const notionConnector = createNotionConnector({
+  buildJobStore,
+  redis,
+  authStore,
+  appUrl: APP_URL,
+});
 const agentService = createAgentService({
   buildJobStore,
   chatRepository,
@@ -1253,6 +1278,8 @@ const agentService = createAgentService({
   researchService,
   githubConnector,
   googleDriveConnector,
+  gmailConnector: composioConnector,
+  notionConnector,
   redis,
   pubsubHub,
   privacyPolicy,
@@ -1301,6 +1328,9 @@ app.use("/api/agent", createAgentRouter({
 app.use("/api/connectors", createConnectorsRouter({
   githubConnector,
   googleDriveConnector,
+  gmailConnector: composioConnector,
+  notionConnector,
+  agentService,
   authStore,
   readRateLimit: createCrudRateLimit("connectors-read", 120, 60),
   writeRateLimit: createCrudRateLimit("connectors-write", 30, 60),
@@ -1426,7 +1456,7 @@ app.get(["/admin", "/admin/"], requireAdmin, (req, res) => {
 app.use(authErrorHandler);
 app.use(strategyErrorHandler);
 app.get("/api/legal/release", (req, res) => {
-  const value = process.env.HELMER_LEGAL_V2_PUBLISHED_ON || "2026-12-05";
+  const value = process.env.HELMER_LEGAL_V2_PUBLISHED_ON || "2026-12-29";
   const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : null;
   const publishedOn = date && Number.isFinite(date.valueOf()) &&
     date.toISOString().slice(0, 10) === value ? value : null;

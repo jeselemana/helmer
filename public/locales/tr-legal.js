@@ -100,6 +100,19 @@ export default {
           {
             "type": "paragraph",
             "text": "Yasaların izin verdiği ölçüde, Helmer’in bağımsız işleyişi ve çıktıları bakımından bu sağlayıcılar adına her türlü garanti ve sorumluluk hariç tutulur."
+          },
+          {
+            "type": "paragraph",
+            "text": "1.7. Üçüncü taraf entegrasyonları (Helmer Agent bağlayıcıları). Kullanıcı açık seçimiyle GitHub, Google Drive, Gmail (Composio üzerinden) ve Notion gibi harici hizmetleri Helmer Agent’a bağlayabilir.",
+            "lead": "1.7. Üçüncü taraf entegrasyonları (Helmer Agent bağlayıcıları)."
+          },
+          {
+            "type": "paragraph",
+            "text": "Veri değiştiren veya gönderen işlemler (Gmail’de taslak/e-posta gönderme ya da Notion’da sayfa oluşturma/güncelleme gibi) yalnızca sohbet içi onay kartı ile açık onaydan sonra yürütülür ve sonucun doğrulanması kullanıcının sorumluluğundadır."
+          },
+          {
+            "type": "paragraph",
+            "text": "Kullanıcı bağlı sağlayıcının kendi koşullarına uymalıdır ve herhangi bir bağlantıyı dilediği zaman Connectors ekranından kaldırabilir."
           }
         ]
       },
@@ -1066,7 +1079,10 @@ export default {
               "Google — kimlik doğrulama ve etkin olduğunda ilgili arama teknolojileri",
               "Google Cloud ve Vertex AI — bulut altyapısı ve yapay zekâ hizmetleri",
               "Microsoft — kimlik doğrulama hizmetleri",
-              "OpenAI — yapay zekâ modelleri ve ilgili API hizmetleri"
+              "OpenAI — yapay zekâ modelleri ve ilgili API hizmetleri",
+              "Composio — kullanıcı Gmail bağlayıcısını etkinleştirdiğinde kullanılan üçüncü taraf entegrasyon aracısı",
+              "GitHub — kullanıcının izin verdiği depolar için salt okunur entegrasyon",
+              "Notion — kullanıcının paylaştığı sayfa ve veritabanları için çalışma alanı entegrasyonu"
             ]
           },
           {
@@ -1128,6 +1144,10 @@ export default {
           },
           {
             "type": "paragraph",
+            "text": "Composio istek ve yanıt içeriklerini model eğitiminde kullanmaz; yürütme günlükleri ve veri saklama süresi Composio’nun plan ve gizlilik koşullarına tabidir."
+          },
+          {
+            "type": "paragraph",
             "text": "İşletmeci üçüncü taraf altyapılarında saklama koşullarını dikkate alır ve yasal koruma yükümlülüklerini yerine getirmelidir."
           },
           {
@@ -1182,6 +1202,10 @@ export default {
           },
           {
             "type": "paragraph",
+            "text": "Bağlayıcılardan alınan veriler yalnızca etkin kullanıcı isteğini yerine getirmek için Google Cloud Vertex AI ve OpenAI API modellerine (store: false / model eğitimi olmadan) iletilir; Helmer’in dahili uzun süreli hafızasına (Memory / Import Memory) veya Ask sohbetler arası bağlamına yazılmaz ve reklam, profilleme veya veri satışı için kullanılmaz."
+          },
+          {
+            "type": "paragraph",
             "text": "Google API profil ve kimlik doğrulama verileri iyileştirme veri kümelerine eklenmez ve yapay zekâ modellerine gönderilmez."
           },
           {
@@ -1231,7 +1255,7 @@ export default {
           },
           {
             "type": "paragraph",
-            "text": "Standart Google doğrulaması Gmail mesajlarına, Google Drive dosyalarına, kişilere veya diğer kişisel belgelere erişim sağlamaz."
+            "text": "Standart Google doğrulaması Gmail mesajlarına, Google Drive dosyalarına, kişilere veya diğer kişisel belgelere erişim sağlamaz. Bu hizmetlere erişim yalnızca 6.9 numaralı bentte açıklanan ayrıca ve açıkça onaylanmış Agent bağlayıcıları üzerinden mümkündür."
           },
           {
             "type": "paragraph",
@@ -1293,6 +1317,29 @@ export default {
           {
             "type": "paragraph",
             "text": "Başka veri kategorilerine veya dış hizmet işlevlerine erişim gerekiyorsa kullanıcı bilgilendirilir ve mevzuatın ve sağlayıcı kurallarının gerektirdiği izinler alınır."
+          },
+          {
+            "type": "paragraph",
+            "text": "6.9. Üçüncü taraf entegrasyonları (Helmer Agent bağlayıcıları). Kullanıcı açık seçimiyle aşağıdaki harici hizmetleri bağlayabilir:",
+            "lead": "6.9. Üçüncü taraf entegrasyonları (Helmer Agent bağlayıcıları)."
+          },
+          {
+            "type": "list",
+            "items": [
+              "GitHub (salt okunur) — kullanıcının GitHub App üzerinden yetkilendirdiği depolar, dosyalar, commit'ler, issue ve PR'lar; yazma izni yoktur",
+              "Google Drive (salt okunur) — tek non-sensitive drive.file kapsamı ve yalnızca Google Picker ile açıkça seçilen dosyalar",
+              "Gmail (Composio üzerinden) — e-posta okuma ve arama ile açık onay kartıyla taslak oluşturma, gönderme ve yanıtlama; bağlantı üçüncü taraf aracı Composio üzerinden sağlanır ve Composio’nun kendi gizlilik ve güvenlik koşullarına tabidir",
+              "Notion (Public OAuth 2.0) — kullanıcının paylaştığı sayfa ve veritabanlarını okuma ile açık onay kartıyla sayfa oluşturma, güncelleme ve blok ekleme"
+            ]
+          },
+          {
+            "type": "paragraph",
+            "text": "6.10. Bağlayıcı belirteç şifrelemesi, saklama ve iptal. Bağlayıcı OAuth belirteçleri AES-256-GCM ile şifrelenerek saklanır; geçici şifreli işlem checkpoint kayıtları ve bekleyen işlem payload verileri 30 dakika sonra geçersizleşir ve periyodik temizlik veya bir sonraki erişim sırasında (ve işlem/iptal tamamlandığında hemen) silinir.",
+            "lead": "6.10. Bağlayıcı belirteç şifrelemesi, saklama ve iptal."
+          },
+          {
+            "type": "paragraph",
+            "text": "Bağlayıcı verilerini okuyan veya bunlardan türetilen Agent sohbet kayıtları varsayılan 90 günlük (yapılandırılabilir) saklama kuralına tabidir ve kullanıcı tarafından istenildiğinde silinebilir. Bağlantı kesildiğinde belirteçler sağlayıcıda (best-effort) ve Helmer’de hemen iptal edilir; hesap silme talebi verildiğinde tüm bağlayıcı bağlantıları 14 günlük kurtarma süresinden bağımsız olarak derhal iptal edilir."
           }
         ]
       },

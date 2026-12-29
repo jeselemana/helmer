@@ -4626,6 +4626,8 @@ function navigateToAgent({ replaceRoute = false, resetThread = false, autoPrompt
     void agentWorkspace.loadThreads();
     void agentWorkspace.loadGithubStatus();
     void agentWorkspace.loadGoogleDriveStatus();
+    void agentWorkspace.loadGmailStatus();
+    void agentWorkspace.loadNotionStatus();
     void agentWorkspace.syncActiveRuns();
     if (!state.plannerTasksLoaded) void loadPlannerTasks();
     if (!state.savedStrategiesLoaded) void loadSavedStrategies();
@@ -24225,21 +24227,33 @@ initializeAuthentication(async (user) => {
         void agentWorkspace.loadThreads();
         void agentWorkspace.loadGithubStatus();
         void agentWorkspace.loadGoogleDriveStatus();
+        void agentWorkspace.loadGmailStatus();
+        void agentWorkspace.loadNotionStatus();
         if (!state.plannerTasksLoaded) void loadPlannerTasks();
         if (!state.savedStrategiesLoaded) void loadSavedStrategies();
         if (!state.savedChats?.length) void loadSavedChats();
         const ghCallback = params.get("github");
         const gdriveCallback = params.get("gdrive");
+        const gmailCallback = params.get("gmail");
+        const notionCallback = params.get("notion");
         const openConnectorsParam = params.get("connectors") === "1";
         if (
           openConnectorsParam ||
           ghCallback === "connected" ||
           ghCallback === "error" ||
           gdriveCallback === "connected" ||
-          gdriveCallback === "error"
+          gdriveCallback === "error" ||
+          gmailCallback === "connected" ||
+          gmailCallback === "error" ||
+          notionCallback === "connected" ||
+          notionCallback === "error"
         ) {
           window.history.replaceState(window.history.state, "", AGENT_ROUTE_PATH);
-          agentWorkspace.handleConnectorCallback(ghCallback, gdriveCallback, { openConnectorsPanel: openConnectorsParam });
+          agentWorkspace.handleConnectorCallback(ghCallback, gdriveCallback, {
+            openConnectorsPanel: openConnectorsParam,
+            gmailStatus: gmailCallback,
+            notionStatus: notionCallback,
+          });
         } else {
           const savedAgentThread = agentWorkspace.getSavedSessionThread();
           if (savedAgentThread) void agentWorkspace.openThread(savedAgentThread);

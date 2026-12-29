@@ -1673,6 +1673,16 @@ export function createAuthRouter({ userRepository, authStore, emailService = und
       }
       const updated = await userRepository.scheduleDeletion(req.user.id, 14, { expectedAuthVersion: req.user.authVersion || 1 });
       await telemetryService?.repository?.scrubOwner?.(req.user.id);
+      if (agentService?.disconnectAllForOwner) {
+        try {
+          await agentService.disconnectAllForOwner(req.user.id);
+        } catch (err) {
+          console.warn("[AuthRouter] Immediate connector disconnect warning on delete-request:", {
+            name: err?.name,
+            code: err?.code,
+          });
+        }
+      }
       if (authStore?.invalidateUserSessions) {
         await authStore.invalidateUserSessions(req.user.id);
       } else if (req.auth?.sessionId) {

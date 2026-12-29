@@ -6,6 +6,7 @@ import {
   createDecipheriv,
   createHash,
   randomBytes,
+  randomUUID,
 } from "node:crypto";
 import { TenantLockManager } from "../../repositories/tenant-lock.js";
 import {
@@ -31,7 +32,7 @@ export const TOKEN_REFRESH_MARGIN_SECONDS = 120;
 const PDF_WORKER_MAX_TIMEOUT_MS = 15_000;
 const PDF_WORKER_MAX_WAITING = 6;
 const REVOKE_TIMEOUT_MS = 10_000;
-const ENVELOPE_CACHE_TTL_SECONDS = 300;
+const ENVELOPE_CACHE_TTL_SECONDS = 60;
 const META_CACHE_TTL_SECONDS = 45;
 const CONTENT_CACHE_TTL_SECONDS = 600;
 const CONTENT_CACHE_MAX_CHARS = 200_000;
@@ -432,6 +433,16 @@ export function createGoogleDriveConnector({
   );
   const ownerQueues = new Map();
   const memoryRecords = new Map(); // Used ONLY when no persistent store (buildJobStore or redis) is configured
+  const recentDisconnects = new Map(); // ownerId -> expiresAt (skip stale Redis reads after cacheSyncPending)
+  const isRecentDisconnect = (ownerId) => {
+    const exp = recentDisconnects.get(ownerId);
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      recentDisconnects.delete(ownerId);
+      return false;
+    }
+    return true;
+  };
   const memoryAccessTokenCache = new Map(); // non-production / no-Redis fallback only (never written to disk)
   const inFlightRefreshes = new Map(); // ownerId -> Promise<{ accessToken, expiresIn }>
   const deletedOwners = new Set();
@@ -649,49 +660,116 @@ export function createGoogleDriveConnector({
     }
   }
 
+  function isDisconnectedMarker(record) {
+    return Boolean(
+      record &&
+      typeof record === "object" &&
+      record.status === "disconnected" &&
+      typeof record.encrypted !== "string" &&
+      !isTombstone(record)
+    );
+  }
+
+  function buildDisconnectedMarker(ownerId, { cacheSyncPending = false, version = null } = {}) {
+    return {
+      ownerId,
+      status: "disconnected",
+      disconnectedAt: new Date().toISOString(),
+      version: version || randomUUID(),
+      cacheSyncPending: Boolean(cacheSyncPending),
+    };
+  }
+
+  async function reconcileDisconnectedRedis(ownerId, marker) {
+    if (!redis?.isReady || typeof redis.set !== "function") return false;
+    let synced = false;
+    try {
+      await redis.set(redisRecordKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS });
+      if (typeof redis.del === "function") {
+        await redis.del(redisAccessTokenKey(ownerId)).catch(() => {});
+      }
+      synced = true;
+    } catch {
+      if (typeof redis.del === "function") {
+        try {
+          await redis.del(redisRecordKey(ownerId));
+          await redis.del(redisAccessTokenKey(ownerId)).catch(() => {});
+          synced = true;
+        } catch {}
+      }
+    }
+    if (synced && buildJobStore && isDisconnectedMarker(marker) && marker.cacheSyncPending === true) {
+      await buildJobStore.mutate(storeKey(ownerId), (current) => {
+        if (!isDisconnectedMarker(current) || current.version !== marker.version) {
+          return { value: current, result: false };
+        }
+        return { value: { ...current, cacheSyncPending: false }, result: true };
+      }).catch(() => {});
+    }
+    return synced;
+  }
+
   async function readStoredEnvelope(ownerId) {
     if (!ownerId || typeof ownerId !== "string" || deletedOwners.has(ownerId)) return null;
 
-    // 1. Redis-first lookup (including negative sentinel cache)
-    if (redis?.isReady && typeof redis.get === "function") {
+    // 1. Authoritative durable store check first when available (P1-4 multi-replica disconnect sync)
+    if (buildJobStore) {
+      try {
+        const stored = await buildJobStore.read(storeKey(ownerId));
+        if (isTombstone(stored) || isDisconnectedMarker(stored)) {
+          await reconcileDisconnectedRedis(ownerId, stored);
+          return null;
+        }
+        if (stored && stored.ownerId === ownerId && typeof stored.encrypted === "string") {
+          if (redis?.isReady && typeof redis.set === "function") {
+            let needsSync = true;
+            if (typeof redis.get === "function") {
+              try {
+                const raw = await redis.get(redisRecordKey(ownerId));
+                if (raw && raw !== NONE_SENTINEL) {
+                  const parsed = JSON.parse(raw);
+                  if (
+                    parsed &&
+                    parsed.ownerId === ownerId &&
+                    parsed.connectionVersion === stored.connectionVersion &&
+                    parsed.status === stored.status &&
+                    parsed.updatedAt === stored.updatedAt
+                  ) {
+                    needsSync = false;
+                  }
+                }
+              } catch {}
+            }
+            if (needsSync) {
+              await redis.set(redisRecordKey(ownerId), JSON.stringify(stored), { EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {});
+            }
+          }
+          return stored;
+        }
+        if (stored !== null && stored !== undefined) return null;
+      } catch {
+        return null;
+      }
+    }
+
+    // 2. Redis lookup (when no durable store is configured, or key never existed in this durable store instance)
+    if (!isRecentDisconnect(ownerId) && redis?.isReady && typeof redis.get === "function") {
       try {
         const raw = await redis.get(redisRecordKey(ownerId));
         if (raw === NONE_SENTINEL) return null;
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && parsed.ownerId === ownerId && typeof parsed.encrypted === "string") {
+          if (parsed && !isTombstone(parsed) && !isDisconnectedMarker(parsed) && parsed.ownerId === ownerId && typeof parsed.encrypted === "string") {
             return parsed;
           }
         }
       } catch {}
     }
 
-    // 2. Durable store fallback on Redis miss (populates Redis + negative sentinel)
-    if (buildJobStore) {
-      try {
-        const stored = await buildJobStore.read(storeKey(ownerId));
-        if (isTombstone(stored) || stored === null || stored === undefined) {
-          if (redis?.isReady && typeof redis.set === "function") {
-            await redis.set(redisRecordKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {});
-          }
-          return null;
-        }
-        if (stored && stored.ownerId === ownerId && typeof stored.encrypted === "string") {
-          if (redis?.isReady && typeof redis.set === "function") {
-            await redis.set(redisRecordKey(ownerId), JSON.stringify(stored), { NX: true, EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {});
-          }
-          return stored;
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    }
-
     // 3. In-memory fallback ONLY when no persistent store (buildJobStore or redis) exists
     if (!hasPersistentStore()) {
       const mem = memoryRecords.get(ownerId);
-      if (mem && mem.ownerId === ownerId && typeof mem.encrypted === "string") {
+      if (mem && !isDisconnectedMarker(mem) && mem.ownerId === ownerId && typeof mem.encrypted === "string") {
         return mem;
       }
     }
@@ -723,6 +801,7 @@ export function createGoogleDriveConnector({
         : [];
       return {
         status,
+        connectionVersion: typeof envelope.connectionVersion === "string" && envelope.connectionVersion ? envelope.connectionVersion : null,
         refreshToken: typeof data.refreshToken === "string" && data.refreshToken ? data.refreshToken : null,
         accountEmail: sanitizeAccountEmail(data.accountEmail),
         scope: typeof data.scope === "string" ? data.scope : GOOGLE_DRIVE_SCOPE,
@@ -739,7 +818,7 @@ export function createGoogleDriveConnector({
     return decryptEnvelopeRecord(envelope, ownerId);
   }
 
-  function buildEnvelope(ownerId, { status, refreshToken, accountEmail, scope, connectedAt, files }) {
+  function buildEnvelope(ownerId, { status, refreshToken, accountEmail, scope, connectedAt, files, connectionVersion = null }) {
     const safeFiles = Array.isArray(files)
       ? files.map(normalizeAuthorizedFileEntry).filter(Boolean).slice(0, MAX_AUTHORIZED_FILES)
       : [];
@@ -752,6 +831,7 @@ export function createGoogleDriveConnector({
     return {
       ownerId,
       version: 1,
+      connectionVersion: typeof connectionVersion === "string" && connectionVersion ? connectionVersion : randomUUID(),
       status: status === "needs_reauth" ? "needs_reauth" : "connected",
       encrypted: encryptPayload(safePayload, ownerId, resolvedKey),
       connectedAt: connectedAt || new Date().toISOString(),
@@ -800,7 +880,7 @@ export function createGoogleDriveConnector({
     const lockKey = sha256(`gdrive-conn:${ownerId}`);
     await withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, async () => {
       await mutateRecord(ownerId, (current) => {
-        if (isTombstone(current) || !current) {
+        if (isTombstone(current) || isDisconnectedMarker(current) || !current) {
           return { skip: true, result: false };
         }
         const decrypted = decryptEnvelopeRecord(current, ownerId);
@@ -812,6 +892,7 @@ export function createGoogleDriveConnector({
           scope: decrypted.scope,
           connectedAt: decrypted.connectedAt,
           files: decrypted.files,
+          connectionVersion: decrypted.connectionVersion,
         });
         return { value: envelope, result: true };
       });
@@ -966,6 +1047,7 @@ export function createGoogleDriveConnector({
           scope: GOOGLE_DRIVE_SCOPE,
           connectedAt: nowIso,
           files: nextFiles,
+          connectionVersion: randomUUID(),
         });
         return {
           value: envelope,
@@ -977,6 +1059,7 @@ export function createGoogleDriveConnector({
     if (connectResult.switchedAccount) {
       await bumpCacheEpoch(ownerId, { throwOnError: false });
     }
+    recentDisconnects.delete(ownerId);
     await cacheAccessToken(ownerId, accessToken, expiresIn);
     return {
       configured: isConfigured(),
@@ -1103,7 +1186,7 @@ export function createGoogleDriveConnector({
         const lockKey = sha256(`gdrive-conn:${ownerId}`);
         await withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, () =>
           mutateRecord(ownerId, (current) => {
-            if (isTombstone(current) || !current) return { skip: true, result: false };
+            if (isTombstone(current) || isDisconnectedMarker(current) || !current) return { skip: true, result: false };
             const latest = decryptEnvelopeRecord(current, ownerId);
             if (!latest || latest.status === "needs_reauth") return { skip: true, result: false };
             const envelope = buildEnvelope(ownerId, {
@@ -1113,6 +1196,7 @@ export function createGoogleDriveConnector({
               scope: latest.scope,
               connectedAt: latest.connectedAt,
               files: latest.files,
+              connectionVersion: latest.connectionVersion,
             });
             return { value: envelope, result: true };
           })
@@ -1428,6 +1512,7 @@ export function createGoogleDriveConnector({
           scope: decrypted.scope,
           connectedAt: decrypted.connectedAt,
           files: nextFiles,
+          connectionVersion: decrypted.connectionVersion,
         });
         return {
           value: envelope,
@@ -1483,7 +1568,7 @@ export function createGoogleDriveConnector({
     const { result } = await withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, async () => {
       const prevEpoch = await getCacheEpoch(ownerId);
       const outcome = await mutateRecord(ownerId, (current) => {
-        if (isTombstone(current) || !current) {
+        if (isTombstone(current) || isDisconnectedMarker(current) || !current) {
           return { skip: true, result: { removed: false, fileId: cleanId, files: [] } };
         }
         const decrypted = decryptEnvelopeRecord(current, ownerId);
@@ -1502,6 +1587,7 @@ export function createGoogleDriveConnector({
           scope: decrypted.scope,
           connectedAt: decrypted.connectedAt,
           files: nextFiles,
+          connectionVersion: decrypted.connectionVersion,
         });
         return {
           value: envelope,
@@ -1603,7 +1689,7 @@ export function createGoogleDriveConnector({
       apiPath = `/files/${encodeURIComponent(cleanId)}?alt=media&supportsAllDrives=true`;
     }
 
-    const res = await driveFetch(ownerId, apiPath, { signal, maxBytes: spec.maxBytes, existingRecord: record });
+    const res = await driveFetch(ownerId, apiPath, { signal, maxBytes: spec.maxBytes, existingRecord: null });
     if (res.status === 403 || res.status === 404) {
       throw Object.assign(new Error("Access to Google Drive file denied"), {
         code: "GOOGLE_DRIVE_FILE_ACCESS_DENIED",
@@ -1833,10 +1919,24 @@ export function createGoogleDriveConnector({
 
         let res;
         try {
+          // Re-check live connection state on every pagination call so mid-run disconnect stops immediately.
+          const freshRecord = await readDecryptedRecord(ownerId);
+          if (!freshRecord) {
+            throw Object.assign(new Error("Google Drive connector is not connected"), {
+              code: "GOOGLE_DRIVE_NOT_CONNECTED",
+              status: 403,
+            });
+          }
+          if (freshRecord.status === "needs_reauth" || !freshRecord.refreshToken) {
+            throw Object.assign(new Error("Google Drive requires re-authorization"), {
+              code: "GOOGLE_DRIVE_NEEDS_REAUTH",
+              status: 403,
+            });
+          }
           res = await driveFetch(ownerId, `/files?${params.toString()}`, {
             signal,
             maxBytes: 2 * 1024 * 1024,
-            existingRecord: record,
+            existingRecord: null,
           });
         } catch (err) {
           if (
@@ -1986,6 +2086,20 @@ export function createGoogleDriveConnector({
         cumulativeCapHit = true;
         break;
       }
+      // Re-check live connection state before each file batch so mid-run disconnect halts immediately.
+      const freshBatchRecord = await readDecryptedRecord(ownerId);
+      if (!freshBatchRecord) {
+        throw Object.assign(new Error("Google Drive connector is not connected"), {
+          code: "GOOGLE_DRIVE_NOT_CONNECTED",
+          status: 403,
+        });
+      }
+      if (freshBatchRecord.status === "needs_reauth" || !freshBatchRecord.refreshToken) {
+        throw Object.assign(new Error("Google Drive requires re-authorization"), {
+          code: "GOOGLE_DRIVE_NEEDS_REAUTH",
+          status: 403,
+        });
+      }
       const slice = filesToRead.slice(i, i + FOLDER_READ_CONCURRENCY);
       const settled = await Promise.allSettled(
         slice.map(async (entry) => {
@@ -1997,7 +2111,7 @@ export function createGoogleDriveConnector({
             });
           }
           return readSingleDriveFile(ownerId, entry.fileId, entry, {
-            record,
+            record: null,
             epoch,
             signal,
             onLargeSource,
@@ -2170,56 +2284,54 @@ export function createGoogleDriveConnector({
   }
 
   async function clearConnection(ownerId, { tombstone = false, signal = undefined } = {}) {
-    if (!ownerId || typeof ownerId !== "string") return false;
-    if (tombstone) deletedOwners.add(ownerId);
-    if (!tombstone && redis && typeof redis.set === "function" && !redis.isReady) {
-      throw Object.assign(new Error("Redis unavailable during disconnect"), {
-        code: "EXECUTION_UNAVAILABLE",
-        status: 503,
-      });
-    }
-
-    const record = await readDecryptedRecord(ownerId);
-    const cachedToken = await readCachedAccessToken(ownerId);
-    const tokenToRevoke = record?.refreshToken || cachedToken?.accessToken || null;
-    if (tokenToRevoke) {
-      await revokeTokenBestEffort(tokenToRevoke, { signal });
+    if (!ownerId || typeof ownerId !== "string") {
+      return { ok: true, status: "disconnected", connected: false, disconnected: true, remoteRevoked: false, cacheSyncPending: false };
     }
 
     const lockKey = sha256(`gdrive-conn:${ownerId}`);
-    return withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, async () => {
+    let tokenToRevoke = null;
+    let recordFiles = [];
+    let cacheSyncPending = false;
+    const markerVersion = randomUUID();
+
+    await withOwnerLock(ownerId, () => lockManager.runInLock(lockKey, async () => {
+      // P2-7: Capture tokens BEFORE adding owner to deletedOwners or purging local/durable state.
+      let existingEnv = null;
+      if (buildJobStore) {
+        existingEnv = await buildJobStore.read(storeKey(ownerId)).catch(() => null);
+      }
+      if (!existingEnv && redis?.isReady && typeof redis.get === "function") {
+        try {
+          const raw = await redis.get(redisRecordKey(ownerId));
+          if (raw && raw !== NONE_SENTINEL) existingEnv = JSON.parse(raw);
+        } catch {}
+      }
+      if (!existingEnv && !hasPersistentStore()) {
+        existingEnv = memoryRecords.get(ownerId) || null;
+      }
+      const record = decryptEnvelopeRecord(existingEnv, ownerId);
+      recordFiles = Array.isArray(record?.files) ? record.files : [];
+      const cachedToken = await readCachedAccessToken(ownerId).catch(() => null);
+      tokenToRevoke = record?.refreshToken || cachedToken?.accessToken || null;
+
       const prevEpoch = await getCacheEpoch(ownerId);
       memoryAccessTokenCache.delete(ownerId);
       memoryRecords.delete(ownerId);
-      if (buildJobStore) {
-        await buildJobStore.mutate(storeKey(ownerId), (current) => {
-          if (!tombstone && isTombstone(current)) {
-            return { value: current, result: true };
-          }
-          return {
-            value: tombstone
-              ? { _tombstone: true, deletedAt: new Date().toISOString() }
-              : null,
-            result: true,
-          };
-        });
-      }
+      if (tombstone) deletedOwners.add(ownerId);
 
-      if (!tombstone) {
-        if (redis && typeof redis.set === "function") {
-          if (!redis.isReady) {
-            throw Object.assign(new Error("Redis unavailable during disconnect"), {
-              code: "EXECUTION_UNAVAILABLE",
-              status: 503,
-            });
-          }
+      if (redis && typeof redis.set === "function") {
+        if (!redis.isReady) {
+          cacheSyncPending = true;
+          recentDisconnects.set(ownerId, Date.now() + ENVELOPE_CACHE_TTL_SECONDS * 1000);
+          console.warn("[GoogleDriveConnector] Redis unavailable during disconnect; durable purge completed.");
+        } else {
           try {
             const ops = [
               redis.set(redisRecordKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS }),
             ];
             if (typeof redis.del === "function") {
               ops.push(redis.del(redisAccessTokenKey(ownerId)));
-              for (const f of record?.files || []) {
+              for (const f of recordFiles) {
                 if (f?.fileId) {
                   ops.push(redis.del(redisMetaKey(ownerId, f.fileId, prevEpoch)));
                   if (prevEpoch !== "0") ops.push(redis.del(redisMetaKey(ownerId, f.fileId, "0")));
@@ -2233,38 +2345,52 @@ export function createGoogleDriveConnector({
             ops.push(bumpCacheEpoch(ownerId, { throwOnError: true }));
             await Promise.all(ops);
           } catch (err) {
-            throw Object.assign(new Error("Redis unavailable during disconnect"), {
-              code: "EXECUTION_UNAVAILABLE",
-              status: 503,
-              cause: err,
-            });
-          }
-        }
-      } else {
-        if (redis?.isReady) {
-          const ops = [];
-          if (typeof redis.set === "function") {
-            ops.push(redis.set(redisRecordKey(ownerId), NONE_SENTINEL, { EX: ENVELOPE_CACHE_TTL_SECONDS }).catch(() => {}));
-          }
-          if (typeof redis.del === "function") {
-            ops.push(redis.del(redisAccessTokenKey(ownerId)).catch(() => {}));
-            for (const f of record?.files || []) {
-              if (f?.fileId) {
-                ops.push(redis.del(redisMetaKey(ownerId, f.fileId, prevEpoch)).catch(() => {}));
-                if (prevEpoch !== "0") ops.push(redis.del(redisMetaKey(ownerId, f.fileId, "0")).catch(() => {}));
-                if (f.modifiedTime) {
-                  ops.push(redis.del(redisContentKey(ownerId, f.fileId, f.modifiedTime, prevEpoch)).catch(() => {}));
-                  if (prevEpoch !== "0") ops.push(redis.del(redisContentKey(ownerId, f.fileId, f.modifiedTime, "0")).catch(() => {}));
-                }
-              }
+            cacheSyncPending = true;
+            recentDisconnects.set(ownerId, Date.now() + ENVELOPE_CACHE_TTL_SECONDS * 1000);
+            if (typeof redis.del === "function") {
+              await redis.del(redisRecordKey(ownerId)).catch(() => {});
+              await redis.del(redisAccessTokenKey(ownerId)).catch(() => {});
             }
+            console.warn("[GoogleDriveConnector] Redis cache sync failed during disconnect:", { name: err?.name, code: err?.code });
           }
-          ops.push(bumpCacheEpoch(ownerId, { throwOnError: false }));
-          await Promise.all(ops);
         }
       }
-      return true;
+
+      if (buildJobStore) {
+        await buildJobStore.mutate(storeKey(ownerId), (current) => {
+          if (!tombstone && isTombstone(current)) {
+            return { value: current, result: true };
+          }
+          return {
+            value: tombstone
+              ? { _tombstone: true, deletedAt: new Date().toISOString() }
+              : buildDisconnectedMarker(ownerId, { cacheSyncPending, version: markerVersion }),
+            result: true,
+          };
+        });
+      }
     }));
+
+    let remoteRevoked = false;
+    if (tokenToRevoke) {
+      remoteRevoked = Boolean(await revokeTokenBestEffort(tokenToRevoke, { signal }));
+      if (!remoteRevoked) {
+        console.warn("[GoogleDriveConnector] Remote token revocation failed (best-effort):", {
+          ownerHash: sha256(ownerId).slice(0, 12),
+          revokeFailed: true,
+          tombstone,
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      status: "disconnected",
+      connected: false,
+      disconnected: true,
+      remoteRevoked,
+      cacheSyncPending,
+    };
   }
 
   return {

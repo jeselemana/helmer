@@ -3318,6 +3318,33 @@ export function renderA2UIBlocks(blocks, {
  * (GitHub, Google Drive, etc.), and settles quietly into a single status line
  * once approved/executed or rejected.
  */
+const GMAIL_WRITE_TOOLS = new Set([
+  "gmail_create_draft",
+  "gmail_send_email",
+  "gmail_reply_to_thread",
+]);
+const NOTION_WRITE_TOOLS = new Set([
+  "notion_create_page",
+  "notion_update_page",
+  "notion_append_blocks",
+]);
+
+function isGmailWriteApproval(action) {
+  return Boolean(
+    action &&
+    action.connector === "gmail" &&
+    (action.preview?.kind === "gmail_write" || action.preview?.riskyWrite === true || GMAIL_WRITE_TOOLS.has(String(action.toolName || "")))
+  );
+}
+
+function isNotionWriteApproval(action) {
+  return Boolean(
+    action &&
+    action.connector === "notion" &&
+    (action.preview?.kind === "notion_write" || action.preview?.riskyWrite === true || NOTION_WRITE_TOOLS.has(String(action.toolName || "")))
+  );
+}
+
 export function renderA2UIApprovalCard(run, action, {
   t = (k, _params = undefined) => k,
   isBusy = false,
@@ -3334,18 +3361,34 @@ export function renderA2UIApprovalCard(run, action, {
       ? translate("agent.connectors.thirdParty.github.name")
       : connector === "google-drive"
         ? translate("agent.connectors.thirdParty.googleDrive.name")
-        : connector);
+        : connector === "gmail"
+          ? translate("agent.connectors.thirdParty.gmail.name")
+          : connector === "notion"
+            ? translate("agent.connectors.thirdParty.notion.name")
+            : connector);
+  const gmailWrite = isGmailWriteApproval(action);
+  const notionWrite = isNotionWriteApproval(action);
+  const structuredWrite = gmailWrite || notionWrite;
+  const writeNs = notionWrite ? "agent.approvals.notionWrite" : "agent.approvals.gmailWrite";
 
   const status = String(action?.status || "pending");
   const isPending = status === "pending";
   const isRejected = status === "rejected";
-  const isApproved = status === "approved" || status === "executed" || status === "executing";
+  const isExecuting = status === "approved" || status === "executing";
+  const isExecuted = status === "executed";
+  const isFailed = status === "failed";
+  const isUnknownOutcome = status === "unknown_outcome";
+  const isExpired = status === "expired";
 
-  if (!isPending && (isApproved || isRejected)) {
-    const settled = makeEl("div", `agent-ext-approval-status is-${isApproved ? "approved" : "rejected"}`);
+  if (!isPending && (isExecuting || isExecuted || isFailed || isUnknownOutcome || isRejected || isExpired)) {
+    const statusClass = isExecuted
+      ? "approved"
+      : (isExecuting ? "executing" : (isFailed ? "failed" : (isUnknownOutcome ? "unknown_outcome" : (isExpired ? "expired" : "rejected"))));
+    const settled = makeEl("div", `agent-ext-approval-status is-${statusClass}`);
     settled.setAttribute("role", "status");
     settled.setAttribute("data-action-id", action?.actionId || "");
     settled.setAttribute("data-connector", connector);
+    settled.setAttribute("data-status", status);
 
     if (typeof createBrandSvg === "function" && connector) {
       const brandWrap = makeEl("span", "agent-ext-approval-status-brand");
@@ -3358,30 +3401,60 @@ export function renderA2UIApprovalCard(run, action, {
     iconWrap.setAttribute("aria-hidden", "true");
     if (typeof createSvgIcon === "function") {
       iconWrap.appendChild(
-        isApproved
+        isExecuted
           ? createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 13, "0 0 24 24", 2.2)
-          : createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 12, "0 0 24 24", 2)
+          : isExecuting
+            ? createSvgIcon([{ d: "M12 6v6l4 2" }, { d: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" }], 13, "0 0 24 24", 2)
+            : (isUnknownOutcome || isExpired)
+              ? createSvgIcon([{ d: "M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" }], 13, "0 0 24 24", 2)
+              : createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 12, "0 0 24 24", 2)
       );
     }
-    const labelText = isApproved
-      ? translate("agent.approvals.externalApprovedStatus", { integration })
-      : translate("agent.approvals.externalRejectedStatus");
+    const labelText = structuredWrite
+      ? translate(
+          isExecuted
+            ? `${writeNs}.approvedStatus`
+            : isExecuting
+              ? `${writeNs}.executingStatus`
+              : isFailed
+                ? `${writeNs}.failedStatus`
+                : isUnknownOutcome
+                  ? `${writeNs}.unknownOutcomeStatus`
+                  : isExpired
+                    ? `${writeNs}.expiredStatus`
+                    : `${writeNs}.cancelledStatus`
+        )
+      : (isExecuted
+        ? translate("agent.approvals.externalApprovedStatus", { integration })
+        : isExecuting
+          ? translate("agent.approvals.externalExecutingStatus", { integration })
+          : isFailed
+            ? translate("agent.approvals.externalFailedStatus", { integration })
+            : isUnknownOutcome
+              ? translate("agent.approvals.externalUnknownOutcomeStatus", { integration })
+              : isExpired
+                ? translate("agent.approvals.externalExpiredStatus", { integration })
+                : translate("agent.approvals.externalRejectedStatus"));
     settled.append(iconWrap, makeEl("span", "agent-ext-approval-status-text", labelText));
 
     if (typeof markEntrance === "function" && action?.actionId) {
-      markEntrance(settled, `ext-status:${action.actionId}:${isApproved ? "approved" : "rejected"}`);
+      markEntrance(settled, `ext-status:${action.actionId}:${statusClass}`);
     }
     return settled;
   }
 
-  const card = makeEl("section", `agent-ext-approval-card is-pending${isBusy ? " is-busy" : ""}`);
+  const card = makeEl("section", `agent-ext-approval-card is-pending${structuredWrite ? " is-gmail-write" : ""}${isBusy ? " is-busy" : ""}`);
   card.setAttribute("role", "region");
   card.setAttribute("data-action-id", action?.actionId || "");
   card.setAttribute("data-connector", connector);
 
   const questionText = action?.titleKey
     ? translate(action.titleKey, action.titleParams || { integration })
-    : translate("agent.approvals.externalTitle", { integration });
+    : (notionWrite
+      ? translate("agent.approvals.notionWrite.actions.updatePage")
+      : (gmailWrite
+        ? translate("agent.approvals.gmailWrite.actions.sendEmail")
+        : translate("agent.approvals.externalTitle", { integration })));
   card.setAttribute("aria-label", questionText);
 
   const row = makeEl("div", "agent-ext-approval-row");
@@ -3393,25 +3466,118 @@ export function renderA2UIApprovalCard(run, action, {
   }
 
   const copy = makeEl("div", "agent-ext-approval-copy");
-  copy.appendChild(makeEl("p", "agent-ext-approval-question", questionText));
-
-  const detailText = action?.detailKey
-    ? translate(action.detailKey, action.detailParams || {})
-    : sanitizeA2UIText(action?.summary || "", { maxLen: 200 });
-  if (detailText) {
-    const detailEl = makeEl("p", "agent-ext-approval-detail", detailText);
-    detailEl.title = detailText;
-    copy.appendChild(detailEl);
+  if (structuredWrite) {
+    const headLine = makeEl("div", "agent-gmail-approval-headline");
+    headLine.appendChild(makeEl("p", "agent-ext-approval-question", questionText));
+    const badge = makeEl("span", "agent-status-pill is-awaiting_approval agent-gmail-approval-badge");
+    badge.append(makeEl("span", "agent-status-dot"), makeEl("span", "", translate("agent.approvals.badge")));
+    headLine.appendChild(badge);
+    copy.appendChild(headLine);
+  } else {
+    copy.appendChild(makeEl("p", "agent-ext-approval-question", questionText));
+    const detailText = action?.detailKey
+      ? translate(action.detailKey, action.detailParams || {})
+      : sanitizeA2UIText(action?.summary || "", { maxLen: 200 });
+    if (detailText) {
+      const detailEl = makeEl("p", "agent-ext-approval-detail", detailText);
+      detailEl.title = detailText;
+      copy.appendChild(detailEl);
+    }
   }
   row.appendChild(copy);
   card.appendChild(row);
+
+  if (structuredWrite) {
+    const preview = action?.preview && typeof action.preview === "object" ? action.preview : {};
+    const fieldsWrap = makeEl("div", "agent-gmail-approval-fields");
+    const formatNotionChangeSpec = (spec, fallback) => {
+      if (!spec || typeof spec !== "object" || !spec.op) return fallback;
+      const baseKey = "agent.approvals.notionWrite.changeSummary";
+      const count = Number.isInteger(spec.blockCount) && spec.blockCount > 0 ? spec.blockCount : 0;
+      if (spec.op === "createChildPage" || spec.op === "createDbRow") {
+        const parts = [translate(spec.op === "createDbRow" ? `${baseKey}.newDatabaseRow` : `${baseKey}.newChildPage`)];
+        if (spec.hasProperties) parts.push(translate(`${baseKey}.withProperties`));
+        if (count > 0) parts.push(translate(`${baseKey}.plusBlocks`, { count }));
+        return parts.join(" · ");
+      }
+      if (spec.op === "updatePage") {
+        const fieldMap = {
+          title: `${baseKey}.fieldTitle`,
+          properties: `${baseKey}.fieldProperties`,
+          archive: `${baseKey}.fieldArchive`,
+          restore: `${baseKey}.fieldRestore`,
+        };
+        const labels = Array.isArray(spec.fields)
+          ? spec.fields.map((f) => (fieldMap[f] ? translate(fieldMap[f]) : "")).filter(Boolean)
+          : [];
+        return labels.length > 0
+          ? translate(`${baseKey}.updateWithFields`, { fields: labels.join(", ") })
+          : translate(`${baseKey}.updatePage`);
+      }
+      if (spec.op === "appendBlocks") {
+        return translate(`${baseKey}.appendBlocks`, { count });
+      }
+      return fallback;
+    };
+    const addField = (labelKey, rawValue, { isPreview = false, maxLen = 254 } = {}) => {
+      const cleanVal = isPreview
+        ? String(rawValue || "").trim().slice(0, 340)
+        : sanitizeA2UIText(rawValue || "", { maxLen });
+      if (!cleanVal) return;
+      const item = makeEl("div", `agent-gmail-approval-field${isPreview ? " is-preview" : ""}`);
+      item.append(
+        makeEl("span", "agent-gmail-approval-label", translate(labelKey)),
+        makeEl("span", `agent-gmail-approval-value${isPreview ? " agent-gmail-approval-preview" : ""}`, cleanVal)
+      );
+      fieldsWrap.appendChild(item);
+    };
+    const addRecipientListField = (labelKey, rawList, fallbackStr) => {
+      const list = Array.isArray(rawList) && rawList.length > 0
+        ? rawList.map((addr) => sanitizeA2UIText(addr || "", { maxLen: 320 })).filter(Boolean)
+        : (typeof fallbackStr === "string" && fallbackStr.trim()
+          ? fallbackStr.split(",").map((addr) => sanitizeA2UIText(addr || "", { maxLen: 320 })).filter(Boolean)
+          : []);
+      if (list.length === 0) return;
+      const item = makeEl("div", "agent-gmail-approval-field");
+      const valWrap = makeEl("span", "agent-gmail-approval-value agent-gmail-recipient-list");
+      list.forEach((addr, idx) => {
+        if (idx > 0) valWrap.appendChild(makeEl("span", "agent-gmail-recipient-sep", ", "));
+        valWrap.appendChild(makeEl("span", "agent-gmail-recipient-item", addr));
+      });
+      item.append(
+        makeEl("span", "agent-gmail-approval-label", translate(labelKey)),
+        valWrap
+      );
+      fieldsWrap.appendChild(item);
+    };
+    if (notionWrite) {
+      addField("agent.approvals.notionWrite.fields.target", preview.target || preview.resource);
+      addField("agent.approvals.notionWrite.fields.title", preview.title);
+      addField("agent.approvals.notionWrite.fields.changes", formatNotionChangeSpec(preview.changeSpec, preview.changeSummary), { maxLen: 400 });
+      addField("agent.approvals.notionWrite.fields.preview", preview.contentPreview, { isPreview: true });
+    } else {
+      addRecipientListField("agent.approvals.gmailWrite.fields.to", preview.toList, preview.to);
+      addRecipientListField("agent.approvals.gmailWrite.fields.cc", preview.ccList, preview.cc);
+      addRecipientListField("agent.approvals.gmailWrite.fields.bcc", preview.bccList, preview.bcc);
+      addField("agent.approvals.gmailWrite.fields.subject", preview.subject, { maxLen: 300 });
+      if (!preview.subject && preview.targetRef) {
+        addField("agent.approvals.gmailWrite.fields.thread", preview.targetRef);
+      }
+      addField("agent.approvals.gmailWrite.fields.preview", preview.bodyPreview, { isPreview: true });
+    }
+    if (fieldsWrap.childNodes.length > 0) {
+      card.appendChild(fieldsWrap);
+    }
+  }
 
   if (action?.approvalToken) {
     const actionsRow = makeEl("div", "agent-ext-approval-actions");
     const approveBtn = /** @type {HTMLButtonElement} */ (makeEl(
       "button",
       "agent-pill-btn is-primary agent-ext-approval-btn",
-      translate(isBusy ? "agent.approvals.externalApproving" : "agent.approvals.externalApprove")
+      structuredWrite
+        ? translate(isBusy ? `${writeNs}.approving` : `${writeNs}.approve`)
+        : translate(isBusy ? "agent.approvals.externalApproving" : "agent.approvals.externalApprove")
     ));
     approveBtn.type = "button";
     approveBtn.disabled = isBusy;
@@ -3420,7 +3586,7 @@ export function renderA2UIApprovalCard(run, action, {
     const rejectBtn = /** @type {HTMLButtonElement} */ (makeEl(
       "button",
       "agent-pill-btn agent-ext-approval-btn",
-      translate("agent.approvals.externalReject")
+      translate(structuredWrite ? `${writeNs}.cancel` : "agent.approvals.externalReject")
     ));
     rejectBtn.type = "button";
     rejectBtn.disabled = isBusy;
@@ -3451,7 +3617,7 @@ export function groupAgentApprovals(approvals) {
   const order = [];
 
   for (const action of approvals) {
-    if (!action || action.kind !== "external_tool") {
+    if (!action || action.kind !== "external_tool" || isGmailWriteApproval(action) || isNotionWriteApproval(action)) {
       order.push({ kind: "single", action });
       continue;
     }
@@ -3520,7 +3686,11 @@ export function renderA2UIBatchApprovalCard(run, group, {
       ? translate("agent.connectors.thirdParty.github.name")
       : connector === "google-drive"
         ? translate("agent.connectors.thirdParty.googleDrive.name")
-        : connector);
+        : connector === "gmail"
+          ? translate("agent.connectors.thirdParty.gmail.name")
+          : connector === "notion"
+            ? translate("agent.connectors.thirdParty.notion.name")
+            : connector);
 
   const pendingActions = actions.filter((a) => String(a?.status || "pending") === "pending");
   const isSettled = pendingActions.length === 0;

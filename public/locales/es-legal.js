@@ -100,6 +100,19 @@ export default {
           {
             "type": "paragraph",
             "text": "En la medida permitida por la ley, se excluye toda garantía y responsabilidad en nombre de estos proveedores respecto al funcionamiento independiente de Helmer y sus resultados."
+          },
+          {
+            "type": "paragraph",
+            "text": "1.7. Integraciones de terceros (conectores de Helmer Agent). Mediante activación explícita, el usuario puede conectar servicios externos como GitHub, Google Drive, Gmail (a través de Composio) y Notion a Helmer Agent.",
+            "lead": "1.7. Integraciones de terceros (conectores de Helmer Agent)."
+          },
+          {
+            "type": "paragraph",
+            "text": "Las acciones que modifican o envían datos (como crear borradores o enviar correos en Gmail, o crear/actualizar páginas en Notion) se ejecutan únicamente tras la confirmación explícita en la tarjeta de aprobación, siendo responsabilidad del usuario revisarlas y verificarlas."
+          },
+          {
+            "type": "paragraph",
+            "text": "El usuario debe cumplir las condiciones propias de cada proveedor y puede desconectar cualquier integración en cualquier momento desde la pantalla de Connectors."
           }
         ]
       },
@@ -1066,7 +1079,10 @@ export default {
               "Google — autenticación y tecnologías de búsqueda asociadas cuando estén activas",
               "Google Cloud y Vertex AI — infraestructura en la nube y servicios de IA",
               "Microsoft — servicios de autenticación",
-              "OpenAI — modelos de IA y servicios de API relacionados"
+              "OpenAI — modelos de IA y servicios de API relacionados",
+              "Composio — intermediario externo de integración usado cuando el usuario conecta Gmail",
+              "GitHub — integración de solo lectura para los repositorios autorizados por el usuario",
+              "Notion — integración de espacio de trabajo para las páginas y bases de datos compartidas por el usuario"
             ]
           },
           {
@@ -1128,6 +1144,10 @@ export default {
           },
           {
             "type": "paragraph",
+            "text": "Composio no usa el contenido de las solicitudes ni respuestas para entrenar modelos; los registros de ejecución y los plazos de conservación se rigen por el plan y las condiciones de privacidad de Composio."
+          },
+          {
+            "type": "paragraph",
             "text": "El Operador considera las condiciones de conservación en infraestructura externa y debe cumplir los deberes legales de protección."
           },
           {
@@ -1182,6 +1202,10 @@ export default {
           },
           {
             "type": "paragraph",
+            "text": "Los datos obtenidos de conectores se envían únicamente a los modelos de Google Cloud Vertex AI y OpenAI API (con store: false y sin entrenamiento) solo para cumplir la solicitud activa; nunca se escriben en la memoria interna a largo plazo de Helmer (Memory / Import Memory) ni en el contexto cruzado de Ask, y no se usan para publicidad, perfilado ni venta de datos."
+          },
+          {
+            "type": "paragraph",
             "text": "Los datos de perfil y autenticación de las API de Google no se incluyen en conjuntos de mejora ni se envían a modelos de IA."
           },
           {
@@ -1231,7 +1255,7 @@ export default {
           },
           {
             "type": "paragraph",
-            "text": "La autenticación estándar de Google no da acceso a mensajes de Gmail, archivos de Google Drive, contactos ni otros documentos personales."
+            "text": "La autenticación estándar de Google no da acceso a mensajes de Gmail, archivos de Google Drive, contactos ni otros documentos personales. El acceso a estos servicios solo es posible mediante los conectores de Agent activados explícitamente conforme a la cláusula 6.9."
           },
           {
             "type": "paragraph",
@@ -1293,6 +1317,29 @@ export default {
           {
             "type": "paragraph",
             "text": "Si se necesita acceso a otras categorías de datos o funciones de servicios externos, se informa al usuario y se obtienen los permisos que exijan la ley y las reglas del proveedor."
+          },
+          {
+            "type": "paragraph",
+            "text": "6.9. Integraciones de terceros (conectores de Helmer Agent). Mediante activación explícita, los usuarios pueden conectar los siguientes servicios:",
+            "lead": "6.9. Integraciones de terceros (conectores de Helmer Agent)."
+          },
+          {
+            "type": "list",
+            "items": [
+              "GitHub (solo lectura) — repositorios, archivos, commits, issues y PRs autorizados mediante la GitHub App; sin permisos de escritura",
+              "Google Drive (solo lectura) — alcance único non-sensitive drive.file limitado únicamente a los archivos elegidos explícitamente en Google Picker",
+              "Gmail (a través de Composio) — lectura y búsqueda de correos, además de borradores, envío y respuestas solo con confirmación explícita; la conexión se realiza a través de Composio como intermediario externo sujeto a sus propias políticas de privacidad y seguridad",
+              "Notion (Public OAuth 2.0) — lectura de páginas y bases de datos compartidas, además de creación, actualización y adición de bloques solo con confirmación explícita"
+            ]
+          },
+          {
+            "type": "paragraph",
+            "text": "6.10. Cifrado de tokens, conservación y revocación de conectores. Los tokens OAuth de los conectores se cifran en reposo con AES-256-GCM; los checkpoints cifrados temporales y los payloads pendientes vencen tras 30 minutos y se eliminan en la limpieza periódica o en el siguiente acceso (e inmediatamente al completar o cancelar).",
+            "lead": "6.10. Cifrado de tokens, conservación y revocación de conectores."
+          },
+          {
+            "type": "paragraph",
+            "text": "Los registros de conversación de Agent que leen o derivan de datos de conectores siguen una regla configurable por defecto de 90 días y pueden eliminarse en cualquier momento. Al desconectar, los tokens se revocan inmediatamente en el proveedor (best-effort) y en Helmer; al solicitar la eliminación de la cuenta, todas las conexiones se revocan de inmediato con independencia del periodo de recuperación de 14 días."
           }
         ]
       },

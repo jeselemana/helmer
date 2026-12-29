@@ -26,7 +26,7 @@ export const CreateAgentRunSchema = z.object({
   threadId: z.string().regex(UUID_RE).nullable().optional(),
   mode: z.literal("auto").optional(),
   language: z.enum(LANGUAGES).optional(),
-  connectors: z.array(z.enum(["github", "google-drive"])).max(4).optional(),
+  connectors: z.array(z.enum(["github", "google-drive", "gmail", "notion"])).max(4).optional(),
   continuationOfRunId: z.string().regex(UUID_RE).optional(),
   acceptedCodingHandoffRunId: z.string().regex(UUID_RE).optional(),
   connectorContext: ConnectorContextSchema.optional(),
@@ -37,7 +37,7 @@ export const ApprovalDecisionSchema = z.object({
   note: z.string().trim().max(500).optional(),
   threadId: z.string().regex(UUID_RE).optional(),
   toolName: z.string().trim().min(1).max(80).optional(),
-  connector: z.enum(["github", "google-drive"]).optional(),
+  connector: z.enum(["github", "google-drive", "gmail", "notion"]).optional(),
   paramsHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
 }).strict();
 
@@ -47,7 +47,7 @@ export const BatchApprovalItemSchema = z.object({
   decision: z.enum(["approve", "reject"]),
   threadId: z.string().regex(UUID_RE),
   toolName: z.string().trim().min(1).max(80),
-  connector: z.enum(["github", "google-drive"]),
+  connector: z.enum(["github", "google-drive", "gmail", "notion"]),
   paramsHash: z.string().regex(/^[a-f0-9]{64}$/i),
 }).strict();
 
@@ -94,6 +94,15 @@ function sanitizeAgentErrorMessage(code) {
     GITHUB_REPO_NOT_AUTHORIZED: "Bu repozitoriyaya giriş icazəsi yoxdur.",
     GOOGLE_DRIVE_NOT_CONNECTED: "Google Drive hesabı qoşulmayıb. Connectors bölməsindən qoşun.",
     GOOGLE_DRIVE_NEEDS_REAUTH: "Google Drive bağlantısının icazəsi yenilənməlidir. Yenidən qoşulun.",
+    GMAIL_NOT_CONFIGURED: "Gmail konnektoru hazırda konfiqurasiya edilməyib.",
+    GMAIL_NOT_CONNECTED: "Gmail hesabı qoşulmayıb. Connectors bölməsindən qoşun.",
+    GMAIL_NEEDS_REAUTH: "Gmail bağlantısının icazəsi yenilənməlidir. Yenidən qoşulun.",
+    GMAIL_APPROVAL_REQUIRED: "Bu Gmail əməliyyatı üçün təsdiq tələb olunur.",
+    NOTION_NOT_CONFIGURED: "Notion konnektoru hazırda konfiqurasiya edilməyib.",
+    NOTION_NOT_CONNECTED: "Notion hesabı qoşulmayıb. Connectors bölməsindən qoşun.",
+    NOTION_NEEDS_REAUTH: "Notion bağlantısının icazəsi yenilənməlidir. Yenidən qoşulun.",
+    NOTION_FORBIDDEN: "Bu Notion səhifəsinə və ya database-ə giriş icazəsi yoxdur.",
+    NOTION_APPROVAL_REQUIRED: "Bu Notion əməliyyatı üçün təsdiq tələb olunur.",
     PERSONALIZATION_REQUIRED: "Helmer Agent-dən istifadə etmək üçün Fərdiləşdirmə (Personalization) aktiv olmalıdır.",
     EXECUTION_BUSY: "Hazırda paralel Agent icraları limitinə çatılıb. Mövcud işin bitməsini gözləyin.",
     IDEMPOTENCY_CONFLICT: "Eyni sorğu açarı fərqli məzmunla göndərilib.",

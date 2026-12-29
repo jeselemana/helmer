@@ -25,10 +25,12 @@ const CONNECTOR_IDS = ["build", "planner", "ask"];
 const THIRD_PARTY_CONNECTORS = Object.freeze([
   { id: "github", i18nKey: "github", brandKey: "github", active: true },
   { id: "google-drive", i18nKey: "googleDrive", brandKey: "googleDrive", active: true },
+  { id: "gmail", i18nKey: "gmail", brandKey: "gmail", active: true },
+  { id: "notion", i18nKey: "notion", brandKey: "notion", active: true },
   { id: "microsoftWord", i18nKey: "microsoftWord", brandKey: "microsoftWord", active: false },
   { id: "microsoftExcel", i18nKey: "microsoftExcel", brandKey: "microsoftExcel", active: false },
 ]);
-const EXTERNAL_CONNECTOR_IDS = Object.freeze(["github", "google-drive"]);
+const EXTERNAL_CONNECTOR_IDS = Object.freeze(["github", "google-drive", "gmail", "notion"]);
 const GITHUB_REPO_SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,120}$/;
 
 function sanitizeCodingAgentHandoffClient(raw, usedConnectors) {
@@ -92,6 +94,31 @@ function defaultGoogleDriveStatus() {
     connected: false,
     connectedAt: null,
     accountEmail: null,
+  };
+}
+
+function defaultGmailStatus() {
+  return {
+    configured: false,
+    status: "disconnected",
+    connected: false,
+    connectedAt: null,
+    accountEmail: null,
+  };
+}
+
+function defaultNotionStatus() {
+  return {
+    configured: false,
+    status: "disconnected",
+    connected: false,
+    connectedAt: null,
+    workspaceId: null,
+    workspaceName: null,
+    workspaceIcon: null,
+    botId: null,
+    accountEmail: null,
+    accountName: null,
   };
 }
 
@@ -208,6 +235,27 @@ function createThirdPartyBrandSvg(key, size = 21) {
     return driveSvg;
   }
 
+  if (key === "gmail") {
+    const gmailSvg = makeBrandSvg("0 0 24 24", size);
+    gmailSvg.classList.add("agent-brand-gmail");
+    appendSvgEl(gmailSvg, "path", { d: "M2 7.2V18a2 2 0 0 0 2 2h2V11.3l6 4.5 6-4.5V20h2a2 2 0 0 0 2-2V7.2a2.2 2.2 0 0 0-3.52-1.76L12 10.3 5.52 5.44A2.2 2.2 0 0 0 2 7.2Z", fill: "#EA4335" });
+    appendSvgEl(gmailSvg, "path", { d: "M2 7.2V18a2 2 0 0 0 2 2h2V11.3L2 8.3Z", fill: "#4285F4" });
+    appendSvgEl(gmailSvg, "path", { d: "M22 7.2V18a2 2 0 0 1-2 2h-2V11.3l4-3Z", fill: "#34A853" });
+    appendSvgEl(gmailSvg, "path", { d: "M18 11.3V5.44l.48-.36A2.2 2.2 0 0 1 22 6.84v1.46Z", fill: "#FBBC04" });
+    appendSvgEl(gmailSvg, "path", { d: "M6 11.3V5.44l-.48-.36A2.2 2.2 0 0 0 2 6.84v1.46Z", fill: "#C5221F" });
+    return gmailSvg;
+  }
+
+  if (key === "notion") {
+    const notionSvg = makeBrandSvg("0 0 24 24", size);
+    notionSvg.setAttribute("fill", "currentColor");
+    notionSvg.classList.add("agent-brand-notion");
+    appendSvgEl(notionSvg, "path", {
+      d: "M4.459 4.208c.746.606 1.026.56 2.428.466l13.215-.793c.28 0 .047-.28-.046-.326L17.86 1.968c-.42-.326-.98-.7-2.055-.607L3.01 2.295c-.466.046-.56.28-.374.466zm.793 3.08v13.904c0 .747.373 1.027 1.214.98l14.523-.84c.84-.046.935-.56.935-1.167V6.354c0-.606-.233-.933-.748-.887l-15.177.887c-.56.047-.747.327-.747.933zm14.337.745c.093.42 0 .84-.42.888l-.7.14v10.264c-.608.327-1.168.514-1.635.514-.748 0-.935-.234-1.495-.933l-4.577-7.186v6.952L12.21 19s0 .84-1.168.84l-3.222.186c-.093-.186 0-.653.327-.746l.84-.233V9.854L7.822 9.76c-.094-.42.14-1.026.793-1.073l3.456-.233 4.764 7.279v-6.44l-1.215-.14c-.093-.514.28-.887.747-.933zM2.636 1.158l13.26-.98c1.635-.14 2.055-.047 3.082.7l4.249 2.986c.7.513.934.653.934 1.213v16.378c0 1.026-.373 1.634-1.68 1.726l-15.458.934c-.98.047-1.448-.093-1.962-.747l-3.129-4.06c-.56-.747-.793-1.306-.793-1.96V2.65c0-.839.374-1.494 1.497-1.494z",
+    });
+    return notionSvg;
+  }
+
   if (key === "microsoftWord") {
     const wordSvg = makeBrandSvg("0 0 32 32", size);
     appendSvgEl(wordSvg, "rect", { x: 9, y: 3, width: 20, height: 6.5, rx: 1.5, fill: "#41A5EE" });
@@ -305,6 +353,12 @@ function getDateGroupKey(rawDate) {
 }
 
 function moduleIcon(moduleName) {
+  if (moduleName === "gmail") {
+    return createThirdPartyBrandSvg("gmail", 14);
+  }
+  if (moduleName === "notion") {
+    return createThirdPartyBrandSvg("notion", 14);
+  }
   if (moduleName === "planner") {
     return createSvgIcon([
       { tag: "rect", x: 3, y: 4, width: 18, height: 18, rx: 2 },
@@ -504,6 +558,14 @@ export function createAgentWorkspace({
   let googleDriveModalOpen = false;
   let googleDrivePickerBusy = false;
   const googleDriveRemovingFileIds = new Set();
+  let gmailStatus = defaultGmailStatus();
+  let gmailStatusLoadedForUser = null;
+  let gmailBusy = false;
+  let gmailConnecting = false;
+  let notionStatus = defaultNotionStatus();
+  let notionStatusLoadedForUser = null;
+  let notionBusy = false;
+  let notionConnecting = false;
   const selectedConnectors = new Set();
   const inlineRepoFilterByRun = new Map();
   let inlineActionBusyRunId = null;
@@ -1098,6 +1160,20 @@ export function createAgentWorkspace({
             ? t("agent.connectors.needsReauth")
             : t("agent.connectors.connectHint"));
         btn.appendChild(el("span", `agent-mention-status${googleDriveStatus.status === "connected" ? " is-connected" : ""}`, statusText));
+      } else if (item.id === "gmail") {
+        const statusText = gmailStatus.status === "connected"
+          ? (gmailStatus.accountEmail || t("agent.connectors.connected"))
+          : (gmailStatus.status === "needs_reauth"
+            ? t("agent.connectors.needsReauth")
+            : t("agent.connectors.connectHint"));
+        btn.appendChild(el("span", `agent-mention-status${gmailStatus.status === "connected" ? " is-connected" : ""}`, statusText));
+      } else if (item.id === "notion") {
+        const statusText = notionStatus.status === "connected"
+          ? (notionStatus.workspaceName || notionStatus.accountEmail || t("agent.connectors.connected"))
+          : (notionStatus.status === "needs_reauth"
+            ? t("agent.connectors.needsReauth")
+            : t("agent.connectors.connectHint"));
+        btn.appendChild(el("span", `agent-mention-status${notionStatus.status === "connected" ? " is-connected" : ""}`, statusText));
       }
 
       if (item.active) {
@@ -1169,6 +1245,8 @@ export function createAgentWorkspace({
     textarea?.focus();
     if (item.id === "github") void loadGithubStatus();
     if (item.id === "google-drive") void loadGoogleDriveStatus();
+    if (item.id === "gmail") void loadGmailStatus();
+    if (item.id === "notion") void loadNotionStatus();
   }
 
   function syncMentionFromTextarea(textarea, menuEl) {
@@ -1191,6 +1269,8 @@ export function createAgentWorkspace({
     renderMentionMenuInPlace(menuEl, textarea);
     void loadGithubStatus();
     void loadGoogleDriveStatus();
+    void loadGmailStatus();
+    void loadNotionStatus();
   }
 
   function isPersonalizationEnabled() {
@@ -1378,8 +1458,12 @@ export function createAgentWorkspace({
     if (!userId || !EXTERNAL_CONNECTOR_IDS.includes(connectorId)) return;
     if (connectorId === "github" && githubConnecting) return;
     if (connectorId === "google-drive" && googleDriveConnecting) return;
+    if (connectorId === "gmail" && gmailConnecting) return;
+    if (connectorId === "notion" && notionConnecting) return;
     if (connectorId === "github") githubConnecting = true;
     if (connectorId === "google-drive") googleDriveConnecting = true;
+    if (connectorId === "gmail") gmailConnecting = true;
+    if (connectorId === "notion") notionConnecting = true;
     repaint();
     const connectorsList = Array.isArray(run?.requestedConnectors) && run.requestedConnectors.length > 0
       ? [...new Set(run.requestedConnectors.filter((id) => EXTERNAL_CONNECTOR_IDS.includes(id)))]
@@ -1393,14 +1477,24 @@ export function createAgentWorkspace({
     window.location.href = `/api/connectors/${connectorId}/connect?from=chat${manage ? "&manage=1" : ""}`;
   }
 
-  function handleConnectorCallback(ghStatus, gdriveStatus = null, { openConnectorsPanel = true } = {}) {
+  function handleConnectorCallback(ghStatus, gdriveStatus = null, { openConnectorsPanel = true, gmailStatus: gmailCbStatus = null, notionStatus: notionCbStatus = null } = {}) {
     const state = getState();
     const expectedUserId = state.currentUser?.id || null;
     if (!openConnectorsPanel) {
       connectorsOpen = false;
+      const isNotion = notionCbStatus === "connected" || notionCbStatus === "error";
+      const isGmail = gmailCbStatus === "connected" || gmailCbStatus === "error";
       const isGdrive = gdriveStatus === "connected" || gdriveStatus === "error";
-      const connected = isGdrive ? gdriveStatus === "connected" : ghStatus === "connected";
-      if (isGdrive) {
+      const connected = isNotion
+        ? notionCbStatus === "connected"
+        : isGmail
+          ? gmailCbStatus === "connected"
+          : (isGdrive ? gdriveStatus === "connected" : ghStatus === "connected");
+      if (isNotion) {
+        showToast(t(connected ? "agent.connectors.notionConnectedToast" : "agent.connectors.notionConnectError"), connected ? "success" : "error");
+      } else if (isGmail) {
+        showToast(t(connected ? "agent.connectors.gmailConnectedToast" : "agent.connectors.gmailConnectError"), connected ? "success" : "error");
+      } else if (isGdrive) {
         showToast(t(connected ? "agent.connectors.googleDriveConnectedToast" : "agent.connectors.googleDriveConnectError"), connected ? "success" : "error");
       } else {
         showToast(t(connected ? "agent.connectors.githubConnectedToast" : "agent.connectors.githubConnectError"), connected ? "success" : "error");
@@ -1411,6 +1505,8 @@ export function createAgentWorkspace({
         await Promise.allSettled([
           loadGithubStatus({ force: true }),
           loadGoogleDriveStatus({ force: true }),
+          loadGmailStatus({ force: true }),
+          loadNotionStatus({ force: true }),
         ]);
         if (isIdentityStale(epoch, expectedUserId)) return;
         if (connected && pending) {
@@ -1426,6 +1522,24 @@ export function createAgentWorkspace({
       return;
     }
 
+    if (notionCbStatus === "connected" || notionCbStatus === "error") {
+      openConnectors("notion");
+      if (notionCbStatus === "connected") {
+        showToast(t("agent.connectors.notionConnectedToast"), "success");
+      } else {
+        showToast(t("agent.connectors.notionConnectError"), "error");
+      }
+      return;
+    }
+    if (gmailCbStatus === "connected" || gmailCbStatus === "error") {
+      openConnectors("gmail");
+      if (gmailCbStatus === "connected") {
+        showToast(t("agent.connectors.gmailConnectedToast"), "success");
+      } else {
+        showToast(t("agent.connectors.gmailConnectError"), "error");
+      }
+      return;
+    }
     if (gdriveStatus === "connected" || gdriveStatus === "error") {
       openConnectors("google-drive");
       if (gdriveStatus === "connected") {
@@ -1440,6 +1554,145 @@ export function createAgentWorkspace({
       showToast(t("agent.connectors.githubConnectedToast"), "success");
     } else if (ghStatus === "error") {
       showToast(t("agent.connectors.githubConnectError"), "error");
+    }
+  }
+
+  async function loadGmailStatus({ force = false } = {}) {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) {
+      gmailStatus = defaultGmailStatus();
+      gmailStatusLoadedForUser = null;
+      selectedConnectors.delete("gmail");
+      return gmailStatus;
+    }
+    if (!force && gmailStatusLoadedForUser === expectedUserId) return gmailStatus;
+    try {
+      const data = await api("/api/connectors/gmail/status");
+      if (isIdentityStale(epoch, expectedUserId)) return gmailStatus;
+      if (data && typeof data === "object") {
+        const status = data.status === "connected" || data.status === "needs_reauth"
+          ? data.status
+          : "disconnected";
+        gmailStatus = {
+          configured: Boolean(data.configured),
+          status,
+          connected: status === "connected",
+          connectedAt: typeof data.connectedAt === "string" ? data.connectedAt : null,
+          accountEmail: typeof data.accountEmail === "string" ? data.accountEmail : null,
+        };
+        gmailStatusLoadedForUser = expectedUserId;
+        if (status !== "connected") selectedConnectors.delete("gmail");
+        if (mentionMenuOpen && rootContainer) {
+          const menuEl = rootContainer.querySelector(".agent-mention-menu");
+          const textarea = /** @type {HTMLTextAreaElement | null} */ (rootContainer.querySelector("textarea.ask-input"));
+          if (menuEl && textarea) renderMentionMenuInPlace(menuEl, textarea);
+        } else if (connectorsOpen) {
+          repaint();
+        }
+      }
+    } catch {}
+    return gmailStatus;
+  }
+
+  async function disconnectGmail() {
+    if (gmailBusy) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+    gmailBusy = true;
+    repaint();
+    try {
+      await api("/api/connectors/gmail", {
+        method: "DELETE",
+        body: "{}",
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      gmailStatus = { ...defaultGmailStatus(), configured: gmailStatus.configured };
+      gmailStatusLoadedForUser = expectedUserId;
+      selectedConnectors.delete("gmail");
+      showToast(t("agent.connectors.gmailDisconnectedToast"), "neutral");
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.connectors.gmailDisconnectError"), "error");
+      }
+    } finally {
+      gmailBusy = false;
+      repaint();
+    }
+  }
+
+  async function loadNotionStatus({ force = false } = {}) {
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) {
+      notionStatus = defaultNotionStatus();
+      notionStatusLoadedForUser = null;
+      selectedConnectors.delete("notion");
+      return notionStatus;
+    }
+    if (!force && notionStatusLoadedForUser === expectedUserId) return notionStatus;
+    try {
+      const data = await api("/api/connectors/notion/status");
+      if (isIdentityStale(epoch, expectedUserId)) return notionStatus;
+      if (data && typeof data === "object") {
+        const status = data.status === "connected" || data.status === "needs_reauth"
+          ? data.status
+          : "disconnected";
+        notionStatus = {
+          configured: Boolean(data.configured),
+          status,
+          connected: status === "connected",
+          connectedAt: typeof data.connectedAt === "string" ? data.connectedAt : null,
+          workspaceId: typeof data.workspaceId === "string" ? data.workspaceId : null,
+          workspaceName: typeof data.workspaceName === "string" ? data.workspaceName : null,
+          workspaceIcon: typeof data.workspaceIcon === "string" ? data.workspaceIcon : null,
+          botId: typeof data.botId === "string" ? data.botId : null,
+          accountEmail: typeof data.accountEmail === "string" ? data.accountEmail : null,
+          accountName: typeof data.accountName === "string" ? data.accountName : null,
+        };
+        notionStatusLoadedForUser = expectedUserId;
+        if (status !== "connected") selectedConnectors.delete("notion");
+        if (mentionMenuOpen && rootContainer) {
+          const menuEl = rootContainer.querySelector(".agent-mention-menu");
+          const textarea = /** @type {HTMLTextAreaElement | null} */ (rootContainer.querySelector("textarea.ask-input"));
+          if (menuEl && textarea) renderMentionMenuInPlace(menuEl, textarea);
+        } else if (connectorsOpen) {
+          repaint();
+        }
+      }
+    } catch {}
+    return notionStatus;
+  }
+
+  async function disconnectNotion() {
+    if (notionBusy) return;
+    const state = getState();
+    const epoch = state.identityEpoch;
+    const expectedUserId = state.currentUser?.id || null;
+    if (!expectedUserId || !isPersonalizationEnabled()) return;
+    notionBusy = true;
+    repaint();
+    try {
+      await api("/api/connectors/notion", {
+        method: "DELETE",
+        body: "{}",
+      });
+      if (isIdentityStale(epoch, expectedUserId)) return;
+      notionStatus = { ...defaultNotionStatus(), configured: notionStatus.configured };
+      notionStatusLoadedForUser = expectedUserId;
+      selectedConnectors.delete("notion");
+      showToast(t("agent.connectors.notionDisconnectedToast"), "neutral");
+    } catch {
+      if (!isIdentityStale(epoch, expectedUserId)) {
+        showToast(t("agent.connectors.notionDisconnectError"), "error");
+      }
+    } finally {
+      notionBusy = false;
+      repaint();
     }
   }
 
@@ -1690,6 +1943,8 @@ export function createAgentWorkspace({
     }
     void loadConnectors({ force: true });
     void loadGithubStatus({ force: true });
+    void loadGmailStatus({ force: true });
+    void loadNotionStatus({ force: true });
     void loadGoogleDriveStatus({ force: true }).then((st) => {
       if (st?.status === "connected" && connectorsOpen) {
         void loadGoogleDriveFiles();
@@ -2952,6 +3207,12 @@ export function createAgentWorkspace({
     if (requestedExternal.includes("google-drive") && googleDriveStatusLoadedForUser !== expectedUserId) {
       statusLoads.push(loadGoogleDriveStatus());
     }
+    if (requestedExternal.includes("gmail") && gmailStatusLoadedForUser !== expectedUserId) {
+      statusLoads.push(loadGmailStatus());
+    }
+    if (requestedExternal.includes("notion") && notionStatusLoadedForUser !== expectedUserId) {
+      statusLoads.push(loadNotionStatus());
+    }
     if (statusLoads.length > 0) {
       await Promise.allSettled(statusLoads);
       if (isIdentityStale(epoch, expectedUserId)) return;
@@ -2970,6 +3231,40 @@ export function createAgentWorkspace({
         requestedExternal,
         "google-drive",
         googleDriveStatus.status === "needs_reauth" ? "reconnect" : "connect",
+        { prevThread, prevThreadId, existingMsgs, nowIso }
+      );
+      return;
+    }
+    if (requestedExternal.includes("gmail") && gmailStatus.status !== "connected") {
+      draft = "";
+      connectorsOpen = false;
+      expandedConnectorId = null;
+      plusMenuOpen = false;
+      activityOpen = false;
+      loadingThread = false;
+      lastError = null;
+      appendInlineConnectRun(
+        prompt,
+        requestedExternal,
+        "gmail",
+        gmailStatus.status === "needs_reauth" ? "reconnect" : "connect",
+        { prevThread, prevThreadId, existingMsgs, nowIso }
+      );
+      return;
+    }
+    if (requestedExternal.includes("notion") && notionStatus.status !== "connected") {
+      draft = "";
+      connectorsOpen = false;
+      expandedConnectorId = null;
+      plusMenuOpen = false;
+      activityOpen = false;
+      loadingThread = false;
+      lastError = null;
+      appendInlineConnectRun(
+        prompt,
+        requestedExternal,
+        "notion",
+        notionStatus.status === "needs_reauth" ? "reconnect" : "connect",
         { prevThread, prevThreadId, existingMsgs, nowIso }
       );
       return;
@@ -3000,7 +3295,9 @@ export function createAgentWorkspace({
       status: "working",
       statusHintKey: requestedExternal.includes("google-drive")
         ? "agent.statusHints.readingGoogleDrive"
-        : (requestedExternal.includes("github") ? "agent.statusHints.readingGithub" : "agent.statusHints.responding"),
+        : (requestedExternal.includes("github")
+          ? "agent.statusHints.readingGithub"
+          : (requestedExternal.includes("notion") ? "agent.statusHints.readingNotion" : "agent.statusHints.responding")),
       workingNote: "",
       steps: [],
       approvals: [],
@@ -3108,6 +3405,30 @@ export function createAgentWorkspace({
           prompt,
           requestedExternal,
           "github",
+          isReauth ? "reconnect" : "connect",
+          { prevThread, prevThreadId, existingMsgs, nowIso }
+        );
+        return;
+      }
+      if (code === "GMAIL_NOT_CONNECTED" || code === "GMAIL_NEEDS_REAUTH") {
+        const isReauth = code === "GMAIL_NEEDS_REAUTH";
+        gmailStatus = { ...gmailStatus, status: isReauth ? "needs_reauth" : "disconnected", connected: false, accountEmail: isReauth ? gmailStatus.accountEmail : null };
+        appendInlineConnectRun(
+          prompt,
+          requestedExternal,
+          "gmail",
+          isReauth ? "reconnect" : "connect",
+          { prevThread, prevThreadId, existingMsgs, nowIso }
+        );
+        return;
+      }
+      if (code === "NOTION_NOT_CONNECTED" || code === "NOTION_NEEDS_REAUTH") {
+        const isReauth = code === "NOTION_NEEDS_REAUTH";
+        notionStatus = { ...notionStatus, status: isReauth ? "needs_reauth" : "disconnected", connected: false, workspaceName: isReauth ? notionStatus.workspaceName : null, accountEmail: isReauth ? notionStatus.accountEmail : null };
+        appendInlineConnectRun(
+          prompt,
+          requestedExternal,
+          "notion",
           isReauth ? "reconnect" : "connect",
           { prevThread, prevThreadId, existingMsgs, nowIso }
         );
@@ -3334,6 +3655,14 @@ export function createAgentWorkspace({
     googleDriveModalOpen = false;
     googleDrivePickerBusy = false;
     googleDriveRemovingFileIds.clear();
+    gmailStatus = defaultGmailStatus();
+    gmailStatusLoadedForUser = null;
+    gmailBusy = false;
+    gmailConnecting = false;
+    notionStatus = defaultNotionStatus();
+    notionStatusLoadedForUser = null;
+    notionBusy = false;
+    notionConnecting = false;
     selectedConnectors.clear();
     inlineRepoFilterByRun.clear();
     inlineActionBusyRunId = null;
@@ -4083,14 +4412,187 @@ export function createAgentWorkspace({
       return overlay;
     };
 
+    const buildGmailConnectorRow = () => {
+      const isConnected = gmailStatus.status === "connected";
+      const needsReauth = gmailStatus.status === "needs_reauth";
+      const card = el(
+        "div",
+        `agent-connector-item agent-connector-gmail${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
+      );
+      card.setAttribute("data-connector-id", "gmail");
+      const row = el("div", "agent-connector-row");
+      const left = el("div", "agent-connector-main");
+      const iconWrap = el("span", "agent-connector-external-icon");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(createThirdPartyBrandSvg("gmail", 20));
+
+      const copy = el("div", "agent-connector-copy");
+      const titleLine = el("div", "agent-connector-title-line");
+      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.gmail.name")));
+      const stateLabel = isConnected
+        ? (gmailStatus.accountEmail ? `${t("agent.connectors.connected")} · ${gmailStatus.accountEmail}` : t("agent.connectors.connected"))
+        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
+      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
+      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
+      copy.append(
+        titleLine,
+        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.gmail.description")),
+        el("p", "agent-connector-submeta", t("agent.connectors.thirdParty.gmail.viaComposio"))
+      );
+      left.append(iconWrap, copy);
+
+      const actionWrap = el("div", "agent-connector-actions-group");
+      if (needsReauth) {
+        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn is-primary",
+          t("agent.connectors.reconnectAction")
+        ));
+        reconnectBtn.type = "button";
+        reconnectBtn.disabled = gmailBusy || gmailConnecting;
+        reconnectBtn.addEventListener("click", () => {
+          if (gmailConnecting) return;
+          gmailConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/gmail/connect";
+        });
+        const discBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn",
+          t("agent.connectors.disconnectAction")
+        ));
+        discBtn.type = "button";
+        discBtn.disabled = gmailBusy || gmailConnecting;
+        discBtn.addEventListener("click", () => void disconnectGmail());
+        actionWrap.append(reconnectBtn, discBtn);
+      } else {
+        const actionBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          `agent-pill-btn agent-connector-connect-btn${isConnected ? "" : " is-primary"}`,
+          t(isConnected ? "agent.connectors.disconnectAction" : "agent.connectors.connectAction")
+        ));
+        actionBtn.type = "button";
+        actionBtn.disabled = gmailBusy || gmailConnecting;
+        actionBtn.addEventListener("click", () => {
+          if (isConnected) {
+            void disconnectGmail();
+          } else if (!gmailConnecting) {
+            gmailConnecting = true;
+            repaint();
+            window.location.href = "/api/connectors/gmail/connect";
+          }
+        });
+        actionWrap.appendChild(actionBtn);
+      }
+
+      row.append(left, actionWrap);
+      card.appendChild(row);
+      return card;
+    };
+
+    const buildNotionConnectorRow = () => {
+      const isConnected = notionStatus.status === "connected";
+      const needsReauth = notionStatus.status === "needs_reauth";
+      const card = el(
+        "div",
+        `agent-connector-item agent-connector-notion${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
+      );
+      card.setAttribute("data-connector-id", "notion");
+      const row = el("div", "agent-connector-row");
+      const left = el("div", "agent-connector-main");
+      const iconWrap = el("span", "agent-connector-external-icon");
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(createThirdPartyBrandSvg("notion", 20));
+
+      const copy = el("div", "agent-connector-copy");
+      const titleLine = el("div", "agent-connector-title-line");
+      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.notion.name")));
+      const connectedIdentity = [notionStatus.workspaceName, notionStatus.accountEmail].filter(Boolean).join(" · ");
+      const stateLabel = isConnected
+        ? (connectedIdentity ? `${t("agent.connectors.connected")} · ${connectedIdentity}` : t("agent.connectors.connected"))
+        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
+      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
+      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
+      copy.append(
+        titleLine,
+        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.notion.description"))
+      );
+      left.append(iconWrap, copy);
+
+      const actionWrap = el("div", "agent-connector-actions-group");
+      if (needsReauth) {
+        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn is-primary",
+          t("agent.connectors.reconnectAction")
+        ));
+        reconnectBtn.type = "button";
+        reconnectBtn.disabled = notionBusy || notionConnecting;
+        reconnectBtn.addEventListener("click", () => {
+          if (notionConnecting) return;
+          notionConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/notion/connect";
+        });
+        const discBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          "agent-pill-btn agent-connector-connect-btn",
+          t("agent.connectors.disconnectAction")
+        ));
+        discBtn.type = "button";
+        discBtn.disabled = notionBusy || notionConnecting;
+        discBtn.addEventListener("click", () => void disconnectNotion());
+        actionWrap.append(reconnectBtn, discBtn);
+      } else {
+        const actionBtn = /** @type {HTMLButtonElement} */ (el(
+          "button",
+          `agent-pill-btn agent-connector-connect-btn${isConnected ? "" : " is-primary"}`,
+          t(isConnected ? "agent.connectors.disconnectAction" : "agent.connectors.connectAction")
+        ));
+        actionBtn.type = "button";
+        actionBtn.disabled = notionBusy || notionConnecting;
+        actionBtn.addEventListener("click", () => {
+          if (isConnected) {
+            void disconnectNotion();
+          } else if (!notionConnecting) {
+            notionConnecting = true;
+            repaint();
+            window.location.href = "/api/connectors/notion/connect";
+          }
+        });
+        actionWrap.appendChild(actionBtn);
+      }
+
+      row.append(left, actionWrap);
+      card.appendChild(row);
+      return card;
+    };
+
     thirdPartyGrid.append(
       buildGithubConnectorRow(),
       buildGoogleDriveConnectorRow(),
+      buildGmailConnectorRow(),
+      buildNotionConnectorRow(),
       buildComingSoonRow("microsoftWord", createThirdPartyBrandSvg("microsoftWord", 22)),
       buildComingSoonRow("microsoftExcel", createThirdPartyBrandSvg("microsoftExcel", 22))
     );
     thirdPartySection.appendChild(thirdPartyGrid);
-    thirdPartySection.appendChild(el("p", "agent-connectors-note", t("agent.connectors.privacyNote")));
+    const noteWrap = el("div", "agent-connectors-note-wrap");
+    noteWrap.appendChild(el("p", "agent-connectors-note", t("agent.connectors.privacyNote")));
+    const legalLinks = el("div", "agent-connectors-legal-links");
+    const privacyLink = /** @type {HTMLAnchorElement} */ (el("a", "agent-connectors-legal-link", t("agent.connectors.privacyPolicyLink")));
+    privacyLink.href = "/privacy";
+    privacyLink.target = "_blank";
+    privacyLink.rel = "noopener noreferrer";
+    const sep = el("span", "agent-connectors-legal-sep", "·");
+    sep.setAttribute("aria-hidden", "true");
+    const termsLink = /** @type {HTMLAnchorElement} */ (el("a", "agent-connectors-legal-link", t("agent.connectors.termsLink")));
+    termsLink.href = "/terms";
+    termsLink.target = "_blank";
+    termsLink.rel = "noopener noreferrer";
+    legalLinks.append(privacyLink, sep, termsLink);
+    noteWrap.appendChild(legalLinks);
+    thirdPartySection.appendChild(noteWrap);
     view.appendChild(thirdPartySection);
     if (googleDriveModalOpen) {
       view.appendChild(buildGoogleDriveManageModal());
@@ -4415,6 +4917,66 @@ export function createAgentWorkspace({
 
     let titleKey = "";
     let descKey = "";
+    if (action.kind === "connect" && action.connector === "gmail") {
+      copy.append(
+        el("span", "agent-inline-connector-title", t("agent.connectors.inline.connectGmailTitle")),
+        el("p", "agent-inline-connector-desc", t("agent.connectors.inline.connectGmailDesc"))
+      );
+      left.append(iconWrap, copy);
+      head.appendChild(left);
+      const btn = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-connector-btn is-primary", t("agent.connectors.inline.connectGmailBtn")));
+      btn.type = "button";
+      btn.disabled = gmailConnecting;
+      btn.addEventListener("click", () => startInlineConnectorOAuth("gmail", run));
+      head.appendChild(btn);
+      card.appendChild(head);
+      return card;
+    }
+    if (action.kind === "reconnect" && action.connector === "gmail") {
+      copy.append(
+        el("span", "agent-inline-connector-title", t("agent.connectors.inline.reconnectGmailTitle")),
+        el("p", "agent-inline-connector-desc", t("agent.connectors.inline.reconnectGmailDesc"))
+      );
+      left.append(iconWrap, copy);
+      head.appendChild(left);
+      const btn = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-connector-btn is-primary", t("agent.connectors.inline.reconnectGmailBtn")));
+      btn.type = "button";
+      btn.disabled = gmailConnecting;
+      btn.addEventListener("click", () => startInlineConnectorOAuth("gmail", run));
+      head.appendChild(btn);
+      card.appendChild(head);
+      return card;
+    }
+    if (action.kind === "connect" && action.connector === "notion") {
+      copy.append(
+        el("span", "agent-inline-connector-title", t("agent.connectors.inline.connectNotionTitle")),
+        el("p", "agent-inline-connector-desc", t("agent.connectors.inline.connectNotionDesc"))
+      );
+      left.append(iconWrap, copy);
+      head.appendChild(left);
+      const btn = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-connector-btn is-primary", t("agent.connectors.inline.connectNotionBtn")));
+      btn.type = "button";
+      btn.disabled = notionConnecting;
+      btn.addEventListener("click", () => startInlineConnectorOAuth("notion", run));
+      head.appendChild(btn);
+      card.appendChild(head);
+      return card;
+    }
+    if (action.kind === "reconnect" && action.connector === "notion") {
+      copy.append(
+        el("span", "agent-inline-connector-title", t("agent.connectors.inline.reconnectNotionTitle")),
+        el("p", "agent-inline-connector-desc", t("agent.connectors.inline.reconnectNotionDesc"))
+      );
+      left.append(iconWrap, copy);
+      head.appendChild(left);
+      const btn = /** @type {HTMLButtonElement} */ (el("button", "agent-inline-connector-btn is-primary", t("agent.connectors.inline.reconnectNotionBtn")));
+      btn.type = "button";
+      btn.disabled = notionConnecting;
+      btn.addEventListener("click", () => startInlineConnectorOAuth("notion", run));
+      head.appendChild(btn);
+      card.appendChild(head);
+      return card;
+    }
     if (action.kind === "connect" && isDrive) {
       titleKey = "agent.connectors.inline.connectGoogleDriveTitle";
       descKey = "agent.connectors.inline.connectGoogleDriveDesc";
@@ -4944,6 +5506,8 @@ export function createAgentWorkspace({
           errorMsg,
           githubConnecting,
           googleDriveConnecting,
+          gmailConnecting,
+          notionConnecting,
           lang,
         }),
         create: () => buildInlineConnectorActionCard(run),
@@ -5054,12 +5618,17 @@ export function createAgentWorkspace({
     }
 
     if (run.status === "failed" || run.status === "stopped") {
+      const isActionCancelled = run.status === "stopped" && (run.error?.code === "GMAIL_ACTION_CANCELLED" || run.error?.code === "NOTION_ACTION_CANCELLED");
       slots.push({
         key: "error",
-        sig: stableSig({ status: run.status, messageKey: run.error?.messageKey || null, prompt: run.prompt || "", lang }),
+        sig: stableSig({ status: run.status, code: run.error?.code || null, messageKey: run.error?.messageKey || null, prompt: run.prompt || "", lang }),
         create: () => {
-          const errCard = el("div", "agent-error-card");
-          errCard.appendChild(el("span", "", t(run.error?.messageKey || (run.status === "stopped" ? "agent.errors.stoppedMessage" : "agent.errors.runFailed"))));
+          const errCard = el("div", `agent-error-card${isActionCancelled ? " is-cancelled" : ""}`);
+          if (isActionCancelled) {
+            errCard.appendChild(buildStatusPill("stopped"));
+          } else {
+            errCard.appendChild(el("span", "", t(run.error?.messageKey || (run.status === "stopped" ? "agent.errors.stoppedMessage" : "agent.errors.runFailed"))));
+          }
           const retryBtn = el("button", "agent-pill-btn", t("agent.retry"));
           retryBtn.type = "button";
           retryBtn.addEventListener("click", () => void submitPrompt(run.prompt));
@@ -5937,6 +6506,8 @@ export function createAgentWorkspace({
         subtitle: new Intl.ListFormat(getLanguage()).format([
           t("agent.connectors.thirdParty.github.name"),
           t("agent.connectors.thirdParty.googleDrive.name"),
+          t("agent.connectors.thirdParty.gmail.name"),
+          t("agent.connectors.thirdParty.notion.name"),
         ]),
       };
       for (const card of [...cards, appsCard]) {
@@ -5949,7 +6520,9 @@ export function createAgentWorkspace({
           iconWrap.setAttribute("aria-hidden", "true");
           iconWrap.append(
             createThirdPartyBrandSvg("github", 16),
-            createThirdPartyBrandSvg("googleDrive", 16)
+            createThirdPartyBrandSvg("googleDrive", 16),
+            createThirdPartyBrandSvg("gmail", 16),
+            createThirdPartyBrandSvg("notion", 16)
           );
         } else {
           iconWrap.appendChild(zeroCardIcon(card.id));
@@ -6051,6 +6624,8 @@ export function createAgentWorkspace({
     loadThreads,
     loadGithubStatus,
     loadGoogleDriveStatus,
+    loadGmailStatus,
+    loadNotionStatus,
     syncActiveRuns,
     refreshZeroCards,
     openThread,
