@@ -57,6 +57,8 @@ const railAccountButton = /** @type {HTMLButtonElement | null} */ (document.quer
 const accountButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#accountButton"));
 const workspaceAvatar = /** @type {HTMLDivElement | null} */ (document.querySelector("#workspaceAvatar"));
 const railWorkspaceAvatar = /** @type {HTMLSpanElement | null} */ (document.querySelector("#railWorkspaceAvatar"));
+const mobileProfileButton = /** @type {HTMLButtonElement | null} */ (document.querySelector("#mobileProfileButton"));
+const mobileProfileAvatar = /** @type {HTMLSpanElement | null} */ (document.querySelector("#mobileProfileAvatar"));
 const workspaceName = /** @type {HTMLElement | null} */ (document.querySelector("#workspaceName"));
 const workspaceMeta = /** @type {HTMLSpanElement | null} */ (document.querySelector("#workspaceMeta"));
 const mobileWorkspaceNav = /** @type {HTMLElement | null} */ (document.querySelector("#mobileWorkspaceNav"));
@@ -3007,6 +3009,7 @@ const state = {
     return "build";
   })(),
   view: "home",
+  homeAgent: false,
   previousView: "home",
   status: "draft",
   brief: "",
@@ -4131,6 +4134,7 @@ function syncNav() {
   if (accountButton) {
     accountButton.setAttribute("aria-label", t("nav.openAccountSettings"));
   }
+  mobileProfileButton?.setAttribute("aria-label", t("nav.openAccountSettings"));
   syncSettingsRail();
   const sidebarEl = /** @type {HTMLElement | null} */ (document.querySelector("#sidebar"));
   if (sidebarEl) {
@@ -4336,6 +4340,7 @@ function updateMobileActiveModelName() {
 function syncMode() {
   const isBuild = state.mode === "build";
   const isHome = isHomePage();
+  if (state.view !== "home") state.homeAgent = false;
   const isAskChatActive = state.mode === "ask" && state.view === "home" && Boolean(state.askMessages?.length || state.askLoading);
   const isDeepResearchActive = state.view === "deep-research" && Boolean(state.deepResearchMessages?.length || state.deepResearchLoading);
   const isChatActive = isAskChatActive || isDeepResearchActive;
@@ -4902,6 +4907,7 @@ function setMode(mode, { persistDefault = false } = {}) {
     } catch { }
   }
   if (state.mode === mode && state.view === "home" && !splitWorkspace.state.open) return;
+  state.homeAgent = false;
   if (splitWorkspace.state.open) {
     splitOriginMode = null;
     splitWorkspace.close();
@@ -4931,6 +4937,7 @@ function startNewChat() {
   state.askLoading = false;
   state.mode = "ask";
   state.view = "home";
+  state.homeAgent = false;
   state.askChatId = null;
   state.askMessages = [];
   splitFollowInsertAfterCount = null;
@@ -4963,6 +4970,7 @@ function resetStrategy() {
     Object.assign(state, {
       mode: "build",
       view: "home",
+      homeAgent: false,
       status: "draft",
       brief: "",
       questions: [],
@@ -6060,22 +6068,21 @@ export function createHeroModeSwitcher(activeMode = state.mode) {
   switcher.setAttribute("role", "tablist");
   switcher.setAttribute("aria-label", t("ui.workspaceMode"));
 
-  const modes = [
-    { id: "ask", label: "Ask" },
-    { id: "build", label: "Build" },
-  ];
-
-  modes.forEach(({ id, label }) => {
-    const isActive = activeMode === id;
+  HOME_MODES.forEach(({ id, label }) => {
+    const isActive = (state.homeAgent ? "agent" : activeMode) === id;
     const tab = document.createElement("button");
     tab.type = "button";
     tab.className = `hero-mode-pill${isActive ? " is-active" : ""}`;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(isActive));
     tab.setAttribute("data-mode", id);
-    tab.textContent = label;
+    if (id === "agent") tab.append(createAgentStar());
+    tab.append(label);
     tab.addEventListener("click", () => {
-      if (state.mode === id) return;
+      if (id === "agent" || state.mode === id) {
+        showHomeAgent(id === "agent");
+        return;
+      }
       setMode(id, { persistDefault: true });
       // The desktop switch is rebuilt by setMode. Animate only the new selection.
       if (appleWorkspace) {
@@ -6088,6 +6095,173 @@ export function createHeroModeSwitcher(activeMode = state.mode) {
 
   if (appleWorkspace) bindGlassSwitch(switcher);
   return switcher;
+}
+
+const HOME_MODES = [
+  { id: "ask", label: "Ask", hintKey: "ui.homeModeAskHint" },
+  { id: "build", label: "Build", hintKey: "ui.homeModeBuildHint" },
+  { id: "agent", label: "Agent", hintKey: "ui.homeModeAgentHint" },
+];
+let homeComposerBinding = null;
+
+function createAgentStar() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [key, value] of Object.entries({
+    viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8",
+    "stroke-linejoin": "round", "aria-hidden": "true", class: "home-agent-star",
+  })) svg.setAttribute(key, value);
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4Z");
+  svg.append(path);
+  return svg;
+}
+
+function showHomeAgent(on) {
+  state.homeAgent = on;
+  homeComposerBinding?.apply();
+}
+
+function isAgentEligible() {
+  return state.currentUser?.settings?.personalIntelligence === true;
+}
+
+function startHomeAgentTask(input, clearDraft) {
+  const prompt = input.value.trim();
+  if (!prompt) return;
+  // Without access the Agent page shows its gate, so the text stays on home.
+  const eligible = isAgentEligible();
+  if (eligible) clearDraft();
+  navigateToAgent({ resetThread: true, autoPrompt: eligible ? prompt : "" });
+}
+
+/** Lets the empty-home composer switch between its own mode and Agent. */
+function bindHomeComposerMode({ mode, shell, form, input, submit, syncComposer }) {
+  const subtitle = shell.querySelector(".ask-hero-subtitle");
+  const original = {
+    subtitle: subtitle?.textContent || "",
+    placeholder: input.placeholder,
+    inputLabel: input.getAttribute("aria-label"),
+    submitLabel: submit.getAttribute("aria-label"),
+    submitTitle: submit.title,
+  };
+  const actions = submit.parentElement;
+  const contextTrigger = form.querySelector(".ask-context-trigger");
+  const triggerLabel = contextTrigger?.getAttribute("aria-label");
+  const triggerTitle = contextTrigger?.getAttribute("title");
+
+  // Agent always routes models itself, so this is a note with an explanation rather than a picker.
+  const auto = element("span", "ask-model-selector-trigger home-agent-auto");
+  auto.tabIndex = 0;
+  auto.setAttribute("role", "note");
+  auto.setAttribute("aria-label", `${t("agent.autoLabel")} — ${t("agent.autoTooltip")}`);
+  auto.append(element("span", "", t("agent.autoLabel")), element("span", "home-agent-auto-tip", t("agent.autoTooltip")));
+  actions.insertBefore(auto, submit);
+  submit.append(element("span", "home-agent-start", t("ui.homeAgentStart")));
+
+  const chip = button("", "home-mode-chip");
+  chip.setAttribute("aria-haspopup", "menu");
+  chip.setAttribute("aria-expanded", "false");
+  chip.setAttribute("aria-controls", "homeModeMenu");
+  const menu = element("div", "home-mode-menu");
+  menu.id = "homeModeMenu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", t("ui.workspaceMode"));
+  menu.hidden = true;
+
+  const currentMode = () => (state.homeAgent ? "agent" : mode);
+  const closeOnOutside = (event) => {
+    if (!menu.isConnected || !(menu.contains(event.target) || chip.contains(event.target))) setMenuOpen(false);
+  };
+  const setMenuOpen = (open) => {
+    menu.hidden = !open;
+    chip.setAttribute("aria-expanded", String(open));
+    document.removeEventListener("pointerdown", closeOnOutside, true);
+    if (!open) return;
+    document.addEventListener("pointerdown", closeOnOutside, true);
+    menu.querySelector('[aria-checked="true"]')?.focus();
+  };
+
+  for (const { id, label, hintKey } of HOME_MODES) {
+    const option = button("", "home-mode-option", () => {
+      setMenuOpen(false);
+      if (id === "agent" || id === mode) {
+        showHomeAgent(id === "agent");
+        chip.focus();
+        return;
+      }
+      setMode(id);
+      workspaceRoot.querySelector(".home-mode-chip")?.focus();
+    });
+    option.setAttribute("role", "menuitemradio");
+    option.dataset.homeMode = id;
+    option.tabIndex = -1;
+    const name = element("strong");
+    if (id === "agent") name.append(createAgentStar());
+    name.append(label);
+    const check = element("span", "home-mode-check", "✓");
+    check.setAttribute("aria-hidden", "true");
+    option.append(name, element("small", "", t(hintKey)), check);
+    menu.append(option);
+  }
+
+  chip.addEventListener("click", () => setMenuOpen(menu.hidden));
+  menu.addEventListener("keydown", (event) => {
+    const options = [...menu.querySelectorAll(".home-mode-option")];
+    const index = options.indexOf(document.activeElement);
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: options.length - 1 }[event.key];
+    if (next !== undefined) {
+      event.preventDefault();
+      options[(next + options.length) % options.length].focus();
+    } else if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
+      setMenuOpen(false);
+      chip.focus();
+    }
+  });
+  form.append(chip);
+  form.parentElement.append(menu);
+
+  form.addEventListener("click", (event) => {
+    if (!shell.classList.contains("is-agent") || !(/** @type {Element} */ (event.target)).closest(".ask-context-trigger")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const eligible = isAgentEligible();
+    navigateToAgent();
+    if (eligible) agentWorkspace.openConnectors();
+  }, true);
+
+  const setAttr = (node, name, value) => (value == null ? node.removeAttribute(name) : node.setAttribute(name, value));
+  const apply = () => {
+    if (!shell.isConnected) return;
+    const agent = Boolean(state.homeAgent);
+    const current = currentMode();
+    shell.classList.toggle("is-agent", agent);
+    if (subtitle) subtitle.textContent = agent ? t("agent.zeroTitle") : original.subtitle;
+    input.placeholder = agent ? t("agent.placeholder") : original.placeholder;
+    setAttr(input, "aria-label", agent ? t("agent.placeholder") : original.inputLabel);
+    setAttr(submit, "aria-label", agent ? t("ui.homeAgentStart") : original.submitLabel);
+    submit.title = agent ? t("ui.homeAgentStart") : original.submitTitle;
+    if (contextTrigger) {
+      setAttr(contextTrigger, "aria-label", agent ? t("agent.connectors.title") : triggerLabel);
+      setAttr(contextTrigger, "title", agent ? t("agent.connectors.title") : triggerTitle);
+      if (agent) contextTrigger.closest("details").open = false;
+    }
+    for (const pill of shell.querySelectorAll(".hero-mode-pill")) {
+      const active = pill.dataset.mode === current;
+      pill.classList.toggle("is-active", active);
+      pill.setAttribute("aria-selected", String(active));
+    }
+    const label = HOME_MODES.find((item) => item.id === current).label;
+    chip.replaceChildren(...(agent ? [createAgentStar()] : []), element("span", "", label));
+    chip.setAttribute("aria-label", `${t("ui.workspaceMode")}: ${label}`);
+    for (const option of menu.querySelectorAll(".home-mode-option")) {
+      option.setAttribute("aria-checked", String(option.dataset.homeMode === current));
+    }
+    if (agent && mode === "build") cancelBuildEstimate();
+    syncComposer();
+  };
+  homeComposerBinding = { apply };
+  apply();
 }
 
 function appendPresetPrompt(input, prompt, onChange) {
@@ -7170,11 +7344,13 @@ function renderIntake() {
 
   const resizeInput = (event) => {
     state.brief = textarea.value;
-    submit.disabled = textarea.value.trim().length < 8;
+    const agent = shell.classList.contains("is-agent");
+    submit.disabled = agent ? !textarea.value.trim() : textarea.value.trim().length < 8;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
     shell.classList.toggle("has-input", Boolean(textarea.value.trim()));
-    if (event || (!changingSplitLayout && !splitWorkspace.state.open)) scheduleBuildEstimate();
+    // An Agent task is not a Build brief, so it must not request a preparation estimate.
+    if (!agent && (event || (!changingSplitLayout && !splitWorkspace.state.open))) scheduleBuildEstimate();
   };
   textarea.addEventListener("input", resizeInput);
   textarea.addEventListener("keydown", (event) => {
@@ -7185,6 +7361,10 @@ function renderIntake() {
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (shell.classList.contains("is-agent")) {
+      startHomeAgentTask(textarea, () => { state.brief = ""; });
+      return;
+    }
     const nextBrief = textarea.value.trim();
     const previousSubmitted = state.buildGenerationRequest;
     if (previousSubmitted || state.error) {
@@ -7216,7 +7396,8 @@ function renderIntake() {
     const teaserCard = createMainAiHubTeaserCard(isEn);
     if (teaserCard) workspace.appendChild(teaserCard);
   }
-  resizeInput();
+  if (!inSplit) bindHomeComposerMode({ mode: "build", shell, form, input: textarea, submit, syncComposer: () => resizeInput() });
+  else resizeInput();
   if (inSplit) refreshBuildEstimateCards();
   if (!splitWorkspace.state.open && !changingSplitLayout && window.innerWidth > 767) setTimeout(() => textarea.focus(), 0);
 }
@@ -8311,6 +8492,8 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
       openGuestRestrictionModal(GUEST_RESTRICTION_NOTICES.file);
       return;
     }
+    // A dropped or pasted file belongs to Ask, so leave Agent rather than hide it.
+    if (state.homeAgent) showHomeAgent(false);
     if (input && typeof input.value === "string") {
       state.askDraft = input.value;
     }
@@ -8931,8 +9114,13 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     shell.classList.toggle("has-input", Boolean(input.value.trim()));
     const hasAnyInput = Boolean(input.value && input.value.length > 0);
     form.classList.toggle("has-input", hasAnyInput);
+    if (shell.classList.contains("is-agent")) submit.disabled = !input.value.trim();
   };
-  resizeInput();
+  if (!isChatActive && !isDeepResearch && !splitWorkspace.state.open) {
+    bindHomeComposerMode({ mode: "ask", shell, form, input, submit, syncComposer: () => resizeInput() });
+  } else {
+    resizeInput();
+  }
   input.addEventListener("input", () => {
     conv.draft = input.value;
     if (conv.error) conv.error = "";
@@ -8959,6 +9147,10 @@ function renderAsk({ surface = "ask", scrollToSavedAsk = false } = {}) {
     event.preventDefault();
     if (conv.loading) {
       abortAskMessage(conv.surface);
+      return;
+    }
+    if (shell.classList.contains("is-agent")) {
+      startHomeAgentTask(input, () => { conv.draft = ""; });
       return;
     }
     const message = input.value.trim();
@@ -17357,6 +17549,7 @@ function createMemorySummaryEntry() {
 
 function clearUserScopedWorkspaceState() {
   state.identityEpoch = (state.identityEpoch || 0) + 1;
+  state.homeAgent = false;
   cancelMobileAskScroll();
   if (typeof clearMemorySummaryWorkspace === "function") clearMemorySummaryWorkspace();
   if (typeof closeSettingsPasswordDialog === "function") closeSettingsPasswordDialog();
@@ -17655,6 +17848,7 @@ function updateWorkspaceIdentity(user) {
   if (!user) {
     workspaceAvatar.textContent = "H";
     railWorkspaceAvatar.textContent = "H";
+    if (mobileProfileAvatar) mobileProfileAvatar.textContent = "H";
     workspaceName.textContent = "Helmer";
     workspaceMeta.textContent = t("ui.guestSessionAccountRecommended");
     return;
@@ -17667,6 +17861,7 @@ function updateWorkspaceIdentity(user) {
     .join("") || "H";
   workspaceAvatar.textContent = initials;
   railWorkspaceAvatar.textContent = initials;
+  if (mobileProfileAvatar) mobileProfileAvatar.textContent = initials;
   workspaceName.textContent = user.fullName;
   workspaceMeta.textContent = t("ui.personalWorkspace", { name: user.username });
   if (user?.settings && typeof user.settings.modelImprovement === "boolean") {
@@ -23610,6 +23805,10 @@ whatsNewNav?.addEventListener("click", () => {
 accountButton?.addEventListener("click", (e) => {
   e.stopPropagation();
   openUserProfileMenu(accountButton);
+});
+mobileProfileButton?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  openUserProfileMenu(mobileProfileButton);
 });
 keyboardShortcutsButton?.addEventListener("click", () => {
   closeSidebar();
