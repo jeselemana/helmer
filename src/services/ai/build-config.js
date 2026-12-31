@@ -13,8 +13,8 @@ const defaults = {
   assessmentTimeoutMs: 60000,
   finalTimeoutMs: Object.freeze({
     NONE: 180000,
-    LOW: 180000,
-    MEDIUM: 240000,
+    LOW: 300000,
+    MEDIUM: 300000,
     HIGH: 360000,
     XHIGH: 420000,
     MAX: 420000,

@@ -4,6 +4,7 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import express from "express";
 import {
@@ -16,6 +17,8 @@ import {
   validateCloudTasksConfig,
 } from "../src/services/infra/cloud-tasks.js";
 import { acquireTaskLease, isRedisSetAcquired, isRedisTruthyOne } from "../src/services/infra/task-lease.js";
+import { createMaintenance } from "../src/services/infra/maintenance.js";
+import { createBackgroundExecutionLimiter } from "../src/services/security/background-execution-limits.js";
 import { coordinateServerShutdown } from "../src/services/infra/shutdown.js";
 import { createInternalTasksRouter } from "../src/http/internal-tasks-router.js";
 import { validateSecurityConfig } from "../src/services/security/config.js";
@@ -2913,4 +2916,269 @@ test("31. POST /internal/tasks/ask-run enforces fail-closed OIDC 403 and strict 
   const data = await res.json();
   assert.equal(data.ignored, true);
   assert.equal(data.reason, "invalid_payload");
+});
+
+async function createRefineHarness(t, { refineStrategy }) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-refine-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createLaneAwareFakeRedis();
+  const repo = new FileStrategyRepository(path.join(dir, "strategies.json"), null, { cloud: false });
+  const buildJobStore = new DurableStore(path.join(dir, "build-jobs-v1"), { cloud: false, prefix: "build-jobs-v1", scoped: true });
+  const limiter = createBackgroundExecutionLimiter({ redis: null, env: { NODE_ENV: "test" } });
+  const ownerId = randomUUID();
+  const user = { id: ownerId, status: "active", emailVerifiedAt: "now", authVersion: 1, settings: { modelImprovement: false } };
+  const tasks = [];
+  let worker;
+  const runTask = (task) => worker.executeBuildJob({ ...task, attemptId: randomUUID(), isFinalAttempt: true });
+  const cloudTasks = {
+    isEnabled: () => true,
+    enqueueBuildTask: async (task) => { tasks.push(runTask(task)); return { ok: true }; },
+  };
+  const router = createStrategyRouter(repo, null, {
+    redis, buildJobStore, cloudTasks,
+    backgroundExecutionLimiter: limiter,
+    detachBuildOnDisconnect: true,
+    foregroundAttachGraceMs: 40,
+    foregroundDisconnectGraceMs: 40,
+    foregroundWatchIntervalMs: 20,
+    userRepository: { findById: async () => user },
+    generationServices: { refineStrategy },
+  });
+  worker = router.buildWorker;
+  t.after(() => router.shutdown({ abortGraceMs: 100, commitGraceMs: 100 }));
+  const strategy = await repo.create({
+    clientSaveId: randomUUID(), saveOrigin: "generate", brief: "Brief for the refinement test.", answers: [], assumptions: [],
+    strategy: { ...strategyFixture(), title: "Original" },
+    versions: [{ versionNumber: 1, data: { ...strategyFixture(), title: "Original" }, changeRequest: "Initial", createdAt: new Date().toISOString() }],
+  }, ownerId);
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.user = user; req.ownerId = ownerId; req.auth = { user, sessionId: "sess-refine" }; next(); });
+  app.use("/api/strategy", router);
+  app.use(strategyErrorHandler);
+  const { baseUrl } = await startTestApp(t, app, "/");
+  const refine = (key, signal) => fetch(`${baseUrl}/api/strategy/${strategy.id}/refine`, {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify({ action: "custom", request: "Sharpen the channel plan", idempotencyKey: key, language: "en" }),
+  });
+  const status = async (key) => (await fetch(`${baseUrl}/api/strategy/generation-status`, { headers: { "Idempotency-Key": key } })).json();
+  const jobs = async () => (await (await fetch(`${baseUrl}/api/strategy/jobs/active`)).json()).jobs;
+  return { repo, redis, buildJobStore, limiter, ownerId, strategy, tasks, worker, runTask, refine, status, jobs };
+}
+
+test("32. Saved refinement returns the new version over an open connection without using background quota", async (t) => {
+  const h = await createRefineHarness(t, { refineStrategy: async () => ({ ...strategyFixture(), title: "Refined" }) });
+  const res = await h.refine(randomUUID());
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.strategy.strategy.title, "Refined");
+  assert.equal(body.strategy.versions.length, 2);
+  assert.equal(body.strategy.ownerId, undefined);
+  await Promise.all(h.tasks);
+  assert.equal((await h.limiter.inspect(h.ownerId)).totalCount, 0);
+});
+
+test("33. Refinement continues after the tab closes, uses one background slot, and is discoverable on return", async (t) => {
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const h = await createRefineHarness(t, { refineStrategy: async () => {
+    started.resolve();
+    await gate.promise;
+    return { ...strategyFixture(), title: "Refined in background" };
+  } });
+  const key = randomUUID();
+  const tab = new AbortController();
+  const request = h.refine(key, tab.signal);
+  await started.promise;
+  tab.abort();
+  await assert.rejects(request);
+  for (let i = 0; i < 100 && !(await h.jobs())[0]?.background; i++) await new Promise((r) => setTimeout(r, 20));
+  const [job] = await h.jobs();
+  assert.equal(job.operation, "refine");
+  assert.equal(job.background, true);
+  assert.equal((await h.status(key)).status, "running");
+
+  gate.resolve();
+  assert.equal((await h.tasks[0]).outcome, "completed");
+  const saved = await h.repo.getById(h.strategy.id, h.ownerId, { coalesce: false });
+  assert.equal(saved.versions.length, 2);
+  assert.equal(saved.strategy.title, "Refined in background");
+  const done = await h.status(key);
+  assert.equal(done.status, "completed");
+  assert.equal(done.savedStrategy.id, h.strategy.id);
+  assert.equal((await h.limiter.inspect(h.ownerId)).committedCount, 1);
+});
+
+test("34. Closing the tab at the 8/hour limit stops the refinement and keeps the saved strategy", async (t) => {
+  const started = Promise.withResolvers();
+  const h = await createRefineHarness(t, { refineStrategy: async (_payload, _owner, signal) => {
+    started.resolve();
+    return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  } });
+  for (let i = 0; i < 8; i++) {
+    const slot = await h.limiter.reserve({ ownerId: h.ownerId, kind: "research", operationId: `filled-${i}` });
+    await slot.commit("completed");
+  }
+  const tab = new AbortController();
+  const request = h.refine(randomUUID(), tab.signal);
+  await started.promise;
+  tab.abort();
+  await assert.rejects(request);
+  await h.tasks[0];
+  const [job] = await h.jobs();
+  assert.equal(job.status, "failed");
+  assert.equal(job.failure.code, "BACKGROUND_TASK_LIMIT_REACHED");
+  assert.equal((await h.repo.getById(h.strategy.id, h.ownerId, { coalesce: false })).versions.length, 1);
+  assert.equal((await h.limiter.inspect(h.ownerId)).committedCount, 8);
+});
+
+test("35. A refinement never overwrites a version saved while it was running", async (t) => {
+  let harness;
+  harness = await createRefineHarness(t, { refineStrategy: async () => {
+    await harness.repo.appendVersion(harness.strategy.id, harness.ownerId, { ...strategyFixture(), title: "Edited elsewhere" }, "edit", { clientSaveId: randomUUID() });
+    return { ...strategyFixture(), title: "Stale refinement" };
+  } });
+  const res = await harness.refine(randomUUID());
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).code, "REFINEMENT_BASE_CHANGED");
+  const saved = await harness.repo.getById(harness.strategy.id, harness.ownerId, { coalesce: false });
+  assert.equal(saved.strategy.title, "Edited elsewhere");
+});
+
+test("36. A Build dropped by the queue is reported as interrupted and a late delivery does not run it", async (t) => {
+  const h = await createRefineHarness(t, { refineStrategy: async () => assert.fail("must not run") });
+  const key = `dropped-build-${randomUUID()}`;
+  const queued = { idempotencyKey: key, operation: "generate", status: "queued", dispatchState: "pre_dispatch", dispatchMode: "cloud_tasks" };
+  await h.worker.saveOwnerBuildJob(h.ownerId, queued, { checkpoint: true });
+  assert.equal((await h.status(key)).status, "running");
+
+  const realNow = Date.now;
+  t.mock.method(Date, "now", () => realNow() + 11 * 60 * 1000);
+  const settled = await h.status(key);
+  assert.equal(settled.status, "interrupted");
+  assert.equal(settled.failure.code, "BUILD_INTERRUPTED");
+  assert.equal((await h.jobs()).find((job) => job.idempotencyKey === key).status, "interrupted");
+  assert.equal((await h.runTask({ ownerId: h.ownerId, buildId: key, jobType: "generate" })).outcome, "already_terminal");
+});
+
+async function createResearchHarness(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-ct-stale-research-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const redis = createLaneAwareFakeRedis();
+  redis.publish = async () => 0;
+  const chatRepository = new FileChatRepository(path.join(dir, "chats.json"), null, { cloud: false });
+  const jobStore = new ResearchJobStore(path.join(dir, "research-jobs-v1"), { cloud: false });
+  const service = new DistributedResearchService({
+    jobStore, chatRepository, redis,
+    openAIClient: { responses: { create: async () => assert.fail("must not run") } },
+    backgroundExecutionLimiter: createBackgroundExecutionLimiter({ redis: null, env: { NODE_ENV: "test" } }),
+    cloudTasks: { isEnabled: () => true, enqueueResearchTask: async () => ({ ok: true }) },
+  });
+  t.after(() => service.shutdown({ drainMs: 50 }));
+  const ownerId = randomUUID();
+  const { jobId, chatId } = await service.createResearchJob({ ownerId, prompt: "Market size", language: "en" });
+  return { service, jobStore, chatRepository, redis, ownerId, jobId, chatId };
+}
+
+test("37. Research whose task was dropped becomes interrupted after its deadline unless a worker holds the lease", async (t) => {
+  const h = await createResearchHarness(t);
+  assert.equal((await h.service.getJob(h.jobId, h.ownerId)).status, "pending");
+  await h.jobStore.mutateJob(h.jobId, h.ownerId, (job) => ({ value: { ...job, deadlineAt: Date.now() - 120_000 } }));
+
+  await h.redis.set(`helmer:research:lease:${h.jobId}`, "worker");
+  assert.equal((await h.service.getJob(h.jobId, h.ownerId)).status, "pending");
+
+  await h.redis.del(`helmer:research:lease:${h.jobId}`);
+  assert.equal((await h.service.getJob(h.jobId, h.ownerId)).status, "interrupted");
+  const chat = await h.chatRepository.getById(h.chatId, h.ownerId, { coalesce: false });
+  assert.equal(chat.messages.find((message) => message.jobId === h.jobId).status, "interrupted");
+});
+
+test("38. Moving Research to the background while a worker claims it keeps the job record", async (t) => {
+  const h = await createResearchHarness(t);
+  const readCheckpoint = h.service.readCheckpoint.bind(h.service);
+  h.service.readCheckpoint = async (...args) => {
+    const seen = await readCheckpoint(...args);
+    h.service.readCheckpoint = readCheckpoint;
+    await h.jobStore.mutateJob(h.jobId, h.ownerId, (job) => ({ value: { ...job, status: "running" } }));
+    return seen;
+  };
+  await assert.rejects(h.service.promoteJobToBackground(h.jobId, h.ownerId), { code: "JOB_UNAVAILABLE" });
+  assert.equal((await h.jobStore.readJob(h.jobId, h.ownerId))?.status, "running");
+});
+
+test("39. User activity requests one maintenance task per hour and the task runs every step", async (t) => {
+  const redis = createFakeRedis();
+  const enqueued = [];
+  let failEnqueue = true;
+  let clock = 1_000_000;
+  const ran = [];
+  const maintenance = createMaintenance({
+    redis,
+    now: () => clock,
+    cloudTasks: { isEnabled: () => true, enqueueMaintenanceTask: async (args) => {
+      if (failEnqueue) throw Object.assign(new Error("down"), { code: "CLOUD_TASKS_ENQUEUE_FAILED" });
+      enqueued.push(args);
+    } },
+    steps: [async () => { throw new Error("first step fails"); }, async () => { ran.push("second"); }],
+  });
+  const visit = async (req) => {
+    let continued = false;
+    await maintenance.middleware({ method: "GET", user: null, ...req }, {}, () => { continued = true; });
+    assert.equal(continued, true);
+  };
+  await visit({ path: "/robots.txt" });
+  await visit({ path: "/api/auth/config" });
+  await visit({ path: "/api/strategy", user: { id: "u1" } });
+  assert.equal(enqueued.length, 0);
+
+  failEnqueue = false;
+  clock += 5 * 60 * 1000;
+  await visit({ path: "/api/strategy", user: { id: "u1" } });
+  clock += 5 * 60 * 1000;
+  await visit({ path: "/api/ask", method: "POST" });
+  assert.equal(enqueued.length, 1);
+
+  const router = createInternalTasksRouter({
+    env: VALID_TASKS_ENV, redis, maintenance, verifyIdToken: async () => makeValidIdTokenPayload(),
+  });
+  const { baseUrl } = await startTestApp(t, router);
+  const post = (body) => fetch(`${baseUrl}/internal/tasks/maintenance-run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer header.payload.signature_token_value_123456" },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await (await post({ ownerId: "usr_1", windowId: "1" })).json()).reason, "invalid_payload");
+  assert.deepEqual(ran, []);
+  assert.equal((await (await post({ ownerId: "system-maintenance", windowId: enqueued[0].windowId })).json()).outcome, "completed");
+  assert.deepEqual(ran, ["second"]);
+});
+
+test("40. Deploy stops before building when throttled background work would have no working queue", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "helmer-deploy-guard-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, "gcloud"), `#!/usr/bin/env bash
+case "$*" in
+  *"queues describe"*) echo "$FAKE_QUEUE" ;;
+  *"--format=json"*) echo '{"spec":{"template":{"spec":{"containers":[{"env":[{"name":"CLOUD_TASKS_ENABLED","value":"'"$FAKE_TASKS"'"}]}]}}}}' ;;
+  *"services describe"*) echo "runtime@example-project.iam.gserviceaccount.com" ;;
+  *"builds submit"*) echo "BUILD_STARTED"; exit 9 ;;
+esac
+`, { mode: 0o755 });
+  const deploy = (env) => {
+    const { stdout } = spawnSync("bash", ["scripts/deploy-cloudrun.sh"], {
+      encoding: "utf8",
+      env: { HOME: dir, PATH: `${dir}:${path.dirname(process.execPath)}:/usr/bin:/bin`, GOOGLE_CLOUD_PROJECT: "example-project", FAKE_TASKS: "true", FAKE_QUEUE: "RUNNING,4", ...env },
+    });
+    return stdout.includes("BUILD_STARTED");
+  };
+  assert.equal(deploy({}), true);
+  assert.equal(deploy({ FAKE_TASKS: "false" }), false);
+  assert.equal(deploy({ CLOUD_TASKS_ENABLED: "false" }), false);
+  assert.equal(deploy({ FAKE_QUEUE: "PAUSED,4" }), false);
+  assert.equal(deploy({ FAKE_QUEUE: "RUNNING,3" }), false);
+  assert.equal(deploy({ FAKE_QUEUE: "" }), false);
+  assert.equal(deploy({ CPU_THROTTLING_FLAG: "--no-cpu-throttling", CLOUD_TASKS_ENABLED: "false" }), true);
 });

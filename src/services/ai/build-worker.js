@@ -23,6 +23,8 @@ import { generateStrategy, refineStrategy, assessBrief } from "./strategy-servic
 
 const DANGEROUS_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const BUILD_JOB_TTL_MS = 30 * 60 * 1000;
+// Longer than the Cloud Tasks retry schedule: a job still queued after this was dropped by the queue.
+const BUILD_QUEUE_STALE_MS = 10 * 60 * 1000;
 const BUILD_JOB_DURABLE_TTL_MS = 24 * 60 * 60 * 1000;
 const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "interrupted", "cancelled"]);
 
@@ -462,7 +464,7 @@ export function createBuildWorker({
       }
       return result;
     } catch (error) {
-      observer?.fail();
+      if (error?.continuesInBackground !== true) observer?.fail();
       throw error;
     }
   }
@@ -838,6 +840,39 @@ export function createBuildWorker({
     return jobs.filter((item) => item && item.ownerId === ownerId && (now - (item.updatedAt || item.startedAt || 0)) < BUILD_JOB_TTL_MS);
   }
 
+  async function settleStaleQueuedJob(ownerId, job) {
+    if (job?.status !== "queued" || job.dispatchMode !== "cloud_tasks" ||
+        Date.now() - (job.updatedAt || job.startedAt || 0) < BUILD_QUEUE_STALE_MS) return job;
+    const operation = job.operation === "refine" ? "refine" : "generate";
+    const backend = await readExecutionStatus({
+      ownerId,
+      idempotencyKey: job.idempotencyKey,
+      operation,
+      redis: options.redis || repository?.redis,
+      locksDir: repository?.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
+      storage: options.leaseStorage,
+      requireRedisAuthority: true,
+    });
+    if (backend.running || backend.result?.tracked?.result) return job;
+    // Persist the terminal state so a late delivery cannot start a second paid run.
+    const settled = {
+      idempotencyKey: job.idempotencyKey,
+      operation,
+      status: "interrupted",
+      stage: "interrupted",
+      dispatchState: "settled",
+      dispatchUncertain: false,
+      completedAt: Date.now(),
+      failure: publicBuildFailure({ code: "BUILD_INTERRUPTED", status: 503 }),
+    };
+    await saveOwnerBuildJob(ownerId, settled, { checkpoint: true });
+    await clearTaskInput(ownerId, job.idempotencyKey);
+    await backgroundExecutionLimiter?.releaseUnowned({
+      ownerId, kind: "build", operationId: job.idempotencyKey,
+    }).catch(() => {});
+    return { ...job, ...settled };
+  }
+
   async function listOwnerBuildJobs(ownerId) {
     const recent = await readOwnerBuildJobs(ownerId);
     if (recent.length === 0) return [];
@@ -851,20 +886,24 @@ export function createBuildWorker({
       return tenantRecords;
     };
     const reconciled = [];
-    for (const job of recent) {
+    for (const item of recent) {
+      const job = await settleStaleQueuedJob(ownerId, item);
       const requestKey = `${ownerId}:${job.idempotencyKey}`;
       if (job.status === "queued") {
         reconciled.push({ ...job, status: "running", stage: job.stage || "queued" });
         continue;
       }
       if (job.status === "running") {
-        const localRunning = activeGenerations.has(requestKey);
+        const localRunning = (job.operation === "refine" ? activeRefinements : activeGenerations).has(requestKey);
         if (localRunning) {
           reconciled.push(job);
           continue;
         }
         const records = await loadTenantRecords();
-        const saved = records.find((rec) => rec.ownerId === ownerId && rec.clientSaveId === job.idempotencyKey && rec.saveOrigin !== "manual" && !isExpiredGroundedStrategyRecord(rec));
+        const saved = records.find((rec) => rec.ownerId === ownerId && !isExpiredGroundedStrategyRecord(rec) &&
+          (job.operation === "refine"
+            ? rec.versions?.some((version) => version.clientSaveId === job.idempotencyKey)
+            : rec.clientSaveId === job.idempotencyKey && rec.saveOrigin !== "manual"));
         if (saved) {
           reconciled.push({
             ...job,
@@ -1545,7 +1584,7 @@ export function createBuildWorker({
           }
           await saveOwnerBuildJob(ownerId, {
             idempotencyKey,
-            operation: "generate",
+            operation: entry.operation || "generate",
             status: "running",
             stage: entry.currentStage || "generating",
             dispatchState: entry.dispatchState || "pre_dispatch",
@@ -1785,6 +1824,8 @@ export function createBuildWorker({
     language = "az",
     modelImprovement = false,
     privacySnapshot = null,
+    expectedBase = null,
+    splitAskContext = "",
     attemptId = null,
     leaseEpoch = undefined,
     isFinalAttempt = true,
@@ -1794,6 +1835,9 @@ export function createBuildWorker({
     let isExplicitCancel = false;
     let dispatchState = "pre_dispatch";
     const requestKey = `${ownerId}:${buildId}`;
+    const splitObserver = splitAskContext
+      ? { stage() {}, askContext: async () => splitAskContext }
+      : undefined;
     try {
       if (await isBuildCancelled(ownerId, buildId)) {
         const cancelError = createBuildCancelledError();
@@ -1877,6 +1921,7 @@ export function createBuildWorker({
                 ...(effectiveBuildMode ? { buildMode: effectiveBuildMode } : {}),
                 buildDecision,
                 language,
+                splitObserver,
               },
               ownerId,
               generationSignal,
@@ -1887,6 +1932,7 @@ export function createBuildWorker({
           onlyNecessaryData: !modelImprovement || Boolean(buildDecision?.needsMarketSearch),
           modelImprovement,
           privacySnapshot,
+          splitContextUsed: () => Boolean(splitAskContext),
         });
 
         generationSignal.throwIfAborted();
@@ -1910,6 +1956,7 @@ export function createBuildWorker({
         }, { checkpoint: true });
 
         let savedRecord = null;
+        let parentInteractionId = null;
         if (strategyId) {
           const existing = await repository.getById(strategyId, ownerId, { coalesce: false });
           if (!existing) {
@@ -1923,7 +1970,8 @@ export function createBuildWorker({
             {
               clientSaveId: buildId,
               payloadFingerprint: fingerprint,
-              expectedBase: {
+              // Compare with the strategy the user refined, not the one found at commit time.
+              expectedBase: expectedBase || {
                 versionId: existing.currentVersionId ?? null,
                 strategy: existing.strategy,
               },
@@ -1932,6 +1980,7 @@ export function createBuildWorker({
           if (!savedRecord) {
             throw Object.assign(new Error("Refinement target is no longer available"), { code: "EXECUTION_REVOKED", status: 403 });
           }
+          parentInteractionId = existing.learningInteractionId || null;
         } else {
           await distLock.saveResult({ fingerprint, tracked: { ...tracked, result: strategy } });
         }
@@ -1954,6 +2003,21 @@ export function createBuildWorker({
           strategy: savedRecord ? publicBuildRecord(savedRecord) : strategy,
           savedId: savedRecord?.id || strategyId || null,
         });
+        const grounded = isGroundedStrategyRecord(strategy) ||
+          tracked.providerMeta?.stageMetrics?.some((stage) => stage.groundingActive);
+        if (savedRecord && learningLoop && parentInteractionId && modelImprovement && !splitAskContext && !grounded) {
+          await awaitWithTimeout(Promise.resolve().then(() => learningLoop.recordIteration({
+            parentInteractionId,
+            interactionId: tracked.interactionId,
+            ownerId,
+            privacySnapshot,
+            modificationRequest: changeRequest,
+            response: strategy,
+            modelProvider: tracked.providerMeta?.provider,
+            modelName: tracked.providerMeta?.model,
+            finalAccepted: false,
+          })), 2000);
+        }
       });
 
       return { outcome: "completed", status: "completed" };
@@ -2226,7 +2290,8 @@ export function createBuildWorker({
         backgroundReservation: null,
         settled: false,
         promotePromise: null,
-        currentStage: "generating",
+        operation: jobType,
+        currentStage: jobType === "refine" ? "refining" : "generating",
         dispatchState: "pre_dispatch",
         cloudTaskMode: true,
         promoteToBackground: null,
@@ -2259,7 +2324,6 @@ export function createBuildWorker({
         : 2000;
       const fgKey = buildFgCountKey(ownerId, buildId);
       const shouldGuardPassiveDisconnect = Boolean(
-        jobType === "generate" &&
         !entry.backgroundPromoted &&
         options.detachBuildOnDisconnect !== false &&
         backgroundExecutionLimiter &&
@@ -2393,6 +2457,8 @@ export function createBuildWorker({
               language: input.language || "az",
               modelImprovement: Boolean(input.modelImprovement),
               privacySnapshot,
+              expectedBase: input.expectedBase || null,
+              splitAskContext: typeof input.splitAskContext === "string" ? input.splitAskContext : "",
               attemptId: effectiveAttemptId,
               leaseEpoch,
               isFinalAttempt,
@@ -2470,7 +2536,11 @@ export function createBuildWorker({
     onChunk = null,
     jobType = "generate",
     revisionKey = "v1",
+    fingerprint: requestFingerprint = null,
+    refineTarget = null,
+    splitAskContext = "",
   }) {
+    const isRefine = jobType === "refine";
     const res = req?.res || null;
     let earlyDisconnected = false;
     const onEarlyClose = () => {
@@ -2488,8 +2558,14 @@ export function createBuildWorker({
         });
       }
 
-      const fingerprint = computeBuildPayloadFingerprint(jobType, payload);
-      const saved = await findSavedGeneration(ownerId, payload.idempotencyKey, payload, fingerprint);
+      const fingerprint = requestFingerprint || computeBuildPayloadFingerprint(jobType, payload);
+      const findRefined = async () => {
+        const record = await repository.getById(refineTarget?.id, ownerId, { coalesce: false });
+        return record?.versions?.some((version) => version.clientSaveId === payload.idempotencyKey)
+          ? { result: record.strategy, savedRecord: record }
+          : null;
+      };
+      const saved = isRefine ? null : await findSavedGeneration(ownerId, payload.idempotencyKey, payload, fingerprint);
       if (saved) return saved;
 
       if (isDisconnectedNow()) {
@@ -2529,6 +2605,11 @@ export function createBuildWorker({
       await saveTaskInput(ownerId, payload.idempotencyKey, {
         payload,
         fingerprint,
+        ...(isRefine ? {
+          strategyId: refineTarget.id,
+          expectedBase: { versionId: refineTarget.currentVersionId ?? null, strategy: refineTarget.strategy },
+          ...(splitAskContext ? { splitAskContext } : {}),
+        } : {}),
         autoSave: explicitAutoSave,
         language,
         modelImprovement,
@@ -2562,7 +2643,7 @@ export function createBuildWorker({
         modelTier: payload.buildMode || "auto",
         autoSave: typeof explicitAutoSave === "boolean" ? explicitAutoSave : user?.settings?.autoSaveStrategies !== false,
         background: false,
-        title: payload.brief.trim().slice(0, 80),
+        title: String((isRefine && refineTarget.title) || payload.brief || "").trim().slice(0, 80),
       }, { checkpoint: true });
 
       if (!registered) {
@@ -2664,6 +2745,7 @@ export function createBuildWorker({
             name: "AbortError",
             code: "CLIENT_ABORTED",
             status: 499,
+            continuesInBackground: true,
           });
         }
         if (res) res.off?.("close", onEarlyClose);
@@ -2685,6 +2767,7 @@ export function createBuildWorker({
                 name: "AbortError",
                 code: "CLIENT_ABORTED",
                 status: 499,
+                continuesInBackground: true,
               }));
             }
           };
@@ -2702,6 +2785,18 @@ export function createBuildWorker({
               return finish(reject, Object.assign(new Error("Build status wait timeout"), { code: "BUILD_INTERRUPTED", status: 503 }));
             }
             try {
+              if (isRefine) {
+                const job = (await readOwnerBuildJobs(ownerId)).find((j) => j.idempotencyKey === payload.idempotencyKey);
+                if (job?.status === "completed") {
+                  const refined = await findRefined();
+                  if (refined) return finish(resolve, refined);
+                  return finish(reject, Object.assign(new Error("Refinement target is no longer available"), { code: "EXECUTION_REVOKED", status: 403 }));
+                } else if (["failed", "cancelled", "interrupted"].includes(job?.status)) {
+                  const failure = job.failure || { code: job.status === "cancelled" ? "BUILD_CANCELLED" : "BUILD_INTERRUPTED", status: 503 };
+                  return finish(reject, Object.assign(new Error(failure.error || failure.code), failure));
+                }
+                return;
+              }
               const existing = await findSavedGeneration(ownerId, payload.idempotencyKey, payload, fingerprint);
               if (existing) return finish(resolve, existing);
               const backend = await readExecutionStatus({
@@ -2835,6 +2930,7 @@ export function createBuildWorker({
     saveOwnerBuildJob,
     readOwnerBuildJobs,
     listOwnerBuildJobs,
+    settleStaleQueuedJob,
     handleNoSubscribersDisconnect,
     getOrCreateGeneration,
     executeBuildJob,

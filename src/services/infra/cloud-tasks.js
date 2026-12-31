@@ -555,6 +555,13 @@ export function createCloudTasksService({
     });
   };
 
+  const enqueueMaintenanceTask = async ({ windowId } = {}) => enqueueTask({
+    path: "/internal/tasks/maintenance-run",
+    taskId: ["maintenance", windowId],
+    payload: { ownerId: "system-maintenance", windowId: String(windowId), dispatchedAt: Date.now() },
+    dispatchDeadlineSeconds: 600,
+  });
+
   return {
     isEnabled,
     getConfig: () => resolveCloudTasksConfig(env),
@@ -563,6 +570,7 @@ export function createCloudTasksService({
     enqueueResearchTask,
     enqueueBuildTask,
     enqueueAskTask,
+    enqueueMaintenanceTask,
   };
 }
 

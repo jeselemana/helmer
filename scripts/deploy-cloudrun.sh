@@ -89,11 +89,7 @@ echo "Layihə: ${PROJECT_ID}"
 echo "Servis: ${SERVICE_NAME}"
 echo "İmage:  ${IMAGE_NAME}"
 
-echo "=== 2. Təmiz Docker Image Build (Google Cloud Build vasitəsilə) ==="
-# Lokal Docker tələb olunmur, birbaşa GCP Cloud Build üzərində təmiz build olunur
-gcloud builds submit --tag "${IMAGE_NAME}" .
-
-# Per-region capacity & billing defaults (phased Cloud Tasks rollout)
+# Per-region capacity & billing defaults
 US_MIN_INSTANCES="${US_MIN_INSTANCES:-0}"
 EU_MIN_INSTANCES="${EU_MIN_INSTANCES:-0}"
 MAX_INSTANCES="${MAX_INSTANCES:-10}"
@@ -110,6 +106,37 @@ CLOUD_TASKS_ENABLED="${CLOUD_TASKS_ENABLED:-}"
 CLOUD_TASKS_QUEUE="${CLOUD_TASKS_QUEUE:-helmer-background-tasks}"
 INTERNAL_TASK_OIDC_EMAIL="${INTERNAL_TASK_OIDC_EMAIL:-helmer-tasks-invoker@${PROJECT_ID}.iam.gserviceaccount.com}"
 INTERNAL_TASK_MAX_ATTEMPTS="${INTERNAL_TASK_MAX_ATTEMPTS:-3}"
+AI_PLATFORM_DAILY_USD="${AI_PLATFORM_DAILY_USD:-20}"
+# Retries at about 0/30/90/210s must outlast the 180s owner lease left by a crashed worker.
+MIN_QUEUE_ATTEMPTS=4
+
+# Throttled instances have no CPU outside requests, so background work needs a working queue.
+if [[ "$CPU_THROTTLING_FLAG" == "--cpu-throttling" ]]; then
+  for REGION in "${TARGET_REGIONS[@]}"; do
+    REGION_TASKS_ENABLED="$CLOUD_TASKS_ENABLED"
+    if [[ -z "$REGION_TASKS_ENABLED" ]]; then
+      REGION_TASKS_ENABLED="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json \
+        | node -e 'const s=JSON.parse(require("fs").readFileSync(0,"utf8"));const e=s.spec.template.spec.containers[0].env||[];process.stdout.write(e.find(v=>v.name==="CLOUD_TASKS_ENABLED")?.value||"")' 2>/dev/null || true)"
+    fi
+    if [[ "$REGION_TASKS_ENABLED" != "true" ]]; then
+      echo "❌ Xəta: ${REGION} üçün Cloud Tasks aktiv deyil. --cpu-throttling ilə fon işləri dayanar. CLOUD_TASKS_ENABLED=true təyin edin."
+      exit 1
+    fi
+    QUEUE_STATUS="$(gcloud tasks queues describe "${CLOUD_TASKS_QUEUE}" --project "${PROJECT_ID}" --location "${REGION}" --format='csv[no-heading](state,retryConfig.maxAttempts)' 2>/dev/null || true)"
+    QUEUE_STATE="${QUEUE_STATUS%%,*}"
+    QUEUE_ATTEMPTS="${QUEUE_STATUS##*,}"
+    if [[ "$QUEUE_STATE" != "RUNNING" || ! "$QUEUE_ATTEMPTS" =~ ^-?[0-9]+$ ]] ||
+       (( QUEUE_ATTEMPTS != -1 && QUEUE_ATTEMPTS < MIN_QUEUE_ATTEMPTS )); then
+      echo "❌ Xəta: ${REGION} növbəsi (${CLOUD_TASKS_QUEUE}) RUNNING olmalı və maxAttempts ən azı ${MIN_QUEUE_ATTEMPTS} olmalıdır. Hazırkı vəziyyət: ${QUEUE_STATUS:-tapılmadı}."
+      exit 1
+    fi
+    echo "✅ ${REGION} Cloud Tasks növbəsi hazırdır (maxAttempts=${QUEUE_ATTEMPTS})."
+  done
+fi
+
+echo "=== 2. Təmiz Docker Image Build (Google Cloud Build vasitəsilə) ==="
+# Lokal Docker tələb olunmur, birbaşa GCP Cloud Build üzərində təmiz build olunur
+gcloud builds submit --tag "${IMAGE_NAME}" .
 
 # Regions to deploy
 for REGION in "${TARGET_REGIONS[@]}"; do
@@ -122,7 +149,7 @@ for REGION in "${TARGET_REGIONS[@]}"; do
     REGION_SERVICE_ACCOUNT="${EU_SERVICE_ACCOUNT}"
     REGION_TASK_BASE_URL="${EU_INTERNAL_TASK_BASE_URL:-${INTERNAL_TASK_BASE_URL:-}}"
   fi
-  ENV_VARS="NODE_ENV=production##REQUIRE_REDIS=true##ENABLE_BUILD_ADAPTIVE_ROUTING=true##HELMER_SPLIT_VIEW=true##GEMINI_USE_VERTEX=true##GOOGLE_CLOUD_PROJECT=${PROJECT_ID}##GOOGLE_CLOUD_LOCATION=${LOCATION}##BUILD_VERTEX_LOCATION=${LOCATION}##GOOGLE_CLOUD_REGION=${REGION}"
+  ENV_VARS="NODE_ENV=production##REQUIRE_REDIS=true##ENABLE_BUILD_ADAPTIVE_ROUTING=true##HELMER_SPLIT_VIEW=true##GEMINI_USE_VERTEX=true##GOOGLE_CLOUD_PROJECT=${PROJECT_ID}##GOOGLE_CLOUD_LOCATION=${LOCATION}##BUILD_VERTEX_LOCATION=${LOCATION}##GOOGLE_CLOUD_REGION=${REGION}##AI_PLATFORM_DAILY_USD=${AI_PLATFORM_DAILY_USD}"
   if [[ "$CLOUD_TASKS_ENABLED" == "true" ]]; then
     if [[ -z "$REGION_TASK_BASE_URL" ]]; then
       REGION_TASK_BASE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format='value(status.url)' 2>/dev/null || true)"

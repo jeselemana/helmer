@@ -12,6 +12,8 @@ const queuedOwnerKey = ownerId => `helmer:research:queued:${createHash('sha256')
 const fgCountKey = jobId => `helmer:research:fg-count:${jobId}`;
 const LUA_DECR_FLOOR_ZERO = "local v = tonumber(redis.call('get', KEYS[1]) or '0'); if v <= 1 then redis.call('del', KEYS[1]); return 0 else return redis.call('decr', KEYS[1]) end";
 
+const STALE_JOB_GRACE_MS = 60_000;
+
 export class DistributedResearchService extends ResearchService {
   constructor({ jobStore, redis = null, pubsubHub = null, userRepository = undefined, authStore = undefined, recoveryIntervalMs = 60000, acceptNewJobs = true, ...options }) {
     super(options);
@@ -709,17 +711,18 @@ export class DistributedResearchService extends ResearchService {
           });
         }
         const casOutcome = await this.mutateCheckpoint(jobId, ownerId, (current) => {
+          // The store writes whatever is returned: omitting value would erase the job.
           if (!current || current.ownerId !== ownerId || current.status === 'deleted') {
-            return { result: 'not_found' };
+            return { value: current, result: 'not_found' };
           }
           if (terminal(current.status)) {
-            return { result: 'terminal' };
+            return { value: current, result: 'terminal' };
           }
           if (current.backgroundPromoted) {
-            return { result: 'already' };
+            return { value: current, result: 'already' };
           }
           if (current.status !== 'pending') {
-            return { result: 'running_now' };
+            return { value: current, result: 'running_now' };
           }
           return {
             value: { ...current, backgroundPromoted: true, updatedAt: Date.now() },
@@ -793,11 +796,40 @@ export class DistributedResearchService extends ResearchService {
     }
   }
 
+  // A dropped task leaves its job pending or running forever: workers refuse it after deadlineAt.
+  async settleStaleQueuedJob(remote, ownerId) {
+    if (!remote || remote.ownerId !== ownerId || !['pending', 'running'].includes(remote.status) || remote.completionPending ||
+        remote.dispatchMode !== 'cloud_tasks' || !remote.deadlineAt || Date.now() < remote.deadlineAt + STALE_JOB_GRACE_MS ||
+        !this.redis?.isReady) return remote;
+    try {
+      if (await this.redis.get(`helmer:research:lease:${remote.id}`)) return remote;
+      const settled = await this.mutateCheckpoint(remote.id, ownerId, current => {
+        if (!current || current.ownerId !== ownerId || current.status !== remote.status || current.completionPending ||
+            current.executionFence !== remote.executionFence) return { value: current, result: null };
+        const value = {
+          ...current, status: 'interrupted', dispatchState: 'settled', error: null,
+          prompt: null, strategyContext: null, taskContext: null, checkpoint: null, updatedAt: new Date().toISOString(),
+        };
+        return { value, result: value };
+      });
+      if (!settled) return await this.readCheckpoint(remote.id, ownerId);
+      await this.jobStore.removeActive?.({ id: settled.id, ownerId }).catch(() => {});
+      await this.chatRepository.patchResearchMessage?.(settled.chatId, ownerId, settled.id,
+        { status: 'interrupted', updatedAt: settled.updatedAt }, { executionFence: settled.executionFence }).catch(() => {});
+      await this.backgroundExecutionLimiter?.releaseUnowned({
+        ownerId, kind: 'research', operationId: settled.limitOperationId || settled.id,
+      }).catch(() => {});
+      return settled;
+    } catch {
+      return remote;
+    }
+  }
+
   async getJob(jobId, ownerId) {
     if (!ownerId || !/^[A-Za-z0-9_-]{1,80}$/.test(String(jobId || ''))) return null;
     const active = this.activeJobs.get(jobId);
     if (active && (!this.jobStore || active.status !== 'completed')) return super.getJob(jobId, ownerId);
-    const remote = await this.readCheckpoint(jobId, ownerId);
+    const remote = await this.settleStaleQueuedJob(await this.readCheckpoint(jobId, ownerId), ownerId);
     if (!remote) return super.getJob(jobId, ownerId);
     if (remote.ownerId !== ownerId || remote.status === 'deleted' || !isWithinGroundedRetention(remote.createdAt)) return null;
     const chat = remote.chatId ? await this.chatRepository.getById(remote.chatId, ownerId, { coalesce: false }) : null;

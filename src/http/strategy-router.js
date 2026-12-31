@@ -221,9 +221,9 @@ function getReqPrivacySnapshot(req) {
   return null;
 }
 
-export function readBuildGenerationExecution(repository, { ownerId = undefined, idempotencyKey = undefined, redis = undefined, storage = undefined } = {}) {
+export function readBuildGenerationExecution(repository, { ownerId = undefined, idempotencyKey = undefined, redis = undefined, storage = undefined, operation = "generate" } = {}) {
   return readExecutionStatus({
-    ownerId, idempotencyKey, operation: "generate", redis: redis || repository.redis,
+    ownerId, idempotencyKey, operation, redis: redis || repository.redis,
     locksDir: repository.strategiesDir ? path.join(path.dirname(repository.strategiesDir), ".strategy-locks") : null,
     storage, requireRedisAuthority: true,
   });
@@ -256,6 +256,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     saveOwnerBuildJob,
     readOwnerBuildJobs,
     listOwnerBuildJobs,
+    settleStaleQueuedJob,
     handleNoSubscribersDisconnect,
     getOrCreateGeneration,
     dispatchCloudTasksBuild,
@@ -1371,6 +1372,37 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
         });
       }
 
+      // Refinements of saved strategies survive a closed tab: the worker appends the version on its own.
+      if (effectiveKey && req.user && options.detachBuildOnDisconnect && options.cloudTasks?.isEnabled?.()) {
+        const refinePayload = { ...payload, idempotencyKey: effectiveKey };
+        const { savedRecord } = await observeBuild(req, "refining", refinePayload, req.securityContext?.signal, async (splitObserver) =>
+          dispatchCloudTasksBuild({
+            payload: refinePayload,
+            ownerId: req.ownerId,
+            user: req.user,
+            req,
+            language: resolveLanguage(req, payload.language),
+            modelImprovement: isModelImprovementEnabled(req),
+            privacySnapshot: getReqPrivacySnapshot(req),
+            jobType: "refine",
+            fingerprint,
+            refineTarget: existing,
+            splitAskContext: (await splitObserver?.askContext()) || "",
+          }), existing.id);
+        const escalatedToFlagship = Boolean(savedRecord.strategy?.orchestration?.escalatedToFlagship);
+        const responsePayload = {
+          strategy: publicRecord(savedRecord),
+          ...(escalatedToFlagship
+            ? { escalatedToFlagship: true, routingTier: "flagship" }
+            : (savedRecord.strategy?.orchestration?.buildMode === "auto"
+              ? { escalatedToFlagship: false, routingTier: "standard" }
+              : {})),
+        };
+        req.securityContext?.recordIdempotentResult?.(200, responsePayload);
+        if (!res.writableEnded && !res.destroyed) res.json(responsePayload);
+        return;
+      }
+
       const subscriberId = randomUUID();
       const result = await executeSharedRefinement({
         refineKey,
@@ -1476,9 +1508,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     const { ownerId } = req;
     const lookupJob = async () => req.user
       ? (await readOwnerBuildJobs(ownerId)).find(item => item.idempotencyKey === idempotencyKey) : null;
-    const initialJob = await lookupJob();
+    const initialJob = await settleStaleQueuedJob(ownerId, await lookupJob());
+    const isRefine = initialJob?.operation === "refine";
     const backend = await readBuildGenerationExecution(repository, {
-      ownerId, idempotencyKey, redis: options.redis, storage: options.leaseStorage,
+      ownerId, idempotencyKey, redis: options.redis, storage: options.leaseStorage, operation: isRefine ? "refine" : "generate",
     });
     if (backend.running || activeGenerations.has(`${ownerId}:${idempotencyKey}`) || initialJob?.status === "queued") {
       return res.json({
@@ -1493,8 +1526,10 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     const records = typeof repository.readTenant === "function"
       ? await repository.readTenant(ownerId, { coalesce: false })
       : await repository.readAll(ownerId);
-    const saved = records.find(record => record.ownerId === ownerId && record.clientSaveId === idempotencyKey &&
-      record.saveOrigin !== "manual" && !isExpiredGroundedStrategyRecord(record));
+    const saved = records.find(record => record.ownerId === ownerId && !isExpiredGroundedStrategyRecord(record) &&
+      (isRefine
+        ? record.versions?.some(version => version.clientSaveId === idempotencyKey)
+        : record.clientSaveId === idempotencyKey && record.saveOrigin !== "manual"));
     const cached = backend.result?.tracked;
     if (saved || (cached?.result && !cached.savedRecord && !isExpiredGroundedStrategyRecord(cached.result))) {
       await req.securityContext?.assertAuthorized?.();
@@ -1690,7 +1725,7 @@ export function createStrategyRouter(repository, learningLoop = null, options = 
     }
     await saveOwnerBuildJob(req.ownerId, {
       idempotencyKey,
-      operation: "generate",
+      operation: job?.operation || "generate",
       status: "cancelled",
       stage: "cancelled",
       dispatchState: "settled",

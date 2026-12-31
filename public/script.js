@@ -13046,6 +13046,42 @@ function retryInterruptedBuild(request) {
   return startGeneration({ ...request, idempotencyKey }, { freshAttempt: true });
 }
 
+// Refinements this tab is already waiting for.
+const watchedRefinements = new Set();
+
+function applyRefinedStrategy(record) {
+  if (!record?.strategy || state.savedId !== record.id || currentAbortController) return;
+  if (record.updatedAt === state.updatedAt) return;
+  state.strategy = record.strategy;
+  state.updatedAt = record.updatedAt;
+  state.versions = record.versions || state.versions;
+  render();
+}
+
+async function recoverRefinement(serverJob, signal, epoch, expectedUserId) {
+  const { idempotencyKey } = serverJob;
+  if (watchedRefinements.has(idempotencyKey) || isBuildFailureDismissed(idempotencyKey)) return;
+  watchedRefinements.add(idempotencyKey);
+  try {
+    const result = serverJob.status === "running"
+      ? await waitForBuildGeneration(idempotencyKey, signal, epoch, expectedUserId)
+      : serverJob;
+    if (!result || signal.aborted || isIdentityStale(epoch, expectedUserId)) return;
+    if (result.status === "completed") {
+      applyRefinedStrategy(result.savedStrategy);
+      showToast(t("ui.newStrategyVersionIsReady"));
+      await loadSavedStrategies();
+    } else if (["failed", "interrupted"].includes(result.status)) {
+      dismissBuildFailure(idempotencyKey);
+      showToast(buildRecoveryError(result).message, "error");
+    }
+  } catch {
+    // The next resume retries. The saved version stays available.
+  } finally {
+    watchedRefinements.delete(idempotencyKey);
+  }
+}
+
 let backgroundJobsResume = null;
 
 function resumeBackgroundJobs() {
@@ -13080,6 +13116,15 @@ async function recoverBackgroundJobs(signal) {
       if (!isCurrent()) return;
       const serverJobs = Array.isArray(serverData?.jobs) ? serverData.jobs : [];
       for (const sJob of serverJobs) {
+        if (sJob?.operation === "refine") {
+          if (sJob.idempotencyKey && ["running", "failed", "interrupted"].includes(sJob.status)) {
+            void recoverRefinement(sJob, signal, epoch, expectedUserId);
+          } else if (sJob.status === "completed" && sJob.savedId) {
+            const local = state.savedStrategies.find(strategy => strategy.id === sJob.savedId);
+            refreshArchive ||= !local || Date.parse(local.updatedAt) < sJob.completedAt - 60_000;
+          }
+          continue;
+        }
         const localGeneration = activeBuildGenerations.get(sJob?.idempotencyKey);
         if (!sJob?.idempotencyKey || (localGeneration && !localGeneration.signal.aborted)) continue;
         const recoverUnsaved = sJob.status === "completed" && !sJob.savedId;
@@ -16242,6 +16287,7 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
     (["faster", "neon"].includes(savedBuildMode) ? savedBuildMode : state.buildModel);
   const activeFasterThinking = (activeBuildMode === "faster" && state.strategy?.orchestration?.fasterThinkingLevel) ||
     state.buildFasterThinkingLevel;
+  watchedRefinements.add(refinementKey);
   try {
     const data = await api(path, {
       method: "POST",
@@ -16266,6 +16312,13 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
           buildMode: "neon",
         } : forceAuto ? { buildMode: "auto" } : {}),
       }),
+    }).catch(async (error) => {
+      // Without a server error code only the connection ended. The worker may still be running.
+      if (error?.name === "AbortError" || error?.code || !expectedUserId || path === "/api/strategy/refine") throw error;
+      const status = await waitForBuildGeneration(refinementKey, controller.signal, epoch, expectedUserId);
+      if (status?.status === "completed" && status.savedStrategy) return { strategy: status.savedStrategy };
+      if (["failed", "cancelled", "interrupted"].includes(status?.status)) throw buildRecoveryError(status);
+      throw error;
     });
     if (currentAbortController === controller) currentAbortController = null;
     if (isIdentityStale(epoch, expectedUserId) || controller.signal.aborted || getSplitBuildId() !== buildId) return;
@@ -16291,7 +16344,11 @@ async function requestRefinement(action, request, retryIdempotencyKey = null, we
     if (currentAbortController === controller) currentAbortController = null;
     if (error?.name === "AbortError" || controller.signal.aborted || isIdentityStale(epoch, expectedUserId)) return;
     if (activeBuildMode === BUILD_ASTRA_MODE && offerBuildAuto(error, () => requestRefinement(action, request, null, webSearch, scope, true), previousStatus)) return;
-    setError(error, () => requestRefinement(action, request, refinementKey, webSearch, scope, forceAuto), previousStatus);
+    // A coded error is final for this key. Reuse the key only when the outcome is unknown.
+    const retryKey = error?.code && path !== "/api/strategy/refine" ? null : refinementKey;
+    setError(error, () => requestRefinement(action, request, retryKey, webSearch, scope, forceAuto), previousStatus);
+  } finally {
+    watchedRefinements.delete(refinementKey);
   }
 }
 
@@ -17630,6 +17687,7 @@ function clearUserScopedWorkspaceState() {
   }
   if (typeof buildRecoveryControllers !== "undefined") buildRecoveryControllers.clear();
   if (typeof dismissedBuildFailures !== "undefined") dismissedBuildFailures.clear();
+  if (typeof watchedRefinements !== "undefined") watchedRefinements.clear();
   if (typeof progressTimer !== "undefined" && progressTimer) {
     clearInterval(progressTimer);
     progressTimer = null;

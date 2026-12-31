@@ -2,6 +2,7 @@ import express from "express";
 import { timingSafeEqual } from "node:crypto";
 import { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
+import { MAINTENANCE_OWNER } from "../services/infra/maintenance.js";
 import { acquireTaskLease } from "../services/infra/task-lease.js";
 import { buildAllowedOidcAudiences, normalizeTaskUrl } from "../services/infra/cloud-tasks.js";
 
@@ -48,6 +49,12 @@ const AskTaskPayloadSchema = z.object({
   ownerId: z.string().regex(OWNER_ID_RE),
   runId: z.string().regex(UUID_RE),
   chatId: z.string().regex(UUID_RE).optional(),
+  dispatchedAt: z.number().finite().optional(),
+}).strict();
+
+const MaintenanceTaskPayloadSchema = z.object({
+  ownerId: z.literal(MAINTENANCE_OWNER),
+  windowId: z.string().regex(/^[0-9]{1,20}$/),
   dispatchedAt: z.number().finite().optional(),
 }).strict();
 
@@ -160,6 +167,7 @@ export function createInternalTasksRouter({
   researchService = null,
   buildWorker = null,
   askWorker = null,
+  maintenance = null,
   isShuttingDown = () => false,
   leaseTtlSeconds = 75,
 } = {}) {
@@ -563,6 +571,22 @@ export function createInternalTasksRouter({
               taskName,
               lease,
             })
+        : null,
+    }).catch(next),
+  );
+
+  router.post("/maintenance-run", (req, res, next) =>
+    handleTaskRequest({
+      req,
+      res,
+      scope: "maintenance",
+      schema: MaintenanceTaskPayloadSchema,
+      resourceKey: "windowId",
+      executor: maintenance?.run
+        ? async ({ signal }) => {
+            await maintenance.run({ signal });
+            return { outcome: "completed" };
+          }
         : null,
     }).catch(next),
   );

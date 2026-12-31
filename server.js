@@ -64,7 +64,6 @@ import { configureProviderPolicy } from "./src/services/security/provider-policy
 import { CleanupQueue } from "./src/services/security/cleanup-queue.js";
 import { DurableStore } from "./src/services/security/durable-store.js";
 import { createRedisPubSubHub } from "./src/services/security/redis-pubsub-hub.js";
-import { runWithLeaderLock } from "./src/services/security/leader-lock.js";
 import { PrivacyPolicy } from "./src/services/security/privacy-policy.js";
 import { ResearchJobStore } from "./src/services/security/research-job-store.js";
 import { createRequireAdmin } from "./src/http/admin-authorization.js";
@@ -76,6 +75,7 @@ import { createResearchRouter } from "./src/http/research-router.js";
 import { createAgentService } from "./src/services/ai/agent-service.js";
 import { createAgentRouter } from "./src/http/agent-router.js";
 import { createCloudTasksService } from "./src/services/infra/cloud-tasks.js";
+import { createMaintenance } from "./src/services/infra/maintenance.js";
 import { createInternalTasksRouter } from "./src/http/internal-tasks-router.js";
 import { coordinateServerShutdown } from "./src/services/infra/shutdown.js";
 import { syncCoreStores } from "./src/services/infra/startup-sync.js";
@@ -432,22 +432,25 @@ async function syncAllStores() {
   });
 }
 
-// Periodic background check for expired account deletion (every 1 hour, leader-locked across replicas)
-const hourlyMaintenanceTimer = setInterval(() => {
-  void runWithLeaderLock({
-    redis,
-    key: "helmer:leader:hourly-maintenance",
-    ttlMs: 10 * 60 * 1000,
-    fn: async () => {
-      await refreshAdminIdentities().catch(() => {});
-      await userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore, agentService: agentAccountCleanup }).catch(() => {});
-      await guestRetention.prune().catch(() => {});
-      await strategyRepository.pruneInactiveGroundedData().catch(() => {});
-      await chatRepository.pruneInactiveGroundedData().catch(() => {});
-    },
-  }).catch(() => {});
+// Hourly expiry and retention work, leader-locked across replicas.
+const maintenance = createMaintenance({
+  redis,
+  cloudTasks,
+  steps: [
+    () => refreshAdminIdentities(),
+    () => userRepository.purgeExpiredAccounts({ strategyRepository, chatRepository, plannerRepository, legacyAccountData, aiLearningRepository, telemetryRepository, authStore, cleanupQueue, researchJobStore, agentService: agentAccountCleanup }),
+    () => guestRetention.prune(),
+    () => strategyRepository.pruneInactiveGroundedData(),
+    () => chatRepository.pruneInactiveGroundedData(),
+    () => cleanupQueue.process({ scheduled: true }),
+    () => buildCompletionEmails.run(),
+  ],
+});
+// Cloud Tasks runs this on user activity instead: idle instances have no CPU for timers.
+const hourlyMaintenanceTimer = cloudTasks.isEnabled() ? null : setInterval(() => {
+  void maintenance.run().catch(() => {});
 }, 60 * 60 * 1000);
-hourlyMaintenanceTimer.unref();
+hourlyMaintenanceTimer?.unref();
 
 // Keep ADMIN_USERNAMES allowlist synchronized across running replicas (every 5 minutes)
 const adminRefreshTimer = setInterval(() => {
@@ -473,6 +476,7 @@ app.use((req, res, next) => guestSession(req, res, next, { issueCookie: shouldIs
 app.use(createIdentityMiddleware({ authStore, userRepository }));
 app.use(enforcePendingRegistrationGate);
 app.use(privacyPolicy.middleware());
+app.use(maintenance.middleware);
 app.use((req, res, next) => {
   const rawPath = String(req.path || "");
   const normalizedPath = rawPath.replace(/\/{2,}/g, "/");
@@ -1314,6 +1318,7 @@ internalTasksHandler = createInternalTasksRouter({
   researchService,
   buildWorker: strategyRouter.buildWorker,
   askWorker,
+  maintenance,
   isShuttingDown: () => shuttingDown,
 });
 app.use("/api/agent", createAgentRouter({

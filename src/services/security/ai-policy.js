@@ -1040,7 +1040,7 @@ export class AiPolicy {
       return estimateProviderCostMicros(price, { ...usage, searchCalls: observedSearchCalls });
     };
     const day = new Date().toISOString().slice(0, 10), keys = [`security:budget:${day}:${context?.ownerId}`, `security:budget:${day}:global`];
-    const userLimit = Number(this.env.AI_USER_DAILY_USD || 5), globalLimit = Number(this.env.AI_PLATFORM_DAILY_USD || 100);
+    const userLimit = Number(this.env.AI_USER_DAILY_USD || 5), globalLimit = Number(this.env.AI_PLATFORM_DAILY_USD || 20);
     const guestIpLimit = Number(this.env.AI_GUEST_IP_DAILY_USD || userLimit);
     if (!(Number.isFinite(userLimit) && Number.isFinite(globalLimit) && Number.isFinite(guestIpLimit) && userLimit > 0 && globalLimit > 0 && guestIpLimit > 0)) throw fail('BUDGET_CONFIGURATION_INVALID');
     const ipBudgetKey = isGuestOwner && context?.ipKey ? `security:budget:${day}:guest-ip:${context.ipKey}` : null;

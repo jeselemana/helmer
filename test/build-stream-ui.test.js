@@ -474,3 +474,78 @@ test('grounded background jobs expire at the earliest timestamp across milliseco
   assert.equal(expired({ searchGrounded: true, startedAt: NaN, updatedAt: 'invalid' }, now), true);
   assert.equal(expired({ startedAt: cutoff }, now), false);
 });
+
+const refinement = source.slice(source.indexOf('async function requestRefinement('), source.indexOf('async function saveStrategy('));
+
+function refinementHarness(respond) {
+  const h = harness([]);
+  const toasts = [], posts = [], retries = [];
+  const saved = { id: 'saved-1', strategy: { title: 'Refined' }, updatedAt: '2026-12-31T10:00:00.000Z', versions: [{ versionNumber: 1 }, { versionNumber: 2 }] };
+  Object.assign(h.state, { savedId: 'saved-1', strategy: { title: 'Original' }, versions: [{ versionNumber: 1 }], savedStrategies: [], savedStrategiesLoaded: true, view: 'workspace' });
+  Object.assign(h.context, {
+    crypto, window: new EventTarget(), document: new EventTarget(),
+    getSplitBuildId: () => 'saved-1', showToast: (message, tone) => toasts.push([message, tone]),
+    setError(error, retry) { h.errors.push(error); retries.push(retry); },
+    backgroundResumeAbortControllers: new Set(), dismissedBuildFailures: new Set(),
+    isBuildFailureDismissed: key => h.context.dismissedBuildFailures.has(key),
+    dismissBuildFailure: key => h.context.dismissedBuildFailures.add(key),
+    currentOwnerId: () => 'a', loadBackgroundJobs: () => [], isExpiredGroundedBackgroundJob: () => false, renderRecentList() {},
+    async loadSavedStrategies() {},
+    async api(url, options = {}) {
+      if (url.endsWith('/refine')) posts.push(options.headers['Idempotency-Key']);
+      return respond(url, { saved, options });
+    },
+  });
+  vm.runInContext(refinement + '\n' + resume, h.context);
+  return { ...h, toasts, posts, retries, saved };
+}
+
+test('Refinement: a dropped connection waits for the worker and shows the saved version', async () => {
+  let reads = 0;
+  const h = refinementHarness((url, { saved }) => {
+    if (url.endsWith('/refine')) throw Object.assign(new Error('Gateway timeout'), { status: 524 });
+    return ++reads === 1 ? { status: 'running' } : { status: 'completed', strategy: saved.strategy, savedStrategy: saved };
+  });
+  await h.context.requestRefinement('custom', 'Sharpen it');
+  assert.equal(h.errors.length, 0);
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.state.strategy.title, 'Refined');
+  assert.equal(h.state.versions.length, 2);
+});
+
+test('Refinement: retry uses a new key after a final server error and the same key when the outcome is unknown', async () => {
+  let error = Object.assign(new Error('Timed out'), { status: 504, code: 'AI_TIMEOUT' });
+  const h = refinementHarness(url => {
+    if (url.endsWith('/refine')) throw error;
+    return { status: 'unknown' };
+  });
+  await h.context.requestRefinement('custom', 'Sharpen it');
+  await h.retries[0]();
+  assert.notEqual(h.posts[1], h.posts[0]);
+  error = new Error('Offline');
+  await h.retries[1]();
+  await h.retries[2]();
+  assert.equal(h.posts[3], h.posts[2]);
+});
+
+test('Refinement: returning to the app applies a finished background version and reports a failure once', async () => {
+  const h = refinementHarness((url, { saved, options }) => {
+    if (url.endsWith('/jobs/active')) return { jobs: [
+      { idempotencyKey: 'refine-running-key', operation: 'refine', status: 'running', background: true },
+      { idempotencyKey: 'refine-failed-key-1', operation: 'refine', status: 'failed', failure: { code: 'AI_TIMEOUT', status: 504 } },
+    ] };
+    assert.equal(options.headers['Idempotency-Key'], 'refine-running-key');
+    return { status: 'completed', strategy: saved.strategy, savedStrategy: saved };
+  });
+  await h.context.resumeBackgroundJobs();
+  await new Promise(setImmediate);
+  assert.equal(h.state.strategy.title, 'Refined');
+  assert.equal(h.context.backgroundJobs.length, 0);
+  assert.deepEqual(h.toasts, [
+    [TRANSLATIONS.en.ui.buildRecovery.AI_TIMEOUT, 'error'],
+    [TRANSLATIONS.en.ui.newStrategyVersionIsReady, undefined],
+  ]);
+  await h.context.resumeBackgroundJobs();
+  await new Promise(setImmediate);
+  assert.equal(h.toasts.filter(([, tone]) => tone === 'error').length, 1);
+});

@@ -1105,6 +1105,7 @@ test("Regression 1: Account A -> Logout -> Account B ensures complete frontend a
     activeAskReader: null,
     activeAskTypewriter: null,
     backgroundJobs: [{ id: "job_a", ownerId: "usr_a", status: "generating" }],
+    watchedRefinements: new Set(),
     strategyCount: { style: { display: "" }, textContent: "4" },
     recentList: { replaceChildren: () => {} },
     document: { querySelector: () => null, querySelectorAll: () => [{ remove() { sandbox.buildActionsRemoved = true; } }] },

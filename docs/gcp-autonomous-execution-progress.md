@@ -5,6 +5,13 @@
 > Current Phase: **Phase 6 — Released to Production (`us-central1` + `europe-west3`), Verified & Pushed to `origin/main`**
 >
 > **Billing change (2026-12-31):** the `--no-cpu-throttling` (instance-based billing) selections below are superseded. Authenticated background work now runs inside Cloud Tasks requests, so `scripts/deploy-cloudrun.sh` defaults to `--cpu-throttling` (request-based billing). In-process timers only get CPU while requests are being served.
+>
+> **Follow-up (2026-12-31):**
+> - Queues need `maxAttempts` >= 4 so the last retry (about 210s) outlasts the 180s owner lease of a crashed worker. The deploy script stops before building if a queue is missing, paused or below this, or if Cloud Tasks is disabled.
+> - Signed-in refinements of saved strategies run in Cloud Tasks and continue after the tab closes. They follow the Build rule: a passive disconnect uses one of the 8 hourly background slots, or stops the run when none is left.
+> - Hourly expiry and retention work runs as a Cloud Tasks request, triggered by user activity at most once an hour.
+> - Queued Builds settle as interrupted after 10 minutes, and dropped Research jobs one minute after their deadline.
+> - `AI_PLATFORM_DAILY_USD` is 20 (December peak was about $1.5 a day). `LOW` and `MEDIUM` Build stages time out after 300s.
 
 ---
 
@@ -195,7 +202,7 @@
 | **Upstash Redis** | Existing tier (`$0–$20/mo`) | **Existing tier (`$0–$20/mo`)** (hub multiplexing & `SCAN` reduce command/socket overhead) | `$10–$40/mo` | `$40–$120/mo` |
 | **Cloudflare R2** | Existing `$0.015/GB-mo` + Class A/B ops (`~$0–$5/mo`) | **`~$0–$5/mo`** (leader lock throttles redundant `ListObjectsV2` scans) | `~$5–$15/mo` | `~$15–$50/mo` |
 | **Cloud Logging & Monitoring** | Existing (`~$0–$5/mo`, first 50 GiB free) | **`~$0–$5/mo`** (`K_SERVICE` disables self-ping log noise) | `~$5–$15/mo` | `~$15–$45/mo` |
-| **Provider APIs (OpenAI / Vertex AI)** | Variable by usage (`AI_USER_DAILY_USD=5`, `AI_PLATFORM_DAILY_USD=100` caps) | **Unchanged** (no forced double-retries; `0` blind crash retries) | Variable by usage | Variable within platform caps |
+| **Provider APIs (OpenAI / Vertex AI)** | Variable by usage (`AI_USER_DAILY_USD=5`, `AI_PLATFORM_DAILY_USD=20` caps) | **Unchanged** (no forced double-retries; `0` blind crash retries) | Variable by usage | Variable within platform caps |
 
 ### D. Instant Rollback Plan
 
