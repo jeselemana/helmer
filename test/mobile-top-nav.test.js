@@ -67,6 +67,7 @@ test("the mobile workspace dock is only available on the Build and Ask start scr
     const splitWorkspace = { state: { open: false } };
     const mobileWorkspaceNav = document.getElementById("mobileWorkspaceNav");
     const mobileNewButton = null, sidebarBuildModeButton = null, sidebarAskModeButton = null, railModeToggleButton = null;
+    function syncHomeHolidayNotice() {}
     function setMode(mode) { state.mode = mode; syncMode(); }
     ${section("const glassMotions =", "\n")}
     ${section("function isHomePage()", "let lastDefaultSavedTime")}
