@@ -3,6 +3,8 @@
 > **Canonical Engineering Progress Document (Section 20)**
 > Updated: 2026-12-11
 > Current Phase: **Phase 6 — Released to Production (`us-central1` + `europe-west3`), Verified & Pushed to `origin/main`**
+>
+> **Billing change (2026-12-31):** the `--no-cpu-throttling` (instance-based billing) selections below are superseded. Authenticated background work now runs inside Cloud Tasks requests, so `scripts/deploy-cloudrun.sh` defaults to `--cpu-throttling` (request-based billing). In-process timers only get CPU while requests are being served.
 
 ---
 

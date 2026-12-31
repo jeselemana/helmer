@@ -98,8 +98,9 @@ US_MIN_INSTANCES="${US_MIN_INSTANCES:-0}"
 EU_MIN_INSTANCES="${EU_MIN_INSTANCES:-0}"
 MAX_INSTANCES="${MAX_INSTANCES:-10}"
 CONTAINER_CONCURRENCY="${CONTAINER_CONCURRENCY:-30}"
-# Phase A default: --no-cpu-throttling; Phase B switch: CPU_THROTTLING_FLAG=--cpu-throttling
-CPU_THROTTLING_FLAG="${CPU_THROTTLING_FLAG:---no-cpu-throttling}"
+# Request-based billing by default: background work runs in Cloud Tasks requests.
+# --no-cpu-throttling bills the whole instance lifetime, including idle time.
+CPU_THROTTLING_FLAG="${CPU_THROTTLING_FLAG:---cpu-throttling}"
 if [[ "$CPU_THROTTLING_FLAG" != "--no-cpu-throttling" && "$CPU_THROTTLING_FLAG" != "--cpu-throttling" ]]; then
   echo "❌ Xəta: CPU_THROTTLING_FLAG yalnız '--no-cpu-throttling' və ya '--cpu-throttling' ola bilər."
   exit 1
