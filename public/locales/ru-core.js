@@ -761,13 +761,13 @@ export default {
           "name": "Notion",
           "description": "Поиск и чтение страниц и баз данных, создание и обновление с вашего подтверждения."
         },
-        "microsoftWord": {
-          "name": "Microsoft Word",
-          "description": "Чтение и ссылки на документы Word (.docx)."
+        "oneDrive": {
+          "name": "OneDrive",
+          "description": "Чтение и ссылки на ваши файлы OneDrive."
         },
-        "microsoftExcel": {
-          "name": "Microsoft Excel",
-          "description": "Чтение таблиц и структурированных данных (.xlsx)."
+        "outlook": {
+          "name": "Outlook",
+          "description": "Чтение почты и календаря Outlook."
         }
       },
       "disableAction": "Отключить",

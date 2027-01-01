@@ -1655,8 +1655,8 @@ test("13. Dynamic Zero State cards use Personal Intelligence JSON, respect disab
   assert.match(agentJsSrc, /is-coming-soon/);
   assert.match(agentJsSrc, /buildGithubConnectorRow\(\)/);
   assert.match(agentJsSrc, /buildGoogleDriveConnectorRow\(\)/);
-  assert.match(agentJsSrc, /buildComingSoonRow\("microsoftWord"/);
-  assert.match(agentJsSrc, /buildComingSoonRow\("microsoftExcel"/);
+  assert.match(agentJsSrc, /buildComingSoonRow\("oneDrive"/);
+  assert.match(agentJsSrc, /buildComingSoonRow\("outlook"/);
   assert.match(i18nJs, /backgroundNote:\s*"Agent-də arxa fon əməliyyatları default olaraq aktivdir\."/);
   assert.match(i18nJs, /backgroundNote:\s*"Background operations are enabled by default in Agent\."/);
 });

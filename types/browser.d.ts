@@ -42,7 +42,7 @@ declare module "*/auth.js?v=1.1" {
   export const initializeAuthentication: typeof import("../public/auth.js").initializeAuthentication
   export const logout: typeof import("../public/auth.js").logout
 }
-declare module "*/i18n.js?v=8.16" {
+declare module "*/i18n.js?v=8.17" {
   export const t: typeof import("../public/i18n.js").t
   export const getLanguage: typeof import("../public/i18n.js").getLanguage
   export const LANGUAGES: typeof import("../public/i18n.js").LANGUAGES

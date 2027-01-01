@@ -777,13 +777,13 @@ export const TRANSLATIONS = {
             name: "Notion",
             description: "Səhifələri və database-ləri oxumaq, təsdiqinizlə yaratmaq və yeniləmək üçün.",
           },
-          microsoftWord: {
-            name: "Microsoft Word",
-            description: "Word sənədlərini (.docx) oxumaq və istinad etmək üçün.",
+          oneDrive: {
+            name: "OneDrive",
+            description: "OneDrive fayllarınızı oxumaq və istinad etmək üçün.",
           },
-          microsoftExcel: {
-            name: "Microsoft Excel",
-            description: "Cədvəlləri və strukturlaşdırılmış datanı (.xlsx) oxumaq üçün.",
+          outlook: {
+            name: "Outlook",
+            description: "Outlook e-poçtlarını və təqvimini oxumaq üçün.",
           },
         },
         disableAction: "Deaktiv et",
@@ -2516,13 +2516,13 @@ export const TRANSLATIONS = {
             name: "Notion",
             description: "Search and read pages and databases, and create or update with your approval.",
           },
-          microsoftWord: {
-            name: "Microsoft Word",
-            description: "Read and reference Word documents (.docx).",
+          oneDrive: {
+            name: "OneDrive",
+            description: "Read and reference your OneDrive files.",
           },
-          microsoftExcel: {
-            name: "Microsoft Excel",
-            description: "Read spreadsheets, tables, and structured data (.xlsx).",
+          outlook: {
+            name: "Outlook",
+            description: "Read your Outlook email and calendar.",
           },
         },
         disableAction: "Disable",

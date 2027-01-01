@@ -761,13 +761,13 @@ export default {
           "name": "Notion",
           "description": "Sayfaları ve veritabanlarını okumak, onayınızla oluşturmak ve güncellemek için."
         },
-        "microsoftWord": {
-          "name": "Microsoft Word",
-          "description": "Word belgelerini (.docx) okumak ve referans almak için."
+        "oneDrive": {
+          "name": "OneDrive",
+          "description": "OneDrive dosyalarınızı okumak ve referans almak için."
         },
-        "microsoftExcel": {
-          "name": "Microsoft Excel",
-          "description": "Tabloları ve yapılandırılmış verileri (.xlsx) okumak için."
+        "outlook": {
+          "name": "Outlook",
+          "description": "Outlook e-postalarınızı ve takviminizi okumak için."
         }
       },
       "disableAction": "Devre dışı bırak",

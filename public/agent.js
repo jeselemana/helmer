@@ -27,8 +27,8 @@ const THIRD_PARTY_CONNECTORS = Object.freeze([
   { id: "google-drive", i18nKey: "googleDrive", brandKey: "googleDrive", active: true },
   { id: "gmail", i18nKey: "gmail", brandKey: "gmail", active: true },
   { id: "notion", i18nKey: "notion", brandKey: "notion", active: true },
-  { id: "microsoftWord", i18nKey: "microsoftWord", brandKey: "microsoftWord", active: false },
-  { id: "microsoftExcel", i18nKey: "microsoftExcel", brandKey: "microsoftExcel", active: false },
+  { id: "oneDrive", i18nKey: "oneDrive", brandKey: "oneDrive", active: false },
+  { id: "outlook", i18nKey: "outlook", brandKey: "outlook", active: false },
 ]);
 const EXTERNAL_CONNECTOR_IDS = Object.freeze(["github", "google-drive", "gmail", "notion"]);
 const CONNECTOR_DOCKED_QUERY = "(min-width: 1200px)";
@@ -269,28 +269,22 @@ function createThirdPartyBrandSvg(key, size = 21) {
     return notionSvg;
   }
 
-  if (key === "microsoftWord") {
-    const wordSvg = makeBrandSvg("0 0 32 32", size);
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 3, width: 20, height: 6.5, rx: 1.5, fill: "#41A5EE" });
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 9.5, width: 20, height: 6.5, fill: "#2B7CD3" });
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 16, width: 20, height: 6.5, fill: "#185ABD" });
-    appendSvgEl(wordSvg, "rect", { x: 9, y: 22.5, width: 20, height: 6.5, rx: 1.5, fill: "#103F91" });
-    appendSvgEl(wordSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#185ABD" });
-    appendSvgEl(wordSvg, "path", { d: "M6.6 11.4h1.75l1.15 5.45 1.35-5.45h1.55l1.35 5.45 1.15-5.45h1.7l-1.95 8.95h-1.6l-1.42-5.4-1.42 5.4H8.6z", fill: "#FFFFFF" });
-    return wordSvg;
+  if (key === "oneDrive") {
+    const oneDriveSvg = makeBrandSvg("0 0 32 32", size);
+    appendSvgEl(oneDriveSvg, "path", { d: "M9.6 12.4a8 8 0 0 1 13.9 1.9L12 20z", fill: "#0364B8" });
+    appendSvgEl(oneDriveSvg, "path", { d: "M9.6 12.4A7.2 7.2 0 0 0 3.3 23L15 18z", fill: "#0078D4" });
+    appendSvgEl(oneDriveSvg, "path", { d: "M23.5 14.3a6 6 0 0 1 5 9L17 18z", fill: "#1490DF" });
+    appendSvgEl(oneDriveSvg, "path", { d: "M3.3 23c1.2 1.6 3 2.5 5 2.5h15.4c2.1 0 3.9-.8 4.8-2.2L17 16.5z", fill: "#28A8EA" });
+    return oneDriveSvg;
   }
 
-  const excelSvg = makeBrandSvg("0 0 32 32", size);
-  appendSvgEl(excelSvg, "path", { d: "M10.5 3h17A1.5 1.5 0 0 1 29 4.5V9.5H9V4.5A1.5 1.5 0 0 1 10.5 3Z", fill: "#21A366" });
-  appendSvgEl(excelSvg, "rect", { x: 19, y: 3, width: 10, height: 6.5, rx: 1.5, fill: "#33C481" });
-  appendSvgEl(excelSvg, "rect", { x: 9, y: 9.5, width: 10, height: 6.5, fill: "#107C41" });
-  appendSvgEl(excelSvg, "rect", { x: 19, y: 9.5, width: 10, height: 6.5, fill: "#21A366" });
-  appendSvgEl(excelSvg, "rect", { x: 9, y: 16, width: 10, height: 6.5, fill: "#185C37" });
-  appendSvgEl(excelSvg, "rect", { x: 19, y: 16, width: 10, height: 6.5, fill: "#107C41" });
-  appendSvgEl(excelSvg, "path", { d: "M9 22.5h20v5a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 9 27.5Z", fill: "#185C37" });
-  appendSvgEl(excelSvg, "rect", { x: 3, y: 8, width: 15, height: 16, rx: 2, fill: "#107C41" });
-  appendSvgEl(excelSvg, "path", { d: "M7.2 11.4h1.95l1.35 2.75 1.35-2.75h1.9l-2.2 4.35 2.3 4.6h-1.95l-1.45-2.95-1.45 2.95H7.1l2.3-4.6z", fill: "#FFFFFF" });
-  return excelSvg;
+  const outlookSvg = makeBrandSvg("0 0 32 32", size);
+  appendSvgEl(outlookSvg, "rect", { x: 11, y: 5, width: 17, height: 15, rx: 1.5, fill: "#0364B8" });
+  appendSvgEl(outlookSvg, "path", { d: "M10 14h19v11.5a1.5 1.5 0 0 1-1.5 1.5h-16a1.5 1.5 0 0 1-1.5-1.5z", fill: "#28A8EA" });
+  appendSvgEl(outlookSvg, "path", { d: "m10 15 9.5 6.5L29 15v2l-9.5 6.5L10 17z", fill: "#0078D4" });
+  appendSvgEl(outlookSvg, "rect", { x: 3, y: 9, width: 15, height: 15, rx: 2, fill: "#0F6CBD" });
+  appendSvgEl(outlookSvg, "path", { d: "M10.5 12.6c2.5 0 4.2 1.6 4.2 3.9s-1.7 3.9-4.2 3.9-4.2-1.6-4.2-3.9 1.7-3.9 4.2-3.9zm0 1.7c-1.3 0-2.1.9-2.1 2.2s.8 2.2 2.1 2.2 2.1-.9 2.1-2.2-.8-2.2-2.1-2.2z", fill: "#FFFFFF" });
+  return outlookSvg;
 }
 
 function prefersReducedMotion() {
@@ -4457,8 +4451,8 @@ export function createAgentWorkspace({
       ...(isUnlinked("google-drive") ? [buildGoogleDriveConnectorRow()] : []),
       ...(isUnlinked("gmail") ? [buildGmailConnectorRow()] : []),
       ...(isUnlinked("notion") ? [buildNotionConnectorRow()] : []),
-      buildComingSoonRow("microsoftWord", createThirdPartyBrandSvg("microsoftWord", 22)),
-      buildComingSoonRow("microsoftExcel", createThirdPartyBrandSvg("microsoftExcel", 22)),
+      buildComingSoonRow("oneDrive", createThirdPartyBrandSvg("oneDrive", 22)),
+      buildComingSoonRow("outlook", createThirdPartyBrandSvg("outlook", 22)),
     ]);
     blocks.push(helmerSection, thirdPartySection);
 

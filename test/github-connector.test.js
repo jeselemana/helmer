@@ -790,8 +790,8 @@ test("Agent UI: @ menu keyboard/click flow, Connected N apps minimal logo-only p
     assert.equal(options[1].disabled, false); // Google Drive
     assert.equal(options[2].disabled, false); // Gmail
     assert.equal(options[3].disabled, false); // Notion
-    assert.equal(options[4].disabled, true);  // Microsoft Word
-    assert.equal(options[5].disabled, true);  // Microsoft Excel
+    assert.equal(options[4].disabled, true);  // OneDrive
+    assert.equal(options[5].disabled, true);  // Outlook
 
     // Escape closes dropdown
     input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

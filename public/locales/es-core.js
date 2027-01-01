@@ -761,13 +761,13 @@ export default {
           "name": "Notion",
           "description": "Buscar y leer páginas y bases de datos, y crear o actualizar con tu aprobación."
         },
-        "microsoftWord": {
-          "name": "Microsoft Word",
-          "description": "Leer y referenciar documentos de Word (.docx)."
+        "oneDrive": {
+          "name": "OneDrive",
+          "description": "Leer y referenciar tus archivos de OneDrive."
         },
-        "microsoftExcel": {
-          "name": "Microsoft Excel",
-          "description": "Leer hojas de cálculo, tablas y datos estructurados (.xlsx)."
+        "outlook": {
+          "name": "Outlook",
+          "description": "Leer tu correo y calendario de Outlook."
         }
       },
       "disableAction": "Desactivar",
