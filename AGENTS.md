@@ -175,6 +175,71 @@ When `!req.user` (anonymous guest session), the user is strictly treated as Unre
 - Use mock transports and isolated storage for tests. Never send real test emails to users.
 - Build Execution Summary uses only server-observed execution and successful Archive completion timestamps, never enqueue, retry or delivery time. Render the localized picker labels, mask automatic model and reasoning choices as Auto, and never expose provider IDs, prompts, usage or costs. Use a known account timezone or explicit UTC and mark missing values unavailable. Preserve the full-width 50px pill CTA, plain text alternative and authenticated result link.
 
+### 15. Protected Cloud Run Configuration, Deployment Conditions & Cost Guardrails (OWNER APPROVAL REQUIRED)
+
+This section is a protected, mandatory condition. It exists because instance-based billing and an always-on instance caused a large, avoidable bill in December 2026.
+
+#### 15.1 Stop-and-confirm rule
+
+- **Never change the configuration below without the project owner's explicit prior approval.** This covers live Google Cloud resources, deployment scripts, Dockerfile, environment variables and application code that depends on them.
+- **Stop before acting and ask for clarification** whenever a task would violate this section, or could create new or higher infrastructure or provider cost, even if the effect is only possible or uncertain. Do not infer approval from the wording of a task, from autonomous or autopilot mode, from a general "deploy" or "fix" request, or from an earlier approval.
+- The request for approval must state the exact change, why it is needed, the expected monthly cost effect with assumptions, the reliability trade-off and the rollback. Wait for an explicit answer. Approval covers only the change described.
+- If the live configuration differs from this section, report the drift and ask. Do not silently correct or preserve it.
+- Read-only inspection needs no approval.
+
+#### 15.2 Required Cloud Run configuration
+
+Service `marketify-ai`, regions `us-central1` and `europe-west3`:
+
+| Setting | Required value |
+|---|---|
+| Billing | Request-based (`--cpu-throttling`). Never `--no-cpu-throttling`. |
+| Minimum instances | `0` at both service and revision level. No manual scaling. |
+| Maximum instances | `10` per revision; service-level limit `20` |
+| Resources | `2` vCPU, `2Gi` memory, startup CPU boost, no GPU or sidecars |
+| Concurrency / timeout | `30` / `3600s` |
+| Traffic | 100% to the latest ready revision, no tagged revisions |
+| Probes | Startup `/api/health`, readiness `/ready`, liveness `/live` |
+| Background execution | `CLOUD_TASKS_ENABLED=true`; queue and `INTERNAL_TASK_BASE_URL` in the service's own region |
+| Task queue `helmer-background-tasks` | `RUNNING`, `maxAttempts` at least `4`, backoff 30–180s |
+| AI budget | `AI_PLATFORM_DAILY_USD=20`, `AI_USER_DAILY_USD=5` |
+
+Do not roll back to a revision with different billing or minimum-instance settings; `us-central1` revisions `00082`–`00087` keep one instance always running.
+
+#### 15.3 Deployment conditions
+
+- Deploy only with the owner's approval for that deployment, using `scripts/deploy-cloudrun.sh` from an up-to-date `origin/main`, after the gates in Section 1.
+- Never bypass, weaken or remove the script's Cloud Tasks and queue preflight checks. Do not deploy through another path, such as a Cloud Build trigger or a manual `gcloud` command, that skips them.
+- Do not override the script's capacity, billing or budget defaults through environment variables without approval.
+- After deployment, verify both regions against the table above, check `/live` and `/ready`, and report any difference.
+
+#### 15.4 Demand-driven execution
+
+- Background work must start only from user activity and run inside a request, normally a Cloud Tasks request. Do not add work that depends on CPU outside requests, such as timers or detached promises, as its only execution path.
+- Do not add always-on workers, Cloud Scheduler jobs, uptime or keep-alive pings, or polling that wakes idle instances without approval.
+
+#### 15.5 Changes that always require confirmation
+
+Includes, but is not limited to: new or larger Google Cloud services and resources (load balancers, VPC connectors, Cloud Run Jobs, databases, regions); changes to scaling, CPU, memory, timeouts, queue rates or retries; new or more frequent scheduled, polling or retry behaviour; higher AI budgets, quotas or model tiers; more verbose or longer-retained logging; and changes to artifact or storage retention.
+
+#### 15.6 Protected commits (never revert without owner approval)
+
+These commits keep production demand-driven, affordable and safe for user tasks:
+
+| Commit | What it protects | Effect of reverting |
+|---|---|---|
+| `5f20c28` | Agent, Research and Build background work runs in Cloud Tasks | Work depends on CPU outside requests and is lost under request-based billing |
+| `aaf5553` | Lease handoff from the API request to Research and Build workers | Workers find the lease busy and tasks stall or fail |
+| `efe142a` | Signed-in Ask background work runs in Cloud Tasks | Replies can be lost after the user leaves |
+| `af77733` | Merge that brought the Cloud Tasks workers into `main` | Removes the whole worker architecture |
+| `10ffd09` | No repeated legacy migrations or full R2 bucket scans on cold start | Slower, costlier cold starts with scale-to-zero |
+| `df330ae` | Request-based billing as the deploy default | Redeploys restore instance-based billing and idle charges |
+| `2bb32e9` | Refinement durability, dropped-job recovery, Research record safety, demand-driven maintenance, deploy preflight and AI budget | Task loss, stuck jobs, unguarded deploys and higher spend ceilings |
+
+- Do not `git revert`, reset, drop, squash away or force-push over these commits, and do not undo their protected behaviour by hand, including while resolving merge conflicts.
+- A request to roll back, restore an earlier version or bisect into production that would remove any of them must stop for confirmation under 15.1.
+- Forward changes to the same code must preserve the protected behaviour and its tests.
+
 ## Five-language release policy
 
 Helmer supports Azərbaycan dili (`az`), English (`en`), Türkçe (`tr`), neutral international Español (`es`) and Русский (`ru`). Every developer and AI coding agent must deliver every new or changed feature, component, message, notification, error, email, document, accessibility label, legal text and other user-visible copy in all five languages in the same change. Keep official product names unchanged. Hardcoded user-facing strings and reliance on fallback to hide missing translations are prohibited.
