@@ -1449,6 +1449,10 @@ button.agent-connector-row:active {
   color: var(--text-secondary);
 }
 
+.agent-capability:last-child {
+  border-bottom: 0;
+}
+
 .agent-capability svg {
   flex-shrink: 0;
 }

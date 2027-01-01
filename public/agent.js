@@ -4053,7 +4053,7 @@ export function createAgentWorkspace({
     const active = externals.filter(({ info }) => info.isConnected);
     const isSelectable = (id) => CONNECTOR_IDS.includes(id) || linked.some((entry) => entry.id === id);
     if (expandedConnectorId && !isSelectable(expandedConnectorId)) expandedConnectorId = null;
-    const defaultConnectorId = linked[0]?.id || CONNECTOR_IDS[0];
+    const defaultConnectorId = linked[0]?.id || null;
     const selectedId = () => expandedConnectorId || defaultConnectorId;
 
     const moduleIcon = (id) => createSvgIcon(CONNECTOR_MODULE_ICONS[id].map((d) => ({ d })), 19, "0 0 24 24", 1.6);
@@ -4253,8 +4253,32 @@ export function createAgentWorkspace({
       body.appendChild(actions);
     };
 
+    // Docked panel default while no app is linked: invite the user to connect one.
+    const renderConnectCard = () => {
+      const body = el("div", "agent-connectors-panel-body");
+      const title = el("h3", "agent-connectors-panel-title", t("agent.connectors.connectCardTitle"));
+      const list = el("ul", "agent-capability-list");
+      for (const id of EXTERNAL_CONNECTOR_IDS) {
+        const info = describeExternalConnector(id);
+        const item = el("li", "agent-capability");
+        item.append(
+          iconTile(createThirdPartyBrandSvg(info.brand, 20)),
+          el("span", "agent-capability-label", t(`agent.connectors.thirdParty.${info.i18nKey}.name`)),
+          pill(t("agent.connectors.connectAction"), "agent-connector-connect-btn", info.startConnect, info.busy, `connector-panel-connect-${id}`)
+        );
+        list.appendChild(item);
+      }
+      body.append(title, el("p", "agent-connectors-panel-desc", t("agent.connectors.connectCardDescription")), list);
+      panel.setAttribute("aria-label", title.textContent || "");
+      panel.replaceChildren(body);
+    };
+
     const renderPanel = ({ swap = false } = {}) => {
       const id = selectedId();
+      if (!id) {
+        renderConnectCard();
+        return;
+      }
       const isModule = CONNECTOR_IDS.includes(id);
       const info = isModule ? null : describeExternalConnector(id);
       const body = el("div", `agent-connectors-panel-body${swap ? " is-swapping" : ""}`);

@@ -605,6 +605,8 @@ export default {
       "title": "Permisos y conectores",
       "subtitle": "Tú decides qué puede ver y hacer Agent.",
       "summaryNone": "Aún no hay aplicaciones conectadas",
+      "connectCardTitle": "Conecta una aplicación",
+      "connectCardDescription": "Conecta las aplicaciones que usas para que Agent pueda hacer más por ti.",
       "summaryNote": "Los cambios y envíos en apps externas requieren tu aprobación.",
       "capabilitiesTitle": "Qué puede hacer Agent",
       "capabilities": {

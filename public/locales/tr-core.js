@@ -605,6 +605,8 @@ export default {
       "title": "İzinler ve Bağlantılar",
       "subtitle": "Agent'ın neyi görebileceğine ve yapabileceğine siz karar verirsiniz.",
       "summaryNone": "Henüz uygulama bağlanmadı",
+      "connectCardTitle": "Uygulama bağlayın",
+      "connectCardDescription": "Agent sizin için daha fazlasını yapabilsin diye kullandığınız uygulamaları bağlayın.",
       "summaryNote": "Harici uygulamalarda değişiklik ve gönderme yalnızca onayınızla.",
       "capabilitiesTitle": "Agent neler yapabilir",
       "capabilities": {

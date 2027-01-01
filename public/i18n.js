@@ -621,6 +621,8 @@ export const TRANSLATIONS = {
         title: "İcazələr və Bağlantılar",
         subtitle: "Agent-in nəyi görə və edə biləcəyini siz müəyyən edirsiniz.",
         summaryNone: "Hələ tətbiq qoşulmayıb",
+        connectCardTitle: "Tətbiq qoşun",
+        connectCardDescription: "Agent sizin üçün daha çox iş görsün deyə istifadə etdiyiniz tətbiqləri qoşun.",
         summaryNote: "Xarici tətbiqlərdə dəyişiklik və göndərmə yalnız təsdiqinizlə.",
         capabilitiesTitle: "Agent nə edə bilər",
         capabilities: {
@@ -2358,6 +2360,8 @@ export const TRANSLATIONS = {
         title: "Permissions & Connectors",
         subtitle: "You decide what Agent can see and do.",
         summaryNone: "No apps connected yet",
+        connectCardTitle: "Connect an app",
+        connectCardDescription: "Connect the apps you use so Agent can do more for you.",
         summaryNote: "Changes and sending in external apps need your approval.",
         capabilitiesTitle: "What Agent can do",
         capabilities: {
