@@ -1646,7 +1646,7 @@ test("13. Dynamic Zero State cards use Personal Intelligence JSON, respect disab
   }
   const agentJsSrc = await fs.readFile(path.join(process.cwd(), "public/agent.js"), "utf8");
   assert.match(agentJsSrc, /agent-connectors-section/);
-  assert.match(agentJsSrc, /agent-connectors-grid-3/);
+  assert.match(agentJsSrc, /agent-connectors-panel/);
   assert.match(agentJsSrc, /const CONNECTOR_IDS = \["build", "planner", "ask"\];/);
   assert.match(agentJsSrc, /if \(id !== "ask"\)/);
   assert.match(agentJsSrc, /agent\.connectors\.backgroundNote/);
@@ -2181,8 +2181,8 @@ test("17. P1 #5, #6, #7, #9 & P2 #10-14: connector cleanup, Ask research isolati
   assert.match(agentJs, /cleanDisplayTitle\(item\.title\)/);
   assert.doesNotMatch(agentJs, /newBtn\.title\s*=/);
   assert.match(agentCss, /\.workspace\.workspace-agent:has\(\.ask-shell\.is-empty\)/);
-  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.4"/);
-  assert.match(indexHtml, /href="\/agent\.css\?v=1\.3"/);
+  assert.match(scriptJs, /from "\.\/agent\.js\?v=1\.5"/);
+  assert.match(indexHtml, /href="\/agent\.css\?v=1\.4"/);
   assert.doesNotMatch(agentJs, /agent-ghost-btn is-danger/);
   assert.match(agentJs, /agent-zero-cards-wrap/);
   assert.match(agentJs, /\[\.\.\.cards, appsCard\]/);

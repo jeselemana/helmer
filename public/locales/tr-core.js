@@ -603,7 +603,29 @@ export default {
     },
     "connectors": {
       "title": "İzinler ve Bağlantılar",
-      "subtitle": "Agent'ın Helmer içinde ve bağlı uygulamalarda erişim izinlerini yönetin.",
+      "subtitle": "Agent'ın neyi görebileceğine ve yapabileceğine siz karar verirsiniz.",
+      "summaryNone": "Henüz uygulama bağlanmadı",
+      "summaryNote": "Harici uygulamalarda değişiklik ve gönderme yalnızca onayınızla.",
+      "capabilitiesTitle": "Agent neler yapabilir",
+      "capabilities": {
+        "githubRead": "Depoları okumak",
+        "githubWrite": "Kodu değiştirmek",
+        "driveRead": "Seçili dosyaları okumak",
+        "driveWrite": "Dosyaları değiştirmek",
+        "gmailRead": "E-postaları okumak",
+        "gmailSend": "E-posta göndermek",
+        "notionRead": "Sayfaları okumak",
+        "notionWrite": "Sayfa oluşturmak ve güncellemek"
+      },
+      "permission": {
+        "allowed": "İzinli",
+        "ask": "Onayla",
+        "unavailable": "Mümkün değil"
+      },
+      "access": {
+        "gmail": "Onayla oku ve gönder",
+        "notion": "Oku · Onayla güncelle"
+      },
       "backgroundNote": "Agent'da arka plan işlemleri varsayılan olarak etkindir.",
       "openButton": "İzinler ve Bağlantılar",
       "activeCount": "{active}/{total}",
@@ -715,8 +737,9 @@ export default {
       },
       "connectedAppsMenuLabel": "Bağlı uygulamalar",
       "sections": {
-        "helmer": "Helmer",
-        "thirdParty": "Üçüncü taraf"
+        "connected": "Bağlı",
+        "helmer": "Helmer içinde",
+        "thirdParty": "Ekleyebilecekleriniz"
       },
       "thirdParty": {
         "github": {
@@ -745,25 +768,23 @@ export default {
           "description": "Tabloları ve yapılandırılmış verileri (.xlsx) okumak için."
         }
       },
-      "enableAction": "Etkinleştir",
       "disableAction": "Devre dışı bırak",
-      "configureAction": "Ayarlar",
       "accessToggle": "Modül erişimi",
-      "approvalTitle": "“Onay bekliyor” mekanizmasını kullan",
-      "approvalOnTitle": "Açık · Önerilen",
+      "approvalTitle": "İşlemden önce",
+      "approvalOnTitle": "Her zaman sor",
       "approvalOnDesc": "Yazma ve düzenleme işlemlerinden önce sohbette onay kartı gösterilsin.",
-      "approvalOffTitle": "Kapalı · Doğrudan uygulama",
+      "approvalOffTitle": "Otomatik",
       "approvalOffDesc": "Bu modüldeki işlemler ek onay beklemeden doğrudan uygulansın.",
       "savedToast": "İzin ayarı güncellendi.",
       "saveError": "İzin ayarı kaydedilemedi.",
       "blockedNotice": "{names} şu anda kapalı. Bu işlem için Connectors bölümünden etkinleştirin.",
       "items": {
         "build": {
-          "name": "Build Access",
+          "name": "Build",
           "description": "Brief'leri okumak ve izin verilirse düzenlemek."
         },
         "planner": {
-          "name": "Planner Access",
+          "name": "Planner",
           "description": "Görevleri okumak, oluşturmak ve güncellemek."
         },
         "research": {
@@ -771,7 +792,7 @@ export default {
           "description": "Araştırmaları başlatmak ve sonuçları almak."
         },
         "ask": {
-          "name": "Ask Access",
+          "name": "Ask",
           "description": "Ask sohbet geçmişini ve kişiselleştirme notlarını okumak."
         }
       }

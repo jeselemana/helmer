@@ -62,5 +62,5 @@ test("home holiday notice uses safe DOM construction, home-only gating, and perm
   assert.ok(style.includes("@media (prefers-reduced-motion: no-preference)"));
 
   assert.ok(html.includes('/style.css?v=9.36'));
-  assert.ok(html.includes('/script.js?v=9.36'));
+  assert.ok(html.includes('/script.js?v=9.37'));
 });

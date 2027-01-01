@@ -5,7 +5,7 @@ import { readUploadedFileAsData as readFileAsData } from "./file-utils.js";
 import { authRequest, cancelGoogleOneTap, initializeAuthentication, logout } from "./auth.js?v=1.1";
 import { PRESET_PROMPTS, getPresetPrompts } from "./preset-prompts.js";
 import { createSplitWorkspace, isSplitBuildActive, readSplitCheckpoint, SPLIT_ASK_MODEL, SPLIT_CHECKPOINT_KEY, splitStatusQuestion } from "./split-view.js";
-import { createAgentWorkspace } from "./agent.js?v=1.4";
+import { createAgentWorkspace } from "./agent.js?v=1.5";
 import {
   t,
   getLanguage, LANGUAGES, nextLanguage, isLanguage, localeFor,
@@ -13,7 +13,7 @@ import {
   formatDate as i18nFormatDate,
   formatTime as i18nFormatTime,
   TRANSLATIONS,
-} from "./i18n.js?v=8.16";
+} from "./i18n.js?v=8.17";
 
 
 const workspaceRoot = /** @type {HTMLElement | null} */ (document.querySelector("#workspace"));

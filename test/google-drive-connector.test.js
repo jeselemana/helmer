@@ -1082,8 +1082,18 @@ test("Google Drive UI: Connect/Manage modal, Picker, XSS-safe filenames, @ menu,
     assert.ok(driveCard);
     assert.equal(root.querySelectorAll(".is-coming-soon").length, 2);
 
-    // Open Manage modal -> XSS filename is rendered strictly as textContent (zero <img>)
-    const manageBtn = driveCard.querySelector("button");
+    // Open the detail panel, then Manage modal -> XSS filename is rendered strictly as textContent (zero <img>)
+    driveCard.querySelector("button").click();
+    const panel = root.querySelector(".agent-connectors-panel");
+    // Drive reads are approval-gated server-side, so the panel must never claim unconditional access.
+    assert.deepEqual(
+      [...panel.querySelectorAll(".agent-capability-badge")].map((node) => node.textContent),
+      ["Ask first", "Not possible"]
+    );
+    panel.querySelector(".agent-connectors-close").click();
+    assert.equal(root.querySelector(".agent-connectors-layout.is-open"), null);
+    driveCard.querySelector("button").click();
+    const manageBtn = root.querySelector(".agent-connectors-panel .agent-connector-manage-btn");
     manageBtn.click();
     await new Promise((r) => setTimeout(r, 15));
     const modal = root.querySelector(".agent-gdrive-modal");
@@ -1136,6 +1146,7 @@ test("Google Drive UI: Connect/Manage modal, Picker, XSS-safe filenames, @ menu,
     ws.openConnectors("google-drive");
     await new Promise((r) => setTimeout(r, 15));
     root.querySelector('[data-connector-id="google-drive"] button').click();
+    root.querySelector(".agent-connectors-panel .agent-connector-manage-btn").click();
     await new Promise((r) => setTimeout(r, 15));
     root.querySelector(".agent-gdrive-modal-footer .is-danger").click();
     await new Promise((r) => setTimeout(r, 15));

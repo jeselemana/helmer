@@ -31,6 +31,19 @@ const THIRD_PARTY_CONNECTORS = Object.freeze([
   { id: "microsoftExcel", i18nKey: "microsoftExcel", brandKey: "microsoftExcel", active: false },
 ]);
 const EXTERNAL_CONNECTOR_IDS = Object.freeze(["github", "google-drive", "gmail", "notion"]);
+const CONNECTOR_DOCKED_QUERY = "(min-width: 1200px)";
+const CONNECTOR_ENTER_MS = 800;
+const CONNECTOR_CONTROL_MS = 400;
+const CONNECTOR_MODULE_ICONS = Object.freeze({
+  ask: ["M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"],
+  build: ["M12 3 3 8l9 5 9-5z", "m3 13 9 5 9-5"],
+  planner: ["M9 6h12M9 12h12M9 18h12", "m3 6 1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"],
+});
+const CONNECTOR_CAPABILITY_ICONS = Object.freeze({
+  read: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z", "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"],
+  write: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"],
+  send: ["m22 2-7 20-4-9-9-4z", "M22 2 11 13"],
+});
 const GITHUB_REPO_SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,120}$/;
 
 function sanitizeCodingAgentHandoffClient(raw, usedConnectors) {
@@ -586,6 +599,8 @@ export function createAgentWorkspace({
   let animateDockEnter = false;
   let animateZeroEnter = false;
   let animateConnectorsEnter = false;
+  let connectorsEnterStartedAt = 0;
+  let connectorControlChange = null;
   let ambientIntroStartedAt = 0;
   let currentZeroCards = [];
   let recoveryNotice = null;
@@ -980,6 +995,9 @@ export function createAgentWorkspace({
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         if (googleDriveModalOpen) closeGoogleDriveManageModal();
+        else if (connectorsOpen && expandedConnectorId && !isConnectorPanelDocked()) {
+          /** @type {HTMLElement | null | undefined} */ (rootContainer?.querySelector(".agent-connectors-close"))?.click();
+        }
         else if (mentionMenuOpen) closeMentionMenu();
         else if (openConnectedAppRunId) setOpenConnectedAppRun(null);
         else if (plusMenuOpen) setPlusMenuOpen(false);
@@ -1289,6 +1307,8 @@ export function createAgentWorkspace({
       };
       if (typeof mobileMq.addEventListener === "function") {
         mobileMq.addEventListener("change", onMobileChange);
+        // The permissions panel switches between docked and sheet semantics here.
+        window.matchMedia(CONNECTOR_DOCKED_QUERY).addEventListener?.("change", onMobileChange);
       }
     } catch {}
   }
@@ -3675,6 +3695,8 @@ export function createAgentWorkspace({
     animateDockEnter = false;
     animateZeroEnter = false;
     animateConnectorsEnter = false;
+    connectorsEnterStartedAt = 0;
+    connectorControlChange = null;
     ambientIntroStartedAt = 0;
     cancelViewTransitionTimer();
     cancelRecoveryCloseTimer();
@@ -3923,98 +3945,192 @@ export function createAgentWorkspace({
     return form;
   }
 
+  function isConnectorPanelDocked() {
+    return typeof window === "undefined" || typeof window.matchMedia !== "function"
+      || window.matchMedia(CONNECTOR_DOCKED_QUERY).matches;
+  }
+
+  /** Normalised view model for one third-party connector. */
+  function describeExternalConnector(id) {
+    const connectedText = t("agent.connectors.connected");
+    if (id === "github") {
+      const isConnected = Boolean(githubStatus.status === "connected" || githubStatus.connected);
+      return {
+        i18nKey: "github",
+        brand: "github",
+        isConnected,
+        needsReauth: githubStatus.status === "needs_reauth",
+        identity: githubStatus.accountLogin ? `@${githubStatus.accountLogin}` : "",
+        busy: githubBusy || githubConnecting,
+        startConnect: () => {
+          if (githubConnecting) return;
+          githubConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/github/connect";
+        },
+        disconnect: () => void disconnectGithub(),
+        readOnly: true,
+        capabilities: [["read", "githubRead", "ask"], ["write", "githubWrite", "unavailable"]],
+      };
+    }
+    if (id === "google-drive") {
+      return {
+        i18nKey: "googleDrive",
+        brand: "google-drive",
+        isConnected: googleDriveStatus.status === "connected",
+        needsReauth: googleDriveStatus.status === "needs_reauth",
+        identity: googleDriveStatus.accountEmail || "",
+        busy: googleDriveBusy || googleDriveConnecting,
+        startConnect: () => {
+          if (googleDriveConnecting) return;
+          googleDriveConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/google-drive/connect";
+        },
+        disconnect: () => void disconnectGoogleDrive(),
+        readOnly: true,
+        capabilities: [["read", "driveRead", "ask"], ["write", "driveWrite", "unavailable"]],
+      };
+    }
+    if (id === "gmail") {
+      return {
+        i18nKey: "gmail",
+        brand: "gmail",
+        isConnected: gmailStatus.status === "connected",
+        needsReauth: gmailStatus.status === "needs_reauth",
+        identity: gmailStatus.accountEmail || "",
+        busy: gmailBusy || gmailConnecting,
+        startConnect: () => {
+          if (gmailConnecting) return;
+          gmailConnecting = true;
+          repaint();
+          window.location.href = "/api/connectors/gmail/connect";
+        },
+        disconnect: () => void disconnectGmail(),
+        statusKey: "agent.connectors.access.gmail",
+        capabilities: [["read", "gmailRead", "ask"], ["send", "gmailSend", "ask"]],
+      };
+    }
+    const identity = [notionStatus.workspaceName, notionStatus.accountEmail].filter(Boolean).join(" · ");
+    return {
+      i18nKey: "notion",
+      brand: "notion",
+      isConnected: notionStatus.status === "connected",
+      needsReauth: notionStatus.status === "needs_reauth",
+      identity: identity === connectedText ? "" : identity,
+      busy: notionBusy || notionConnecting,
+      startConnect: () => {
+        if (notionConnecting) return;
+        notionConnecting = true;
+        repaint();
+        window.location.href = "/api/connectors/notion/connect";
+      },
+      disconnect: () => void disconnectNotion(),
+      statusKey: "agent.connectors.access.notion",
+      capabilities: [["read", "notionRead", "allowed"], ["write", "notionWrite", "ask"]],
+    };
+  }
+
   function buildConnectorsView() {
-    const view = el("section", `agent-connectors-view${animateConnectorsEnter ? " is-entering" : ""}`);
-    animateConnectorsEnter = false;
+    if (animateConnectorsEnter) {
+      connectorsEnterStartedAt = Date.now();
+      animateConnectorsEnter = false;
+    }
+    // Async status loads repaint the view; resume the entrance instead of cutting it off.
+    const enterElapsed = Date.now() - connectorsEnterStartedAt;
+    const isEntering = enterElapsed < CONNECTOR_ENTER_MS;
+    const view = el("section", `agent-connectors-view${isEntering ? " is-entering" : ""}`);
+    if (isEntering) view.style.setProperty("--enter-elapsed", `${enterElapsed}ms`);
     view.setAttribute("aria-label", t("agent.connectors.title"));
 
-    const head = el("div", "agent-connectors-head");
-    const backBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-ghost-btn agent-connectors-back"));
-    backBtn.type = "button";
-    backBtn.append(
-      createSvgIcon([{ d: "M19 12H5m6 6-6-6 6-6" }], 14),
-      el("span", "", t("agent.back"))
-    );
-    backBtn.addEventListener("click", closeConnectors);
+    const layout = el("div", "agent-connectors-layout");
+    const main = el("div", "agent-connectors-main");
+    const scrim = el("div", "agent-connectors-scrim");
+    const panel = el("aside", "agent-connectors-panel");
 
-    head.append(
-      backBtn,
-      el("h2", "agent-connectors-title", t("agent.connectors.title")),
-      el("p", "agent-connectors-subtitle", t("agent.connectors.subtitle"))
-    );
-    view.appendChild(head);
+    const externals = EXTERNAL_CONNECTOR_IDS.map((id) => ({ id, info: describeExternalConnector(id) }));
+    const linked = externals.filter(({ info }) => info.isConnected || info.needsReauth);
+    const active = externals.filter(({ info }) => info.isConnected);
+    const isSelectable = (id) => CONNECTOR_IDS.includes(id) || linked.some((entry) => entry.id === id);
+    if (expandedConnectorId && !isSelectable(expandedConnectorId)) expandedConnectorId = null;
+    const defaultConnectorId = linked[0]?.id || CONNECTOR_IDS[0];
+    const selectedId = () => expandedConnectorId || defaultConnectorId;
 
-    const helmerSection = el("div", "agent-connectors-section");
-    helmerSection.appendChild(el("h3", "agent-section-label agent-connectors-section-label", t("agent.connectors.sections.helmer")));
-    const grid = el("div", "agent-connectors-grid agent-connectors-grid-3");
-
-    for (const id of CONNECTOR_IDS) {
-      const cfg = connectors[id] || { enabled: true, requireApproval: true };
-      const isExpanded = expandedConnectorId === id;
-      const isSaving = savingConnectors.has(id);
-
-      const item = el("div", `agent-connector-item${cfg.enabled ? " is-enabled" : " is-disabled"}${isExpanded ? " is-expanded" : ""}`);
-      const row = el("div", "agent-connector-row");
-
-      const left = el("div", "agent-connector-main");
+    const moduleIcon = (id) => createSvgIcon(CONNECTOR_MODULE_ICONS[id].map((d) => ({ d })), 19, "0 0 24 24", 1.6);
+    const iconTile = (child, className = "") => {
+      const tile = el("span", `agent-connector-external-icon${className}`);
+      tile.setAttribute("aria-hidden", "true");
+      tile.appendChild(child);
+      return tile;
+    };
+    const helmerLogo = () => {
       const logo = /** @type {HTMLImageElement} */ (el("img", "brand-logo agent-connector-logo"));
       logo.src = "/MarketifyAINewFavicon.png?v=4";
-      logo.alt = "Helmer";
-      logo.width = 36;
-      logo.height = 36;
+      logo.alt = "";
+      logo.width = 28;
+      logo.height = 28;
       logo.decoding = "async";
+      return logo;
+    };
+    const copyBlock = (name, meta) => {
+      const copy = el("span", "agent-connector-copy");
+      copy.append(el("span", "agent-connector-name", name), el("span", "agent-connector-desc", meta));
+      return copy;
+    };
+    const pill = (label, className, onClick, disabled, focusKey) => {
+      const btn = /** @type {HTMLButtonElement} */ (el("button", `agent-pill-btn ${className}`, label));
+      btn.type = "button";
+      btn.disabled = Boolean(disabled);
+      btn.setAttribute("data-agent-focus", focusKey);
+      btn.addEventListener("click", onClick);
+      return btn;
+    };
 
-      const copy = el("div", "agent-connector-copy");
-      const titleLine = el("div", "agent-connector-title-line");
-      titleLine.append(
-        el("span", "agent-connector-name", t(`agent.connectors.items.${id}.name`)),
-        el("span", `agent-connector-state ${cfg.enabled ? "is-on" : "is-off"}`, t(cfg.enabled ? "agent.connectors.enabled" : "agent.connectors.disabled"))
-      );
-      copy.append(
-        titleLine,
-        el("p", "agent-connector-desc", t(`agent.connectors.items.${id}.description`))
-      );
-      left.append(logo, copy);
-
-      const actionBtn = /** @type {HTMLButtonElement} */ (el("button", `agent-connector-action${cfg.enabled ? " is-active" : ""}`));
-      actionBtn.type = "button";
-      actionBtn.disabled = isSaving;
-      actionBtn.setAttribute("aria-expanded", String(isExpanded));
-      if (!cfg.enabled) {
-        actionBtn.setAttribute("aria-label", t("agent.connectors.enableAction"));
-        actionBtn.title = t("agent.connectors.enableAction");
-        actionBtn.appendChild(createSvgIcon([{ d: "M12 5v14M5 12h14" }], 16, "0 0 24 24", 2));
-        actionBtn.addEventListener("click", () => {
-          expandedConnectorId = id;
-          void updateConnectorSetting(id, { enabled: true });
-        });
-      } else {
-        actionBtn.setAttribute("aria-label", t("agent.connectors.configureAction"));
-        actionBtn.title = t("agent.connectors.configureAction");
-        actionBtn.appendChild(createSvgIcon([{ d: "M20 6 9 17l-5-5" }], 15, "0 0 24 24", 2.1));
-        actionBtn.addEventListener("click", () => {
-          const nextOpen = expandedConnectorId !== id;
-          expandedConnectorId = nextOpen ? id : null;
-          item.classList.toggle("is-expanded", nextOpen);
-          actionBtn.setAttribute("aria-expanded", String(nextOpen));
-          if (nextOpen) {
-            for (const sibling of grid.querySelectorAll(".agent-connector-item.is-expanded")) {
-              if (sibling !== item) {
-                sibling.classList.remove("is-expanded");
-                sibling.querySelector(".agent-connector-action")?.setAttribute("aria-expanded", "false");
-              }
-            }
-          }
-        });
+    // Toggles docked/sheet semantics without a repaint so CSS transitions can run.
+    const syncPanel = () => {
+      const docked = isConnectorPanelDocked();
+      const open = Boolean(expandedConnectorId);
+      layout.classList.toggle("is-open", open);
+      main.inert = !docked && open;
+      panel.setAttribute("role", docked ? "complementary" : "dialog");
+      if (docked) panel.removeAttribute("aria-modal");
+      else panel.setAttribute("aria-modal", "true");
+      for (const item of main.querySelectorAll("[data-connector-id]")) {
+        const isSelected = (docked || open) && item.getAttribute("data-connector-id") === selectedId();
+        item.classList.toggle("is-selected", isSelected);
+        if (isSelected) item.querySelector("button.agent-connector-row")?.setAttribute("aria-current", "true");
+        else item.querySelector("button.agent-connector-row")?.removeAttribute("aria-current");
       }
+    };
 
-      row.append(left, actionBtn);
-      item.appendChild(row);
+    const closePanel = () => {
+      const previous = expandedConnectorId;
+      expandedConnectorId = null;
+      syncPanel();
+      const row = main.querySelector(`[data-connector-id="${previous}"] button.agent-connector-row`);
+      if (row instanceof HTMLElement) row.focus();
+    };
+    scrim.addEventListener("click", closePanel);
 
-      // Smooth inline expandable permissions & "Needs you" approval gate selector
-      const accordion = el("div", "agent-accordion-panel");
-      const inner = el("div", "agent-accordion-inner");
-      const drawer = el("div", "agent-connector-settings");
+    const buildHelmerDetail = (id, body) => {
+      const cfg = connectors[id] || { enabled: true, requireApproval: true };
+      const isSaving = savingConnectors.has(id);
+      const change = connectorControlChange?.id === id ? connectorControlChange : null;
+      const changeElapsed = change ? Date.now() - change.at : Infinity;
+      const applyChange = (node, key) => {
+        if (change?.key !== key || changeElapsed >= CONNECTOR_CONTROL_MS) return;
+        node.classList.add("is-changed");
+        node.style.setProperty("--enter-elapsed", `${changeElapsed}ms`);
+      };
+      const save = (key, patch) => {
+        connectorControlChange = { id, key, at: Date.now() };
+        const focusKey = document.activeElement?.getAttribute("data-agent-focus");
+        void updateConnectorSetting(id, patch).then(() => {
+          // Controls are disabled while saving, which drops keyboard focus; hand it back.
+          if (!focusKey || (document.activeElement && document.activeElement !== document.body)) return;
+          /** @type {HTMLElement | null | undefined} */ (rootContainer?.querySelector(`[data-agent-focus="${focusKey}"]`))?.focus({ preventScroll: true });
+        });
+      };
 
       const accessRow = el("div", "agent-connector-switch-row");
       accessRow.appendChild(el("span", "agent-connector-setting-label", t("agent.connectors.accessToggle")));
@@ -4024,116 +4140,65 @@ export function createAgentWorkspace({
       switchBtn.setAttribute("role", "switch");
       switchBtn.setAttribute("aria-checked", String(cfg.enabled));
       switchBtn.setAttribute("aria-label", t("agent.connectors.accessToggle"));
+      switchBtn.setAttribute("data-agent-focus", `connector-switch-${id}`);
       switchBtn.appendChild(el("span", "agent-switch-thumb"));
-      switchBtn.addEventListener("click", () => {
-        void updateConnectorSetting(id, { enabled: !cfg.enabled });
-      });
+      switchBtn.addEventListener("click", () => save("enabled", { enabled: !cfg.enabled }));
+      applyChange(switchBtn, "enabled");
       accessRow.appendChild(switchBtn);
-      drawer.appendChild(accessRow);
+      body.appendChild(accessRow);
 
       if (id !== "ask") {
         const approvalSection = el("div", `agent-approval-choice-group${!cfg.enabled ? " is-muted" : ""}`);
-        approvalSection.setAttribute("role", "radiogroup");
-        approvalSection.setAttribute("aria-label", t("agent.connectors.approvalTitle"));
-        approvalSection.appendChild(el("div", "agent-connector-setting-heading", t("agent.connectors.approvalTitle")));
-
-        const buildChoice = (isRequire, titleKey, descKey) => {
+        approvalSection.appendChild(el("div", "agent-section-label", t("agent.connectors.approvalTitle")));
+        const segmented = el("div", `agent-segmented${cfg.requireApproval ? "" : " is-second"}`);
+        segmented.setAttribute("role", "radiogroup");
+        segmented.setAttribute("aria-label", t("agent.connectors.approvalTitle"));
+        const thumb = el("span", "agent-segmented-thumb");
+        thumb.setAttribute("aria-hidden", "true");
+        segmented.appendChild(thumb);
+        for (const [isRequire, titleKey] of [[true, "agent.connectors.approvalOnTitle"], [false, "agent.connectors.approvalOffTitle"]]) {
           const selected = cfg.requireApproval === isRequire;
-          const opt = /** @type {HTMLButtonElement} */ (el("button", `agent-choice-option${selected ? " is-selected" : ""}`));
+          const opt = /** @type {HTMLButtonElement} */ (el("button", `agent-choice-option${selected ? " is-selected" : ""}`, t(String(titleKey))));
           opt.type = "button";
           opt.disabled = isSaving || !cfg.enabled;
           opt.setAttribute("role", "radio");
           opt.setAttribute("aria-checked", String(selected));
-          const radioDot = el("span", "agent-choice-radio");
-          const optCopy = el("div", "agent-choice-copy");
-          optCopy.append(
-            el("span", "agent-choice-title", t(titleKey)),
-            el("span", "agent-choice-desc", t(descKey))
-          );
-          opt.append(radioDot, optCopy);
+          opt.setAttribute("data-agent-focus", `connector-approval-${id}-${isRequire}`);
           opt.addEventListener("click", () => {
-            if (cfg.requireApproval !== isRequire) {
-              void updateConnectorSetting(id, { requireApproval: isRequire });
-            }
+            if (cfg.requireApproval !== isRequire) save("requireApproval", { requireApproval: Boolean(isRequire) });
           });
-          return opt;
-        };
-
+          segmented.appendChild(opt);
+        }
+        applyChange(segmented, "requireApproval");
         approvalSection.append(
-          buildChoice(true, "agent.connectors.approvalOnTitle", "agent.connectors.approvalOnDesc"),
-          buildChoice(false, "agent.connectors.approvalOffTitle", "agent.connectors.approvalOffDesc")
+          segmented,
+          el("p", "agent-connectors-note", t(cfg.requireApproval ? "agent.connectors.approvalOnDesc" : "agent.connectors.approvalOffDesc"))
         );
-        drawer.appendChild(approvalSection);
+        body.appendChild(approvalSection);
       }
-
-      inner.appendChild(drawer);
-      accordion.appendChild(inner);
-      item.appendChild(accordion);
-      grid.appendChild(item);
-    }
-
-    helmerSection.appendChild(grid);
-    helmerSection.appendChild(el("p", "agent-connectors-note", t("agent.connectors.backgroundNote")));
-    view.appendChild(helmerSection);
-
-    // Section 2 — Third-party (informative disabled rows; no backend integration yet)
-    const thirdPartySection = el("div", "agent-connectors-section");
-    thirdPartySection.appendChild(el("h3", "agent-section-label agent-connectors-section-label", t("agent.connectors.sections.thirdParty")));
-    const thirdPartyGrid = el("div", "agent-connectors-grid");
-
-    const buildComingSoonRow = (key, iconSvg) => {
-      const card = el("div", "agent-connector-item is-coming-soon");
-      card.setAttribute("aria-disabled", "true");
-      const row = el("div", "agent-connector-row");
-      const left = el("div", "agent-connector-main");
-      const iconWrap = el("span", "agent-connector-external-icon");
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.appendChild(iconSvg);
-
-      const copy = el("div", "agent-connector-copy");
-      const titleLine = el("div", "agent-connector-title-line");
-      titleLine.appendChild(el("span", "agent-connector-name", t(`agent.connectors.thirdParty.${key}.name`)));
-      copy.append(
-        titleLine,
-        el("p", "agent-connector-desc", t(`agent.connectors.thirdParty.${key}.description`))
-      );
-      left.append(iconWrap, copy);
-
-      const soonPill = el("span", "agent-coming-soon-pill", t("agent.connectors.comingSoon"));
-      row.append(left, soonPill);
-      card.appendChild(row);
-      return card;
     };
 
-    const buildGithubConnectorRow = () => {
-      const isConnected = githubStatus.status === "connected" || githubStatus.connected;
-      const needsReauth = githubStatus.status === "needs_reauth";
-      const card = el(
-        "div",
-        `agent-connector-item agent-connector-github${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
-      );
-      card.setAttribute("data-connector-id", "github");
-      const row = el("div", "agent-connector-row");
-      const left = el("div", "agent-connector-main");
-      const iconWrap = el("span", "agent-connector-external-icon");
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.appendChild(createThirdPartyBrandSvg("github", 21));
+    const buildExternalDetail = (id, info, body) => {
+      const stateLabel = info.needsReauth
+        ? t("agent.connectors.needsReauth")
+        : (info.identity ? `${t("agent.connectors.connected")} · ${info.identity}` : t("agent.connectors.connected"));
+      body.appendChild(el("p", `agent-connector-state ${info.needsReauth ? "is-warn" : "is-on"}`, stateLabel));
+      body.appendChild(el("div", "agent-section-label", t("agent.connectors.capabilitiesTitle")));
 
-      const copy = el("div", "agent-connector-copy");
-      const titleLine = el("div", "agent-connector-title-line");
-      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.github.name")));
-      const stateLabel = isConnected
-        ? (githubStatus.accountLogin ? `${t("agent.connectors.connected")} · @${githubStatus.accountLogin}` : t("agent.connectors.connected"))
-        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
-      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
-      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
-      copy.append(
-        titleLine,
-        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.github.description"))
-      );
+      const list = el("ul", "agent-capability-list");
+      for (const [icon, labelKey, permission] of info.capabilities) {
+        const item = el("li", "agent-capability");
+        item.append(
+          createSvgIcon(CONNECTOR_CAPABILITY_ICONS[icon].map((d) => ({ d })), 17, "0 0 24 24", 1.6),
+          el("span", "agent-capability-label", t(`agent.connectors.capabilities.${labelKey}`)),
+          el("span", `agent-capability-badge is-${permission}`, t(`agent.connectors.permission.${permission}`))
+        );
+        list.appendChild(item);
+      }
+      body.appendChild(list);
+
       const metaRow = el("div", "agent-connector-meta-row");
-      metaRow.appendChild(el("span", "agent-connector-readonly-badge", t("agent.connectors.readOnlyBadge")));
-      if (isConnected) {
+      if (id === "github" && info.isConnected) {
         if (githubStatus.repositorySelection === "all" || githubStatus.repositorySelection === "selected") {
           metaRow.appendChild(el(
             "span",
@@ -4148,154 +4213,230 @@ export function createAgentWorkspace({
         ));
         manageReposLink.href = "/api/connectors/github/connect?manage=1";
         metaRow.appendChild(manageReposLink);
-      }
-      copy.appendChild(metaRow);
-      left.append(iconWrap, copy);
-
-      const actionWrap = el("div", "agent-connector-actions-group");
-      if (needsReauth) {
-        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn is-primary",
-          t("agent.connectors.reconnectAction")
-        ));
-        reconnectBtn.type = "button";
-        reconnectBtn.disabled = githubBusy || githubConnecting;
-        reconnectBtn.addEventListener("click", () => {
-          if (githubConnecting) return;
-          githubConnecting = true;
-          repaint();
-          window.location.href = "/api/connectors/github/connect";
-        });
-        const discBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn",
-          t("agent.connectors.disconnectAction")
-        ));
-        discBtn.type = "button";
-        discBtn.disabled = githubBusy || githubConnecting;
-        discBtn.addEventListener("click", () => void disconnectGithub());
-        actionWrap.append(reconnectBtn, discBtn);
-      } else {
-        const actionBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          `agent-pill-btn agent-connector-connect-btn${isConnected ? "" : " is-primary"}`,
-          t(isConnected ? "agent.connectors.disconnectAction" : "agent.connectors.connectAction")
-        ));
-        actionBtn.type = "button";
-        actionBtn.disabled = githubBusy || githubConnecting;
-        actionBtn.addEventListener("click", () => {
-          if (isConnected) {
-            void disconnectGithub();
-          } else if (!githubConnecting) {
-            githubConnecting = true;
-            repaint();
-            window.location.href = "/api/connectors/github/connect";
-          }
-        });
-        actionWrap.appendChild(actionBtn);
-      }
-
-      row.append(left, actionWrap);
-      card.appendChild(row);
-      return card;
-    };
-
-    const buildGoogleDriveConnectorRow = () => {
-      const isConnected = googleDriveStatus.status === "connected";
-      const needsReauth = googleDriveStatus.status === "needs_reauth";
-      const card = el(
-        "div",
-        `agent-connector-item agent-connector-google-drive${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
-      );
-      card.setAttribute("data-connector-id", "google-drive");
-      const row = el("div", "agent-connector-row");
-      const left = el("div", "agent-connector-main");
-      const iconWrap = el("span", "agent-connector-external-icon");
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.appendChild(createThirdPartyBrandSvg("google-drive", 22));
-
-      const copy = el("div", "agent-connector-copy");
-      const titleLine = el("div", "agent-connector-title-line");
-      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.googleDrive.name")));
-      const stateLabel = isConnected
-        ? (googleDriveStatus.accountEmail
-          ? `${t("agent.connectors.connected")} · ${googleDriveStatus.accountEmail}`
-          : t("agent.connectors.connected"))
-        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
-      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
-      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
-      copy.append(
-        titleLine,
-        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.googleDrive.description"))
-      );
-      const driveMetaRow = el("div", "agent-connector-meta-row");
-      driveMetaRow.appendChild(el("span", "agent-connector-readonly-badge", t("agent.connectors.readOnlyBadge")));
-      if (isConnected) {
-        driveMetaRow.appendChild(el(
+      } else if (id === "google-drive" && info.isConnected) {
+        metaRow.appendChild(el(
           "span",
           "agent-connector-meta-text",
           formatPluralKey(t, getLanguage(), "agent.connectors.googleDriveFilesCount", googleDriveFiles.length)
         ));
+      } else if (id === "gmail") {
+        metaRow.appendChild(el("span", "agent-connector-meta-text", t("agent.connectors.thirdParty.gmail.viaComposio")));
       }
-      copy.appendChild(driveMetaRow);
-      left.append(iconWrap, copy);
+      if (metaRow.childElementCount) body.appendChild(metaRow);
 
-      const actionWrap = el("div", "agent-connector-actions-group");
-      if (isConnected) {
-        const manageBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn",
-          t("agent.connectors.manageAction")
+      const actions = el("div", "agent-connector-actions-group");
+      actions.appendChild(pill(
+        t("agent.connectors.disconnectAction"),
+        "agent-connector-connect-btn is-danger",
+        info.disconnect,
+        info.busy,
+        `connector-disconnect-${id}`
+      ));
+      if (id === "google-drive") {
+        actions.appendChild(pill(
+          t("agent.connectors.manageAction"),
+          "agent-connector-connect-btn agent-connector-manage-btn",
+          () => openGoogleDriveManageModal(),
+          info.busy,
+          "connector-manage-google-drive"
         ));
-        manageBtn.type = "button";
-        manageBtn.disabled = googleDriveBusy;
-        manageBtn.addEventListener("click", () => openGoogleDriveManageModal());
-        actionWrap.appendChild(manageBtn);
-      } else if (needsReauth) {
-        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn is-primary",
-          t("agent.connectors.reconnectAction")
-        ));
-        reconnectBtn.type = "button";
-        reconnectBtn.disabled = googleDriveBusy || googleDriveConnecting;
-        reconnectBtn.addEventListener("click", () => {
-          if (googleDriveConnecting) return;
-          googleDriveConnecting = true;
-          repaint();
-          window.location.href = "/api/connectors/google-drive/connect";
-        });
-        const manageBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn",
-          t("agent.connectors.manageAction")
-        ));
-        manageBtn.type = "button";
-        manageBtn.disabled = googleDriveBusy || googleDriveConnecting;
-        manageBtn.addEventListener("click", () => openGoogleDriveManageModal());
-        actionWrap.append(reconnectBtn, manageBtn);
-      } else {
-        const connectBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn is-primary",
-          t("agent.connectors.connectAction")
-        ));
-        connectBtn.type = "button";
-        connectBtn.disabled = googleDriveBusy || googleDriveConnecting;
-        connectBtn.addEventListener("click", () => {
-          if (googleDriveConnecting) return;
-          googleDriveConnecting = true;
-          repaint();
-          window.location.href = "/api/connectors/google-drive/connect";
-        });
-        actionWrap.appendChild(connectBtn);
       }
+      if (info.needsReauth) {
+        actions.appendChild(pill(
+          t("agent.connectors.reconnectAction"),
+          "agent-connector-connect-btn is-primary",
+          info.startConnect,
+          info.busy,
+          `connector-reconnect-${id}`
+        ));
+      }
+      body.appendChild(actions);
+    };
 
-      row.append(left, actionWrap);
+    const renderPanel = ({ swap = false } = {}) => {
+      const id = selectedId();
+      const isModule = CONNECTOR_IDS.includes(id);
+      const info = isModule ? null : describeExternalConnector(id);
+      const body = el("div", `agent-connectors-panel-body${swap ? " is-swapping" : ""}`);
+
+      const grab = el("span", "agent-connectors-grab");
+      grab.setAttribute("aria-hidden", "true");
+      const closeBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-icon-btn agent-connectors-close"));
+      closeBtn.type = "button";
+      closeBtn.setAttribute("aria-label", t("agent.connectors.closeModal"));
+      closeBtn.setAttribute("data-agent-focus", "connector-panel-close");
+      closeBtn.appendChild(createSvgIcon([{ d: "m18 6-12 12M6 6l12 12" }], 16, "0 0 24 24", 1.75));
+      closeBtn.addEventListener("click", closePanel);
+
+      const head = el("div", "agent-connectors-panel-head");
+      const titles = el("div", "agent-connector-copy");
+      titles.append(
+        el("h3", "agent-connectors-panel-title", t(isModule ? `agent.connectors.items.${id}.name` : `agent.connectors.thirdParty.${info.i18nKey}.name`)),
+        el("p", "agent-connectors-panel-desc", t(isModule ? `agent.connectors.items.${id}.description` : `agent.connectors.thirdParty.${info.i18nKey}.description`))
+      );
+      head.append(iconTile(isModule ? moduleIcon(id) : createThirdPartyBrandSvg(info.brand, 24)), titles);
+      body.append(grab, closeBtn, head);
+
+      if (isModule) buildHelmerDetail(id, body);
+      else buildExternalDetail(id, info, body);
+      panel.setAttribute("aria-label", titles.firstElementChild?.textContent || "");
+      panel.replaceChildren(body);
+    };
+
+    const selectConnector = (id) => {
+      const changed = selectedId() !== id;
+      expandedConnectorId = id;
+      renderPanel({ swap: changed });
+      syncPanel();
+      if (!isConnectorPanelDocked()) {
+        panel.querySelector(".agent-connectors-close")?.focus();
+      }
+    };
+
+    const buildSelectableRow = (id, iconNode, name, meta, statusText, tone) => {
+      const item = el("div", `agent-connector-item agent-connector-${id} is-${tone}`);
+      item.setAttribute("data-connector-id", id);
+      const row = /** @type {HTMLButtonElement} */ (el("button", "agent-connector-row"));
+      row.type = "button";
+      row.setAttribute("data-agent-focus", `connector-row-${id}`);
+      const status = el("span", "agent-connector-status");
+      const dot = el("span", "agent-connector-dot");
+      dot.setAttribute("aria-hidden", "true");
+      status.append(dot, el("span", "agent-connector-status-text", statusText));
+      const chevron = createSvgIcon([{ d: "m9 6 6 6-6 6" }], 15);
+      chevron.classList.add("agent-connector-chevron");
+      row.append(iconTile(iconNode), copyBlock(name, meta), status, chevron);
+      row.addEventListener("click", () => selectConnector(id));
+      item.appendChild(row);
+      return item;
+    };
+
+    const buildModuleRow = (id) => {
+      const cfg = connectors[id] || { enabled: true, requireApproval: true };
+      let statusKey = "agent.connectors.disabled";
+      if (cfg.enabled) {
+        if (id === "ask") statusKey = "agent.connectors.enabled";
+        else statusKey = cfg.requireApproval ? "agent.connectors.approvalOnTitle" : "agent.connectors.approvalOffTitle";
+      }
+      return buildSelectableRow(
+        id,
+        moduleIcon(id),
+        t(`agent.connectors.items.${id}.name`),
+        t(`agent.connectors.items.${id}.description`),
+        t(statusKey),
+        cfg.enabled ? "enabled" : "disabled"
+      );
+    };
+
+    const buildExternalRow = (id) => {
+      const info = describeExternalConnector(id);
+      const name = t(`agent.connectors.thirdParty.${info.i18nKey}.name`);
+      const description = t(`agent.connectors.thirdParty.${info.i18nKey}.description`);
+      const icon = createThirdPartyBrandSvg(info.brand, 22);
+      if (info.isConnected || info.needsReauth) {
+        let meta = info.identity || description;
+        if (id === "google-drive" && info.isConnected) {
+          meta = formatPluralKey(t, getLanguage(), "agent.connectors.googleDriveFilesCount", googleDriveFiles.length);
+        }
+        const statusText = info.needsReauth
+          ? t("agent.connectors.needsReauth")
+          : t(info.readOnly ? "agent.connectors.readOnlyBadge" : info.statusKey);
+        return buildSelectableRow(id, icon, name, meta, statusText, info.needsReauth ? "needs-reauth" : "connected");
+      }
+      const item = el("div", `agent-connector-item agent-connector-${id}`);
+      item.setAttribute("data-connector-id", id);
+      const row = el("div", "agent-connector-row");
+      row.append(
+        iconTile(icon),
+        copyBlock(name, description),
+        pill(t("agent.connectors.connectAction"), "agent-connector-connect-btn", info.startConnect, info.busy, `connector-connect-${id}`)
+      );
+      item.appendChild(row);
+      return item;
+    };
+    const buildGithubConnectorRow = () => buildExternalRow("github");
+    const buildGoogleDriveConnectorRow = () => buildExternalRow("google-drive");
+    const buildGmailConnectorRow = () => buildExternalRow("gmail");
+    const buildNotionConnectorRow = () => buildExternalRow("notion");
+
+    const buildComingSoonRow = (key, iconSvg) => {
+      const card = el("div", "agent-connector-item is-coming-soon");
+      card.setAttribute("aria-disabled", "true");
+      const row = el("div", "agent-connector-row");
+      row.append(
+        iconTile(iconSvg),
+        copyBlock(t(`agent.connectors.thirdParty.${key}.name`), t(`agent.connectors.thirdParty.${key}.description`)),
+        el("span", "agent-coming-soon-pill", t("agent.connectors.comingSoon"))
+      );
       card.appendChild(row);
       return card;
     };
+
+    const head = el("div", "agent-connectors-head");
+    const backBtn = /** @type {HTMLButtonElement} */ (el("button", "agent-ghost-btn agent-connectors-back"));
+    backBtn.type = "button";
+    backBtn.setAttribute("data-agent-focus", "connectors-back");
+    backBtn.append(
+      createSvgIcon([{ d: "M19 12H5m6 6-6-6 6-6" }], 14),
+      el("span", "", t("agent.back"))
+    );
+    backBtn.addEventListener("click", closeConnectors);
+    head.append(
+      backBtn,
+      el("h2", "agent-connectors-title", t("agent.connectors.title")),
+      el("p", "agent-connectors-subtitle", t("agent.connectors.subtitle"))
+    );
+
+    const summary = el("div", "agent-connectors-summary");
+    const flow = el("div", "agent-connectors-flow");
+    flow.setAttribute("aria-hidden", "true");
+    flow.appendChild(iconTile(helmerLogo()));
+    if (active.length) {
+      const stack = el("span", "agent-connectors-stack");
+      for (const { info } of active) stack.appendChild(iconTile(createThirdPartyBrandSvg(info.brand, 20)));
+      flow.append(el("span", "agent-connectors-wire"), stack);
+    }
+    const summaryCopy = el("div", "agent-connector-copy");
+    summaryCopy.append(
+      el("strong", "agent-connectors-summary-title", active.length
+        ? formatPluralKey(t, getLanguage(), "agent.connectors.connectedApps", active.length)
+        : t("agent.connectors.summaryNone")),
+      el("span", "agent-connectors-summary-note", t("agent.connectors.summaryNote"))
+    );
+    summary.append(flow, summaryCopy);
+
+    const buildSection = (labelKey, rows) => {
+      const section = el("div", "agent-connectors-section");
+      const list = el("div", "agent-connectors-list");
+      list.append(...rows);
+      section.append(el("h3", "agent-section-label agent-connectors-section-label", t(labelKey)), list);
+      return section;
+    };
+
+    const blocks = [head, summary];
+    if (linked.length) {
+      const externalRowBuilders = {
+        github: buildGithubConnectorRow,
+        "google-drive": buildGoogleDriveConnectorRow,
+        gmail: buildGmailConnectorRow,
+        notion: buildNotionConnectorRow,
+      };
+      blocks.push(buildSection("agent.connectors.sections.connected", linked.map(({ id }) => externalRowBuilders[id]())));
+    }
+
+    const helmerSection = buildSection("agent.connectors.sections.helmer", CONNECTOR_IDS.map(buildModuleRow));
+    helmerSection.appendChild(el("p", "agent-connectors-note", t("agent.connectors.backgroundNote")));
+
+    const isUnlinked = (id) => !linked.some((entry) => entry.id === id);
+    const thirdPartySection = buildSection("agent.connectors.sections.thirdParty", [
+      ...(isUnlinked("github") ? [buildGithubConnectorRow()] : []),
+      ...(isUnlinked("google-drive") ? [buildGoogleDriveConnectorRow()] : []),
+      ...(isUnlinked("gmail") ? [buildGmailConnectorRow()] : []),
+      ...(isUnlinked("notion") ? [buildNotionConnectorRow()] : []),
+      buildComingSoonRow("microsoftWord", createThirdPartyBrandSvg("microsoftWord", 22)),
+      buildComingSoonRow("microsoftExcel", createThirdPartyBrandSvg("microsoftExcel", 22)),
+    ]);
+    blocks.push(helmerSection, thirdPartySection);
 
     const buildGoogleDriveManageModal = () => {
       const overlay = el("div", "agent-gdrive-modal-backdrop");
@@ -4412,171 +4553,6 @@ export function createAgentWorkspace({
       return overlay;
     };
 
-    const buildGmailConnectorRow = () => {
-      const isConnected = gmailStatus.status === "connected";
-      const needsReauth = gmailStatus.status === "needs_reauth";
-      const card = el(
-        "div",
-        `agent-connector-item agent-connector-gmail${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
-      );
-      card.setAttribute("data-connector-id", "gmail");
-      const row = el("div", "agent-connector-row");
-      const left = el("div", "agent-connector-main");
-      const iconWrap = el("span", "agent-connector-external-icon");
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.appendChild(createThirdPartyBrandSvg("gmail", 20));
-
-      const copy = el("div", "agent-connector-copy");
-      const titleLine = el("div", "agent-connector-title-line");
-      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.gmail.name")));
-      const stateLabel = isConnected
-        ? (gmailStatus.accountEmail ? `${t("agent.connectors.connected")} · ${gmailStatus.accountEmail}` : t("agent.connectors.connected"))
-        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
-      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
-      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
-      copy.append(
-        titleLine,
-        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.gmail.description")),
-        el("p", "agent-connector-submeta", t("agent.connectors.thirdParty.gmail.viaComposio"))
-      );
-      left.append(iconWrap, copy);
-
-      const actionWrap = el("div", "agent-connector-actions-group");
-      if (needsReauth) {
-        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn is-primary",
-          t("agent.connectors.reconnectAction")
-        ));
-        reconnectBtn.type = "button";
-        reconnectBtn.disabled = gmailBusy || gmailConnecting;
-        reconnectBtn.addEventListener("click", () => {
-          if (gmailConnecting) return;
-          gmailConnecting = true;
-          repaint();
-          window.location.href = "/api/connectors/gmail/connect";
-        });
-        const discBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn",
-          t("agent.connectors.disconnectAction")
-        ));
-        discBtn.type = "button";
-        discBtn.disabled = gmailBusy || gmailConnecting;
-        discBtn.addEventListener("click", () => void disconnectGmail());
-        actionWrap.append(reconnectBtn, discBtn);
-      } else {
-        const actionBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          `agent-pill-btn agent-connector-connect-btn${isConnected ? "" : " is-primary"}`,
-          t(isConnected ? "agent.connectors.disconnectAction" : "agent.connectors.connectAction")
-        ));
-        actionBtn.type = "button";
-        actionBtn.disabled = gmailBusy || gmailConnecting;
-        actionBtn.addEventListener("click", () => {
-          if (isConnected) {
-            void disconnectGmail();
-          } else if (!gmailConnecting) {
-            gmailConnecting = true;
-            repaint();
-            window.location.href = "/api/connectors/gmail/connect";
-          }
-        });
-        actionWrap.appendChild(actionBtn);
-      }
-
-      row.append(left, actionWrap);
-      card.appendChild(row);
-      return card;
-    };
-
-    const buildNotionConnectorRow = () => {
-      const isConnected = notionStatus.status === "connected";
-      const needsReauth = notionStatus.status === "needs_reauth";
-      const card = el(
-        "div",
-        `agent-connector-item agent-connector-notion${isConnected ? " is-connected" : ""}${needsReauth ? " is-needs-reauth" : ""}`
-      );
-      card.setAttribute("data-connector-id", "notion");
-      const row = el("div", "agent-connector-row");
-      const left = el("div", "agent-connector-main");
-      const iconWrap = el("span", "agent-connector-external-icon");
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.appendChild(createThirdPartyBrandSvg("notion", 20));
-
-      const copy = el("div", "agent-connector-copy");
-      const titleLine = el("div", "agent-connector-title-line");
-      titleLine.appendChild(el("span", "agent-connector-name", t("agent.connectors.thirdParty.notion.name")));
-      const connectedIdentity = [notionStatus.workspaceName, notionStatus.accountEmail].filter(Boolean).join(" · ");
-      const stateLabel = isConnected
-        ? (connectedIdentity ? `${t("agent.connectors.connected")} · ${connectedIdentity}` : t("agent.connectors.connected"))
-        : (needsReauth ? t("agent.connectors.needsReauth") : t("agent.connectors.notConnected"));
-      const stateClass = isConnected ? "is-on" : (needsReauth ? "is-warn" : "is-off");
-      titleLine.appendChild(el("span", `agent-connector-state ${stateClass}`, stateLabel));
-      copy.append(
-        titleLine,
-        el("p", "agent-connector-desc", t("agent.connectors.thirdParty.notion.description"))
-      );
-      left.append(iconWrap, copy);
-
-      const actionWrap = el("div", "agent-connector-actions-group");
-      if (needsReauth) {
-        const reconnectBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn is-primary",
-          t("agent.connectors.reconnectAction")
-        ));
-        reconnectBtn.type = "button";
-        reconnectBtn.disabled = notionBusy || notionConnecting;
-        reconnectBtn.addEventListener("click", () => {
-          if (notionConnecting) return;
-          notionConnecting = true;
-          repaint();
-          window.location.href = "/api/connectors/notion/connect";
-        });
-        const discBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          "agent-pill-btn agent-connector-connect-btn",
-          t("agent.connectors.disconnectAction")
-        ));
-        discBtn.type = "button";
-        discBtn.disabled = notionBusy || notionConnecting;
-        discBtn.addEventListener("click", () => void disconnectNotion());
-        actionWrap.append(reconnectBtn, discBtn);
-      } else {
-        const actionBtn = /** @type {HTMLButtonElement} */ (el(
-          "button",
-          `agent-pill-btn agent-connector-connect-btn${isConnected ? "" : " is-primary"}`,
-          t(isConnected ? "agent.connectors.disconnectAction" : "agent.connectors.connectAction")
-        ));
-        actionBtn.type = "button";
-        actionBtn.disabled = notionBusy || notionConnecting;
-        actionBtn.addEventListener("click", () => {
-          if (isConnected) {
-            void disconnectNotion();
-          } else if (!notionConnecting) {
-            notionConnecting = true;
-            repaint();
-            window.location.href = "/api/connectors/notion/connect";
-          }
-        });
-        actionWrap.appendChild(actionBtn);
-      }
-
-      row.append(left, actionWrap);
-      card.appendChild(row);
-      return card;
-    };
-
-    thirdPartyGrid.append(
-      buildGithubConnectorRow(),
-      buildGoogleDriveConnectorRow(),
-      buildGmailConnectorRow(),
-      buildNotionConnectorRow(),
-      buildComingSoonRow("microsoftWord", createThirdPartyBrandSvg("microsoftWord", 22)),
-      buildComingSoonRow("microsoftExcel", createThirdPartyBrandSvg("microsoftExcel", 22))
-    );
-    thirdPartySection.appendChild(thirdPartyGrid);
     const noteWrap = el("div", "agent-connectors-note-wrap");
     noteWrap.appendChild(el("p", "agent-connectors-note", t("agent.connectors.privacyNote")));
     const legalLinks = el("div", "agent-connectors-legal-links");
@@ -4592,8 +4568,14 @@ export function createAgentWorkspace({
     termsLink.rel = "noopener noreferrer";
     legalLinks.append(privacyLink, sep, termsLink);
     noteWrap.appendChild(legalLinks);
-    thirdPartySection.appendChild(noteWrap);
-    view.appendChild(thirdPartySection);
+    blocks.push(noteWrap);
+
+    blocks.forEach((block, index) => block.style.setProperty("--i", String(index)));
+    main.append(...blocks);
+    layout.append(main, scrim, panel);
+    view.appendChild(layout);
+    renderPanel();
+    syncPanel();
     if (googleDriveModalOpen) {
       view.appendChild(buildGoogleDriveManageModal());
     }

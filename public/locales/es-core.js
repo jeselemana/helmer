@@ -603,7 +603,29 @@ export default {
     },
     "connectors": {
       "title": "Permisos y conectores",
-      "subtitle": "Gestiona a qué puede acceder el agente en Helmer y en aplicaciones conectadas.",
+      "subtitle": "Tú decides qué puede ver y hacer Agent.",
+      "summaryNone": "Aún no hay aplicaciones conectadas",
+      "summaryNote": "Los cambios y envíos en apps externas requieren tu aprobación.",
+      "capabilitiesTitle": "Qué puede hacer Agent",
+      "capabilities": {
+        "githubRead": "Leer repositorios",
+        "githubWrite": "Modificar código",
+        "driveRead": "Leer los archivos seleccionados",
+        "driveWrite": "Modificar archivos",
+        "gmailRead": "Leer correos",
+        "gmailSend": "Enviar correos",
+        "notionRead": "Leer páginas",
+        "notionWrite": "Crear y actualizar páginas"
+      },
+      "permission": {
+        "allowed": "Permitido",
+        "ask": "Con aprobación",
+        "unavailable": "No es posible"
+      },
+      "access": {
+        "gmail": "Lee y envía con aprobación",
+        "notion": "Lee · Actualiza con aprobación"
+      },
       "backgroundNote": "Las operaciones en segundo plano están activadas por defecto en Agent.",
       "openButton": "Permisos y conectores",
       "activeCount": "{active}/{total}",
@@ -715,8 +737,9 @@ export default {
       },
       "connectedAppsMenuLabel": "Aplicaciones conectadas",
       "sections": {
-        "helmer": "Helmer",
-        "thirdParty": "Terceros"
+        "connected": "Conectado",
+        "helmer": "Dentro de Helmer",
+        "thirdParty": "Puedes añadir"
       },
       "thirdParty": {
         "github": {
@@ -745,25 +768,23 @@ export default {
           "description": "Leer hojas de cálculo, tablas y datos estructurados (.xlsx)."
         }
       },
-      "enableAction": "Activar",
       "disableAction": "Desactivar",
-      "configureAction": "Ajustes",
       "accessToggle": "Acceso al módulo",
-      "approvalTitle": "Usar confirmación previa",
-      "approvalOnTitle": "Activado · Recomendado",
+      "approvalTitle": "Antes de actuar",
+      "approvalOnTitle": "Preguntar siempre",
       "approvalOnDesc": "Mostrar una tarjeta de aprobación antes de escribir o editar.",
-      "approvalOffTitle": "Desactivado · Ejecución directa",
+      "approvalOffTitle": "Automático",
       "approvalOffDesc": "Ejecutar las acciones de este módulo directamente sin pedir confirmación.",
       "savedToast": "Permiso actualizado.",
       "saveError": "No se pudo guardar el permiso.",
       "blockedNotice": "{names} está desactivado. Actívalo en Connectors para continuar.",
       "items": {
         "build": {
-          "name": "Build Access",
+          "name": "Build",
           "description": "Leer briefs y editar secciones cuando esté permitido."
         },
         "planner": {
-          "name": "Planner Access",
+          "name": "Planner",
           "description": "Leer, crear y actualizar tareas."
         },
         "research": {
@@ -771,7 +792,7 @@ export default {
           "description": "Iniciar investigaciones y consultar resultados."
         },
         "ask": {
-          "name": "Ask Access",
+          "name": "Ask",
           "description": "Leer historial de Ask y notas de personalización."
         }
       }

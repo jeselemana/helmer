@@ -603,7 +603,29 @@ export default {
     },
     "connectors": {
       "title": "Доступы и подключения",
-      "subtitle": "Управляйте доступом агента внутри Helmer и в подключённых приложениях.",
+      "subtitle": "Вы решаете, что Agent может видеть и делать.",
+      "summaryNone": "Приложения пока не подключены",
+      "summaryNote": "Изменения и отправка во внешних приложениях — только с вашего подтверждения.",
+      "capabilitiesTitle": "Что может Agent",
+      "capabilities": {
+        "githubRead": "Читать репозитории",
+        "githubWrite": "Изменять код",
+        "driveRead": "Читать выбранные файлы",
+        "driveWrite": "Изменять файлы",
+        "gmailRead": "Читать письма",
+        "gmailSend": "Отправлять письма",
+        "notionRead": "Читать страницы",
+        "notionWrite": "Создавать и обновлять страницы"
+      },
+      "permission": {
+        "allowed": "Разрешено",
+        "ask": "С подтверждением",
+        "unavailable": "Невозможно"
+      },
+      "access": {
+        "gmail": "Чтение и отправка с подтверждением",
+        "notion": "Чтение · Изменения с подтверждением"
+      },
       "backgroundNote": "Фоновые операции в Agent включены по умолчанию.",
       "openButton": "Доступы и подключения",
       "activeCount": "{active}/{total}",
@@ -715,8 +737,9 @@ export default {
       },
       "connectedAppsMenuLabel": "Подключённые приложения",
       "sections": {
-        "helmer": "Helmer",
-        "thirdParty": "Сторонние"
+        "connected": "Подключено",
+        "helmer": "Внутри Helmer",
+        "thirdParty": "Можно добавить"
       },
       "thirdParty": {
         "github": {
@@ -745,25 +768,23 @@ export default {
           "description": "Чтение таблиц и структурированных данных (.xlsx)."
         }
       },
-      "enableAction": "Включить",
       "disableAction": "Отключить",
-      "configureAction": "Настройки",
       "accessToggle": "Доступ к модулю",
-      "approvalTitle": "Использовать подтверждение перед изменением",
-      "approvalOnTitle": "Включено · Рекомендуется",
+      "approvalTitle": "Перед действием",
+      "approvalOnTitle": "Всегда спрашивать",
       "approvalOnDesc": "Показывать карточку подтверждения в чате перед записью или изменением.",
-      "approvalOffTitle": "Выключено · Прямое выполнение",
+      "approvalOffTitle": "Автоматически",
       "approvalOffDesc": "Выполнять действия в этом модуле сразу без дополнительного подтверждения.",
       "savedToast": "Настройка доступа обновлена.",
       "saveError": "Не удалось сохранить настройку доступа.",
       "blockedNotice": "{names} сейчас отключён. Включите доступ в разделе Connectors.",
       "items": {
         "build": {
-          "name": "Build Access",
+          "name": "Build",
           "description": "Чтение брифов и редактирование разделов при наличии доступа."
         },
         "planner": {
-          "name": "Planner Access",
+          "name": "Planner",
           "description": "Чтение, создание и обновление задач."
         },
         "research": {
@@ -771,7 +792,7 @@ export default {
           "description": "Запуск исследований и получение результатов."
         },
         "ask": {
-          "name": "Ask Access",
+          "name": "Ask",
           "description": "Чтение истории Ask и заметок персонализации."
         }
       }
